@@ -149,6 +149,7 @@ class RedshiftFederatedPostgresDockerNightlyIntegrationTest {
 
         clusterId = "fed-rs-" + suffix;
         Cluster cluster = redshiftService.createCluster(clusterId, "dc2.large", "rsadmin", "RsSecret123!");
+        redshiftService.modifyClusterIamRoles(clusterId, List.of(role.getArn()), null);
         try (Connection rsConn = waitForConnection(cluster, "rsadmin", "RsSecret123!");
              Statement rsStmt = rsConn.createStatement()) {
             rsStmt.execute("CREATE TABLE public.local_customers (id INTEGER, region VARCHAR(16))");
@@ -194,10 +195,18 @@ class RedshiftFederatedPostgresDockerNightlyIntegrationTest {
                 assertEquals("INTEGER", svvColumns.getString("external_type"));
             }
 
-            // Insert a third row in RDS and verify the next Redshift query picks it up
+            // Insert a third row and update an existing row in RDS, then verify the next Redshift query picks both up
             try (Connection rdsConn = openRdsConnection(rds, "orders", "pgadmin", "PgSecret123!");
                  Statement rdsStmt = rdsConn.createStatement()) {
+                rdsStmt.execute("UPDATE public.remote_orders SET amount = 25.00, customer = 'alice-updated' WHERE id = 1");
                 rdsStmt.execute("INSERT INTO public.remote_orders VALUES (3, 1, 9.99, true, 'carol', '{}'::jsonb, ARRAY['apac'])");
+            }
+            try (ResultSet updatedRows = rsStmt.executeQuery(
+                    "SELECT amount, customer FROM apg.remote_orders WHERE id = 1")) {
+                assertTrue(updatedRows.next());
+                assertEquals(0, new BigDecimal("25.00").compareTo(updatedRows.getBigDecimal("amount")));
+                assertEquals("alice-updated", updatedRows.getString("customer"));
+                assertFalse(updatedRows.next());
             }
             try (ResultSet countRows = rsStmt.executeQuery("SELECT COUNT(*) FROM apg.remote_orders")) {
                 assertTrue(countRows.next());
@@ -210,6 +219,8 @@ class RedshiftFederatedPostgresDockerNightlyIntegrationTest {
             SQLException alter = assertThrows(SQLException.class,
                     () -> rsStmt.execute("ALTER SCHEMA apg RENAME TO other"));
             assertEquals("0A000", alter.getSQLState());
+
+            rsStmt.execute("DROP SCHEMA apg");
         }
     }
 

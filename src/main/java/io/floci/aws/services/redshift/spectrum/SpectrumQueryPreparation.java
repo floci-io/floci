@@ -204,7 +204,7 @@ public class SpectrumQueryPreparation {
                              BiFunction<String, String, String> clusterRegion,
                              IntegrationDatabaseCreator integrationDatabases) {
         this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, udfEvaluator, materializer,
-                new FederatedPostgresMaterializer(null, null), parser, glue, metadata, catalogLocks, views,
+                FederatedPostgresMaterializer.unconfigured(), parser, glue, metadata, catalogLocks, views,
                 mskViews, clusterRegion, integrationDatabases);
     }
 
@@ -651,6 +651,12 @@ public class SpectrumQueryPreparation {
             }
         }
         Set<ExternalReferenceScanner.Reference> tables = ExternalReferenceScanner.scan(sql, federated.keySet());
+        if (ExternalReferenceScanner.createsView(sql) && !tables.isEmpty()) {
+            ExternalReferenceScanner.Reference ref = tables.iterator().next();
+            throw new SpectrumSqlException("0A000", "\"" + ref.schema() + "." + ref.table()
+                    + "\" is in a federated " + federated.get(ref.schema()).engine().displayName()
+                    + " external schema, which cannot be used in a view");
+        }
         for (ExternalReferenceScanner.Reference table : tables) {
             FederatedSchemaBinding binding = federated.get(table.schema());
             if (binding.engine() != FederatedEngine.POSTGRES) {
@@ -947,9 +953,12 @@ public class SpectrumQueryPreparation {
             if (binding.isEmpty()) {
                 return false;
             }
-            List<String> dropTables = federatedMaterializer.dropTableStatements(
-                    session.clusterKey(), session.databaseName(), binding.get().schemaName());
-            dropBoundSchema(schema, binding.get(), federatedSchemas, dropTables, () -> { }, session, backend);
+            List<String> preDropTables = schema.cascade()
+                    ? List.of()
+                    : federatedMaterializer.dropTableStatements(
+                            session.clusterKey(), session.databaseName(), binding.get().schemaName());
+            dropBoundSchema(schema, binding.get(), federatedSchemas, preDropTables, List.of(), () -> { },
+                    session, backend);
             federatedMaterializer.forgetSchema(session.clusterKey(), session.databaseName(),
                     binding.get().schemaName());
             return true;
@@ -1166,9 +1175,22 @@ public class SpectrumQueryPreparation {
                                                                List<String> dropDependentSql,
                                                                Runnable unbindDependents,
                                                                SpectrumSession session, BackendSql backend) {
+        dropBoundSchema(statement, binding, schemaRegistry, List.of(), dropDependentSql, unbindDependents,
+                session, backend);
+    }
+
+    private <B extends SchemaBinding> void dropBoundSchema(ExternalStatement.DropSchema statement, B binding,
+                                                               SchemaBindingRegistry<B> schemaRegistry,
+                                                               List<String> preDropSql,
+                                                               List<String> dropDependentSql,
+                                                               Runnable unbindDependents,
+                                                               SpectrumSession session, BackendSql backend) {
         requireSchemaOwner(backend, binding.schemaName());
         // CASCADE takes the streaming views that read the schema with it; RESTRICT stops on their staging tables.
         StringBuilder dropViews = new StringBuilder();
+        for (String preDrop : preDropSql) {
+            dropViews.append(preDrop).append("; ");
+        }
         if (statement.cascade()) {
             for (String dropDependent : dropDependentSql) {
                 dropViews.append(dropDependent).append("; ");
@@ -1373,6 +1395,7 @@ public class SpectrumQueryPreparation {
     public void finishCycle(BackendSql backend) {
         pendingBindings.remove(backend);
         materializer.finishCycle(backend);
+        federatedMaterializer.finishCycle(backend);
     }
 
     public void finishCycle(BackendSql backend, boolean committed) {
@@ -1381,6 +1404,7 @@ public class SpectrumQueryPreparation {
             completed.forEach(Runnable::run);
         }
         materializer.finishCycle(backend, committed);
+        federatedMaterializer.finishCycle(backend, committed);
     }
 
     /**
@@ -1389,5 +1413,6 @@ public class SpectrumQueryPreparation {
      */
     public void discardPendingLoads(BackendSql backend) {
         materializer.finishCycle(backend);
+        federatedMaterializer.finishCycle(backend);
     }
 }

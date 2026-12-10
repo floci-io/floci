@@ -50,6 +50,7 @@ class FederatedTargetResolverTest {
     private ServiceRoleAuthorizer authorizer;
     private FederatedTargetResolver resolver;
     private AtomicReference<String> openedUrl;
+    private AtomicReference<Properties> openedProps;
 
     @BeforeEach
     void setUp() {
@@ -59,6 +60,7 @@ class FederatedTargetResolverTest {
         secretsManager = mock(SecretsManagerService.class);
         authorizer = mock(ServiceRoleAuthorizer.class);
         openedUrl = new AtomicReference<>();
+        openedProps = new AtomicReference<>();
 
         when(authorizer.refusal(any(), any(), any(), isNull(), anyList())).thenReturn(Optional.empty());
         SecretVersion secret = new SecretVersion();
@@ -68,8 +70,9 @@ class FederatedTargetResolverTest {
         when(rdsService.listDbClusters(isNull(), eq(REGION))).thenReturn(List.of());
 
         resolver = new FederatedTargetResolver(rdsService, backendGate, endpointResolver, secretsManager,
-                authorizer, JacksonConfig.jsonMapper(), (String url, Properties props) -> {
+                authorizer, JacksonConfig.jsonMapper(), REGION, (String url, Properties props) -> {
                     openedUrl.set(url);
+                    openedProps.set(props);
                     return mock(Connection.class);
                 });
     }
@@ -105,6 +108,8 @@ class FederatedTargetResolverTest {
 
         try (FederatedTargetResolver.JdbcHandle handle = resolver.openConnection(resolved)) {
             assertThat(openedUrl.get(), equalTo("jdbc:postgresql://pg-backend.internal:55432/orders?sslmode=disable"));
+            assertThat(openedProps.get().getProperty("connectTimeout"), equalTo("5"));
+            assertThat(openedProps.get().getProperty("socketTimeout"), equalTo("30"));
         }
         verify(lease).close();
     }
@@ -196,5 +201,41 @@ class FederatedTargetResolverTest {
                         "orders", "pguser", "pgpass")));
         assertThat(stopped.sqlState(), equalTo("08001"));
         verify(lease).close();
+    }
+
+    @Test
+    void resolvesCrossRegionRdsEndpointFromHostnameAndPropagatesDescribeFailure() {
+        String euRegion = "eu-west-1";
+        String euHost = "pg-eu.abcdefghijkl.eu-west-1.rds.amazonaws.com";
+        DbInstance euInstance = new DbInstance();
+        euInstance.setDbInstanceIdentifier("pg-eu");
+        euInstance.setDbInstanceArn("arn:aws:rds:eu-west-1:000000000000:db:pg-eu");
+        euInstance.setEngine(DatabaseEngine.POSTGRES);
+        euInstance.setEndpoint(new DbEndpoint(euHost, 5432));
+        euInstance.setContainerHost("pg-eu.internal");
+        euInstance.setContainerPort(55434);
+        when(rdsService.listDbInstances(isNull(), eq(euRegion))).thenReturn(List.of(euInstance));
+        when(rdsService.listDbClusters(isNull(), eq(euRegion))).thenReturn(List.of());
+        when(rdsService.connectablePort(euInstance)).thenReturn(5432);
+        when(rdsService.instanceBackendRuntimeId(euInstance)).thenReturn(euInstance.getDbInstanceArn());
+
+        ResolvedBackend resolved = resolver.resolve(binding(FederatedEngine.POSTGRES, euHost, 5432),
+                ACCOUNT, REGION);
+        assertThat(resolved.runtimeId(), equalTo(euInstance.getDbInstanceArn()));
+
+        DbCluster cluster = new DbCluster();
+        cluster.setDbClusterIdentifier("aurora-err");
+        cluster.setDbClusterArn("arn:aws:rds:us-east-1:000000000000:cluster:aurora-err");
+        cluster.setEngine(DatabaseEngine.POSTGRES);
+        cluster.setEndpoint(new DbEndpoint("aurora-err.local", 5432));
+        when(rdsService.listDbClusters(isNull(), eq(REGION))).thenReturn(List.of(cluster));
+        when(rdsService.connectablePort(cluster)).thenReturn(5432);
+        when(rdsService.describeDbClusterEndpoints(eq(REGION), eq("aurora-err"), isNull(), isNull(), isNull(), isNull()))
+                .thenThrow(new AwsException("AccessDeniedException", "Not allowed", 403));
+
+        SpectrumSqlException describeError = assertThrows(SpectrumSqlException.class,
+                () -> resolver.resolve(binding(FederatedEngine.POSTGRES, "other.custom.local", 5432),
+                        ACCOUNT, REGION));
+        assertThat(describeError.sqlState(), equalTo("42501"));
     }
 }

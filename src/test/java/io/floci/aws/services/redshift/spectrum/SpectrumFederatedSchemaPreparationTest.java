@@ -428,4 +428,55 @@ class SpectrumFederatedSchemaPreparationTest {
 
         assertThat(bound("apg").isPresent(), equalTo(false));
     }
+
+    @Test
+    void rejectsCreateViewOverFederatedPostgresSchema() {
+        preparation.prepare(CREATE, SESSION, backend);
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> preparation.prepare("CREATE VIEW public.v AS SELECT * FROM apg.orders", SESSION, backend));
+
+        assertThat(error.sqlState(), equalTo("0A000"));
+        assertThat(error.getMessage(), containsString("cannot be used in a view"));
+        verifyNoInteractions(federatedMaterializer);
+    }
+
+    @Test
+    void dropsInternalStagingTablesOnPlainDropSchemaRestrictAndNotOnCascade() {
+        preparation.prepare(CREATE, SESSION, backend);
+        when(federatedMaterializer.dropTableStatements(SESSION.clusterKey(), "dev", "apg"))
+                .thenReturn(List.of("DROP TABLE IF EXISTS \"apg\".\"orders\" RESTRICT"));
+
+        preparation.prepare("DROP SCHEMA apg", SESSION, backend);
+
+        verify(backend).execute(argThat(sql -> sql.startsWith("DROP TABLE IF EXISTS \"apg\".\"orders\" RESTRICT; ")
+                && sql.contains("DROP SCHEMA \"apg\" RESTRICT")));
+
+        preparation.prepare(CREATE, SESSION, backend);
+        preparation.prepare("DROP SCHEMA apg CASCADE", SESSION, backend);
+
+        verify(backend).execute(argThat(sql -> sql.startsWith("DROP SCHEMA \"apg\" CASCADE; ")
+                && sql.contains("purge_external_schema(E'apg')")));
+    }
+
+    @Test
+    void rejectsUnqualifiedTruncateWhenSearchPathResolvesToFederatedSchema() {
+        preparation.prepare(CREATE, SESSION, backend);
+        when(backend.queryString(argThat(sql -> sql != null && sql.contains("ARRAY[E'orders']"))))
+                .thenReturn(Optional.of("apg"));
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> preparation.prepare("TRUNCATE orders", SESSION, backend));
+
+        assertThat(error.sqlState(), equalTo("0A000"));
+    }
+
+    @Test
+    void forwardsFinishCycleToFederatedMaterializer() {
+        preparation.finishCycle(backend);
+        verify(federatedMaterializer).finishCycle(backend);
+
+        preparation.finishCycle(backend, true);
+        verify(federatedMaterializer).finishCycle(backend, true);
+    }
 }

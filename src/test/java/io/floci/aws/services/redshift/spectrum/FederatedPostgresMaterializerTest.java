@@ -10,7 +10,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -22,20 +24,24 @@ import java.util.Set;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class FederatedPostgresMaterializerTest {
     private static final String ACCOUNT = "000000000000";
     private static final String CLUSTER = ACCOUNT + ":c";
+    private static final String ROLE = "arn:aws:iam::000000000000:role/R";
     private static final FederatedSchemaBinding BINDING = new FederatedSchemaBinding(ACCOUNT, CLUSTER, "dev", "apg",
             FederatedEngine.POSTGRES, "orders", "sales", "localhost", 15432,
-            "arn:aws:iam::000000000000:role/R", "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+            ROLE, "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
 
     private FederatedTargetResolver targetResolver;
     private RecordingBackend backend;
@@ -47,10 +53,13 @@ class FederatedPostgresMaterializerTest {
 
     private static final class RecordingBackend implements BackendSql {
         private final List<String> statements = new ArrayList<>();
+        private final List<String> copySqls = new ArrayList<>();
+        private final List<String> copyPayloads = new ArrayList<>();
+        private boolean permitsCachePublication = true;
 
         @Override
         public boolean permitsCachePublication() {
-            return true;
+            return permitsCachePublication;
         }
 
         @Override
@@ -60,7 +69,14 @@ class FederatedPostgresMaterializerTest {
 
         @Override
         public long copyIn(String sql, InputStream csv) {
-            throw new UnsupportedOperationException("copyIn not used in FederatedPostgresMaterializerTest");
+            copySqls.add(sql);
+            try {
+                String payload = new String(csv.readAllBytes(), StandardCharsets.UTF_8);
+                copyPayloads.add(payload);
+                return payload.isEmpty() ? 0 : payload.split("\n", -1).length - 1;
+            } catch (IOException exception) {
+                throw new SpectrumReadException("58030", "copyIn failed", exception);
+            }
         }
     }
 
@@ -97,29 +113,60 @@ class FederatedPostgresMaterializerTest {
         when(catalogStatement.executeQuery()).thenReturn(catalogRows);
     }
 
-    private void stubDataRows(Object value) throws Exception {
+    private void stubDataRows(Object... values) throws Exception {
         ResultSet dataRows = mock(ResultSet.class);
-        when(dataRows.next()).thenReturn(true, false);
-        when(dataRows.getObject(1)).thenReturn(value);
+        Boolean[] hasMore = new Boolean[values.length];
+        for (int i = 0; i < values.length; i++) {
+            hasMore[i] = i < values.length - 1;
+        }
+        when(dataRows.next()).thenReturn(values.length > 0, hasMore);
+        if (values.length > 0) {
+            Object[] rest = new Object[values.length - 1];
+            System.arraycopy(values, 1, rest, 0, rest.length);
+            when(dataRows.getObject(1)).thenReturn(values[0], rest);
+        }
         when(queryStatement.executeQuery(anyString())).thenReturn(dataRows);
     }
 
+    private static SpectrumSession session(String database, boolean inTransaction) {
+        return new SpectrumSession(ACCOUNT, CLUSTER, database, List.of(ROLE), inTransaction);
+    }
+
     @Test
-    void materializesInRepeatableReadOnlyTransactionAndRefillsInPlaceOnNextQuery() throws Exception {
+    void rejectsUnassociatedIamRoleWith42501() {
+        SpectrumSession unassociated = new SpectrumSession(ACCOUNT, CLUSTER, "dev", List.of(), false);
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> materializer.materialize(backend, unassociated, BINDING, Set.of("items"), "us-east-1"));
+
+        assertThat(error.sqlState(), equalTo("42501"));
+        assertThat(error.getMessage(), containsString("not associated"));
+        verifyNoInteractions(targetResolver);
+    }
+
+    @Test
+    void materializesViaCopyInWithFetchSizeTimeoutAndRefillsInPlaceOnNextQuery() throws Exception {
         stubSingleTableCatalog("items", "int4", "integer");
         stubDataRows(42);
-        SpectrumSession session = new SpectrumSession(ACCOUNT, CLUSTER, "dev", List.of(), false);
+        SpectrumSession session = session("dev", false);
 
         materializer.materialize(backend, session, BINDING, Set.of("items"), "us-east-1");
 
         verify(connection).setAutoCommit(false);
+        verify(txStatement).setQueryTimeout(30);
         verify(txStatement).execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+        verify(catalogStatement).setQueryTimeout(30);
+        verify(queryStatement).setQueryTimeout(30);
+        verify(queryStatement).setFetchSize(500);
         verify(connection).rollback();
-        assertThat(backend.statements.get(0),
-                equalTo("DROP TABLE IF EXISTS \"apg\".\"items\"; CREATE TABLE \"apg\".\"items\" (\"id\" INTEGER);"
-                        + " INSERT INTO \"apg\".\"items\" VALUES (42);"));
 
-        String svvSql = backend.statements.get(1);
+        assertThat(backend.statements.get(0), containsString("CREATE TEMP TABLE \"floci_fed_stg_"));
+        assertThat(backend.copySqls.get(0), containsString("COPY pg_temp.\"floci_fed_stg_"));
+        assertThat(backend.copySqls.get(0), containsString("FORMAT csv, NULL '\\N'"));
+        assertThat(backend.copyPayloads.get(0), equalTo("42\n"));
+        assertThat(backend.statements.get(1), containsString("DROP TABLE IF EXISTS \"apg\".\"items\"; CREATE TABLE \"apg\".\"items\" (\"id\" INTEGER); INSERT INTO \"apg\".\"items\" SELECT * FROM pg_temp.\"floci_fed_stg_"));
+
+        String svvSql = backend.statements.get(2);
         assertThat(svvSql, containsString("refresh_external_catalog(E'apg'"));
         int start = svvSql.indexOf("E'{");
         int end = svvSql.lastIndexOf("}'::jsonb");
@@ -130,20 +177,20 @@ class FederatedPostgresMaterializerTest {
 
         // Second query with identical column definitions refills via CREATE TABLE IF NOT EXISTS + TRUNCATE
         backend.statements.clear();
+        backend.copyPayloads.clear();
         when(connection.createStatement()).thenReturn(txStatement, queryStatement);
         stubSingleTableCatalog("items", "int4", "integer");
         stubDataRows(99);
 
         materializer.materialize(backend, session, BINDING, Set.of("items"), "us-east-1");
 
-        assertThat(backend.statements.get(0),
-                equalTo("CREATE TABLE IF NOT EXISTS \"apg\".\"items\" (\"id\" INTEGER); "
-                        + "TRUNCATE \"apg\".\"items\"; INSERT INTO \"apg\".\"items\" VALUES (99);"));
-        assertThat(backend.statements.get(0), not(containsString("DROP TABLE IF EXISTS")));
+        assertThat(backend.copyPayloads.get(0), equalTo("99\n"));
+        assertThat(backend.statements.get(1), containsString("CREATE TABLE IF NOT EXISTS \"apg\".\"items\" (\"id\" INTEGER); TRUNCATE \"apg\".\"items\"; INSERT INTO \"apg\".\"items\" SELECT * FROM pg_temp.\"floci_fed_stg_"));
+        assertThat(backend.statements.get(1), not(containsString("DROP TABLE IF EXISTS")));
     }
 
     @Test
-    void formatsNonFiniteFloatsByteaAndBackslashesSafely() throws Exception {
+    void streamsCsvSafelyAndMapsByteaAsText() throws Exception {
         ResultSet catalogRows = mock(ResultSet.class);
         when(catalogRows.next()).thenReturn(true, true, true, true, true, false);
         when(catalogRows.getString(1)).thenReturn("edge", "edge", "edge", "edge", "edge");
@@ -161,29 +208,118 @@ class FederatedPostgresMaterializerTest {
         when(dataRows.next()).thenReturn(true, false);
         when(dataRows.getObject(1)).thenReturn(Float.NaN);
         when(dataRows.getObject(2)).thenReturn(Double.NEGATIVE_INFINITY);
-        when(dataRows.getObject(3)).thenReturn(new byte[]{0x0A, (byte) 0xFF});
-        when(dataRows.getObject(4)).thenReturn("a'b\\c");
-        when(dataRows.getObject(5)).thenReturn("2026-01-15 10:30:00+00");
+        when(dataRows.getObject(3)).thenReturn("\\x0aff");
+        when(dataRows.getObject(4)).thenReturn("a,b\"c\nd");
+        when(dataRows.getObject(5)).thenReturn(null);
         when(queryStatement.executeQuery(anyString())).thenReturn(dataRows);
 
-        SpectrumSession session = new SpectrumSession(ACCOUNT, CLUSTER, "dev", List.of(), false);
-        materializer.materialize(backend, session, BINDING, Set.of("edge"), "us-east-1");
+        materializer.materialize(backend, session("dev", false), BINDING, Set.of("edge"), "us-east-1");
 
-        String loadSql = backend.statements.get(0);
-        assertThat(loadSql, containsString("E'NaN'"));
-        assertThat(loadSql, containsString("E'-Infinity'"));
-        assertThat(loadSql, containsString("decode('0aff', 'hex')::pg_catalog.varbyte"));
-        assertThat(loadSql, containsString("E'a''b\\\\c'"));
-        assertThat(loadSql, containsString("E'2026-01-15 10:30:00+00'"));
+        assertThat(backend.statements.get(0), containsString("\"raw\" VARCHAR(65535)"));
+        assertThat(backend.copyPayloads.get(0), equalTo("NaN,-Infinity,\\x0aff,\"a,b\"\"c\nd\",\\N\n"));
+    }
+
+    @Test
+    void enforcesRowLimitAndCleansUpTempStagingTableOnFailure() throws Exception {
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+                JacksonConfig.jsonMapper());
+        FederatedPostgresMaterializer limited = new FederatedPostgresMaterializer(targetResolver, metadata, 1L);
+        stubSingleTableCatalog("items", "int4", "integer");
+        stubDataRows(1, 2);
+
+        SpectrumReadException error = assertThrows(SpectrumReadException.class,
+                () -> limited.materialize(backend, session("dev", false), BINDING, Set.of("items"), "us-east-1"));
+
+        assertThat(error.sqlState(), equalTo("58030"));
+        assertThat(error.getMessage(), containsString("row limit"));
+        assertThat(backend.statements.get(1), containsString("DROP TABLE IF EXISTS pg_temp.\"floci_fed_stg_"));
+    }
+
+    @Test
+    void stagesMultipleTablesAndSwapsThemAtomicallyInOneStatement() throws Exception {
+        ResultSet catalogRows = mock(ResultSet.class);
+        when(catalogRows.next()).thenReturn(true, true, false);
+        when(catalogRows.getString(1)).thenReturn("a_orders", "b_items");
+        when(catalogRows.getString(2)).thenReturn("r", "r");
+        when(catalogRows.getString(3)).thenReturn("id", "id");
+        when(catalogRows.getString(4)).thenReturn("int4", "int4");
+        when(catalogRows.getString(5)).thenReturn("b", "b");
+        when(catalogRows.getString(6)).thenReturn("N", "N");
+        when(catalogRows.getString(7)).thenReturn("integer", "integer");
+        when(catalogRows.getBoolean(8)).thenReturn(false, false);
+        when(catalogStatement.executeQuery()).thenReturn(catalogRows);
+
+        Statement secondQuery = mock(Statement.class);
+        when(connection.createStatement()).thenReturn(txStatement, queryStatement, secondQuery);
+        ResultSet rows1 = mock(ResultSet.class);
+        when(rows1.next()).thenReturn(true, false);
+        when(rows1.getObject(1)).thenReturn(10);
+        when(queryStatement.executeQuery(anyString())).thenReturn(rows1);
+        ResultSet rows2 = mock(ResultSet.class);
+        when(rows2.next()).thenReturn(true, false);
+        when(rows2.getObject(1)).thenReturn(20);
+        when(secondQuery.executeQuery(anyString())).thenReturn(rows2);
+
+        materializer.materialize(backend, session("dev", false), BINDING, Set.of("b_items", "a_orders"), "us-east-1");
+
+        assertThat(backend.copyPayloads, hasSize(2));
+        String swapSql = backend.statements.get(2);
+        assertThat(swapSql, containsString("CREATE TABLE \"apg\".\"a_orders\""));
+        assertThat(swapSql, containsString("CREATE TABLE \"apg\".\"b_items\""));
+    }
+
+    @Test
+    void extendedProtocolStagesSignaturesAndPublishesOnCommit() throws Exception {
+        backend.permitsCachePublication = false;
+        stubSingleTableCatalog("items", "int4", "integer");
+        stubDataRows(1);
+
+        materializer.materialize(backend, session("dev", false), BINDING, Set.of("items"), "us-east-1");
+        assertThat(backend.statements.get(1), containsString("DROP TABLE IF EXISTS \"apg\".\"items\""));
+
+        // Re-reading in same backend cycle (e.g. Execute after Bind) sees pending signature and refills in place
+        backend.statements.clear();
+        when(connection.createStatement()).thenReturn(txStatement, queryStatement);
+        stubSingleTableCatalog("items", "int4", "integer");
+        stubDataRows(2);
+        materializer.materialize(backend, session("dev", false), BINDING, Set.of("items"), "us-east-1");
+        assertThat(backend.statements.get(1), containsString("TRUNCATE \"apg\".\"items\""));
+
+        // Commit publishes signature so a new backend also refills in place
+        materializer.finishCycle(backend, true);
+        RecordingBackend nextBackend = new RecordingBackend();
+        when(connection.createStatement()).thenReturn(txStatement, queryStatement);
+        stubSingleTableCatalog("items", "int4", "integer");
+        stubDataRows(3);
+        materializer.materialize(nextBackend, session("dev", false), BINDING, Set.of("items"), "us-east-1");
+        assertThat(nextBackend.statements.get(1), containsString("TRUNCATE \"apg\".\"items\""));
+    }
+
+    @Test
+    void reusesSnapshotWithinTransactionUntilFinishCycle() throws Exception {
+        stubSingleTableCatalog("items", "int4", "integer");
+        stubDataRows(1);
+        SpectrumSession txSession = session("dev", true);
+
+        materializer.materialize(backend, txSession, BINDING, Set.of("items"), "us-east-1");
+        materializer.materialize(backend, txSession, BINDING, Set.of("items"), "us-east-1");
+        verify(targetResolver, times(1)).openConnection(any());
+
+        materializer.finishCycle(backend, true);
+        when(connection.createStatement()).thenReturn(txStatement, queryStatement);
+        stubSingleTableCatalog("items", "int4", "integer");
+        stubDataRows(2);
+        materializer.materialize(backend, txSession, BINDING, Set.of("items"), "us-east-1");
+        verify(targetResolver, times(2)).openConnection(any());
     }
 
     @Test
     void throws42P01WhenRequestedTableDoesNotExistInSourceSchema() throws Exception {
         stubSingleTableCatalog("other_table", "int4", "integer");
-        SpectrumSession session = new SpectrumSession(ACCOUNT, CLUSTER, "dev", List.of(), false);
 
         SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
-                () -> materializer.materialize(backend, session, BINDING, Set.of("missing_table"), "us-east-1"));
+                () -> materializer.materialize(backend, session("dev", false), BINDING,
+                        Set.of("missing_table"), "us-east-1"));
 
         assertThat(error.sqlState(), equalTo("42P01"));
         assertThat(error.getMessage(), containsString("apg.missing_table"));
@@ -193,26 +329,24 @@ class FederatedPostgresMaterializerTest {
     void renameDatabasePreservesSavedDefinitionsAndForgetSchemaClearsThem() throws Exception {
         stubSingleTableCatalog("items", "int4", "integer");
         stubDataRows(1);
-        SpectrumSession devSession = new SpectrumSession(ACCOUNT, CLUSTER, "dev", List.of(), false);
-        materializer.materialize(backend, devSession, BINDING, Set.of("items"), "us-east-1");
+        materializer.materialize(backend, session("dev", false), BINDING, Set.of("items"), "us-east-1");
 
         materializer.renameDatabase(CLUSTER, "dev", "dw");
         backend.statements.clear();
         when(connection.createStatement()).thenReturn(txStatement, queryStatement);
         stubSingleTableCatalog("items", "int4", "integer");
         stubDataRows(2);
-        SpectrumSession dwSession = new SpectrumSession(ACCOUNT, CLUSTER, "dw", List.of(), false);
-        materializer.materialize(backend, dwSession, BINDING.withDatabaseName("dw"), Set.of("items"), "us-east-1");
-        assertThat(backend.statements.get(0),
-                equalTo("CREATE TABLE IF NOT EXISTS \"apg\".\"items\" (\"id\" INTEGER); "
-                        + "TRUNCATE \"apg\".\"items\"; INSERT INTO \"apg\".\"items\" VALUES (2);"));
+        materializer.materialize(backend, session("dw", false), BINDING.withDatabaseName("dw"),
+                Set.of("items"), "us-east-1");
+        assertThat(backend.statements.get(1), containsString("TRUNCATE \"apg\".\"items\""));
 
         materializer.forgetSchema(CLUSTER, "dw", "apg");
         backend.statements.clear();
         when(connection.createStatement()).thenReturn(txStatement, queryStatement);
         stubSingleTableCatalog("items", "int4", "integer");
         stubDataRows(3);
-        materializer.materialize(backend, dwSession, BINDING.withDatabaseName("dw"), Set.of("items"), "us-east-1");
-        assertThat(backend.statements.get(0), containsString("DROP TABLE IF EXISTS \"apg\".\"items\";"));
+        materializer.materialize(backend, session("dw", false), BINDING.withDatabaseName("dw"),
+                Set.of("items"), "us-east-1");
+        assertThat(backend.statements.get(1), containsString("DROP TABLE IF EXISTS \"apg\".\"items\""));
     }
 }

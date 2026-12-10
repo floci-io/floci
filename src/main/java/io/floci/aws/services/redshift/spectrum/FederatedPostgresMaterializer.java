@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.redshift.spectrum.ExternalMetadataWriter.FederatedColumnMetadata;
 import io.floci.aws.services.redshift.spectrum.ExternalMetadataWriter.FederatedTableMetadata;
@@ -11,6 +12,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -21,11 +24,13 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
@@ -39,8 +44,11 @@ import java.util.function.Predicate;
 @ApplicationScoped
 public class FederatedPostgresMaterializer {
     private static final Logger LOG = Logger.getLogger(FederatedPostgresMaterializer.class);
-    private static final int INSERT_BATCH_SIZE = 500;
+    private static final int FETCH_SIZE = 500;
+    private static final int QUERY_TIMEOUT_SECONDS = 30;
     private static final long LOCK_TIMEOUT_SECONDS = 30;
+    private static final long DEFAULT_MAX_ROWS = 1_000_000L;
+    private static final String COPY_OPTIONS = "FROM STDIN (FORMAT csv, NULL '\\N')";
     private static final String CATALOG_SQL = """
             SELECT c.relname, c.relkind, a.attname, t.typname, t.typtype, t.typcategory,
                    pg_catalog.format_type(a.atttypid, a.atttypmod) AS formatted_type,
@@ -58,16 +66,51 @@ public class FederatedPostgresMaterializer {
 
     private final FederatedTargetResolver targetResolver;
     private final ExternalMetadataWriter metadataWriter;
+    private final long maxRows;
     private final ConcurrentHashMap<String, String> schemaSignatures = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<BackendSql, Map<String, String>> pendingSignatures = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Object, Set<String>> transactionLoadedTables = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ReentrantLock> locks = new ConcurrentHashMap<>();
 
     private record TableSpec(String tableName, String tableType, List<MappedColumn> columns) { }
 
+    private record StagedTable(String key, String definitions, String stagingTable, String targetTable,
+                               boolean refillInPlace) { }
+
     @Inject
     public FederatedPostgresMaterializer(FederatedTargetResolver targetResolver,
-                                       ExternalMetadataWriter metadataWriter) {
-        this.targetResolver = targetResolver;
-        this.metadataWriter = metadataWriter;
+                                       ExternalMetadataWriter metadataWriter,
+                                       EmulatorConfig config) {
+        this(targetResolver, metadataWriter, config.services().redshift().spectrumMaxRows());
+    }
+
+    FederatedPostgresMaterializer(FederatedTargetResolver targetResolver,
+                                  ExternalMetadataWriter metadataWriter) {
+        this(targetResolver, metadataWriter, DEFAULT_MAX_ROWS);
+    }
+
+    FederatedPostgresMaterializer(FederatedTargetResolver targetResolver,
+                                  ExternalMetadataWriter metadataWriter,
+                                  long maxRows) {
+        this.targetResolver = Objects.requireNonNull(targetResolver, "targetResolver must not be null");
+        this.metadataWriter = Objects.requireNonNull(metadataWriter, "metadataWriter must not be null");
+        this.maxRows = maxRows;
+    }
+
+    private FederatedPostgresMaterializer() {
+        this.targetResolver = null;
+        this.metadataWriter = null;
+        this.maxRows = DEFAULT_MAX_ROWS;
+    }
+
+    static FederatedPostgresMaterializer unconfigured() {
+        return new FederatedPostgresMaterializer() {
+            @Override
+            public void materialize(BackendSql backend, SpectrumSession session, FederatedSchemaBinding binding,
+                                    Set<String> tableNames, String clusterRegion) {
+                throw new SpectrumSqlException("XX000", "Federated PostgreSQL materializer is not configured");
+            }
+        };
     }
 
     public void materialize(BackendSql backend, SpectrumSession session, FederatedSchemaBinding binding,
@@ -75,28 +118,39 @@ public class FederatedPostgresMaterializer {
         if (tableNames == null || tableNames.isEmpty()) {
             return;
         }
+        if (binding.iamRoleArn() != null && !session.iamRoleArns().contains(binding.iamRoleArn())) {
+            throw new SpectrumSqlException("42501",
+                    "IAM Role '" + binding.iamRoleArn() + "' is not associated with the Redshift cluster");
+        }
+        List<String> orderedTables = new ArrayList<>(tableNames);
+        Collections.sort(orderedTables);
+        Object txKey = transactionKey(backend);
+        if (session.inTransaction()) {
+            Set<String> alreadyLoaded = transactionLoadedTables.getOrDefault(txKey, Set.of());
+            orderedTables.removeIf(table -> alreadyLoaded.contains(
+                    tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), table)));
+            if (orderedTables.isEmpty()) {
+                return;
+            }
+        }
+
         ResolvedBackend target = targetResolver.resolve(binding, session.accountId(), clusterRegion);
         try (JdbcHandle handle = targetResolver.openConnection(target)) {
             Connection connection = handle.connection();
             connection.setAutoCommit(false);
             try {
                 try (Statement tx = connection.createStatement()) {
+                    tx.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
                     tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
                 }
                 Map<String, TableSpec> catalog = readCatalog(connection, binding.federatedSchema());
-                List<String> orderedTables = new ArrayList<>(tableNames);
-                Collections.sort(orderedTables);
                 for (String tableName : orderedTables) {
                     if (!catalog.containsKey(tableName)) {
                         throw new SpectrumSqlException("42P01",
                                 "relation \"" + binding.schemaName() + "." + tableName + "\" does not exist");
                     }
                 }
-                for (String tableName : orderedTables) {
-                    TableSpec spec = catalog.get(tableName);
-                    materializeTable(backend, session, binding, connection, spec);
-                }
-                metadataWriter.refreshFederated(backend, binding, toMetadata(catalog));
+                materializeTables(backend, session, binding, connection, orderedTables, catalog, txKey);
             } finally {
                 rollbackQuietly(connection);
             }
@@ -107,17 +161,162 @@ public class FederatedPostgresMaterializer {
         }
     }
 
+    private void materializeTables(BackendSql backend, SpectrumSession session, FederatedSchemaBinding binding,
+                                   Connection connection, List<String> orderedTables, Map<String, TableSpec> catalog,
+                                   Object txKey) throws SQLException {
+        List<ReentrantLock> acquired = new ArrayList<>(orderedTables.size());
+        for (String tableName : orderedTables) {
+            String key = tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), tableName);
+            ReentrantLock lock = locks.computeIfAbsent(key, ignored -> new ReentrantLock());
+            acquireLock(lock, session.inTransaction(), binding.schemaName() + "." + tableName);
+            acquired.add(lock);
+        }
+        List<String> createdStagings = new ArrayList<>(orderedTables.size());
+        try {
+            List<StagedTable> staged = new ArrayList<>(orderedTables.size());
+            for (String tableName : orderedTables) {
+                TableSpec spec = catalog.get(tableName);
+                StagedTable stagedTable = stageTable(backend, session, binding, connection, spec, createdStagings);
+                staged.add(stagedTable);
+            }
+            StringBuilder swapSql = new StringBuilder();
+            for (StagedTable entry : staged) {
+                if (entry.refillInPlace()) {
+                    swapSql.append("CREATE TABLE IF NOT EXISTS ").append(entry.targetTable())
+                            .append(" (").append(entry.definitions()).append("); ")
+                            .append("TRUNCATE ").append(entry.targetTable()).append("; ");
+                } else {
+                    swapSql.append("DROP TABLE IF EXISTS ").append(entry.targetTable()).append("; ")
+                            .append("CREATE TABLE ").append(entry.targetTable())
+                            .append(" (").append(entry.definitions()).append("); ");
+                }
+                swapSql.append("INSERT INTO ").append(entry.targetTable())
+                        .append(" SELECT * FROM ").append(entry.stagingTable()).append("; ")
+                        .append("DROP TABLE ").append(entry.stagingTable()).append("; ");
+            }
+            // Swap all tables of the query in one backend command so multi-table joins observe one snapshot.
+            backend.execute(swapSql.toString());
+            createdStagings.clear();
+            metadataWriter.refreshFederated(backend, binding, toMetadata(catalog));
+
+            boolean publishImmediately = !session.inTransaction() && backend.permitsCachePublication();
+            for (StagedTable entry : staged) {
+                if (publishImmediately) {
+                    schemaSignatures.put(entry.key(), entry.definitions());
+                } else {
+                    pendingSignatures.computeIfAbsent(backend, ignored -> new ConcurrentHashMap<>())
+                            .put(entry.key(), entry.definitions());
+                }
+                if (session.inTransaction()) {
+                    transactionLoadedTables.computeIfAbsent(txKey, ignored -> ConcurrentHashMap.newKeySet())
+                            .add(entry.key());
+                }
+            }
+        } catch (RuntimeException | SQLException exception) {
+            for (String staging : createdStagings) {
+                try {
+                    backend.execute("DROP TABLE IF EXISTS " + staging);
+                } catch (RuntimeException cleanupFailure) {
+                    LOG.warnv(cleanupFailure, "Could not drop federated staging table {0}", staging);
+                }
+            }
+            throw exception;
+        } finally {
+            for (int i = acquired.size() - 1; i >= 0; i--) {
+                acquired.get(i).unlock();
+            }
+        }
+    }
+
+    private StagedTable stageTable(BackendSql backend, SpectrumSession session, FederatedSchemaBinding binding,
+                                   Connection connection, TableSpec spec, List<String> createdStagings)
+            throws SQLException {
+        String key = tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), spec.tableName());
+        List<MappedColumn> columns = spec.columns();
+        String definitions = columns.stream().map(MappedColumn::columnDefinition)
+                .reduce((left, right) -> left + ", " + right).orElse("");
+        String qualifiedTarget = PostgresWire.quoteIdentifier(binding.schemaName())
+                + "." + PostgresWire.quoteIdentifier(spec.tableName());
+        String selectColumns = columns.stream().map(MappedColumn::selectExpression)
+                .reduce((left, right) -> left + ", " + right).orElse("*");
+        String selectSql = "SELECT " + selectColumns + " FROM "
+                + PostgresWire.quoteIdentifier(binding.federatedSchema())
+                + "." + PostgresWire.quoteIdentifier(spec.tableName());
+
+        String stagingName = "floci_fed_stg_" + UUID.randomUUID().toString().replace("-", "");
+        String staging = "pg_temp." + PostgresWire.quoteIdentifier(stagingName);
+        backend.execute("CREATE TEMP TABLE " + PostgresWire.quoteIdentifier(stagingName) + " (" + definitions + ")");
+        createdStagings.add(staging);
+
+        try (Statement statement = connection.createStatement()) {
+            statement.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
+            statement.setFetchSize(FETCH_SIZE);
+            try (ResultSet resultSet = statement.executeQuery(selectSql);
+                 ResultSetCsvInputStream csv = new ResultSetCsvInputStream(resultSet, columns, maxRows,
+                         binding.schemaName() + "." + spec.tableName())) {
+                backend.copyIn("COPY " + staging + " " + COPY_OPTIONS, csv);
+            }
+        }
+        boolean refillInPlace = definitions.equals(currentSignature(backend, key));
+        return new StagedTable(key, definitions, staging, qualifiedTarget, refillInPlace);
+    }
+
+    private String currentSignature(BackendSql backend, String key) {
+        Map<String, String> pending = pendingSignatures.get(backend);
+        if (pending != null) {
+            String staged = pending.get(key);
+            if (staged != null) {
+                return staged;
+            }
+        }
+        return schemaSignatures.get(key);
+    }
+
     public List<String> dropTableStatements(String clusterKey, String databaseName, String schemaName) {
         String prefix = schemaPrefix(clusterKey, databaseName, schemaName);
         String quotedSchema = PostgresWire.quoteIdentifier(schemaName);
-        List<String> statements = new ArrayList<>();
+        Set<String> keys = new LinkedHashSet<>();
         for (String key : schemaSignatures.keySet()) {
             if (key.startsWith(prefix)) {
-                String tableName = URLDecoder.decode(key.substring(prefix.length()), StandardCharsets.UTF_8);
-                statements.add("DROP TABLE IF EXISTS " + quotedSchema + "." + PostgresWire.quoteIdentifier(tableName));
+                keys.add(key);
             }
         }
+        for (Map<String, String> pending : pendingSignatures.values()) {
+            for (String key : pending.keySet()) {
+                if (key.startsWith(prefix)) {
+                    keys.add(key);
+                }
+            }
+        }
+        List<String> statements = new ArrayList<>(keys.size());
+        for (String key : keys) {
+            String tableName = URLDecoder.decode(key.substring(prefix.length()), StandardCharsets.UTF_8);
+            statements.add("DROP TABLE IF EXISTS " + quotedSchema + "."
+                    + PostgresWire.quoteIdentifier(tableName) + " RESTRICT");
+        }
         return statements;
+    }
+
+    public void finishCycle(BackendSql backend) {
+        pendingSignatures.remove(backend);
+        transactionLoadedTables.remove(transactionKey(backend));
+    }
+
+    public void finishCycle(BackendSql backend, boolean committed) {
+        transactionLoadedTables.remove(transactionKey(backend));
+        Map<String, String> completed = pendingSignatures.remove(backend);
+        if (!committed || completed == null) {
+            return;
+        }
+        completed.forEach((key, definitions) -> {
+            ReentrantLock lock = locks.computeIfAbsent(key, ignored -> new ReentrantLock());
+            lock.lock();
+            try {
+                schemaSignatures.put(key, definitions);
+            } finally {
+                lock.unlock();
+            }
+        });
     }
 
     public void forgetSchema(String clusterKey, String databaseName, String schemaName) {
@@ -153,6 +352,19 @@ public class FederatedPostgresMaterializer {
                     } else {
                         schemaSignatures.remove(newKey);
                     }
+                    pendingSignatures.values().forEach(pending -> {
+                        String staged = pending.remove(oldKey);
+                        if (staged != null) {
+                            pending.put(newKey, staged);
+                        } else {
+                            pending.remove(newKey);
+                        }
+                    });
+                    transactionLoadedTables.values().forEach(loaded -> {
+                        if (loaded.remove(oldKey)) {
+                            loaded.add(newKey);
+                        }
+                    });
                 } finally {
                     second.unlock();
                 }
@@ -168,6 +380,8 @@ public class FederatedPostgresMaterializer {
                 lock.lock();
                 try {
                     schemaSignatures.remove(key);
+                    pendingSignatures.values().forEach(pending -> pending.remove(key));
+                    transactionLoadedTables.values().forEach(loaded -> loaded.remove(key));
                 } finally {
                     lock.unlock();
                 }
@@ -179,6 +393,7 @@ public class FederatedPostgresMaterializer {
         Map<String, List<MappedColumn>> columnsByTable = new LinkedHashMap<>();
         Map<String, String> typesByTable = new LinkedHashMap<>();
         try (PreparedStatement statement = connection.prepareStatement(CATALOG_SQL)) {
+            statement.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
             statement.setString(1, sourceSchema);
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
@@ -206,72 +421,6 @@ public class FederatedPostgresMaterializer {
         return result;
     }
 
-    private void materializeTable(BackendSql backend, SpectrumSession session, FederatedSchemaBinding binding,
-                                  Connection connection, TableSpec spec) throws SQLException {
-        String key = tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), spec.tableName());
-        ReentrantLock lock = locks.computeIfAbsent(key, ignored -> new ReentrantLock());
-        acquireLock(lock, session.inTransaction(), binding.schemaName() + "." + spec.tableName());
-        try {
-            List<MappedColumn> columns = spec.columns();
-            String definitions = columns.stream().map(MappedColumn::columnDefinition)
-                    .reduce((left, right) -> left + ", " + right).orElse("");
-            String qualifiedTarget = PostgresWire.quoteIdentifier(binding.schemaName())
-                    + "." + PostgresWire.quoteIdentifier(spec.tableName());
-            String selectColumns = columns.stream().map(MappedColumn::selectExpression)
-                    .reduce((left, right) -> left + ", " + right).orElse("*");
-            String selectSql = "SELECT " + selectColumns + " FROM "
-                    + PostgresWire.quoteIdentifier(binding.federatedSchema())
-                    + "." + PostgresWire.quoteIdentifier(spec.tableName());
-
-            List<List<String>> rows = new ArrayList<>();
-            try (Statement statement = connection.createStatement();
-                 ResultSet resultSet = statement.executeQuery(selectSql)) {
-                while (resultSet.next()) {
-                    List<String> row = new ArrayList<>(columns.size());
-                    for (int index = 0; index < columns.size(); index++) {
-                        row.add(formatLiteral(resultSet.getObject(index + 1), columns.get(index)));
-                    }
-                    rows.add(row);
-                }
-            }
-
-            boolean refillInPlace = definitions.equals(schemaSignatures.get(key));
-            StringBuilder sql = new StringBuilder();
-            if (refillInPlace) {
-                sql.append("CREATE TABLE IF NOT EXISTS ").append(qualifiedTarget)
-                        .append(" (").append(definitions).append("); ")
-                        .append("TRUNCATE ").append(qualifiedTarget).append(';');
-            } else {
-                sql.append("DROP TABLE IF EXISTS ").append(qualifiedTarget).append("; ")
-                        .append("CREATE TABLE ").append(qualifiedTarget)
-                        .append(" (").append(definitions).append(");");
-            }
-            if (!rows.isEmpty()) {
-                String insertPrefix = " INSERT INTO " + qualifiedTarget + " VALUES ";
-                for (int start = 0; start < rows.size(); start += INSERT_BATCH_SIZE) {
-                    int end = Math.min(start + INSERT_BATCH_SIZE, rows.size());
-                    sql.append(insertPrefix);
-                    for (int rowIndex = start; rowIndex < end; rowIndex++) {
-                        if (rowIndex > start) {
-                            sql.append(", ");
-                        }
-                        sql.append('(').append(String.join(", ", rows.get(rowIndex))).append(')');
-                    }
-                    sql.append(';');
-                }
-            }
-            // Execute DDL + all INSERT batches in a single implicit transaction so concurrent readers
-            // never see a truncated/empty table and a failed insert rolls back the truncate/drop.
-            backend.execute(sql.toString());
-
-            if (!session.inTransaction() && backend.permitsCachePublication()) {
-                schemaSignatures.put(key, definitions);
-            }
-        } finally {
-            lock.unlock();
-        }
-    }
-
     private static void acquireLock(ReentrantLock lock, boolean inTransaction, String label) {
         try {
             if (inTransaction) {
@@ -289,32 +438,9 @@ public class FederatedPostgresMaterializer {
         }
     }
 
-    private static String formatLiteral(Object value, MappedColumn column) {
-        if (value == null) {
-            return "NULL";
-        }
-        if (value instanceof byte[] bytes) {
-            return "decode('" + HexFormat.of().formatHex(bytes) + "', 'hex')::pg_catalog.varbyte";
-        }
-        if (value instanceof Boolean bool) {
-            return bool ? "TRUE" : "FALSE";
-        }
-        if (value instanceof Float f) {
-            return Float.isFinite(f) ? Float.toString(f) : PostgresWire.quoteLiteral(Float.toString(f));
-        }
-        if (value instanceof Double d) {
-            return Double.isFinite(d) ? Double.toString(d) : PostgresWire.quoteLiteral(Double.toString(d));
-        }
-        if (value instanceof Number) {
-            return value.toString();
-        }
-        String text = value.toString();
-        if (column.redshiftType().startsWith("VARCHAR")
-                && text.getBytes(StandardCharsets.UTF_8).length > FederatedPostgresTypes.MAX_VARCHAR_BYTES) {
-            throw new SpectrumSqlException("22001", "value too long for type character varying("
-                    + FederatedPostgresTypes.MAX_VARCHAR_BYTES + ")");
-        }
-        return PostgresWire.quoteLiteral(text);
+    private static Object transactionKey(BackendSql backend) {
+        Object connection = backend.connectionKey();
+        return connection != null ? connection : backend;
     }
 
     private static List<FederatedTableMetadata> toMetadata(Map<String, TableSpec> catalog) {
@@ -355,5 +481,133 @@ public class FederatedPostgresMaterializer {
 
     private static String tableKey(String clusterKey, String databaseName, String schemaName, String tableName) {
         return schemaPrefix(clusterKey, databaseName, schemaName) + encodeKeyPart(tableName);
+    }
+
+    /** Streams a JDBC {@link ResultSet} as UTF-8 PostgreSQL CSV one row at a time without buffering the table. */
+    private static final class ResultSetCsvInputStream extends InputStream {
+        private final ResultSet resultSet;
+        private final List<MappedColumn> columns;
+        private final long maxRows;
+        private final String tableLabel;
+        private final StringBuilder rowBuffer = new StringBuilder(256);
+        private byte[] currentBytes = new byte[0];
+        private int offset;
+        private long rowCount;
+        private boolean eof;
+
+        ResultSetCsvInputStream(ResultSet resultSet, List<MappedColumn> columns, long maxRows, String tableLabel) {
+            this.resultSet = resultSet;
+            this.columns = columns;
+            this.maxRows = maxRows;
+            this.tableLabel = tableLabel;
+        }
+
+        @Override
+        public void close() {
+            // ResultSet is closed by the caller's try-with-resources.
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] single = new byte[1];
+            int count = read(single, 0, 1);
+            return count == -1 ? -1 : single[0] & 0xFF;
+        }
+
+        @Override
+        public int read(byte[] target, int off, int len) throws IOException {
+            if (len == 0) {
+                return 0;
+            }
+            if (!ensureBytes()) {
+                return -1;
+            }
+            int available = currentBytes.length - offset;
+            int toCopy = Math.min(len, available);
+            System.arraycopy(currentBytes, offset, target, off, toCopy);
+            offset += toCopy;
+            return toCopy;
+        }
+
+        private boolean ensureBytes() throws IOException {
+            if (offset < currentBytes.length) {
+                return true;
+            }
+            if (eof) {
+                return false;
+            }
+            try {
+                if (!resultSet.next()) {
+                    eof = true;
+                    return false;
+                }
+                rowCount++;
+                if (rowCount > maxRows) {
+                    throw new SpectrumReadException("58030",
+                            "Federated table \"" + tableLabel + "\" exceeds configured row limit");
+                }
+                rowBuffer.setLength(0);
+                for (int i = 0; i < columns.size(); i++) {
+                    if (i > 0) {
+                        rowBuffer.append(',');
+                    }
+                    appendCsvField(rowBuffer, resultSet.getObject(i + 1), columns.get(i));
+                }
+                rowBuffer.append('\n');
+                currentBytes = rowBuffer.toString().getBytes(StandardCharsets.UTF_8);
+                offset = 0;
+                return true;
+            } catch (SQLException exception) {
+                throw new IOException("Failed reading federated PostgreSQL row", exception);
+            }
+        }
+
+        private static void appendCsvField(StringBuilder out, Object value, MappedColumn column) {
+            if (value == null) {
+                out.append("\\N");
+                return;
+            }
+            if (value instanceof Boolean bool) {
+                out.append(bool ? 't' : 'f');
+                return;
+            }
+            if (value instanceof Number) {
+                out.append(value);
+                return;
+            }
+            String text = value.toString();
+            if (column.redshiftType().startsWith("VARCHAR")
+                    && text.getBytes(StandardCharsets.UTF_8).length > FederatedPostgresTypes.MAX_VARCHAR_BYTES) {
+                throw new SpectrumSqlException("22001", "value too long for type character varying("
+                        + FederatedPostgresTypes.MAX_VARCHAR_BYTES + ")");
+            }
+            if (needsQuotes(text)) {
+                out.append('"');
+                for (int i = 0; i < text.length(); i++) {
+                    char ch = text.charAt(i);
+                    if (ch == '"') {
+                        out.append("\"\"");
+                    } else {
+                        out.append(ch);
+                    }
+                }
+                out.append('"');
+            } else {
+                out.append(text);
+            }
+        }
+
+        private static boolean needsQuotes(String text) {
+            if ("\\N".equals(text)) {
+                return true;
+            }
+            for (int i = 0; i < text.length(); i++) {
+                char ch = text.charAt(i);
+                if (ch == ',' || ch == '"' || ch == '\n' || ch == '\r') {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 }

@@ -235,6 +235,7 @@ public final class ExternalReferenceScanner {
         Deque<Boolean> expressionFromParens = new ArrayDeque<>();
         boolean tableContext = false;
         boolean expectName = false;
+        boolean inCopyStatement = false;
         String previousKeyword = null;
         for (int index = 0; index < tokens.size(); index++) {
             Token token = tokens.get(index);
@@ -254,6 +255,7 @@ public final class ExternalReferenceScanner {
                     }
                     case ';' -> {
                         tableContext = false;
+                        inCopyStatement = false;
                         outerContexts.clear();
                         expressionFromParens.clear();
                     }
@@ -266,8 +268,12 @@ public final class ExternalReferenceScanner {
                 continue;
             }
             String keyword = token.keyword();
+            if (isStatementStart(tokens, index) && "copy".equals(keyword)) {
+                inCopyStatement = true;
+            }
             boolean expressionFrom = "from".equals(keyword)
-                    && ("distinct".equals(previousKeyword) || !expressionFromParens.isEmpty() && expressionFromParens.peek());
+                    && (inCopyStatement || "distinct".equals(previousKeyword)
+                    || !expressionFromParens.isEmpty() && expressionFromParens.peek());
             if (expressionFrom) {
                 previousKeyword = keyword;
                 continue;
@@ -290,9 +296,94 @@ public final class ExternalReferenceScanner {
                 }
                 expectName = false;
             }
+            if (!tableContext) {
+                collectUnqualifiedDdlTargets(tokens, index, cteNames, result);
+            }
             previousKeyword = keyword;
         }
         return result;
+    }
+
+    /**
+     * True when any statement in {@code sql} creates a view or materialized view
+     * ({@code CREATE [OR REPLACE] [TEMP|TEMPORARY|LOCAL|RECURSIVE|MATERIALIZED]* VIEW}).
+     */
+    public static boolean createsView(String sql) {
+        if (sql == null) {
+            return false;
+        }
+        List<Token> tokens = tokenize(sql);
+        for (int i = 0; i < tokens.size(); i++) {
+            if (!keywordAt(tokens, i, "create")) {
+                continue;
+            }
+            int index = i + 1;
+            while (index < tokens.size() && tokens.get(index).keyword() != null
+                    && CREATE_MODIFIERS.contains(tokens.get(index).keyword())) {
+                index++;
+            }
+            if (keywordAt(tokens, index, "view")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isStatementStart(List<Token> tokens, int index) {
+        return index == 0 || (!tokens.get(index - 1).isChain() && tokens.get(index - 1).symbol() == ';');
+    }
+
+    private static void collectUnqualifiedDdlTargets(List<Token> tokens, int i, Set<String> cteNames,
+                                                     Set<String> result) {
+        if (!isStatementStart(tokens, i)) {
+            return;
+        }
+        if (keywordAt(tokens, i, "truncate")) {
+            int target = skipOnly(tokens, keywordAt(tokens, i + 1, "table") ? i + 2 : i + 1);
+            collectUnqualifiedTargetList(tokens, target, cteNames, result);
+            return;
+        }
+        if (keywordAt(tokens, i, "drop") && keywordAt(tokens, i + 1, "table")) {
+            int target = i + 2;
+            if (keywordAt(tokens, target, "if") && keywordAt(tokens, target + 1, "exists")) {
+                target += 2;
+            }
+            collectUnqualifiedTargetList(tokens, target, cteNames, result);
+            return;
+        }
+        if (keywordAt(tokens, i, "alter") && keywordAt(tokens, i + 1, "table")) {
+            int target = skipOnly(tokens, i + 2);
+            if (keywordAt(tokens, target, "if") && keywordAt(tokens, target + 1, "exists")) {
+                target += 2;
+            }
+            target = skipOnly(tokens, target);
+            addUnqualifiedChain(tokens, target, cteNames, result);
+            return;
+        }
+        if (keywordAt(tokens, i, "copy")) {
+            addUnqualifiedChain(tokens, i + 1, cteNames, result);
+        }
+    }
+
+    private static void collectUnqualifiedTargetList(List<Token> tokens, int target, Set<String> cteNames,
+                                                     Set<String> result) {
+        while (target < tokens.size() && tokens.get(target).isChain()) {
+            addUnqualifiedChain(tokens, target, cteNames, result);
+            int comma = target + 1;
+            if (comma >= tokens.size() || tokens.get(comma).isChain() || tokens.get(comma).symbol() != ',') {
+                return;
+            }
+            target = skipOnly(tokens, comma + 1);
+        }
+    }
+
+    private static void addUnqualifiedChain(List<Token> tokens, int index, Set<String> cteNames, Set<String> result) {
+        if (index < tokens.size() && tokens.get(index).isChain() && tokens.get(index).chain().size() == 1) {
+            String name = tokens.get(index).chain().getFirst().value();
+            if (!cteNames.contains(name)) {
+                result.add(name);
+            }
+        }
     }
 
     /**

@@ -24,8 +24,9 @@ class FederatedPostgresTypesTest {
         assertThat(map("c7", "date", "date").redshiftType(), equalTo("DATE"));
         assertThat(map("c8", "timestamp", "timestamp without time zone").redshiftType(), equalTo("TIMESTAMP"));
         assertThat(map("c9", "timestamptz", "timestamp with time zone").redshiftType(), equalTo("TIMESTAMPTZ"));
-        assertThat(map("c10", "bytea", "bytea").redshiftType(), equalTo("pg_catalog.varbyte"));
-        assertThat(map("c10", "bytea", "bytea").readAsText(), equalTo(false));
+        assertThat(map("c10", "bytea", "bytea").redshiftType(), equalTo("VARCHAR(65535)"));
+        assertThat(map("c10", "bytea", "bytea").readAsText(), equalTo(true));
+        assertThat(map("c10", "bytea", "bytea").selectExpression(), equalTo("\"c10\"::text"));
     }
 
     @Test

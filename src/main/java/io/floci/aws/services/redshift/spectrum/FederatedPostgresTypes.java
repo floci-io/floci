@@ -52,7 +52,6 @@ final class FederatedPostgresTypes {
             case "date" -> textColumn(column, "DATE");
             case "timestamp" -> textColumn(column, "TIMESTAMP");
             case "timestamptz" -> textColumn(column, "TIMESTAMPTZ");
-            case "bytea" -> nativeColumn(column, "pg_catalog.varbyte");
             case "numeric" -> mapNumeric(column);
             case "bpchar" -> mapBpchar(column);
             case "varchar" -> mapVarchar(column);
