@@ -307,6 +307,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
         List<ContainerDefinition> launchOrder = orderForDependencies(
                 launchOrder(taskDef.getContainerDefinitions(), firelensRouter), firelensRouter);
+        refuseBridgeAppBeforeRouter(taskDef, launchOrder, firelensRouter);
         String platform = taskDef.getRuntimePlatform() != null
                 ? taskDef.getRuntimePlatform().dockerPlatform()
                 : null;
@@ -438,6 +439,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 registerDnsAddress(namespaceOwner, dnsVpc, namespace.transportAddress());
                 registerDnsAddress(namespaceOwner, dnsVpc, namespace.transportIpv6Address());
                 registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, namespace.helperId());
+            }
+            if (firelensRouter != null && namespace != null) {
+                // Known before the router starts, so a container started ahead of it gets it too.
+                fluentHost = FLUENT_AWSVPC_HOST;
             }
             for (ContainerDefinition def : launchOrder) {
                 awaitDependencies(def, containerIds);
@@ -1016,10 +1021,32 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     /**
+     * In bridge mode the ECS agent gives an {@code awsfirelens} container the router's bridge address as
+     * {@code FLUENT_HOST} when it creates it, so one ordered ahead of the router fails the task.
+     */
+    private static void refuseBridgeAppBeforeRouter(TaskDefinition taskDef, List<ContainerDefinition> launchOrder,
+                                                    ContainerDefinition firelensRouter) {
+        NetworkMode mode = taskDef.getNetworkMode() != null ? taskDef.getNetworkMode() : NetworkMode.bridge;
+        if (firelensRouter == null || mode != NetworkMode.bridge) {
+            return;
+        }
+        for (ContainerDefinition definition : launchOrder) {
+            if (definition == firelensRouter) {
+                return;
+            }
+            if (isAwsFirelens(definition)) {
+                throw new AwsException("ClientException", "Container '" + definition.getName()
+                        + "' uses the awsfirelens log driver and starts before the FireLens container: "
+                        + "unable to get BridgeIP for task in bridge mode", 400);
+            }
+        }
+    }
+
+    /**
      * Whether an {@code awsfirelens} container starts after the log router, as the ECS agent orders them: only while
      * the router declares no {@code dependsOn} of its own, which could otherwise close a cycle, and never the router
      * itself when it logs through {@code awsfirelens} too. Its log driver connects asynchronously, so a container
-     * started first still reaches the router once it is up.
+     * started first reaches the router once it is up; what one that exits before then logged is lost, as on AWS.
      */
     private static boolean waitsForRouter(ContainerDefinition definition, ContainerDefinition firelensRouter) {
         return definition != firelensRouter && isAwsFirelens(definition)

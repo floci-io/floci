@@ -215,7 +215,8 @@ class EcsContainerManagerFirelensTest {
         app.setLogConfiguration(new LogConfiguration("awsfirelens",
                 Map.of("Name", "cloudwatch", "region", "us-east-1"), null));
 
-        manager.startTask(firelensTask(), firelensTaskDefinition(router, app), null, "us-east-1");
+        manager.startTask(AwsvpcTaskFixtures.awsvpcTaskWithoutEni(), AwsvpcTaskFixtures.taskDef(null, router, app),
+                null, "us-east-1");
 
         InOrder order = inOrder(lifecycleManager);
         order.verify(lifecycleManager).createAndStartEphemeral(any(ContainerSpec.class), any());
@@ -243,7 +244,8 @@ class EcsContainerManagerFirelensTest {
         app.setLogConfiguration(new LogConfiguration("awsfirelens",
                 Map.of("Name", "cloudwatch", "region", "us-east-1"), null));
 
-        manager.startTask(firelensTask(), firelensTaskDefinition(app, router), null, "us-east-1");
+        manager.startTask(AwsvpcTaskFixtures.awsvpcTaskWithoutEni(), AwsvpcTaskFixtures.taskDef(null, app, router),
+                null, "us-east-1");
 
         InOrder order = inOrder(lifecycleManager);
         order.verify(lifecycleManager).create(any(ContainerSpec.class), any());
@@ -251,20 +253,28 @@ class EcsContainerManagerFirelensTest {
         order.verify(lifecycleManager).createAndStartEphemeral(any(ContainerSpec.class), any());
     }
 
-    private static TaskDefinition firelensTaskDefinition(ContainerDefinition... containers) {
-        TaskDefinition taskDef = new TaskDefinition();
-        taskDef.setFamily("firelens-family");
-        taskDef.setRevision(1);
-        taskDef.setNetworkMode(NetworkMode.awsvpc);
-        taskDef.setContainerDefinitions(List.of(containers));
-        return taskDef;
-    }
+    @Test
+    void bridgeAppOrderedAheadOfTheRouterFailsBeforeAnyContainerStarts() {
+        ContainerDefinition router = new ContainerDefinition();
+        router.setName("log_router");
+        router.setImage("amazon/aws-for-fluent-bit:stable");
+        router.setFirelensConfiguration(new FirelensConfiguration("fluentbit", Map.of()));
+        router.setDependsOn(List.of(new ContainerDependency("app", ContainerDependency.START)));
 
-    private static EcsTask firelensTask() {
-        EcsTask task = new EcsTask();
-        task.setTaskArn("arn:aws:ecs:us-east-1:000000000000:task/test-cluster/abc123");
-        task.setClusterArn("arn:aws:ecs:us-east-1:000000000000:cluster/test-cluster");
-        return task;
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName("app");
+        app.setImage("app:latest");
+        app.setLogConfiguration(new LogConfiguration("awsfirelens",
+                Map.of("Name", "cloudwatch", "region", "us-east-1"), null));
+
+        TaskDefinition taskDef = AwsvpcTaskFixtures.taskDef(null, router, app);
+        taskDef.setNetworkMode(NetworkMode.bridge);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> manager.startTask(AwsvpcTaskFixtures.awsvpcTaskWithoutEni(), taskDef, null, "us-east-1"));
+        assertTrue(error.getMessage().contains("unable to get BridgeIP for task in bridge mode"), error.getMessage());
+        verify(lifecycleManager, never()).create(any(ContainerSpec.class), any());
+        verify(lifecycleManager, never()).createAndStartEphemeral(any(ContainerSpec.class), any());
     }
 
     @Test
