@@ -5714,16 +5714,31 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * The GPU devices held by every instance not yet terminated, in every account and region, as
-     * the devices are the host's. A stopped instance keeps its container, and with it its devices.
+     * The GPU devices held by the instances of every account and region, as the devices are the
+     * host's. An instance holds its devices for as long as its container can exist: a stopped
+     * instance keeps its container, and a terminated one whose container Docker has not removed
+     * yet keeps them until it has.
      */
     private Set<String> gpuDevicesInUse() {
         Set<String> inUse = new HashSet<>();
         for (Instance instance : AccountAwareStorageBackend.valuesInEveryAccount(instances, key -> true)) {
-            if (instance.getGpuDevices() != null && instance.getState() != null
-                    && !"terminated".equals(instance.getState().getName())) {
-                inUse.addAll(instance.getGpuDevices());
+            List<String> held;
+            boolean terminated;
+            synchronized (instance) {
+                if (instance.getState() == null) {
+                    continue;
+                }
+                held = instance.getGpuDevices();
+                terminated = "terminated".equals(instance.getState().getName());
             }
+            if (terminated) {
+                if (held == null || containerManager.releaseGpuDevicesOfLeftover(instance)) {
+                    continue;
+                }
+            } else if (held == null) {
+                held = gpuResolver.devicesHeldWithoutRecord(instance.getInstanceType());
+            }
+            inUse.addAll(held);
         }
         return inUse;
     }

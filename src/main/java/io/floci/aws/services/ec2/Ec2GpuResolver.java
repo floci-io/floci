@@ -120,6 +120,25 @@ final class Ec2GpuResolver {
     }
 
     /**
+     * The devices a live instance holds when none were recorded on it: those of a GPU instance
+     * launched before Floci recorded them, which was given the first devices of the allowlist.
+     * Empty for a type with no GPU. Only meaningful in {@code cdi} and {@code device-ids} modes.
+     */
+    List<String> devicesHeldWithoutRecord(String instanceType) {
+        int count = enabled() ? catalog.gpuCount(instanceType).orElse(0) : 0;
+        if (count == 0) {
+            return List.of();
+        }
+        EmulatorConfig.GpuConfig gpu = config.services().ec2().gpu();
+        try {
+            return GpuDeviceSelection.select(gpu, count, instanceType, SETTINGS_PREFIX).devices();
+        } catch (GpuDeviceSelection.UnavailableException e) {
+            // The allowlist has changed since and no longer covers the type.
+            return List.of();
+        }
+    }
+
+    /**
      * Adds the instance type's GPUs to {@code builder}, when it has any and the feature is on: in
      * {@code cdi} and {@code device-ids} modes exactly the {@code devices} the instance was given
      * at launch by {@link #reserve}, so the container cannot get devices another instance holds.

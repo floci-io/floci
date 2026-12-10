@@ -3744,6 +3744,45 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void terminateFreesTheGpuDevicesOfAnInstanceWhoseContainerIsGone() throws Exception {
+        LaunchHarness harness = launchHarness();
+        stubDockerPing(harness.dockerClient(), false);
+        Instance instance = instance("i-gpu-freed");
+        harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+        instance.setGpuDevices(new ArrayList<>(List.of("nvidia.com/gpu=GPU-a")));
+
+        harness.manager().terminate(instance);
+
+        awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        assertNull(instance.getGpuDevices());
+    }
+
+    @Test
+    void anInstanceKeepsItsGpuDevicesUntilItsContainerCouldBeRemoved() throws Exception {
+        // The container can still use the card, so another instance must not be given it.
+        LaunchHarness harness = launchHarness();
+        stubDockerPing(harness.dockerClient(), false);
+        Instance instance = instance("i-gpu-stuck");
+        harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+        instance.setDockerContainerId("c-gpu-stuck");
+        instance.setGpuDevices(new ArrayList<>(List.of("nvidia.com/gpu=GPU-a")));
+        when(harness.dockerClient().removeContainerCmd(anyString()))
+                .thenThrow(new RuntimeException("daemon refused"));
+
+        harness.manager().terminate(instance);
+        awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(2));
+
+        assertEquals(List.of("nvidia.com/gpu=GPU-a"), instance.getGpuDevices());
+        assertFalse(harness.manager().releaseGpuDevicesOfLeftover(instance));
+        assertEquals(List.of("nvidia.com/gpu=GPU-a"), instance.getGpuDevices());
+
+        doReturn(mock(RemoveContainerCmd.class, RETURNS_SELF))
+                .when(harness.dockerClient()).removeContainerCmd(anyString());
+        assertTrue(harness.manager().releaseGpuDevicesOfLeftover(instance));
+        assertNull(instance.getGpuDevices());
+    }
+
+    @Test
     void metadataOnlyInstanceStopsStartsAndTerminatesWithoutAContainer() throws Exception {
         LaunchHarness harness = launchHarness();
         stubDockerPing(harness.dockerClient(), false);

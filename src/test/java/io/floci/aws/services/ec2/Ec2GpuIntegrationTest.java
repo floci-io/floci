@@ -17,6 +17,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
@@ -50,6 +51,8 @@ class Ec2GpuIntegrationTest {
     @BeforeEach
     void resolveEveryAmiToABaseImage() {
         when(amiImageResolver.resolveImage(anyString())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
+        // No container outlives an instance here, so a terminated one holds no device.
+        when(containerManager.releaseGpuDevicesOfLeftover(any())).thenReturn(true);
     }
 
     @Test

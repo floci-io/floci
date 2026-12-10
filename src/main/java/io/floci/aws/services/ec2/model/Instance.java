@@ -104,9 +104,9 @@ public class Instance {
     private String serviceNetworkIp;
     /**
      * The local GPU devices this instance's container was given at launch, in {@code cdi} and
-     * {@code device-ids} modes. Held until the instance is terminated, including while it is stopped, so a
-     * launch takes only devices no live instance holds. Null for an instance given none. Not part
-     * of the AWS wire format.
+     * {@code device-ids} modes. Held until the instance is terminated and its container is gone,
+     * including while it is stopped, so a launch takes only devices no other container can use.
+     * Null for an instance that holds none. Not part of the AWS wire format.
      */
     private List<String> gpuDevices;
     private String userData;

@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -26,6 +27,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -113,14 +115,52 @@ class Ec2GpuReservationTest {
     @Test
     void aFailedLaunchFreesItsDevices() {
         Node node = new Node(List.of(DEVICE_A));
-        // The container manager ends a launch it cannot complete by marking the instance terminated.
+        // The container manager ends a launch it cannot complete by marking the instance terminated,
+        // and frees its devices once its container is gone.
+        AtomicBoolean fail = new AtomicBoolean(true);
         doAnswer(invocation -> {
-            invocation.<Instance>getArgument(0).markTerminated(System.currentTimeMillis());
+            if (fail.getAndSet(false)) {
+                Instance failed = invocation.getArgument(0);
+                failed.markTerminated(Instant.now().toEpochMilli());
+                failed.setGpuDevices(null);
+            }
             return null;
         }).when(node.manager).launch(any(), any(ResolvedAmiImage.class), any(), any(), any(), any(), any(), any());
         node.launch("g4dn.xlarge");
 
         assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
+    }
+
+    @Test
+    void aTerminatedInstanceWhoseContainerIsNotGoneKeepsItsDevicesUntilItIs() {
+        Node node = new Node(List.of(DEVICE_A));
+        // Docker refused the removal: the instance ends terminated while its container still runs.
+        doAnswer(invocation -> {
+            invocation.<Instance>getArgument(0).markTerminated(Instant.now().toEpochMilli());
+            return null;
+        }).when(node.manager).terminate(any(), any());
+        Instance first = node.launch("g4dn.xlarge");
+        node.service.terminateInstances(REGION, List.of(first.getInstanceId()));
+
+        when(node.manager.releaseGpuDevicesOfLeftover(any())).thenReturn(false);
+        AwsException refused = assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge"));
+        assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
+
+        when(node.manager.releaseGpuDevicesOfLeftover(any())).thenReturn(true);
+        assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
+    }
+
+    @Test
+    void aLiveGpuInstanceWithNoRecordedDevicesHoldsTheFirstAllowedOnes() {
+        Node node = new Node(List.of(DEVICE_A, DEVICE_B));
+        // As stored before Floci recorded devices, when every launch took the first allowed ones.
+        Instance unrecorded = node.launch("g4dn.xlarge");
+        node.service.getInstance(REGION, unrecorded.getInstanceId()).orElseThrow().setGpuDevices(null);
+        assertNull(node.service.getInstance(REGION, unrecorded.getInstanceId()).orElseThrow().getGpuDevices());
+
+        assertEquals(List.of(DEVICE_B), node.launch("g4dn.xlarge").getGpuDevices());
+        AwsException refused = assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge"));
+        assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
     }
 
     @Test
@@ -229,8 +269,11 @@ class Ec2GpuReservationTest {
             when(config.services().ec2().gpu()).thenReturn(gpu);
 
             when(manager.isDockerAvailable()).thenReturn(true);
+            // As the real manager does when the container is removed: the devices are freed with it.
             doAnswer(invocation -> {
-                invocation.<Instance>getArgument(0).markTerminated(System.currentTimeMillis());
+                Instance terminated = invocation.getArgument(0);
+                terminated.setGpuDevices(null);
+                terminated.markTerminated(Instant.now().toEpochMilli());
                 return null;
             }).when(manager).terminate(any(), any());
             AmiImageResolver images = mock(AmiImageResolver.class);

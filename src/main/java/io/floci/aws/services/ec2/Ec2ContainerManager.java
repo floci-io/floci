@@ -1217,6 +1217,7 @@ public class Ec2ContainerManager {
         }
         persist(instance);
         if (alreadyCleaned) {
+            releaseGpuDevicesOfLeftover(instance);
             return;
         }
         try {
@@ -1239,6 +1240,7 @@ public class Ec2ContainerManager {
                 LOG.warnv("Error removing failed EC2 container {0}: {1}", containerId, e.getMessage());
             }
         }
+        releaseGpuDevicesOfLeftover(instance);
         if (firewallManager != null && firewallManager.enabled()
                 && instance.getNetworkInterfaces() != null && !instance.getNetworkInterfaces().isEmpty()) {
             firewallManager.unregister(instance.getNetworkInterfaces().getFirst().getNetworkInterfaceId());
@@ -2184,7 +2186,14 @@ public class Ec2ContainerManager {
             } finally {
                 // Whatever the teardown managed, the instance must not stay shutting-down: nothing
                 // else would ever finish it, and a leftover container is collected on the next start.
-                instance.markTerminated(clock.millis());
+                synchronized (instance) {
+                    if (containerGone) {
+                        // A container Docker refused to remove can still use its GPUs, so they stay
+                        // held until releaseGpuDevicesOfLeftover gets it removed.
+                        instance.setGpuDevices(null);
+                    }
+                    instance.markTerminated(clock.millis());
+                }
                 persist(instance);
                 if (afterTeardown != null && containerGone) {
                     try {
@@ -2200,6 +2209,31 @@ public class Ec2ContainerManager {
                 }
             }
         });
+    }
+
+    /**
+     * Frees the GPU devices a terminated instance still holds, once its container is established
+     * to be gone. The instance is marked terminated before a failed launch's container is removed,
+     * and stays terminated when Docker refuses a removal, and in both cases the container can
+     * still use the devices, so they are not free to give to another instance yet. Removes the
+     * container by name, which finds it whatever the instance still records of it.
+     *
+     * @return true when the instance holds no devices any more
+     */
+    boolean releaseGpuDevicesOfLeftover(Instance instance) {
+        synchronized (instance) {
+            if (instance.getGpuDevices() == null) {
+                return true;
+            }
+        }
+        if (!removeContainer(ContainerStorageHelper.resourceName(config, "ec2", null, instance.getInstanceId()))) {
+            return false;
+        }
+        synchronized (instance) {
+            instance.setGpuDevices(null);
+        }
+        persist(instance);
+        return true;
     }
 
     /**
