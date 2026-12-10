@@ -112,7 +112,8 @@ class DynamoDbKeyRequestIntegrationTest {
                     .when().post("/")
                     .then().statusCode(400)
                     .body("__type", containsString("ValidationException"))
-                    .body("message", containsString("Input collection [\"YQ==\",\"YQ==\"]of type BS contains duplicates."));
+                    .body("message", equalTo("1 validation error detected: One or more parameter values were invalid: "
+                            + "Input collection [\"YQ==\",\"YQ==\"]of type BS contains duplicates."));
             given().header("X-Amz-Target", "DynamoDB_20120810.BatchWriteItem")
                     .contentType(CONTENT_TYPE)
                     .body("{\"RequestItems\":{\"%s\":[{\"PutRequest\":{\"Item\":{\"pk\":{\"B\":\"YQ\"}}}}]}}"
