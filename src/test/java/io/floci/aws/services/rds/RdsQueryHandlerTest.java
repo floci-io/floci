@@ -458,6 +458,69 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void describeDbInstances_reportsTheStandbyZoneOfAMultiAzInstance() {
+        DbInstance instance = makeInstance("multi");
+        instance.setMultiAz(true);
+        instance.setAvailabilityZone("us-east-1a");
+        // the zones are in the order the subnet group lists them
+        Map<String, String> zones = new LinkedHashMap<>();
+        zones.put("subnet-a", "us-east-1a");
+        zones.put("subnet-b", "us-east-1b");
+        zones.put("subnet-c", "us-east-1c");
+        instance.setSubnetAvailabilityZones(zones);
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+        assertTrue(body.contains("<AvailabilityZone>us-east-1a</AvailabilityZone>"), body);
+        assertTrue(body.contains("<SecondaryAvailabilityZone>us-east-1b</SecondaryAvailabilityZone>"), body);
+    }
+
+    @Test
+    void describeDbInstances_theStandbyIsTheFirstGroupZoneThatIsNotTheInstancesOwn() {
+        DbInstance instance = makeInstance("multi-b");
+        instance.setMultiAz(true);
+        instance.setAvailabilityZone("us-east-1a");
+        Map<String, String> zones = new LinkedHashMap<>();
+        zones.put("subnet-b", "us-east-1b");
+        zones.put("subnet-a", "us-east-1a");
+        instance.setSubnetAvailabilityZones(zones);
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+        assertTrue(body.contains("<SecondaryAvailabilityZone>us-east-1b</SecondaryAvailabilityZone>"), body);
+    }
+
+    @Test
+    void describeDbInstances_aSingleAzInstanceHasNoStandbyZone() {
+        DbInstance instance = makeInstance("single");
+        instance.setAvailabilityZone("us-east-1a");
+        Map<String, String> zones = new LinkedHashMap<>();
+        zones.put("subnet-a", "us-east-1a");
+        zones.put("subnet-b", "us-east-1b");
+        instance.setSubnetAvailabilityZones(zones);
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+        assertFalse(body.contains("SecondaryAvailabilityZone"), body);
+    }
+
+    @Test
+    void describeDbInstances_aMultiAzInstanceWithoutKnownZonesReportsNoStandbyZone() {
+        DbInstance instance = makeInstance("unknown-zones");
+        instance.setMultiAz(true);
+        instance.setAvailabilityZone("us-east-1a");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+        assertTrue(body.contains("<MultiAZ>true</MultiAZ>"), body);
+        assertFalse(body.contains("SecondaryAvailabilityZone"), body);
+    }
+
+    @Test
     void describeDbInstances_standardStorageReportsZeroThroughput() {
         // The API refuses StorageType=standard, so only a stored record can carry it.
         DbInstance instance = makeInstance("std");

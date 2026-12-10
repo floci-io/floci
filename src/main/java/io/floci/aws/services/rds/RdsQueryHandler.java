@@ -3626,6 +3626,7 @@ public class RdsQueryHandler {
            .elem("StorageThroughput", storageThroughput(i))
            .elem("PubliclyAccessible", i.isPubliclyAccessible())
            .elem("AvailabilityZone", i.getAvailabilityZone() != null ? i.getAvailabilityZone() : config.defaultAvailabilityZone())
+           .elem("SecondaryAvailabilityZone", secondaryAvailabilityZone(i))
            .elem("PreferredMaintenanceWindow", i.getPreferredMaintenanceWindow() != null
                    ? i.getPreferredMaintenanceWindow() : DbInstanceSettings.DEFAULT_MAINTENANCE_WINDOW)
            .elem("PreferredBackupWindow", i.getPreferredBackupWindow() != null
@@ -3731,6 +3732,24 @@ public class RdsQueryHandler {
     }
 
     /** StorageThroughput as Describe reports it: on gp3 the stored value, else the baseline; 0 on any other type. */
+    /**
+     * The standby of a Multi-AZ instance, which AWS places in a second Availability Zone of the instance's DB
+     * subnet group: the first zone of that group other than the instance's own, or none when the instance is not
+     * Multi-AZ or its group's zones are not known.
+     */
+    private String secondaryAvailabilityZone(DbInstance i) {
+        if (!i.isMultiAz() || i.getSubnetAvailabilityZones() == null) {
+            return null;
+        }
+        String primary = i.getAvailabilityZone() != null ? i.getAvailabilityZone() : config.defaultAvailabilityZone();
+        for (String zone : i.getSubnetAvailabilityZones().values()) {
+            if (zone != null && !zone.equals(primary)) {
+                return zone;
+            }
+        }
+        return null;
+    }
+
     private static String storageThroughput(DbInstance i) {
         if (!"gp3".equals(i.getStorageType())) {
             return "0";
