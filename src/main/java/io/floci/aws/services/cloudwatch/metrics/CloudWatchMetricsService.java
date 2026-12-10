@@ -430,6 +430,81 @@ public class CloudWatchMetricsService implements Resettable {
                                                 int periodSeconds,
                                                 List<String> statistics,
                                                 String unit, String region) {
+        Map<Long, List<MetricDatum>> buckets = periodBuckets(namespace, metricName, dimensions,
+                startTime, endTime, periodSeconds, unit, region);
+
+        List<Datapoint> result = new ArrayList<>();
+        for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
+            List<MetricDatum> group = entry.getValue();
+            double sc = group.stream().mapToDouble(MetricDatum::getSampleCount).sum();
+            double sum = group.stream().mapToDouble(MetricDatum::getSum).sum();
+            double min = group.stream().mapToDouble(MetricDatum::getMinimum).min().orElse(0);
+            double max = group.stream().mapToDouble(MetricDatum::getMaximum).max().orElse(0);
+            double avg = sc > 0 ? sum / sc : 0;
+            String resolvedUnit = group.stream()
+                    .map(MetricDatum::getUnit)
+                    .filter(u -> u != null && !u.isBlank())
+                    .findFirst().orElse("None");
+            result.add(new Datapoint(
+                    Instant.ofEpochSecond(entry.getKey()),
+                    sc, sum, avg, min, max, resolvedUnit
+            ));
+        }
+        result.sort(Comparator.comparing(Datapoint::timestamp));
+        return result;
+    }
+
+    /** One period's percentile and the number of samples it was taken over. */
+    public record PercentileDatapoint(Instant timestamp, double value, double sampleCount) {}
+
+    /**
+     * The given percentile (0 to 100) of each period's samples. A period has none when one of its
+     * values is negative, or when it holds a statistic set whose samples cannot be recovered: AWS
+     * computes percentiles only from raw values, or from a set whose Minimum equals its Maximum and
+     * whose Sum is Minimum times SampleCount.
+     */
+    public List<PercentileDatapoint> getMetricPercentiles(String namespace, String metricName,
+                                                          List<Dimension> dimensions,
+                                                          Instant startTime, Instant endTime,
+                                                          int periodSeconds, double percentile,
+                                                          String unit, String region) {
+        Map<Long, List<MetricDatum>> buckets = periodBuckets(namespace, metricName, dimensions,
+                startTime, endTime, periodSeconds, unit, region);
+        List<PercentileDatapoint> result = new ArrayList<>();
+        for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
+            List<MetricDatum> samples = entry.getValue();
+            if (!samples.stream().allMatch(CloudWatchMetricsService::hasRecoverableSamples)) {
+                continue;
+            }
+            samples.sort(Comparator.comparingDouble(MetricDatum::getMinimum));
+            double count = samples.stream().mapToDouble(MetricDatum::getSampleCount).sum();
+            double rank = Math.max(Math.ceil(percentile * count / 100), 1);
+            double seen = 0;
+            double value = samples.getLast().getMinimum();
+            for (MetricDatum sample : samples) {
+                seen += sample.getSampleCount();
+                if (seen >= rank) {
+                    value = sample.getMinimum();
+                    break;
+                }
+            }
+            result.add(new PercentileDatapoint(Instant.ofEpochSecond(entry.getKey()), value, count));
+        }
+        result.sort(Comparator.comparing(PercentileDatapoint::timestamp));
+        return result;
+    }
+
+    private static boolean hasRecoverableSamples(MetricDatum datum) {
+        double count = datum.getSampleCount();
+        double value = datum.getMinimum();
+        return count > 0 && value >= 0 && value == datum.getMaximum()
+                && Math.abs(datum.getSum() - value * count) <= 1e-9 * Math.max(1, Math.abs(datum.getSum()));
+    }
+
+    private Map<Long, List<MetricDatum>> periodBuckets(String namespace, String metricName,
+                                                       List<Dimension> dimensions,
+                                                       Instant startTime, Instant endTime,
+                                                       int periodSeconds, String unit, String region) {
         String dimKey = dimensions != null ? buildDimKey(dimensions) : "";
         String prefix = region + "::" + namespace + "::" + metricName + "::" + dimKey + "::";
 
@@ -454,26 +529,7 @@ public class CloudWatchMetricsService implements Resettable {
             long bucket = (d.getTimestamp() / periodSeconds) * periodSeconds;
             buckets.computeIfAbsent(bucket, k -> new ArrayList<>()).add(d);
         }
-
-        List<Datapoint> result = new ArrayList<>();
-        for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
-            List<MetricDatum> group = entry.getValue();
-            double sc = group.stream().mapToDouble(MetricDatum::getSampleCount).sum();
-            double sum = group.stream().mapToDouble(MetricDatum::getSum).sum();
-            double min = group.stream().mapToDouble(MetricDatum::getMinimum).min().orElse(0);
-            double max = group.stream().mapToDouble(MetricDatum::getMaximum).max().orElse(0);
-            double avg = sc > 0 ? sum / sc : 0;
-            String resolvedUnit = group.stream()
-                    .map(MetricDatum::getUnit)
-                    .filter(u -> u != null && !u.isBlank())
-                    .findFirst().orElse("None");
-            result.add(new Datapoint(
-                    Instant.ofEpochSecond(entry.getKey()),
-                    sc, sum, avg, min, max, resolvedUnit
-            ));
-        }
-        result.sort(Comparator.comparing(Datapoint::timestamp));
-        return result;
+        return buckets;
     }
 
     private List<MetricDatum> indexedDatapoints(String prefix, long startEpoch, long endExclusive) {

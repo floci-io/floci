@@ -179,23 +179,164 @@ class AlarmEvaluatorTest {
                 any(), any(), any(), any(), any(), anyInt(), any(), any(), anyString());
     }
 
-    @Test
-    void skipsAlarmsConfiguredWithExtendedStatisticOnly() {
+    private MetricAlarm percentileAlarm(String extendedStatistic, double threshold) {
         MetricAlarm alarm = new MetricAlarm();
-        alarm.setAlarmName("p99-only-alarm");
+        alarm.setAlarmName("latency-" + extendedStatistic);
         alarm.setRegion(REGION);
         alarm.setNamespace("AWS/ApplicationELB");
         alarm.setMetricName("TargetResponseTime");
-        alarm.setExtendedStatistic("p99");
-        alarm.setPeriod(300);
+        alarm.setExtendedStatistic(extendedStatistic);
+        alarm.setPeriod(60);
         alarm.setEvaluationPeriods(1);
-        alarm.setThreshold(1.0);
+        alarm.setThreshold(threshold);
         alarm.setComparisonOperator("GreaterThanThreshold");
+        metricsService.putMetricAlarm(alarm, REGION);
+        return alarm;
+    }
+
+    /** Publishes the values as raw samples in the last complete minute. */
+    private void publishLatencies(double... values) {
+        long timestamp = (Instant.now().getEpochSecond() / 60) * 60 - 30;
+        List<MetricDatum> datums = new ArrayList<>();
+        for (double value : values) {
+            datums.add(MetricDatum.of("TargetResponseTime", null, value, List.of(), timestamp));
+        }
+        metricsService.putMetricData("AWS/ApplicationELB", datums, REGION);
+    }
+
+    private static double[] oneToTen() {
+        return new double[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    }
+
+    @Test
+    void percentileAlarmGoesToAlarmWhenThePercentileBreaches() {
+        publishLatencies(oneToTen());
+        MetricAlarm alarm = percentileAlarm("p90", 8.5);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("ALARM"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void percentileAlarmComparesThePercentileNotTheMaximum() {
+        publishLatencies(oneToTen());
+        MetricAlarm alarm = percentileAlarm("p50", 5.5);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("OK"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void percentileAlarmAcceptsFractionalPercentiles() {
+        publishLatencies(oneToTen());
+        MetricAlarm alarm = percentileAlarm("p99.9", 9.5);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("ALARM"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void percentileIsUnavailableWhenAnyValueIsNegative() {
+        publishLatencies(-1, 5, 10);
+        MetricAlarm alarm = percentileAlarm("p90", 1.0);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService, never()).setAlarmState(anyString(), anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void percentileIsUnavailableForAStatisticSetThatHidesItsSamples() {
+        MetricDatum summary = new MetricDatum();
+        summary.setMetricName("TargetResponseTime");
+        summary.setTimestamp((Instant.now().getEpochSecond() / 60) * 60 - 30);
+        summary.setSampleCount(10);
+        summary.setSum(55);
+        summary.setMinimum(1);
+        summary.setMaximum(10);
+        metricsService.putMetricData("AWS/ApplicationELB", List.of(summary), REGION);
+        MetricAlarm alarm = percentileAlarm("p90", 1.0);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService, never()).setAlarmState(anyString(), anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void lowSampleCountKeepsTheStateWhenTheAlarmIgnoresIt() {
+        publishLatencies(oneToTen());
+        MetricAlarm alarm = percentileAlarm("p90", 8.5);
+        alarm.setEvaluateLowSampleCountPercentile("ignore");
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService, never()).setAlarmState(anyString(), anyString(), anyString(), any(), anyString());
+    }
+
+    @Test
+    void enoughSamplesAreEvaluatedWhenTheAlarmIgnoresLowSampleCounts() {
+        double[] values = new double[100];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = i + 1;
+        }
+        publishLatencies(values);
+        MetricAlarm alarm = percentileAlarm("p90", 89.5);
+        alarm.setEvaluateLowSampleCountPercentile("ignore");
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("ALARM"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void percentileRankIsExactOnRankBoundaries() {
+        double[] values = new double[100];
+        for (int i = 0; i < values.length; i++) {
+            values[i] = i + 1;
+        }
+        publishLatencies(values);
+        MetricAlarm alarm = percentileAlarm("p55", 55.0);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("OK"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void ignoredLowSampleCountStillRedispatchesAnAlarmInAlarm() {
+        publishLatencies(oneToTen());
+        when(handlers.iterator()).thenAnswer(inv -> List.of(handler).iterator());
+        when(handler.supports(POLICY_ARN)).thenReturn(true);
+        MetricAlarm alarm = percentileAlarm("p90", 8.5);
+        alarm.setEvaluateLowSampleCountPercentile("ignore");
+        alarm.setActionsEnabled(true);
+        alarm.setAlarmActions(List.of(POLICY_ARN));
+        alarm.setStateValue("ALARM");
+        metricsService.putMetricAlarm(alarm, REGION);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService, never()).setAlarmState(anyString(), anyString(), anyString(), any(), anyString());
+        verify(handler).handle(eq(POLICY_ARN), any(), eq(9.0), eq(REGION));
+    }
+
+    @Test
+    void skipsAlarmsOnExtendedStatisticsOtherThanPercentiles() {
+        MetricAlarm alarm = percentileAlarm("tm99", 1.0);
 
         assertDoesNotThrow(() -> evaluator.evaluate(alarm));
 
         verify(metricsService, never()).getMetricStatistics(
                 any(), any(), any(), any(), any(), anyInt(), any(), any(), anyString());
+        verify(metricsService, never()).setAlarmState(anyString(), anyString(), anyString(), any(), anyString());
     }
 
     @Test

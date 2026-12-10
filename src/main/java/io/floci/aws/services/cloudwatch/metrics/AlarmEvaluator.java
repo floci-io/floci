@@ -34,6 +34,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.regex.Pattern;
 
 /**
  * Evaluates every CloudWatch alarm that carries metric-math configuration
@@ -68,6 +69,8 @@ public class AlarmEvaluator {
 
     /** How often the evaluator runs. */
     private static final long TICK_MILLIS = 10_000;
+    /** A percentile ExtendedStatistic, p0 to p100 with up to ten decimal places. */
+    private static final Pattern PERCENTILE = Pattern.compile("p(\\d{1,2}(\\.\\d{1,10})?|100(\\.0{1,10})?)");
     /** How many accounts' PromQL alarms run at once. */
     private static final int PROMQL_THREADS = 4;
     /**
@@ -232,25 +235,42 @@ public class AlarmEvaluator {
         Instant start = Instant.ofEpochSecond(oldestBucket);
         Instant end = Instant.ofEpochSecond(lastCompleteBucket + period);
 
-        List<CloudWatchMetricsService.Datapoint> retrieved = metricsService.getMetricStatistics(
-                alarm.getNamespace(), alarm.getMetricName(), alarm.getDimensions(),
-                start, end, period, List.of(alarm.getStatistic()), alarm.getUnit(), region);
-
         Double[] buckets = new Double[range];
-        for (CloudWatchMetricsService.Datapoint dp : retrieved) {
-            long bucket = (dp.timestamp().getEpochSecond() / period) * period;
-            int index = (int) ((bucket - oldestBucket) / period);
-            if (index >= 0 && index < range) {
-                buckets[index] = CloudWatchMetricsService.resolveStatValue(dp, alarm.getStatistic());
+        boolean[] lowSamples = new boolean[range];
+        Double percentile = percentileOf(alarm);
+        if (percentile == null) {
+            List<CloudWatchMetricsService.Datapoint> retrieved = metricsService.getMetricStatistics(
+                    alarm.getNamespace(), alarm.getMetricName(), alarm.getDimensions(),
+                    start, end, period, List.of(alarm.getStatistic()), alarm.getUnit(), region);
+            for (CloudWatchMetricsService.Datapoint dp : retrieved) {
+                int index = bucketIndex(dp.timestamp(), period, oldestBucket);
+                if (index >= 0 && index < range) {
+                    buckets[index] = CloudWatchMetricsService.resolveStatValue(dp, alarm.getStatistic());
+                }
+            }
+        } else {
+            double minimumSamples = minimumSignificantSamples(percentile);
+            for (CloudWatchMetricsService.PercentileDatapoint dp : metricsService.getMetricPercentiles(
+                    alarm.getNamespace(), alarm.getMetricName(), alarm.getDimensions(),
+                    start, end, period, percentile, alarm.getUnit(), region)) {
+                int index = bucketIndex(dp.timestamp(), period, oldestBucket);
+                if (index >= 0 && index < range) {
+                    buckets[index] = dp.value();
+                    lowSamples[index] = dp.sampleCount() < minimumSamples;
+                }
             }
         }
 
         List<Double> real = new ArrayList<>();
-        for (Double value : buckets) {
-            if (value != null) {
-                real.add(value);
+        List<Boolean> realLowSamples = new ArrayList<>();
+        for (int i = 0; i < range; i++) {
+            if (buckets[i] != null) {
+                real.add(buckets[i]);
+                realLowSamples.add(lowSamples[i]);
             }
         }
+        boolean ignoredLowSamples = "ignore".equalsIgnoreCase(alarm.getEvaluateLowSampleCountPercentile())
+                && realLowSamples.subList(Math.max(real.size() - evaluationPeriods, 0), real.size()).contains(true);
 
         String newState;
         String reason;
@@ -290,6 +310,10 @@ public class AlarmEvaluator {
                 reason = ("ALARM".equals(newState) ? "Threshold Crossed: " : "Threshold Not Crossed: ")
                         + breaching + " real datapoint(s) breaching the threshold.";
             }
+        }
+        if (ignoredLowSamples) {
+            newState = alarm.getStateValue();
+            reason = alarm.getStateReason();
         }
 
         if (!newState.equals(alarm.getStateValue())) {
@@ -510,12 +534,39 @@ public class AlarmEvaluator {
         }
     }
 
+    private static int bucketIndex(Instant timestamp, int period, long oldestBucket) {
+        long bucket = (timestamp.getEpochSecond() / period) * period;
+        return (int) ((bucket - oldestBucket) / period);
+    }
+
+    /** The percentile an alarm's {@code pNN} ExtendedStatistic names, or null when it has none. */
+    private static Double percentileOf(MetricAlarm alarm) {
+        String statistic = alarm.getExtendedStatistic();
+        if ((alarm.getStatistic() != null && !alarm.getStatistic().isBlank())
+                || statistic == null || !PERCENTILE.matcher(statistic).matches()) {
+            return null;
+        }
+        return Double.parseDouble(statistic.substring(1));
+    }
+
+    /**
+     * The fewest samples a period needs before a percentile is statistically significant, below
+     * which an alarm set to ignore low sample counts keeps its state: 10/(1-p) from p50 up to p100,
+     * 10/p below p50, as CloudWatch documents.
+     */
+    private static double minimumSignificantSamples(double percentile) {
+        if (percentile >= 100) {
+            return 0;
+        }
+        return percentile >= 50 ? 1000 / (100 - percentile) : 1000 / percentile;
+    }
+
     private static boolean isEvaluable(MetricAlarm alarm) {
         return alarm.getRegion() != null
                 && alarm.getMetrics().isEmpty()
                 && alarm.getNamespace() != null && !alarm.getNamespace().isBlank()
                 && alarm.getMetricName() != null && !alarm.getMetricName().isBlank()
-                && alarm.getStatistic() != null && !alarm.getStatistic().isBlank()
+                && ((alarm.getStatistic() != null && !alarm.getStatistic().isBlank()) || percentileOf(alarm) != null)
                 && alarm.getPeriod() != null && alarm.getPeriod() > 0
                 && alarm.getEvaluationPeriods() > 0
                 && alarm.getComparisonOperator() != null;

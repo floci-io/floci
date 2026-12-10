@@ -1121,6 +1121,18 @@ Failures are logged per target without blocking other targets. Notifications inc
 single-metric `Trigger`; durable retries, FIFO topics, and metric-math payloads are not covered.
 PromQL alarms notify at contributor level instead (see [PromQL alarms](#promql-alarms)).
 
+### Percentile alarms
+
+The alarm evaluator evaluates a single-metric alarm whose `ExtendedStatistic` is a percentile,
+`p0` to `p100` with up to ten decimal places, on the percentile of each period's samples (the
+nearest-rank value). As in AWS, a period has no percentile when one of its values is negative, or
+when it holds a statistic set whose samples cannot be recovered: only a set whose `Minimum` equals
+its `Maximum` and whose `Sum` is `Minimum` times `SampleCount` counts, as raw values and
+`Values`/`Counts` do. Such a period is missing data. With `EvaluateLowSampleCountPercentile` set to
+`ignore`, the alarm keeps its state while an evaluated period has fewer than 10/(1-p) samples,
+with p the percentile as a fraction (1000 samples for `p99`), or 10/p below `p50`. Other extended
+statistics, such as `tm99` or `PR(:300)`, are stored and returned but not evaluated.
+
 ### Metric-math alarm definitions
 
 `PutMetricAlarm` stores the `Metrics` query definitions and `DescribeAlarms` returns them over
