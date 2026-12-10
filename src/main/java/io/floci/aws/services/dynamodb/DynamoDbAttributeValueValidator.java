@@ -5,7 +5,6 @@ import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.Base64;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
@@ -21,8 +20,6 @@ final class DynamoDbAttributeValueValidator {
     private static final List<String> TYPES = List.of("S", "N", "B", "BOOL", "NULL", "SS", "NS", "BS", "L", "M");
 
     static final int MAX_NESTING_LEVELS = 32;
-
-    private static final String BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
     private static final String INVALID = "One or more parameter values were invalid: ";
 
@@ -343,24 +340,31 @@ final class DynamoDbAttributeValueValidator {
         if (text.length() % 4 != 0) {
             throw serializationEx("Base64 encoded length is expected a multiple of 4 bytes but found: " + text.length());
         }
-        try {
-            Base64.getDecoder().decode(text);
-        } catch (IllegalArgumentException e) {
-            throw serializationEx("Unexpected value type in payload");
+        int padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+        int last = 0;
+        for (int i = 0; i < text.length() - padding; i++) {
+            last = base64Value(text.charAt(i));
+            if (last < 0) {
+                throw serializationEx("Unexpected value type in payload");
+            }
         }
-        if (hasUnusedBitsSet(text)) {
+        if ((last & (padding == 2 ? 0b1111 : padding == 1 ? 0b11 : 0)) != 0) {
             // "dectected" is DynamoDB's own spelling.
             throw serializationEx("Invalid last non-pad Base64 character dectected");
         }
     }
 
-    private static boolean hasUnusedBitsSet(String text) {
-        int padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
-        if (padding == 0) {
-            return false;
+    private static int base64Value(char c) {
+        if ('A' <= c && c <= 'Z') {
+            return c - 'A';
         }
-        int last = BASE64_ALPHABET.indexOf(text.charAt(text.length() - padding - 1));
-        return (last & (padding == 2 ? 0b1111 : 0b11)) != 0;
+        if ('a' <= c && c <= 'z') {
+            return c - 'a' + 26;
+        }
+        if ('0' <= c && c <= '9') {
+            return c - '0' + 52;
+        }
+        return c == '+' ? 62 : c == '/' ? 63 : -1;
     }
 
     private static AwsException validationEx(String message) {

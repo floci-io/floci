@@ -71,6 +71,16 @@ class DynamoDbRequestShapesTest {
     }
 
     @Test
+    void misplacedBase64PaddingIsRefused() {
+        for (String spelling : List.of("A===", "AA=A", "====", "=AAA", "AA==AA==", "AAA=AAA=", "AAAA====")) {
+            AwsException error = assertThrows(AwsException.class, () -> DynamoDbRequestShapes.check("PutItem",
+                    json("{\"TableName\":\"t\",\"Item\":{\"a\":{\"B\":\"" + spelling + "\"}}}")));
+            assertEquals("SerializationException", error.getErrorCode(), spelling);
+        }
+        assertAccepted("PutItem", "{\"TableName\":\"t\",\"Item\":{\"a\":{\"B\":\"\"},\"b\":{\"B\":\"+/w=\"}}}");
+    }
+
+    @Test
     void everyBinaryValueOfARequestIsRead() {
         String bad = "{\"B\":\"AR==\"}";
         String table = "\"TableName\":\"t\"";
