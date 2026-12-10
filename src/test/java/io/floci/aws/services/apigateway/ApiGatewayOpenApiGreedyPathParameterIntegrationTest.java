@@ -27,7 +27,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * by its template spelling, {@code name: proxy+}. AWS imports it, although {@code +} is outside the
  * characters a parameter name allows. The parameter is stored as {@code method.request.path.proxy},
  * the name the variable is filled under, for an operation and for an ANY method alike. A {@code +}
- * on the name of a variable that is not greedy still fails the parameter-name check.
+ * on the name of a variable that is not greedy, or not the last segment of the path, still fails the
+ * parameter-name check.
  */
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -91,11 +92,11 @@ class ApiGatewayOpenApiGreedyPathParameterIntegrationTest {
               title: not-greedy-path-parameter
               version: "1.0"
             paths:
-              /items/{id}:
+              %s:
                 get:
                   parameters:
                     - in: path
-                      name: id+
+                      name: %s
                       required: true
                       schema:
                         type: string
@@ -157,10 +158,19 @@ class ApiGatewayOpenApiGreedyPathParameterIntegrationTest {
     void aPlusOnANameThatIsNotAGreedyVariableIsStillRejected() {
         try (ApiGatewayClient apigw = apigw()) {
             notGreedyApiId = apigw.createRestApi(b -> b.name("not-greedy-path-parameter")).id();
-            BadRequestException error = assertThrows(BadRequestException.class,
-                    () -> apigw.putRestApi(b -> b.restApiId(notGreedyApiId).mode(PutMode.OVERWRITE)
-                            .body(SdkBytes.fromUtf8String(NOT_GREEDY_DEFINITION))));
-            assertThat(error.getMessage(), containsString("Parameter name should match"));
+            String[][] declarations = {
+                {"/items/{id}", "id+"},
+                {"/api/{proxy+}/child", "proxy+"},
+                {"/api/{proxy+}suffix", "proxy+"},
+            };
+            for (String[] declaration : declarations) {
+                String definition = NOT_GREEDY_DEFINITION.formatted(declaration[0], declaration[1]);
+                BadRequestException error = assertThrows(BadRequestException.class,
+                        () -> apigw.putRestApi(b -> b.restApiId(notGreedyApiId).mode(PutMode.OVERWRITE)
+                                .body(SdkBytes.fromUtf8String(definition))),
+                        declaration[0]);
+                assertThat(declaration[0], error.getMessage(), containsString("Parameter name should match"));
+            }
         }
     }
 

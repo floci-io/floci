@@ -5516,12 +5516,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * The name a path parameter is stored under. A greedy path variable {@code {proxy+}} is filled
      * as {@code proxy}, and a definition that declares it by its template spelling, {@code proxy+},
      * imports as {@code method.request.path.proxy}, measured against real AWS. AWS's own examples
-     * declare it as {@code proxy}. Only a name spelled like a greedy variable of {@code path} is read
-     * that way; any other name is kept, and a {@code +} in it fails the parameter-name check.
+     * declare it as {@code proxy}. Only a name spelled like the greedy variable that ends {@code path},
+     * the one place AWS allows one, is read that way; any other name is kept, and a {@code +} in it
+     * fails the parameter-name check.
      */
     private static String pathParameterName(String declared, String path) {
         if (declared != null && declared.length() > 1 && declared.endsWith("+")
-                && path.contains("{" + declared + "}")) {
+                && path.endsWith("/{" + declared + "}")) {
             return declared.substring(0, declared.length() - 1);
         }
         return declared;
