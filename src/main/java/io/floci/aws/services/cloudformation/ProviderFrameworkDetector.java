@@ -33,7 +33,11 @@ public class ProviderFrameworkDetector {
      * ResponseURL callback arrives asynchronously once {@code framework.isComplete} reports done (or
      * {@code framework.onTimeout} reports failure).
      *
-     * Every waiter poll resets the idle budget through {@link CustomResourceResponseStore#touch}.
+     * <p>Every waiter poll resets the idle budget through {@link CustomResourceResponseStore#touch}.
+     * For example, the Landing Zone Accelerator's {@code Custom::CreateOrganizationAccounts} handles
+     * one account per poll. A larger set of accounts can exceed a fixed total deadline even while
+     * the provider is making progress. An idle deadline lets that work finish and still bounds
+     * the wait if polling stops.
      */
     private static final Duration ASYNC_CUSTOM_RESOURCE_TIMEOUT = Duration.ofMinutes(3);
 
