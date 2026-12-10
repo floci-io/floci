@@ -17,6 +17,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -286,37 +287,31 @@ public final class CfnStackWaits {
     }
 
     /**
-     * Waits until DescribeStacks answers 400, which is how a missing stack is reported. Fails on
-     * DELETE_FAILED or after ten seconds.
+     * Waits until DescribeStacks reports ValidationError for this missing stack. Fails on
+     * other errors, DELETE_FAILED or after ten seconds.
      */
     public static void awaitStackDeleted(String stackName) {
         awaitStackDeleted(stackName, null);
     }
 
     public static void awaitStackDeleted(String stackName, String authorization) {
-        long deadline = System.currentTimeMillis() + 10_000;
-        String body = "";
-        while (System.currentTimeMillis() < deadline) {
-            RequestSpecification request = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackName);
-            if (authorization != null) {
-                request.header("Authorization", authorization);
-            }
-            Response response = request.when().post("/");
-            body = response.asString();
-            assertThat(body, not(containsString("<StackStatus>DELETE_FAILED</StackStatus>")));
-            if (response.statusCode() == 400) {
-                return;
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("Interrupted while waiting for stack " + stackName + " to be deleted", e);
-            }
-        }
-        fail("Stack " + stackName + " was not deleted within ten seconds: " + body);
+        Response response = await("DescribeStacks to stop resolving " + stackName)
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50)).atMost(Duration.ofSeconds(10))
+                .until(() -> {
+                    RequestSpecification request = given()
+                            .contentType("application/x-www-form-urlencoded")
+                            .formParam("Action", "DescribeStacks")
+                            .formParam("StackName", stackName);
+                    if (authorization != null) {
+                        request.header("Authorization", authorization);
+                    }
+                    Response probe = request.when().post("/");
+                    assertThat(probe.asString(), not(containsString("<StackStatus>DELETE_FAILED</StackStatus>")));
+                    return probe;
+                }, probe -> probe.statusCode() != 200);
+        response.then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
+                .body("ErrorResponse.Error.Message",
+                        equalTo("Stack with id " + stackName + " does not exist"));
     }
 }
