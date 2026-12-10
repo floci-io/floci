@@ -873,7 +873,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 dbName, dbInstanceClass, allocatedStorage, iamEnabled, paramGroupName,
                 dbSubnetGroupName, dbClusterIdentifier, availabilityZone, multiAz,
                 manageMasterUserPassword, masterUserSecretKmsKeyId, tags, vpcSecurityGroupIds,
-                optionGroupName, region, autoMinorVersionUpgrade, settings, publiclyAccessible,
+                optionGroupName, region, autoMinorVersionUpgrade,
+                withDefaultKmsKey(settings, dbClusterIdentifier), publiclyAccessible,
                 requestedPort, deletionProtection, true);
     }
 
@@ -965,7 +966,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         validateInstanceOptionGroup(optionGroupName, engineParam, engineVersion, effectiveRegion);
         // resolved with the other validations, before a port is taken or a container started
         DbInstanceSettings resolvedSettings = withEffectiveWindows(settings, null)
-                .withKmsKeyId(resolveKmsKeyArn(kmsKeyIdOrDefault(settings, dbClusterIdentifier), effectiveRegion));
+                .withKmsKeyId(resolveKmsKeyArn(settings.kmsKeyId(), effectiveRegion));
         if (isBlank(dbClusterIdentifier) && !isAuroraEngine(engineParam)) {
             resolvedSettings = resolvedSettings.withIopsDefaultType();
             resolvedSettings.validateStorageType();
@@ -5082,17 +5083,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
-     * The key to resolve for a new instance: the one given or, for a standalone instance created
-     * with {@code StorageEncrypted} and no key, the account's default RDS key, which a live account
-     * reports as the instance's {@code KmsKeyId}. A cluster's instance takes its encryption from
-     * its cluster.
+     * The settings of a {@code CreateDBInstance} request. A standalone instance created with
+     * {@code StorageEncrypted} and no {@code KmsKeyId} is encrypted with the account's default RDS key,
+     * which a live account reports as the instance's {@code KmsKeyId}; the alias is resolved to the key
+     * ARN with any other key. An instance in a DB cluster takes no default. Only the API request gets it:
+     * a read replica follows its source and a CloudFormation instance keeps ignoring {@code KmsKeyId}.
      */
-    private String kmsKeyIdOrDefault(DbInstanceSettings settings, String dbClusterIdentifier) {
+    private DbInstanceSettings withDefaultKmsKey(DbInstanceSettings settings, String dbClusterIdentifier) {
         if (!isBlank(settings.kmsKeyId()) || !Boolean.TRUE.equals(settings.storageEncrypted())
                 || !isBlank(dbClusterIdentifier) || kmsService == null) {
-            return settings.kmsKeyId();
+            return settings;
         }
-        return DEFAULT_RDS_KMS_KEY_ALIAS;
+        return settings.withKmsKeyId(DEFAULT_RDS_KMS_KEY_ALIAS);
     }
 
     private static AwsException kmsKeyNotAccessible(String kmsKeyId) {
