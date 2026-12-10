@@ -5718,6 +5718,11 @@ public class AslExecutor {
                 // Resolve both arguments first, so a missing path is reported before a wrong type.
                 JsonNode first = resolveIntrinsicArg(parts.get(0).trim(), root, context);
                 JsonNode second = resolveIntrinsicArg(parts.get(1).trim(), root, context);
+                // AWS fails a string, boolean, array or null argument with States.Runtime, which a
+                // States.ALL retrier or catcher does not take, not with States.IntrinsicFailure.
+                if (!first.isNumber() || !second.isNumber()) {
+                    throw new FailStateException("States.Runtime", "Invalid arguments in States.MathAdd");
+                }
                 // AWS rounds a non-integer argument to the nearest integer rather than truncating it.
                 long a = intrinsicInteger(first, "States.MathAdd", "first argument");
                 long b = intrinsicInteger(second, "States.MathAdd", "second argument");

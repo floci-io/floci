@@ -350,9 +350,16 @@ class AslExecutorArrayAndMathIntrinsicsTest {
     }
 
     @Test
-    void mathAddNonNumericArgumentIsIntrinsicFailure() throws Exception {
-        assertIntrinsicFailure(obj(), "States.MathAdd('1', 2)");
-        assertIntrinsicFailure(json("{\"b\":true}"), "States.MathAdd(1, $.b)");
+    void mathAddNonNumericArgumentIsRuntimeError() throws Exception {
+        // AWS reports States.Runtime here, not the catchable States.IntrinsicFailure.
+        JsonNode root = json("{\"b\":true,\"arr\":[1],\"n\":null}");
+        for (String expr : List.of("States.MathAdd('1', 2)", "States.MathAdd(1, $.b)",
+                "States.MathAdd($.arr, 1)", "States.MathAdd(1, $.n)")) {
+            AslExecutor.FailStateException ex = assertThrows(AslExecutor.FailStateException.class,
+                    () -> executor.resolvePath(expr, root), expr);
+            assertEquals("States.Runtime", ex.error, expr);
+            assertEquals("Invalid arguments in States.MathAdd", ex.cause, expr);
+        }
     }
 
     // ---------- E. Missing-path arguments still fail with States.Runtime ----------
