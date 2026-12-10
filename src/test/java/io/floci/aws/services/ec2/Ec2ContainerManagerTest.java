@@ -3674,6 +3674,40 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void gpuInstanceFailsInsteadOfRunningAsMetadataOnlyWhenNoDockerDaemonIsReachable() throws Exception {
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness);
+        stubDockerPing(harness.dockerClient(), false);
+
+        Instance instance = instance("i-gpu-nodocker");
+        instance.setInstanceType("g5.xlarge");
+
+        harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        // Running without a container would be a GPU request answered without the GPU.
+        assertEquals("terminated", instance.getState().getName());
+        verify(harness.lifecycleManager(), never()).create(any(ContainerSpec.class));
+    }
+
+    @Test
+    void gpuInstanceFailsWhenDockerDisappearsMidLaunch() throws Exception {
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness);
+        PingCmd ping = mock(PingCmd.class);
+        when(harness.dockerClient().pingCmd()).thenReturn(ping);
+        doNothing().doThrow(new RuntimeException("No such file or directory")).when(ping).exec();
+        when(harness.lifecycleManager().create(any(ContainerSpec.class)))
+                .thenThrow(new RuntimeException("No such file or directory"));
+
+        Instance instance = instance("i-gpu-dockergone");
+        instance.setInstanceType("g5.xlarge");
+
+        harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(2));
+    }
+
+    @Test
     void theTeardownHookRunsOnceTheContainerIsGone() throws Exception {
         // The hook exists so callers can do work that is only valid after the container has
         // released its Docker resources, so it must actually fire on the ordinary path.
@@ -3824,6 +3858,30 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void launchGpuInstanceTypeRequestsItsGpusOnTheContainer() throws Exception {
+        Ec2ContainerManager.containerBridgeIpAttempts = 1;
+        Ec2ContainerManager.containerBridgeIpPollMillis = 1;
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness);
+
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        InspectContainerResponse inspectResponse = inspectResponse("172.18.0.12");
+        when(inspect.exec()).thenReturn(inspectResponse);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+
+        Instance instance = instance("i-gpu");
+        instance.setInstanceType("g5.12xlarge");
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+
+        // The request is part of the container, so StartInstances and RebootInstances, which start
+        // the same container again, keep it.
+        verify(harness.builder).withGpuCount(4);
+    }
+
+    @Test
     void launchProducesContainerSpecWithCatalogMemoryAndCpuLimits() throws Exception {
         Ec2ContainerManager.containerBridgeIpAttempts = 1;
         Ec2ContainerManager.containerBridgeIpPollMillis = 1;
@@ -3908,6 +3966,14 @@ class Ec2ContainerManagerTest {
     }
 
     /** Stubs the daemon reachability probe every launch makes before touching Docker. */
+    private static void enableGpus(LaunchHarness harness) {
+        EmulatorConfig.GpuConfig gpu = mock(EmulatorConfig.GpuConfig.class);
+        when(gpu.enabled()).thenReturn(true);
+        when(gpu.mode()).thenReturn(EmulatorConfig.GpuRequestMode.COUNT);
+        when(gpu.devices()).thenReturn(Optional.empty());
+        when(harness.config().services().ec2().gpu()).thenReturn(gpu);
+    }
+
     private static void stubDockerPing(DockerClient dockerClient, boolean reachable) {
         PingCmd ping = mock(PingCmd.class);
         when(dockerClient.pingCmd()).thenReturn(ping);

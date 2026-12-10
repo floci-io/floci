@@ -2,7 +2,7 @@ package io.floci.aws.services.sagemaker;
 
 import com.github.dockerjava.api.model.DeviceRequest;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.SageMakerServiceConfig.GpuRequestMode;
+import io.floci.aws.config.EmulatorConfig.GpuRequestMode;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -160,8 +160,7 @@ class SageMakerGpuResolverTest {
             EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
             EmulatorConfig.SageMakerServiceConfig sagemaker =
                     mock(EmulatorConfig.SageMakerServiceConfig.class);
-            EmulatorConfig.SageMakerServiceConfig.GpuConfig gpu =
-                    mock(EmulatorConfig.SageMakerServiceConfig.GpuConfig.class);
+            EmulatorConfig.GpuConfig gpu = mock(EmulatorConfig.GpuConfig.class);
             EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
 
             when(config.services()).thenReturn(services);

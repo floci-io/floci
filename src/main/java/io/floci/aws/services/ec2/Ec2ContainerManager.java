@@ -12,6 +12,7 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -191,6 +192,7 @@ public class Ec2ContainerManager {
     private final VpcNetworkManager vpcNetworkManager;
     private final ContainerReachableEndpoint reachableEndpoint;
     private final Ec2InstanceTypeCatalog instanceTypeCatalog;
+    private final Ec2GpuResolver gpuResolver;
     private SecurityGroupFirewallManager firewallManager;
     private final ExecutorService executor;
     private final Semaphore guestSetupSlots = new Semaphore(GUEST_SETUP_CONCURRENCY);
@@ -478,6 +480,7 @@ public class Ec2ContainerManager {
         this.vpcNetworkManager = vpcNetworkManager;
         this.reachableEndpoint = reachableEndpoint;
         this.instanceTypeCatalog = instanceTypeCatalog != null ? instanceTypeCatalog : new Ec2InstanceTypeCatalog();
+        this.gpuResolver = new Ec2GpuResolver(config, this.instanceTypeCatalog);
         this.executor = executor;
         this.serviceNetworkRetryExecutor = serviceNetworkRetryExecutor;
         this.userDataExecutionTimeout = userDataExecutionTimeout;
@@ -581,7 +584,9 @@ public class Ec2ContainerManager {
         // instead of dying: Floci in Docker without a mounted socket, or a stopped daemon
         // on the host, would otherwise terminate every instance the moment it launched.
         if (!isDockerAvailable()) {
-            if (firewallManager != null && firewallManager.enabled()) {
+            // A GPU instance never runs as metadata only: that would be a GPU request answered
+            // without the GPU.
+            if ((firewallManager != null && firewallManager.enabled()) || requestsGpu(instance)) {
                 failLaunch(instance);
             } else {
                 markContainerlessRunning(instance);
@@ -756,7 +761,8 @@ public class Ec2ContainerManager {
                     // The daemon can disappear between the probe above and any of the calls in
                     // this block. Losing Docker is not the instance's fault, so degrade to a
                     // metadata-only instance; a genuine container failure still fails the launch.
-                    if ((firewallManager != null && firewallManager.enabled()) || isDockerAvailable()) {
+                    if ((firewallManager != null && firewallManager.enabled()) || requestsGpu(instance)
+                            || isDockerAvailable()) {
                         failLaunch(instance, leasedPrivateIp);
                     } else {
                         markContainerlessRunning(instance);
@@ -894,6 +900,9 @@ public class Ec2ContainerManager {
                         instanceId, instanceType);
             }
         }
+        // Docker keeps the device request with the container, so a stopped instance started again,
+        // or a rebooted one, comes back with the same GPUs.
+        gpuResolver.applyTo(specBuilder, instanceType);
         if (namespace == null) {
             specBuilder.withPortBinding(22, sshHostPort);
         } else {
@@ -1375,6 +1384,17 @@ public class Ec2ContainerManager {
                         + "until a daemon is reachable.", e.getMessage());
             }
             return false;
+        }
+    }
+
+    /** Whether the instance's container is due GPUs, counting a type its launch would refuse as one. */
+    private boolean requestsGpu(Instance instance) {
+        try {
+            return gpuResolver.requestsGpu(instance.getInstanceType());
+        } catch (AwsException refused) {
+            LOG.debugv("EC2 instance {0} asks for GPUs Floci cannot give: {1}",
+                    instance.getInstanceId(), refused.getMessage());
+            return true;
         }
     }
 

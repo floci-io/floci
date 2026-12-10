@@ -172,6 +172,55 @@ This is a bounded metadata catalog, not a live regional-availability feed.
 Offerings retain Floci's synthetic region/availability-zone behavior; a catalog
 entry does not establish that AWS offers the type in every region or zone.
 
+## GPU instance types
+
+On AWS, `InstanceType` *is* the hardware: `g5.xlarge` provisions a machine that physically has one A10G. Floci has one host with whatever cards it has, so a GPU instance type is served by attaching a local device to the instance's container. That substitution is off by default, and the `RunInstances` request is unchanged either way.
+
+How many GPUs each type carries is a property of AWS, so it ships with Floci in `src/main/resources/ec2/instance-type-gpus.yaml`: the NVIDIA GPU sizes of the `g2`, `g3`, `g3s`, `g4dn`, `g5`, `g6`, `g6e`, `gr6`, `p2`, `p3`, `p3dn`, `p4d`, `p4de`, `p5`, `p5e`, `p5en` and `p6-b200` families. This table changes no API response; `DescribeInstanceTypes` is unaffected. Configuration covers only the local decision of which of this machine's devices may be handed out, with the same settings as [SageMaker training](sagemaker.md#gpu-backed-training):
+
+```yaml
+floci:
+  services:
+    ec2:
+      gpu:
+        enabled: true
+        mode: cdi            # cdi | device-ids | count
+        devices:
+          - nvidia.com/gpu=GPU-0e1f2a3b
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `enabled` | Off by default. While off, every instance container is CPU-only, exactly as before, whatever its type. |
+| `mode` | How the request reaches the daemon. `cdi` names [Container Device Interface](https://github.com/cncf-tags/container-device-interface) devices, `device-ids` uses daemon device ids, and `count` asks for a number and lets the daemon choose. |
+| `devices` | The devices Floci may use, for `cdi` and `device-ids`, each one device: a device listed twice counts once, and `all` or a CDI name ending `=all` is refused. Unset allows none, so a shared machine does not hand over every GPU by default. Ignored by `count`. |
+
+`mode` defaults to `cdi` because daemons differ: Podman resolves only CDI and will accept a count request while attaching no device ([containers/podman#22645](https://github.com/containers/podman/issues/22645)). Floci does not detect this: against Podman, `count` or `device-ids` can start an instance with no GPU. Choosing CDI means a misconfiguration fails the launch rather than quietly running on CPU. Use `count` or `device-ids` against Docker only.
+
+With the feature on, `RunInstances` refuses the request before any instance exists, rather than launching an instance without the GPU it asked for, when:
+
+- the instance type belongs to an accelerated family (`g*`, `gr*`, `p*`, `inf*`, `trn*`) but the table does not list it: `Unsupported`. AMD (`g4ad`), fractional GPU (`g6f`, `gr6f`) and Arm (`g5g`) types are among these, as are all Inferentia and Trainium types, which Floci has no device for; this matches SageMaker's `ml.inf*` and `ml.trn*`. The Arm types are left out because RunInstances can check an AMI's architecture only against the full instance type catalog, which does not list them.
+- fewer devices are allowed than the instance type needs, `cdi` or `device-ids` is selected with no `devices` configured, or `devices` lists an all-devices selector: `InsufficientInstanceCapacity`
+- no Docker daemon is reachable: `InsufficientInstanceCapacity`. An ordinary instance still runs as metadata only in that case, but a GPU instance would run without its GPU. A daemon lost during the launch fails the GPU instance (it ends `terminated`) for the same reason.
+
+In mock mode (`floci.services.ec2.mock`) no instance has a container, so the GPU settings are not consulted at all.
+
+The device is part of the instance's container, so it stays with the instance through `StopInstances`, `StartInstances` and `RebootInstances`. Docker cannot change it afterwards, so with the feature on, `ModifyInstanceAttribute` refuses an `InstanceType` change that would change the instance's GPU count (a CPU type to a GPU type, a GPU type to a CPU type, or one GPU count to another) with `UnsupportedOperation`; launch a new instance of the type instead. A change between sizes with the same count, such as `g5.xlarge` to `g5.2xlarge`, is allowed, and keeps the container's CPU and memory limits as they were, as for any type change. Each instance of a launch with `MaxCount` above one is its own container with its own device request. Floci does not reserve configured devices across instances: in `cdi` and `device-ids` modes, each instance takes the first devices it needs from the allowlist, so two running one-GPU instances can target the same local card and contend for its memory. The allowlist chooses what is requested, not what a guest can reach: an instance container runs privileged unless security-group enforcement is on, and a privileged container can open every device node on the host.
+
+Any glibc-based AMI works, which is every catalog image but `ami-alpine`, because the NVIDIA container runtime injects the driver: `nvidia-smi` and the driver libraries appear in the guest alongside the device, whichever `mode` requested it. A workload that needs the CUDA toolkit itself can run on a CUDA image, mapped to an AMI id with an [image catalog overlay](#external-image-catalog):
+
+```yaml
+images:
+  - imageId: ami-cuda
+    dockerImage: docker.io/nvidia/cuda:12.8.1-base-ubuntu24.04
+    name: cuda-12.8-ubuntu24.04
+    description: CUDA base image for GPU instances
+    architecture: x86_64
+    creationDate: '2026-01-01T00:00:00.000Z'
+```
+
+Only the GPU is added. CPU and memory limits follow [Instance Resource Limits](#instance-resource-limits) as before, and apply only to types the full instance type catalog lists.
+
 ## Standard On-Demand admission
 
 Quota admission is opt-in. Set `FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS=true` to
@@ -1753,6 +1802,9 @@ State is reported settled rather than transitional, as elsewhere in this service
 | `FLOCI_SERVICES_EC2_MOCK` | `false` | Skip Docker; instances jump directly to final state (useful for tests) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` | `none` | Automatic public IPv4 address of a mock instance: `none`, `documentation` (from `203.0.113.0/24`, which routes nowhere) or `fixed` (see below). Instances with containers always report their reachable address (see [Public IPv4 addresses](#public-ipv4-addresses)) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS` | `127.0.0.1` | The address every mock instance due one gets when `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` is `fixed`, for example this host's own address; an Elastic IP associated with its primary private address shows it too |
+| `FLOCI_SERVICES_EC2_GPU_ENABLED` | `false` | Attach local GPUs to the containers of GPU instance types (see [GPU instance types](#gpu-instance-types)) |
+| `FLOCI_SERVICES_EC2_GPU_MODE` | `cdi` | How the GPU request reaches the daemon: `cdi`, `device-ids` or `count` |
+| `FLOCI_SERVICES_EC2_GPU_DEVICES` | unset | Comma-separated devices Floci may hand out in `cdi` and `device-ids` modes; unset allows none |
 | `FLOCI_SERVICES_EC2_AWS_FAITHFUL_PRIVATE_IP` | `false` | Report the CFN/subnet-allocated private IP instead of the container bridge IP; routing and IMDS are unaffected |
 | `FLOCI_SERVICES_EC2_CONTAINER_IPS_ROUTABLE` | auto-detect | Whether an instance's container IP is reachable from the machines consuming Floci's API (Terraform, Terratest, your shell). When it is, DescribeInstances and DescribeAddresses report the container IP, so port 22 really is port 22; when it is not, they report `127.0.0.1` and reachability goes through the published high host ports. Detected by a throwaway TCP connect; set explicitly when Floci itself runs as a container |
 | `FLOCI_SERVICES_EC2_PUBLIC_IP_FROM_SERVICE_NETWORK` | `false` | When Floci itself runs as a container, report an instance's address on Floci's own Docker network as its public IP, so clients on that network (an orchestrator, a worker running Ansible) reach the guest's real ports, port 22 included |
