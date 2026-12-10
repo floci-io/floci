@@ -6,7 +6,10 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -35,9 +38,6 @@ class CloudFormationDeletedStackByNameIntegrationTest {
         cfn("DescribeStackEvents", stackName, null).then().statusCode(400)
                 .body(containsString("<Code>ValidationError</Code>"))
                 .body(containsString("<Message>Stack [" + stackName + "] does not exist</Message>"));
-        cfn("DescribeStacks", stackName, null).then().statusCode(400)
-                .body(containsString("<Code>ValidationError</Code>"))
-                .body(containsString("<Message>Stack with id " + stackName + " does not exist</Message>"));
     }
 
     /**
@@ -76,6 +76,7 @@ class CloudFormationDeletedStackByNameIntegrationTest {
                 "DescribeStacksResponse.DescribeStacksResult.Stacks.member.StackStatus"));
 
         cfn("DeleteStack", stackName, null).then().statusCode(200);
+        awaitGone(stackName);
     }
 
     @Test
@@ -98,18 +99,11 @@ class CloudFormationDeletedStackByNameIntegrationTest {
 
     /** Deletion runs on an executor; wait until the name no longer resolves. */
     private static void awaitGone(String stackName) {
-        long deadline = System.currentTimeMillis() + 30_000;
-        while (System.currentTimeMillis() < deadline) {
-            if (cfn("DescribeStacks", stackName, null).statusCode() == 400) {
-                return;
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-        }
-        throw new AssertionError("stack " + stackName + " still resolves by name after its delete");
+        Response response = await("DescribeStacks to stop resolving " + stackName)
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(100)).atMost(Duration.ofSeconds(30))
+                .until(() -> cfn("DescribeStacks", stackName, null), probe -> probe.statusCode() != 200);
+        response.then().statusCode(400)
+                .body(containsString("<Code>ValidationError</Code>"))
+                .body(containsString("<Message>Stack with id " + stackName + " does not exist</Message>"));
     }
 }
