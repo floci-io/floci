@@ -18,6 +18,9 @@ import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.invocation.Invocation;
@@ -32,7 +35,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -568,13 +573,7 @@ class Ec2NetworkCfnProvisionerTest {
 
     @Test
     void aRouteWithTheSameTableAndDestinationChangesItsTargetInPlace() {
-        Route route = new Route();
-        route.setDestinationCidrBlock("0.0.0.0/0");
-        route.setGatewayId(IGW_ID);
-        RouteTable rt = new RouteTable();
-        rt.setRouteTableId(RTB_ID);
-        rt.setRoutes(List.of(route));
-        when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
+        stubTableOf(route("0.0.0.0/0", route -> route.setGatewayId(IGW_ID)));
         StackResource r = prior("AWS::EC2::Route", "Default", RTB_ID + "|0.0.0.0/0", Map.of("CidrBlock", "0.0.0.0/0"));
         ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID).put("DestinationCidrBlock", "0.0.0.0/0").put("NatGatewayId", NAT_ID);
 
@@ -594,10 +593,7 @@ class Ec2NetworkCfnProvisionerTest {
         Route route = new Route();
         route.setDestinationIpv6CidrBlock("::/0");
         route.setGatewayId(IGW_ID);
-        RouteTable rt = new RouteTable();
-        rt.setRouteTableId(RTB_ID);
-        rt.setRoutes(List.of(route));
-        when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
+        stubTableOf(route);
         StackResource r = prior("AWS::EC2::Route", "Ipv6Default", RTB_ID + "|::/0", Map.of("CidrBlock", "::/0"));
         ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID).put("DestinationIpv6CidrBlock", "::/0")
                 .put("EgressOnlyInternetGatewayId", "eigw-0123456789abcdef0").put("TransitGatewayId", TGW_ID);
@@ -609,37 +605,20 @@ class Ec2NetworkCfnProvisionerTest {
         verify(ec2, never()).deleteRoute(any(), any(), any(), any(), any());
     }
 
-    @Test
-    void aRouteRepointedFromANetworkInterfaceGetsItBackOnRollback() {
-        Route route = new Route();
-        route.setDestinationCidrBlock("10.22.0.0/16");
-        route.setNetworkInterfaceId("eni-0123456789abcdef0");
-        RouteTable rt = new RouteTable();
-        rt.setRouteTableId(RTB_ID);
-        rt.setRoutes(List.of(route));
-        when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
-        StackResource r = prior("AWS::EC2::Route", "ToInterface", RTB_ID + "|10.22.0.0/16",
-                Map.of("CidrBlock", "10.22.0.0/16"));
-        ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID)
-                .put("DestinationCidrBlock", "10.22.0.0/16").put("NatGatewayId", NAT_ID);
-
-        provisioner.provision(r, props, ctx(RTB_ID + "|10.22.0.0/16"));
-
-        assertTrue(provisioner.rollbackUpdate(r), "the prior target is restored from the snapshot");
-        verify(ec2).replaceRoute(REGION, RTB_ID, "10.22.0.0/16", null, null, null, null, null, null,
-                "eni-0123456789abcdef0", null, false);
+    static Stream<Arguments> priorRouteTargets() {
+        return Stream.of(
+                Arguments.of("network interface", "eni-0123456789abcdef0", null),
+                Arguments.of("transit gateway", null, TGW_ID));
     }
 
-    @Test
-    void aRouteRepointedFromATransitGatewayGetsItBackOnRollback() {
-        Route route = new Route();
-        route.setDestinationCidrBlock("10.20.0.0/16");
-        route.setTransitGatewayId(TGW_ID);
-        RouteTable rt = new RouteTable();
-        rt.setRouteTableId(RTB_ID);
-        rt.setRoutes(List.of(route));
-        when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
-        StackResource r = prior("AWS::EC2::Route", "ToTgw", RTB_ID + "|10.20.0.0/16",
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("priorRouteTargets")
+    void aRouteRepointedFromAnotherTargetGetsItBackOnRollback(String target, String priorInterface, String priorTgw) {
+        stubTableOf(route("10.20.0.0/16", route -> {
+            route.setNetworkInterfaceId(priorInterface);
+            route.setTransitGatewayId(priorTgw);
+        }));
+        StackResource r = prior("AWS::EC2::Route", "Repointed", RTB_ID + "|10.20.0.0/16",
                 Map.of("CidrBlock", "10.20.0.0/16"));
         ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID)
                 .put("DestinationCidrBlock", "10.20.0.0/16").put("NatGatewayId", NAT_ID);
@@ -649,8 +628,8 @@ class Ec2NetworkCfnProvisionerTest {
         verify(ec2).replaceRoute(REGION, RTB_ID, "10.20.0.0/16", null, null, null, NAT_ID, null, null, null, null,
                 false);
         assertTrue(provisioner.rollbackUpdate(r), "the prior target is restored from the snapshot");
-        verify(ec2).replaceRoute(REGION, RTB_ID, "10.20.0.0/16", null, null, null, null, null, null, null, TGW_ID,
-                false);
+        verify(ec2).replaceRoute(REGION, RTB_ID, "10.20.0.0/16", null, null, null, null, null, null, priorInterface,
+                priorTgw, false);
     }
 
     @Test
@@ -665,6 +644,22 @@ class Ec2NetworkCfnProvisionerTest {
         assertEquals(RTB_ID + "|0.0.0.0/0", provisioner.updateCleanupPhysicalId(r));
         provisioner.completeUpdate(r);
         verify(ec2).deleteRoute(REGION, RTB_ID, "0.0.0.0/0", null, null);
+    }
+
+    /** A route to {@code destination}, its target set by {@code target}. */
+    private static Route route(String destination, Consumer<Route> target) {
+        Route route = new Route();
+        route.setDestinationCidrBlock(destination);
+        target.accept(route);
+        return route;
+    }
+
+    /** Stubs the stack's route table, {@code RTB_ID}, as holding {@code route} alone. */
+    private void stubTableOf(Route route) {
+        RouteTable rt = new RouteTable();
+        rt.setRouteTableId(RTB_ID);
+        rt.setRoutes(List.of(route));
+        when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
     }
 
     /** The EC2 Tag model has no equals, so tag lists are compared as key=value pairs. */
@@ -1511,13 +1506,7 @@ class Ec2NetworkCfnProvisionerTest {
 
     @Test
     void aFailedRouteRetargetPutsThePriorTargetBack() {
-        Route route = new Route();
-        route.setDestinationCidrBlock("0.0.0.0/0");
-        route.setGatewayId(IGW_ID);
-        RouteTable rt = new RouteTable();
-        rt.setRouteTableId(RTB_ID);
-        rt.setRoutes(List.of(route));
-        when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
+        stubTableOf(route("0.0.0.0/0", route -> route.setGatewayId(IGW_ID)));
         doThrow(new AwsException("InvalidNatGatewayID.NotFound", "gone", 400)).doNothing()
                 .when(ec2).replaceRoute(eq(REGION), eq(RTB_ID), eq("0.0.0.0/0"), isNull(), isNull(), any(), any(), any(), any(),
                         any(), any(), anyBoolean());
