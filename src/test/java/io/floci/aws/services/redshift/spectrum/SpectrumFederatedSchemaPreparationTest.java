@@ -11,6 +11,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -43,6 +44,7 @@ class SpectrumFederatedSchemaPreparationTest {
     private MskSchemaRegistry mskSchemas;
     private FederatedSchemaRegistry federatedSchemas;
     private ExternalTableMaterializer materializer;
+    private FederatedPostgresMaterializer federatedMaterializer;
     private BackendSql backend;
     private SpectrumQueryPreparation preparation;
 
@@ -54,9 +56,11 @@ class SpectrumFederatedSchemaPreparationTest {
         federatedSchemas = new FederatedSchemaRegistry(
                 AccountAwareStorageBackend.<FederatedSchemaBinding>inMemory(ACCOUNT));
         materializer = mock(ExternalTableMaterializer.class);
+        federatedMaterializer = mock(FederatedPostgresMaterializer.class);
         backend = mock(BackendSql.class);
         when(backend.permitsCachePublication()).thenReturn(true);
-        when(backend.queryString(argThat(sql -> sql != null && sql.contains("pg_namespace"))))
+        when(backend.queryString(argThat(sql -> sql != null
+                        && sql.contains("FROM pg_catalog.pg_namespace WHERE nspname"))))
                 .thenReturn(Optional.of("1"));
         ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
         KinesisStreamingViews views = new KinesisStreamingViews(
@@ -64,8 +68,12 @@ class SpectrumFederatedSchemaPreparationTest {
                 null, null, null, Clock.systemUTC());
         preparation = new SpectrumQueryPreparation(glueSchemas, kinesisSchemas, mskSchemas, federatedSchemas,
                 new ExternalFunctionRegistry(AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory(ACCOUNT)),
-                materializer, new ExternalStatementParser(), mock(GlueService.class), metadata,
-                new ExternalCatalogLocks(), views, (accountId, clusterIdentifier) -> null);
+                new LambdaUdfEvaluator(
+                        new ExternalFunctionRegistry(AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory(ACCOUNT)),
+                        new LambdaUdfInvoker(null, null, null, null, null, null)),
+                materializer, federatedMaterializer, new ExternalStatementParser(), mock(GlueService.class), metadata,
+                new ExternalCatalogLocks(), views, MskStreamingViews.inMemory(),
+                (accountId, clusterIdentifier) -> null, (statement, session, sql) -> { });
     }
 
     private Optional<FederatedSchemaBinding> bound(String schema) {
@@ -221,6 +229,29 @@ class SpectrumFederatedSchemaPreparationTest {
         assertThat(error.getMessage(), containsString("ams.customers"));
         assertThat(error.getMessage(), containsString("federated MySQL external schema"));
         verify(materializer, never()).ensureCurrent(any(), any(), any(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void materializesPostgresFederatedTablesOnQualifiedRead() {
+        preparation.prepare(CREATE, SESSION, backend);
+        String read = "SELECT * FROM apg.orders o JOIN apg.items i ON i.order_id = o.id";
+
+        assertThat(preparation.referencesExternal(read, SESSION), equalTo(true));
+        assertThat(preparation.prepare(read, SESSION, backend), equalTo(false));
+
+        verify(federatedMaterializer).materialize(backend, SESSION, bound("apg").orElseThrow(),
+                Set.of("orders", "items"), null);
+    }
+
+    @Test
+    void searchPathSqlMatchesMaterializedTablesInFederatedSchemasAndDropForgetsSchema() {
+        String searchSql = SpectrumQueryPreparation.federatedSearchPathSql(false, Set.of("orders"), Set.of("apg"));
+        assertThat(searchSql, containsString("pg_catalog.pg_class"));
+        assertThat(searchSql, containsString("pg_catalog.pg_namespace"));
+
+        preparation.prepare(CREATE, SESSION, backend);
+        assertThat(preparation.prepare("DROP SCHEMA apg", SESSION, backend), equalTo(true));
+        verify(federatedMaterializer).forgetSchema(SESSION.clusterKey(), "dev", "apg");
     }
 
     @Test
