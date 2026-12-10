@@ -98,6 +98,7 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     private static final String SHARED_CERTIFICATE_HOST = "shared.elb.localhost.localstack.cloud";
     private static final int HTTPS_PORT = 7794;
     private static final int HTTP_PORT = 7795;
+    private static final String ACCOUNT = "000000000000";
 
     private static String firstLbArn;
     private static String firstTargetGroupArn;
@@ -1508,6 +1509,104 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     }
 
     @Test
+    @Order(12)
+    void tlsListenerOnANetworkLoadBalancerDoesNotHoldItsPortAgainstAnHttpsListener() throws Exception {
+        String network = null;
+        String laterNetwork = null;
+        String targetGroup = null;
+        String tlsListener = null;
+        String laterTlsListener = null;
+        LoadBalancerRef application = null;
+        String httpsListener = null;
+        Certificate certificate = null;
+        try {
+            network = AlbFixtures.createLoadBalancer(ACCOUNT, "tls-before-https-nlb", "network");
+            targetGroup = AlbFixtures.createTargetGroup(ACCOUNT, "tls-before-https-tg", "TCP", "ip", 443);
+            application = createLoadBalancer("tls-before-https-alb");
+            certificate = requestCertificate(application.dnsName());
+            tlsListener = createNetworkListener(network, "TLS", HTTPS_PORT, certificate.getArn(), targetGroup);
+            httpsListener = createFixedResponseListener(application.arn(), "HTTPS", HTTPS_PORT,
+                    certificate.getArn(), "alb");
+
+            HttpsResult served = awaitHttps(application.dnsName(), certificate);
+            assertEquals(200, served.statusCode());
+            assertEquals("alb", served.body());
+            assertPeerCertificate(served.session(), certificate, application.dnsName());
+
+            laterNetwork = AlbFixtures.createLoadBalancer(ACCOUNT, "https-before-tls-nlb", "network");
+            laterTlsListener = createNetworkListener(laterNetwork, "TLS", HTTPS_PORT, certificate.getArn(),
+                    targetGroup);
+            assertEquals("alb", awaitHttps(application.dnsName(), certificate).body());
+        } finally {
+            deleteListener(httpsListener);
+            deleteListener(tlsListener);
+            deleteListener(laterTlsListener);
+            deleteLoadBalancer(laterNetwork);
+            if (application != null) {
+                deleteLoadBalancer(application.arn());
+            }
+            deleteLoadBalancer(network);
+            deleteTargetGroup(targetGroup);
+            if (certificate != null) {
+                acmService.deleteCertificate(certificate.getArn(), REGION);
+            }
+        }
+        awaitListenerPortClosed();
+    }
+
+    @Test
+    @Order(13)
+    void changingATcpListenerToTlsReleasesItsPortForAnHttpsListener() throws Exception {
+        String network = null;
+        String targetGroup = null;
+        String networkListener = null;
+        LoadBalancerRef application = null;
+        String httpsListener = null;
+        Certificate certificate = null;
+        try {
+            network = AlbFixtures.createLoadBalancer(ACCOUNT, "tcp-to-tls-nlb", "network");
+            targetGroup = AlbFixtures.createTargetGroup(ACCOUNT, "tcp-to-tls-tg", "TCP", "ip", 443);
+            application = createLoadBalancer("tcp-to-tls-alb");
+            certificate = requestCertificate(application.dnsName());
+            networkListener = createNetworkListener(network, "TCP", HTTPS_PORT, null, targetGroup);
+            AlbFixtures.awaitListenerSocket(HTTPS_PORT);
+
+            given().header("Authorization", AUTH)
+                    .formParam("Action", "ModifyListener").formParam("ListenerArn", networkListener)
+                    .formParam("Protocol", "TLS")
+                    .formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
+                    .formParam("Certificates.member.1.CertificateArn", certificate.getArn())
+                .when().post("/").then().statusCode(200);
+            awaitListenerPortClosed();
+
+            httpsListener = createFixedResponseListener(application.arn(), "HTTPS", HTTPS_PORT,
+                    certificate.getArn(), "after-tls");
+            HttpsResult served = awaitHttps(application.dnsName(), certificate);
+            assertEquals(200, served.statusCode());
+            assertEquals("after-tls", served.body());
+        } finally {
+            deleteListener(httpsListener);
+            deleteListener(networkListener);
+            if (application != null) {
+                deleteLoadBalancer(application.arn());
+            }
+            deleteLoadBalancer(network);
+            deleteTargetGroup(targetGroup);
+            if (certificate != null) {
+                acmService.deleteCertificate(certificate.getArn(), REGION);
+            }
+        }
+        awaitListenerPortClosed();
+    }
+
+    private static String createNetworkListener(String lbArn, String protocol, int port, String certificateArn,
+                                                String targetGroupArn) {
+        return createListener(lbArn, protocol, port, certificateArn, Map.of(
+                "Type", "forward",
+                "TargetGroupArn", targetGroupArn));
+    }
+
+    @Test
     @Order(Integer.MAX_VALUE - 2)
     void cleanupResources() {
         deleteListener(firstListenerArn);
@@ -1576,16 +1675,23 @@ class ElbV2HttpsDataPlaneIntegrationTest {
 
     private static String createFixedResponseListener(
             String lbArn, String protocol, int port, String certificateArn, String body) {
+        return createListener(lbArn, protocol, port, certificateArn, Map.of(
+                "Type", "fixed-response",
+                "FixedResponseConfig.StatusCode", "200",
+                "FixedResponseConfig.ContentType", "text/plain",
+                "FixedResponseConfig.MessageBody", body));
+    }
+
+    /** A listener whose one default action has {@code defaultAction}'s fields, each under DefaultActions.member.1. */
+    private static String createListener(String lbArn, String protocol, int port, String certificateArn,
+                                         Map<String, String> defaultAction) {
         RequestSpecification request = given()
                 .formParam("Action", "CreateListener")
                 .formParam("LoadBalancerArn", lbArn)
                 .formParam("Protocol", protocol)
                 .formParam("Port", String.valueOf(port))
-                .formParam("DefaultActions.member.1.Type", "fixed-response")
-                .formParam("DefaultActions.member.1.FixedResponseConfig.StatusCode", "200")
-                .formParam("DefaultActions.member.1.FixedResponseConfig.ContentType", "text/plain")
-                .formParam("DefaultActions.member.1.FixedResponseConfig.MessageBody", body)
                 .header("Authorization", AUTH);
+        defaultAction.forEach((field, value) -> request.formParam("DefaultActions.member.1." + field, value));
         if (certificateArn != null) {
             request.formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
                     .formParam("Certificates.member.1.CertificateArn", certificateArn);
