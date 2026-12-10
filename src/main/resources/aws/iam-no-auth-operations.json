@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_iam_no_auth_operations.py",
-    "botocore": "botocore 1.44.18 (local/aws/botocore)"
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
   },
   "targets": {
     "AWSCognitoIdentityProviderService": [

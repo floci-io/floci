@@ -27,9 +27,14 @@ import software.amazon.awssdk.services.sts.model.AssumeRoleWithWebIdentityRespon
 import software.amazon.awssdk.services.sts.model.StsException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.DecimalNode;
+import tools.jackson.databind.node.DoubleNode;
+import tools.jackson.databind.node.IntNode;
+import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -38,6 +43,7 @@ import java.security.KeyPairGenerator;
 import java.security.Signature;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -420,6 +426,187 @@ class StsRegisteredOidcProviderIntegrationTest {
                 + "\"Condition\":{\"" + operator + "\":{\"" + host + ":aud\":\"sts.amazonaws.com\"}}}]}";
         return iam.createRole(b -> b.roleName("web-aud-" + UUID.randomUUID().toString().substring(0, 8))
                 .assumeRolePolicyDocument(trust)).role();
+    }
+
+    /**
+     * The AWS STS API reference: "When the token carries that claim, its value names the session; otherwise the
+     * RoleSessionName parameter names it. You must supply one or the other, and if you supply both they must match
+     * exactly, including letter case. AWS STS returns ValidationError when the request omits the RoleSessionName
+     * parameter and the token carries no role_session_name claim, or when the two disagree."
+     */
+    @Test
+    void aTokensSessionNameClaimNamesTheSessionTheRequestNamesNoneOrTheSameOf() throws Exception {
+        String claimed = token(issuer, "sts.amazonaws.com", privateKey, KEY_ID, sessionName(StringNode.valueOf(
+                "claimed")));
+        AssumeRoleWithWebIdentityResponse unnamed = assume(role, null, null, claimed);
+        assertTrue(unnamed.assumedRoleUser().arn().endsWith("/" + role.roleName() + "/claimed"),
+                unnamed.assumedRoleUser().arn());
+        AssumeRoleWithWebIdentityResponse same = assume(role, "claimed", null, claimed);
+        assertTrue(same.assumedRoleUser().arn().endsWith("/claimed"), same.assumedRoleUser().arn());
+
+        for (String other : List.of("Claimed", "other")) {
+            StsException refused = assertThrows(StsException.class, () -> assume(role, other, null, claimed));
+            assertEquals("ValidationError", refused.awsErrorDetails().errorCode());
+            assertEquals(400, refused.statusCode());
+        }
+        StsException nameless = assertThrows(StsException.class, () -> assume(role, null, null,
+                token(issuer, "sts.amazonaws.com", privateKey)));
+        assertEquals("ValidationError", nameless.awsErrorDetails().errorCode());
+        assertEquals(400, nameless.statusCode());
+    }
+
+    /**
+     * "The role_session_name claim must meet the same length and character constraints as the RoleSessionName
+     * parameter. AWS STS returns InvalidIdentityToken when the claim falls outside them." A claim that is no string,
+     * null among them, is outside them too.
+     */
+    @Test
+    void aSessionNameClaimOutsideTheParametersConstraintsIsRefused() throws Exception {
+        for (JsonNode value : List.of(StringNode.valueOf("x"), StringNode.valueOf("bad name"),
+                StringNode.valueOf("n".repeat(65)), objectMapper.createArrayNode().add("claimed"), NullNode.instance)) {
+            StsException refused = assertThrows(StsException.class, () -> assume(role, null, null,
+                    token(issuer, "sts.amazonaws.com", privateKey, KEY_ID, sessionName(value))));
+            assertEquals("InvalidIdentityToken", refused.awsErrorDetails().errorCode());
+            assertEquals(400, refused.statusCode());
+        }
+    }
+
+    /** The trust policy reads the session the claim names as {@code sts:RoleSessionName}. */
+    @Test
+    void aTrustPolicyReadsTheSessionTheClaimNamesAsItsSessionName() throws Exception {
+        String host = issuer.substring("https://".length());
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{"
+                + "\"Federated\":\"" + providerArn + "\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\","
+                + "\"Condition\":{\"StringEquals\":{\"" + host + ":sub\":\"" + SUBJECT
+                + "\",\"sts:RoleSessionName\":\"claimed\"}}}]}";
+        Role naming = iam.createRole(b -> b.roleName("web-named-" + UUID.randomUUID().toString().substring(0, 8))
+                .assumeRolePolicyDocument(trust)).role();
+        try {
+            assume(naming, null, null, token(issuer, "sts.amazonaws.com", privateKey, KEY_ID,
+                    sessionName(StringNode.valueOf("claimed"))));
+            StsException other = assertThrows(StsException.class, () -> assume(naming, null, null,
+                    token(issuer, "sts.amazonaws.com", privateKey, KEY_ID, sessionName(StringNode.valueOf("other")))));
+            assertEquals("AccessDenied", other.awsErrorDetails().errorCode());
+            assertEquals(403, other.statusCode());
+        } finally {
+            iam.deleteRole(b -> b.roleName(naming.roleName()));
+        }
+    }
+
+    /**
+     * "When the token carries that claim, AWS STS uses the lower of the claim and the duration the request asks for,
+     * so the session_duration claim can shorten a session but never lengthen one. Because this operation defaults to
+     * one hour, a claim above 3600 has no effect on a request that omits the DurationSeconds parameter." The claim is
+     * a JSON number or a numeric string, a decimal with a whole value among the numbers.
+     */
+    @Test
+    void aSessionDurationClaimShortensTheSessionButNeverLengthensIt() throws Exception {
+        record Case(JsonNode claim, Integer requested, int seconds) {
+        }
+        for (Case each : List.of(new Case(IntNode.valueOf(1800), null, 1800),
+                new Case(StringNode.valueOf("1800"), 3600, 1800), new Case(IntNode.valueOf(7200), null, 3600),
+                new Case(IntNode.valueOf(900), 1200, 900), new Case(DecimalNode.valueOf(new BigDecimal("1800.0")),
+                        null, 1800))) {
+            Instant before = Instant.now();
+            AssumeRoleWithWebIdentityResponse response = assume(role, "registered", each.requested(),
+                    token(issuer, "sts.amazonaws.com", privateKey, KEY_ID, sessionDuration(each.claim())));
+            Instant expiration = response.credentials().expiration();
+            assertTrue(!expiration.isBefore(before.plusSeconds(each.seconds() - 1))
+                    && !expiration.isAfter(Instant.now().plusSeconds(each.seconds())), each + " " + expiration);
+        }
+    }
+
+    /**
+     * "The session_duration claim must be a whole number of seconds from 900 seconds (15 minutes) to 43200 seconds
+     * (12 hours), supplied either as a JSON number or as a numeric string. AWS STS returns InvalidIdentityToken when
+     * the claim falls outside that range or is not a whole number." A fraction too close to a whole number for a
+     * double to hold is no whole number either, nor is null.
+     */
+    @Test
+    void aSessionDurationClaimThatIsNoWholeNumberOfSecondsInItsRangeIsRefused() throws Exception {
+        for (JsonNode value : List.of(IntNode.valueOf(899), IntNode.valueOf(43201), DoubleNode.valueOf(1800.5),
+                StringNode.valueOf("1800.5"), StringNode.valueOf("soon"), objectMapper.createArrayNode().add(1800),
+                DecimalNode.valueOf(new BigDecimal("899.99999999999999")),
+                DecimalNode.valueOf(new BigDecimal("1800.00000000000001")), NullNode.instance)) {
+            StsException refused = assertThrows(StsException.class, () -> assume(role, "registered", null,
+                    token(issuer, "sts.amazonaws.com", privateKey, KEY_ID, sessionDuration(value))));
+            assertEquals("InvalidIdentityToken", refused.awsErrorDetails().errorCode(), value.toString());
+            assertEquals(400, refused.statusCode());
+        }
+    }
+
+    /**
+     * The AWS STS API reference: "When the token carries that claim, the claim's list of role ARNs must include the
+     * value of this parameter", and "When the claim authorizes the role, AWS STS sets the sts:RoleAuthorizedByIdp
+     * condition key to true for the request". The IAM User Guide gives the claim as a JSON array or a
+     * semicolon-delimited string, and the key false "when the token does not include the claim", so a trust policy
+     * requiring it true refuses a token without the claim.
+     */
+    @Test
+    void aRolesClaimListingTheRoleSetsTheKeyATrustPolicyCanRequire() throws Exception {
+        String host = issuer.substring("https://".length());
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{"
+                + "\"Federated\":\"" + providerArn + "\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\","
+                + "\"Condition\":{\"StringEquals\":{\"" + host + ":sub\":\"" + SUBJECT
+                + "\"},\"Bool\":{\"sts:RoleAuthorizedByIdp\":\"true\"}}}]}";
+        Role authorized = iam.createRole(b -> b.roleName("web-idp-" + UUID.randomUUID().toString().substring(0, 8))
+                .assumeRolePolicyDocument(trust)).role();
+        try {
+            assume(authorized, "listed", null, token(issuer, "sts.amazonaws.com", privateKey, KEY_ID,
+                    roles(objectMapper.createArrayNode().add(role.arn()).add(authorized.arn()))));
+            assume(authorized, "delimited", null, token(issuer, "sts.amazonaws.com", privateKey, KEY_ID,
+                    roles(StringNode.valueOf(role.arn() + ";" + authorized.arn()))));
+            StsException unclaimed = assertThrows(StsException.class, () -> assume(authorized, "unclaimed", null,
+                    token(issuer, "sts.amazonaws.com", privateKey)));
+            assertEquals("AccessDenied", unclaimed.awsErrorDetails().errorCode());
+            assertEquals(403, unclaimed.statusCode());
+        } finally {
+            iam.deleteRole(b -> b.roleName(authorized.roleName()));
+        }
+    }
+
+    /**
+     * "When the token carries that claim, the claim's list of role ARNs must include the value of this parameter.
+     * Otherwise, AWS STS returns InvalidIdentityToken." A claim in neither of the guide's formats lists no role.
+     */
+    @Test
+    void aRolesClaimNotListingTheRoleIsRefused() throws Exception {
+        String other = role.arn() + "-other";
+        for (JsonNode value : List.of(objectMapper.createArrayNode().add(other), StringNode.valueOf(other),
+                StringNode.valueOf(other + "," + role.arn()), objectMapper.createArrayNode(), IntNode.valueOf(1),
+                objectMapper.createObjectNode().put("arn", role.arn()), NullNode.instance)) {
+            StsException refused = assertThrows(StsException.class, () -> assume(role, "registered", null,
+                    token(issuer, "sts.amazonaws.com", privateKey, KEY_ID, roles(value))));
+            assertEquals("InvalidIdentityToken", refused.awsErrorDetails().errorCode(), value.toString());
+            assertEquals(400, refused.statusCode());
+        }
+    }
+
+    private ObjectNode roles(JsonNode value) {
+        ObjectNode claims = objectMapper.createObjectNode();
+        claims.set("https://aws.amazon.com/roles", value);
+        return claims;
+    }
+
+    private ObjectNode sessionName(JsonNode value) {
+        ObjectNode claims = objectMapper.createObjectNode();
+        claims.set("https://aws.amazon.com/role_session_name", value);
+        return claims;
+    }
+
+    private ObjectNode sessionDuration(JsonNode value) {
+        ObjectNode claims = objectMapper.createObjectNode();
+        claims.set("https://aws.amazon.com/session_duration", value);
+        return claims;
+    }
+
+    /** An assume of {@code target} naming {@code sessionName} and asking for {@code durationSeconds}, either none. */
+    private AssumeRoleWithWebIdentityResponse assume(Role target, String sessionName, Integer durationSeconds,
+                                                     String token) {
+        AssumeRoleWithWebIdentityResponse response = sts.assumeRoleWithWebIdentity(b -> b.roleArn(target.arn())
+                .roleSessionName(sessionName).durationSeconds(durationSeconds).webIdentityToken(token));
+        sessions.add(response.credentials().accessKeyId());
+        return response;
     }
 
     /** The nested claim the IAM user guide gives a token's session tags in, passing Project as {@code value}. */

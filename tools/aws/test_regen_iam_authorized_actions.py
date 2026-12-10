@@ -1216,3 +1216,70 @@ def test_the_built_document_carries_the_vendored_mapping_and_a_malformed_one_is_
     assert r.validate(document, []) == []
     assert ("webIdentityClaims is not each key with the claim it is read from, and the claims a token's audience is "
             "read from, which one key reads") in r.validate(dict(document, webIdentityClaims=broken), [])
+
+
+# --------------------------------------------------------------------------- #
+# webIdentitySession: the claims a web identity token names, limits and authorizes its session with
+# --------------------------------------------------------------------------- #
+SESSION_CLAIMS = {
+    "sessionName": {"member": "RoleSessionName", "claim": "https://aws.amazon.com/role_session_name",
+                    "refused": "ValidationError", "invalid": "InvalidIdentityToken", "sentences": ["a sentence"]},
+    "sessionDuration": {"member": "DurationSeconds", "claim": "https://aws.amazon.com/session_duration", "least": 900,
+                        "most": 43200, "invalid": "InvalidIdentityToken", "sentences": ["a sentence"]},
+    "sessionRole": {"member": "RoleArn", "claim": "https://aws.amazon.com/roles", "invalid": "InvalidIdentityToken",
+                    "key": "sts:RoleAuthorizedByIdp", "authorized": "true", "unclaimed": "false", "delimiter": ";",
+                    "sentences": ["a sentence"], "guideSentences": ["a sentence"]},
+}
+
+
+def test_a_web_identity_session_is_named_limited_and_authorized_by_the_claims_the_api_reference_gives():
+    assert r.web_identity_session(SESSION_CLAIMS) == {
+        "name": {"claim": "https://aws.amazon.com/role_session_name", "member": "RoleSessionName",
+                 "refused": "ValidationError", "invalid": "InvalidIdentityToken"},
+        "duration": {"claim": "https://aws.amazon.com/session_duration", "member": "DurationSeconds", "least": 900,
+                     "most": 43200, "invalid": "InvalidIdentityToken"},
+        "role": {"claim": "https://aws.amazon.com/roles", "member": "RoleArn", "invalid": "InvalidIdentityToken",
+                 "key": "sts:RoleAuthorizedByIdp", "authorized": "true", "unclaimed": "false", "delimiter": ";"}}
+
+
+def test_the_vendored_session_claims_are_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_web_identity_session(tmp_path / "missing.json")
+
+
+NAMED = r.web_identity_session(SESSION_CLAIMS)
+
+
+@pytest.mark.parametrize("broken", [
+    {"name": NAMED["name"]},
+    dict(NAMED, extra={}),
+    dict(NAMED, name=dict(NAMED["name"], claim="role_session_name")),
+    dict(NAMED, name=dict(NAMED["name"], refused="")),
+    dict(NAMED, name={key: value for key, value in NAMED["name"].items() if key != "invalid"}),
+    dict(NAMED, duration=dict(NAMED["duration"], least=43200)),
+    dict(NAMED, duration=dict(NAMED["duration"], least=0)),
+    dict(NAMED, duration=dict(NAMED["duration"], most="43200")),
+    dict(NAMED, duration=dict(NAMED["duration"], least=True)),
+    dict(NAMED, duration=dict(NAMED["duration"], claim="https://example.com/session_duration")),
+    {key: value for key, value in NAMED.items() if key != "role"},
+    dict(NAMED, role=dict(NAMED["role"], key="RoleAuthorizedByIdp")),
+    dict(NAMED, role=dict(NAMED["role"], unclaimed="true")),
+    dict(NAMED, role=dict(NAMED["role"], authorized="yes")),
+    dict(NAMED, role=dict(NAMED["role"], delimiter=";;")),
+    dict(NAMED, role=dict(NAMED["role"], delimiter="a")),
+    dict(NAMED, role={key: value for key, value in NAMED["role"].items() if key != "delimiter"}),
+    [],
+    {},
+    None,
+])
+def test_the_built_document_carries_the_vendored_session_claims_and_malformed_ones_are_refused(broken):
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    assert document["webIdentitySession"] == r.web_identity_session(r.load_web_identity_session())
+    assert document["webIdentitySession"]["name"]["claim"] == "https://aws.amazon.com/role_session_name"
+    assert r.validate(document, []) == []
+    broken_document = dict(document, webIdentitySession=broken)
+    if broken is None:
+        del broken_document["webIdentitySession"]
+    assert ("webIdentitySession is not the claims naming, limiting and authorizing a session, each with its member and "
+            "error codes, the seconds the limiting one takes and the key the authorizing one sets") \
+        in r.validate(broken_document, [])

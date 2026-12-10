@@ -108,6 +108,16 @@ names the claim the token's audience, which the provider's client IDs are checke
 use the value in the azp claim as the aud claim". Both are copied unchanged into
 tools/aws/sources/sts-oidc-claim-keys.json by tools/aws/fetch_sts_oidc_claim_keys.py (`webIdentityClaims`).
 
+The AWS STS API reference names the claims a web identity token names and limits its session with, beside the
+RoleSessionName and DurationSeconds parameters: "When the token carries that claim, its value names the session;
+otherwise the RoleSessionName parameter names it", the two having to agree, and "AWS STS uses the lower of the claim
+and the duration the request asks for", with the codes STS answers a request naming no session or two, and a claim
+outside what it takes, with. Beside RoleArn it names the claim listing the roles a token may assume, "the claim's list
+of role ARNs must include the value of this parameter", and the key that claim sets, sts:RoleAuthorizedByIdp, whose
+entry in the IAM User Guide gives the claim's array and delimited formats and the key's value with the claim and
+without it. tools/aws/fetch_sts_web_identity_session_claims.py copies those sentences unchanged into
+tools/aws/sources/sts-web-identity-session-claims.json (`webIdentitySession`).
+
 CloudWatch's Prometheus-compatible PromQL endpoints are operations neither botocore nor the reference model. The
 CloudWatch user guide's "IAM permissions for PromQL" table gives each endpoint path's required actions, and each
 operation's page the paths its "Valid URIs" give, both copied unchanged into
@@ -188,7 +198,12 @@ SESSION_TAGS = REPO_ROOT / "tools/aws/sources/sts-session-tags.json"
 # The IAM user guide's Default mapping of OIDC claims to condition keys, and its sentence naming the claim a token's
 # audience is read from, as tools/aws/fetch_sts_oidc_claim_keys.py copies them.
 WEB_IDENTITY_CLAIMS = REPO_ROOT / "tools/aws/sources/sts-oidc-claim-keys.json"
+# The AWS STS API reference's sentences on the token claims naming, limiting and authorizing an AssumeRoleWithWebIdentity
+# session, and the IAM User Guide's on the key the roles claim sets, as tools/aws/fetch_sts_web_identity_session_claims.py
+# copies them.
+WEB_IDENTITY_SESSION = REPO_ROOT / "tools/aws/sources/sts-web-identity-session-claims.json"
 CLAIM_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+SESSION_CLAIM_RE = re.compile(r"^https://aws\.amazon\.com/[a-z][a-z0-9_]*$")
 # The AWS Secrets Manager API reference's required permissions of each operation the Service Reference lists as
 # authorized by another of its actions, as tools/aws/fetch_secretsmanager_required_permissions.py copies them.
 REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json"
@@ -705,6 +720,29 @@ def web_identity_claims(source: dict | None) -> dict:
     return {"default": keys, "audience": [source["audience"]["preferred"], source["audience"]["claim"]]}
 
 
+def load_web_identity_session(source: Path = WEB_IDENTITY_SESSION) -> dict:
+    """The vendored claims naming, limiting and authorizing a web identity session. The file is required: without it
+    a request naming no session would go unrefused, since the model no longer requires RoleSessionName."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def web_identity_session(source: dict) -> dict:
+    """The `webIdentitySession` section, from the AWS STS API reference and the IAM User Guide (`source`,
+    `load_web_identity_session`): under `name`, the claim a token names its session in, the request member it wins over
+    and must agree with, and the codes STS refuses a request naming no session or two with (`refused`) and a claim
+    outside the member's constraints with (`invalid`); under `duration`, the claim a token limits its session with, the
+    member whose duration the lower of the two is taken with, the least and most seconds the claim takes, and the code
+    STS refuses a claim outside them with; under `role`, the claim listing the roles a token may assume, the member
+    holding the role, the code STS refuses a role the claim does not list with, the condition key the claim sets and
+    its value with the role listed (`authorized`) and without the claim (`unclaimed`), and the delimiter of the claim's
+    string format."""
+    name, duration, role = source["sessionName"], source["sessionDuration"], source["sessionRole"]
+    return {"name": {key: name[key] for key in ("claim", "member", "refused", "invalid")},
+            "duration": {key: duration[key] for key in ("claim", "member", "least", "most", "invalid")},
+            "role": {key: role[key] for key in ("claim", "member", "invalid", "key", "authorized", "unclaimed",
+                                                "delimiter")}}
+
+
 def load_required_permissions(source: Path = REQUIRED_PERMISSIONS) -> dict | None:
     """The vendored API reference's required permissions, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
@@ -1036,6 +1074,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "perEntry": per_entry_actions(documents, load_required_permissions()),
         "returnedOnlyIf": returned_only_if(documents, load_response_permissions()),
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
+        "webIdentitySession": web_identity_session(load_web_identity_session()),
     }
 
 
@@ -1133,7 +1172,34 @@ def _section_problems(document: dict) -> list[str]:
     if claims is not None and not _web_identity_claims_hold(claims):
         problems.append("webIdentityClaims is not each key with the claim it is read from, and the claims a token's "
                         "audience is read from, which one key reads")
+    if not _web_identity_session_holds(document.get("webIdentitySession")):
+        problems.append("webIdentitySession is not the claims naming, limiting and authorizing a session, each with its "
+                        "member and error codes, the seconds the limiting one takes and the key the authorizing one "
+                        "sets")
     return problems
+
+
+def _web_identity_session_holds(session: object) -> bool:
+    """Whether the web identity session section is a naming, a limiting and an authorizing claim, each a claim URL with
+    the request member it stands beside and its error codes, the limiting one with its least and most seconds, and the
+    authorizing one with the key it sets, the key's two values and a one-character delimiter."""
+    if not isinstance(session, dict) or set(session) != {"name", "duration", "role"}:
+        return False
+    name, duration, role = session["name"], session["duration"], session["role"]
+    if not isinstance(name, dict) or set(name) != {"claim", "member", "refused", "invalid"} \
+            or not isinstance(duration, dict) or set(duration) != {"claim", "member", "least", "most", "invalid"} \
+            or not isinstance(role, dict) \
+            or set(role) != {"claim", "member", "invalid", "key", "authorized", "unclaimed", "delimiter"}:
+        return False
+    texts = [name[key] for key in name] + [duration[key] for key in ("claim", "member", "invalid")] \
+        + [role[key] for key in role]
+    return all(isinstance(text, str) and text for text in texts) \
+        and all(SESSION_CLAIM_RE.match(claim) for claim in (name["claim"], duration["claim"], role["claim"])) \
+        and all(isinstance(duration[key], int) and not isinstance(duration[key], bool) for key in ("least", "most")) \
+        and 0 < duration["least"] < duration["most"] \
+        and re.match(r"^sts:[A-Za-z]+$", role["key"]) is not None \
+        and {role["authorized"], role["unclaimed"]} == {"true", "false"} \
+        and len(role["delimiter"]) == 1 and not role["delimiter"].isalnum()
 
 
 def _web_identity_claims_hold(claims: object) -> bool:
@@ -1361,6 +1427,15 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {WEB_IDENTITY_CLAIMS.relative_to(REPO_ROOT)} no longer says what the IAM user "
                           f"guide does (run tools/aws/fetch_sts_oidc_claim_keys.py)", file=sys.stderr)
                     return 1
+            web_session = load_web_identity_session()
+            if args.source_dir is None:
+                import fetch_sts_web_identity_session_claims
+                if fetch_sts_web_identity_session_claims.stale(web_session,
+                                                               *fetch_sts_web_identity_session_claims.fetch_all()):
+                    print(f"error: {WEB_IDENTITY_SESSION.relative_to(REPO_ROOT)} no longer says what the AWS STS API "
+                          f"reference and the IAM User Guide do (run tools/aws/fetch_sts_web_identity_session_claims.py)",
+                          file=sys.stderr)
+                    return 1
             response_permissions = load_response_permissions()
             if args.source_dir is None and response_permissions is not None:
                 import fetch_lambda_response_permissions
@@ -1418,7 +1493,8 @@ def main(argv: list[str] | None = None) -> int:
                                              load_required_permissions(), endpoint_permissions),
                     "perEntry": per_entry_actions(documents, load_required_permissions()),
                     "returnedOnlyIf": returned_only_if(documents, load_response_permissions()),
-                    "webIdentityClaims": web_identity_claims(claim_keys)}
+                    "webIdentityClaims": web_identity_claims(claim_keys),
+                    "webIdentitySession": web_identity_session(web_session)}
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:
                 untrue.append(f"{section} differs from what AWS gives: expected {json.dumps(value)}")

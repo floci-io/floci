@@ -38,6 +38,7 @@ import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.security.interfaces.RSAPublicKey;
@@ -56,6 +57,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Pattern;
 
 /**
  * Query-protocol handler for STS (Security Token Service) actions.
@@ -885,6 +887,16 @@ public class StsQueryHandler {
             return outcome.denial();
         }
         VerifiedWebIdentity verified = outcome.verified();
+        // A token Floci accepts unverified still names and limits its session as a verified one does.
+        JsonNode unverifiedClaims = verified != null ? null
+                : tokenVerifier.peekClaims(webIdentityToken).orElse(null);
+        sessionName = verified != null ? verified.sessionName()
+                : webIdentitySessionName(unverifiedClaims, sessionName);
+        Integer claimedDuration = verified != null ? verified.sessionDuration()
+                : webIdentitySessionDuration(unverifiedClaims);
+        if (verified == null) {
+            webIdentityRoleAuthorized(unverifiedClaims, roleArn);
+        }
         IamRole role = outcome.role();
         if (role == null) {
             role = iamService.findRole(accountId, roleName).orElse(null);
@@ -910,7 +922,9 @@ public class StsQueryHandler {
         String accessKeyId = "ASIA" + randomId(16);
         String secretKey = randomSecret(40);
         String sessionToken = sessionToken(params);
-        Instant expiration = clock.instant().plusSeconds(durationSeconds);
+        // "AWS STS uses the lower of the claim and the duration the request asks for".
+        Instant expiration = clock.instant().plusSeconds(claimedDuration == null ? durationSeconds
+                : Math.min(durationSeconds, claimedDuration));
 
         String sessionRoleArn = canonicalRoleArn(role, accountId, roleName);
         String assumedRoleArn = assumedRoleArn(sessionRoleArn, accountId, roleName, sessionName);
@@ -996,7 +1010,8 @@ public class StsQueryHandler {
     /** The claims of a token Floci issued and verified, used to fill the response accurately. */
     private record VerifiedWebIdentity(String issuer, String subject, String audience,
                                        Map<String, String> principalTags,
-                                       List<String> transitiveTagKeys, String sourceIdentity) {}
+                                       List<String> transitiveTagKeys, String sourceIdentity,
+                                       String sessionName, Integer sessionDuration) {}
 
     private record WebIdentityOutcome(VerifiedWebIdentity verified, IamRole role, Response denial) {
 
@@ -1111,6 +1126,13 @@ public class StsQueryHandler {
                     e.getMessage(), AwsNamespaces.STS, 400));
         }
 
+        // The token's claims name the session the trust policy reads as sts:RoleSessionName, limit it, and list the
+        // roles it may assume, which sets the key the trust policy reads as sts:RoleAuthorizedByIdp: each is refused
+        // here when the token gives it outside what it takes.
+        sessionName = webIdentitySessionName(claims.claims(), sessionName);
+        Integer sessionDuration = webIdentitySessionDuration(claims.claims());
+        String roleAuthorizedByIdp = webIdentityRoleAuthorized(claims.claims(), roleArn);
+
         if (role.isEmpty() || !IamService.roleArnMatches(roleArn, role.get())) {
             return WebIdentityOutcome.deny(accessDenied(roleArn));
         }
@@ -1136,8 +1158,9 @@ public class StsQueryHandler {
         // passing tags must have the sts:TagSession permission".
         IamAuthorizedActions.Companion taggingKey = IamAuthorizedActions.sessionTags("sts:AssumeRoleWithWebIdentity")
                 .orElse(null);
-        Map<String, List<String>> roleTags = withRequestTags(withSourceIdentity(roleTagKeys(role.get()),
-                sourceIdentityKey, sourceIdentity), claims.principalTags());
+        Map<String, List<String>> roleTags = new LinkedHashMap<>(withRequestTags(withSourceIdentity(
+                roleTagKeys(role.get()), sourceIdentityKey, sourceIdentity), claims.principalTags()));
+        roleTags.put(IamAuthorizedActions.webIdentitySession().role().key(), List.of(roleAuthorizedByIdp));
         if (sourceIdentity != null && !webIdentityTrustEvaluator.allowsCompanion(sourceIdentityKey.action(),
                 role.get().getAssumeRolePolicyDocument(), oidcProviderArn, issuerKeyPrefix, conditionClaims,
                 sessionName, roleTags)) {
@@ -1162,7 +1185,103 @@ public class StsQueryHandler {
 
         return WebIdentityOutcome.allow(
                 new VerifiedWebIdentity(claims.issuer(), claims.subject(), audience,
-                        claims.principalTags(), claims.transitiveTagKeys(), sourceIdentity), role.get());
+                        claims.principalTags(), claims.transitiveTagKeys(), sourceIdentity, sessionName,
+                        sessionDuration), role.get());
+    }
+
+    /**
+     * The session a web identity request is named, as the AWS STS API reference gives it beside RoleSessionName:
+     * "When the token carries that claim, its value names the session; otherwise the RoleSessionName parameter names
+     * it. You must supply one or the other, and if you supply both they must match exactly, including letter case."
+     * A claim outside the parameter's constraints, which it "must meet", is refused with the code the generated table
+     * gives, and a request naming no session or two with the other. The reference gives no message for either, so the
+     * messages are Floci's own.
+     */
+    private static String webIdentitySessionName(JsonNode tokenClaims, String requested) {
+        IamAuthorizedActions.SessionNameClaim naming = IamAuthorizedActions.webIdentitySession().name();
+        // A claim the token sets to null is one it carries, and no string.
+        JsonNode claim = tokenClaims == null ? null : tokenClaims.get(naming.claim());
+        String named = null;
+        if (claim != null) {
+            named = claim.isString() ? JsonNodes.asText(claim) : null;
+            if (named == null || !StsRequestShapes.valueViolations("AssumeRoleWithWebIdentity", naming.member(),
+                    named).isEmpty()) {
+                throw new AwsException(naming.invalid(), "The token claim " + naming.claim()
+                        + " must meet the length and character constraints of " + naming.member() + ".", 400);
+            }
+        }
+        if (named == null && requested == null) {
+            throw new AwsException(naming.refused(), "The request names no session: give " + naming.member()
+                    + ", or a token carrying the " + naming.claim() + " claim.", 400);
+        }
+        if (named != null && requested != null && !named.equals(requested)) {
+            throw new AwsException(naming.refused(), naming.member() + " must match the token claim "
+                    + naming.claim() + " exactly.", 400);
+        }
+        return named != null ? named : requested;
+    }
+
+    /**
+     * The seconds a web identity token limits its session to, as the AWS STS API reference gives it beside
+     * DurationSeconds: "The session_duration claim must be a whole number of seconds from 900 seconds (15 minutes) to
+     * 43200 seconds (12 hours), supplied either as a JSON number or as a numeric string", the bounds and the code a
+     * claim outside them is refused with being the generated table's. Null where the token carries no such claim. The
+     * reference gives no message for the refusal, so the message is Floci's own.
+     */
+    private static Integer webIdentitySessionDuration(JsonNode tokenClaims) {
+        IamAuthorizedActions.SessionDurationClaim limiting = IamAuthorizedActions.webIdentitySession().duration();
+        // A claim the token sets to null is one it carries, and no number.
+        JsonNode claim = tokenClaims == null ? null : tokenClaims.get(limiting.claim());
+        if (claim == null) {
+            return null;
+        }
+        BigDecimal seconds = claim.isNumber() ? claim.decimalValue()
+                : claim.isString() ? decimal(JsonNodes.asText(claim)) : null;
+        if (seconds == null || seconds.stripTrailingZeros().scale() > 0
+                || seconds.compareTo(BigDecimal.valueOf(limiting.least())) < 0
+                || seconds.compareTo(BigDecimal.valueOf(limiting.most())) > 0) {
+            throw new AwsException(limiting.invalid(), "The token claim " + limiting.claim()
+                    + " must be a whole number of seconds from " + limiting.least() + " to " + limiting.most()
+                    + ".", 400);
+        }
+        return seconds.intValueExact();
+    }
+
+    /**
+     * The value of the key the roles claim sets, as the AWS STS API reference gives the claim beside RoleArn: "When the
+     * token carries that claim, the claim's list of role ARNs must include the value of this parameter. Otherwise, AWS
+     * STS returns InvalidIdentityToken". The claim is a JSON array of ARNs or a string of them separated by the
+     * generated table's delimiter, as the IAM User Guide gives its two formats; the key is the table's
+     * {@code authorized} value where the claim lists {@code roleArn}, and its {@code unclaimed} value where the token
+     * carries no such claim. A claim in neither format lists no role. The reference gives no message for the refusal,
+     * so the message is Floci's own.
+     */
+    private static String webIdentityRoleAuthorized(JsonNode tokenClaims, String roleArn) {
+        IamAuthorizedActions.SessionRoleClaim authorizing = IamAuthorizedActions.webIdentitySession().role();
+        JsonNode claim = tokenClaims == null ? null : tokenClaims.get(authorizing.claim());
+        if (claim == null) {
+            return authorizing.unclaimed();
+        }
+        List<String> roles = new ArrayList<>();
+        if (claim.isString()) {
+            roles.addAll(List.of(JsonNodes.asText(claim).split(Pattern.quote(authorizing.delimiter()), -1)));
+        } else if (claim.isArray()) {
+            claim.valueStream().filter(JsonNode::isString).forEach(arn -> roles.add(JsonNodes.asText(arn)));
+        }
+        if (!roles.contains(roleArn)) {
+            throw new AwsException(authorizing.invalid(), "The token claim " + authorizing.claim() + " does not list "
+                    + "the role " + roleArn + ".", 400);
+        }
+        return authorizing.authorized();
+    }
+
+    /** The number {@code text} spells, or null where it spells none. */
+    private static BigDecimal decimal(String text) {
+        try {
+            return new BigDecimal(text);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     /**

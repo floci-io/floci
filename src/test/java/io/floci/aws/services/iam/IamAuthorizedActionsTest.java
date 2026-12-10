@@ -14,6 +14,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -155,6 +156,58 @@ class IamAuthorizedActionsTest {
                 reader + ", " + reader.replace("\"key\": \"aud\"", "\"key\": \"oaud\""))) {
             assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
                     + "\"webIdentityClaims\": {\"default\": [" + rows + "], \"audience\": [\"azp\", \"aud\"]}}")), rows);
+        }
+    }
+
+    /**
+     * The file gives the claims the AWS STS API reference names, limits and authorizes a web identity session with,
+     * beside RoleSessionName, DurationSeconds and RoleArn, with the codes STS refuses a request with, and the key the
+     * roles claim sets with the values the IAM User Guide gives it.
+     */
+    @Test
+    void theFileGivesTheClaimsNamingLimitingAndAuthorizingAWebIdentitySession() {
+        IamAuthorizedActions.WebIdentitySession session = IamAuthorizedActions.webIdentitySession();
+        assertEquals(new IamAuthorizedActions.SessionNameClaim("https://aws.amazon.com/role_session_name",
+                "RoleSessionName", "ValidationError", "InvalidIdentityToken"), session.name());
+        assertEquals(new IamAuthorizedActions.SessionDurationClaim("https://aws.amazon.com/session_duration",
+                "DurationSeconds", 900, 43200, "InvalidIdentityToken"), session.duration());
+        assertEquals(new IamAuthorizedActions.SessionRoleClaim("https://aws.amazon.com/roles", "RoleArn",
+                "InvalidIdentityToken", "sts:RoleAuthorizedByIdp", "true", "false", ";"), session.role());
+    }
+
+    @Test
+    void aMalformedWebIdentitySessionIsRefused() throws IOException {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        String name = "\"name\": {\"claim\": \"https://aws.amazon.com/role_session_name\", \"member\": "
+                + "\"RoleSessionName\", \"refused\": \"ValidationError\", \"invalid\": \"InvalidIdentityToken\"}";
+        String duration = "\"duration\": {\"claim\": \"https://aws.amazon.com/session_duration\", \"member\": "
+                + "\"DurationSeconds\", \"least\": 900, \"most\": 43200, \"invalid\": \"InvalidIdentityToken\"}";
+        String role = "\"role\": {\"claim\": \"https://aws.amazon.com/roles\", \"member\": \"RoleArn\", "
+                + "\"invalid\": \"InvalidIdentityToken\", \"key\": \"sts:RoleAuthorizedByIdp\", \"authorized\": "
+                + "\"true\", \"unclaimed\": \"false\", \"delimiter\": \";\"}";
+        assertNull(IamAuthorizedActions.parse(json("{" + base.substring(0, base.length() - 2) + "}"))
+                .webIdentitySession());
+        assertNull(IamAuthorizedActions.parse(json("{" + base + "\"webIdentitySession\": {}}"))
+                .webIdentitySession());
+        IamAuthorizedActions.WebIdentitySession parsed = IamAuthorizedActions.parse(json("{" + base
+                + "\"webIdentitySession\": {" + name + ", " + duration + ", " + role + "}}")).webIdentitySession();
+        assertEquals(43200, parsed.duration().most());
+        assertEquals(";", parsed.role().delimiter());
+        for (String session : List.of("{" + name + ", " + duration + "}", "{" + duration + ", " + role + "}",
+                "{" + name.replace("https://aws.amazon.com/", "") + ", " + duration + ", " + role + "}",
+                "{" + name.replace("\"ValidationError\"", "\"\"") + ", " + duration + ", " + role + "}",
+                "{" + name + ", " + duration.replace("\"least\": 900", "\"least\": 43200") + ", " + role + "}",
+                "{" + name + ", " + duration.replace("\"least\": 900", "\"least\": \"900\"") + ", " + role + "}",
+                "{" + name + ", " + duration.replace("\"least\": 900", "\"least\": 0") + ", " + role + "}",
+                "{" + name + ", " + duration + ", "
+                        + role.replace("\"sts:RoleAuthorizedByIdp\"", "\"RoleAuthorizedByIdp\"") + "}",
+                "{" + name + ", " + duration + ", " + role.replace("\"false\"", "\"true\"") + "}",
+                "{" + name + ", " + duration + ", " + role.replace("\"false\"", "\"no\"") + "}",
+                "{" + name + ", " + duration + ", " + role.replace("\";\"", "\"x\"") + "}",
+                "{" + name + ", " + duration + ", " + role.replace("\";\"", "\";;\"") + "}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                    + "\"webIdentitySession\": " + session + "}")), session);
         }
     }
 

@@ -2426,5 +2426,29 @@
       "azp",
       "aud"
     ]
+  },
+  "webIdentitySession": {
+    "name": {
+      "claim": "https://aws.amazon.com/role_session_name",
+      "member": "RoleSessionName",
+      "refused": "ValidationError",
+      "invalid": "InvalidIdentityToken"
+    },
+    "duration": {
+      "claim": "https://aws.amazon.com/session_duration",
+      "member": "DurationSeconds",
+      "least": 900,
+      "most": 43200,
+      "invalid": "InvalidIdentityToken"
+    },
+    "role": {
+      "claim": "https://aws.amazon.com/roles",
+      "member": "RoleArn",
+      "invalid": "InvalidIdentityToken",
+      "key": "sts:RoleAuthorizedByIdp",
+      "authorized": "true",
+      "unclaimed": "false",
+      "delimiter": ";"
+    }
   }
 }
