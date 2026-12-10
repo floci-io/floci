@@ -18,12 +18,16 @@ import io.floci.aws.services.cloudformation.provisioners.S3CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SecretTargetAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.cloudformation.provisioners.WafV2CfnProvisioner;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService.AlarmEvaluation;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
 
@@ -43,6 +47,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.services.cloudformation.CloudFormationCloudWatchAlarmIntegrationTest.ROLLBACK_TEMPLATE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -59,6 +64,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -1093,29 +1099,39 @@ class CloudFormationServiceRollbackTest {
      * A stack stored before the snapshot was kept still has a way out: every UPDATE_FAILED
      * resource is owed a rollback, and the template it already holds is kept.
      */
-    @Test
-    void resumeUpdateRollback_withoutAStoredSnapshot_owesEveryUpdateFailedResourceAndKeepsTheTemplate() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void resumeUpdateRollback_withoutAStoredSnapshot_owesEveryUpdateFailedResourceAndKeepsTheTemplate(boolean alarmFailed) {
         Stack stack = new Stack();
         stack.setStackName("legacy-update-rollback-failed");
         stack.setStackId("stack-id");
         stack.setRegion(REGION);
         stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
-        stack.setTemplateBody("current-template");
+        String template = ROLLBACK_TEMPLATE.formatted("legacy-alarm", 20, "", ",\"LogGroup\":{\"Type\":\"AWS::Logs::LogGroup\"}");
+        stack.setTemplateBody(template);
 
         StackResource logGroup = resource("LogGroup", "/lg", "AWS::Logs::LogGroup", "UPDATE_FAILED");
-        StackResource stable = resource("Stable", "/stable", "AWS::Logs::LogGroup", "UPDATE_COMPLETE");
+        StackResource stable = resource("Queue", "legacy-queue", "AWS::SQS::Queue", "UPDATE_COMPLETE");
+        StackResource alarm = resource("Alarm", "legacy-alarm", "AWS::CloudWatch::Alarm",
+                alarmFailed ? "UPDATE_FAILED" : "UPDATE_COMPLETE");
+        stack.getResources().put(alarm.getLogicalId(), alarm);
         stack.getResources().put(logGroup.getLogicalId(), logGroup);
         stack.getResources().put(stable.getLogicalId(), stable);
-        when(provisioner.rollbackUpdate(any(StackResource.class), any())).thenReturn(true);
+        CloudWatchMetricsService metrics = mock(CloudWatchMetricsService.class);
+        CfnResourceDispatcher dispatcher = spy(CfnProvisionerFixture.builder().cloudWatchMetrics(metrics).build());
+        doReturn(true).when(dispatcher).rollbackUpdate(eq(logGroup), any());
 
-        service.resumeUpdateRollback(stack, List.of(), false, REGION);
+        CloudFormationServiceFixture.create(dispatcher).resumeUpdateRollback(stack, List.of(), false, REGION);
 
-        assertEquals("UPDATE_ROLLBACK_COMPLETE", stack.getStatus());
-        assertEquals("current-template", stack.getTemplateBody());
+        verify(metrics, never()).putMetricAlarm(any(), anyString(), any(AlarmEvaluation.class));
+        assertEquals(alarmFailed ? "UPDATE_FAILED" : "UPDATE_COMPLETE", alarm.getStatus());
+        assertEquals(alarmFailed ? "Rollback is not implemented for AWS::CloudWatch::Alarm" : null, alarm.getStatusReason());
+        assertEquals(alarmFailed ? "UPDATE_ROLLBACK_FAILED" : "UPDATE_ROLLBACK_COMPLETE", stack.getStatus());
+        assertEquals(template, stack.getTemplateBody());
         assertEquals("UPDATE_COMPLETE", logGroup.getStatus());
         assertEquals("UPDATE_COMPLETE", stable.getStatus());
-        verify(provisioner).rollbackUpdate(eq(logGroup), any());
-        verify(provisioner, never()).rollbackUpdate(eq(stable), any());
+        verify(dispatcher).rollbackUpdate(eq(logGroup), any());
+        verify(dispatcher, never()).rollbackUpdate(eq(stable), any());
     }
 
     /**

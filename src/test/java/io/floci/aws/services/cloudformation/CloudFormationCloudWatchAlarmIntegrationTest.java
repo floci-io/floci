@@ -29,7 +29,7 @@ class CloudFormationCloudWatchAlarmIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/cloudformation/aws4_request";
     private static final String CW_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/monitoring/aws4_request";
-    private static final String ROLLBACK_TEMPLATE = """
+    static final String ROLLBACK_TEMPLATE = """
             {"Resources": {
               "Queue": {"Type": "AWS::SQS::Queue"},
               "Alarm": {

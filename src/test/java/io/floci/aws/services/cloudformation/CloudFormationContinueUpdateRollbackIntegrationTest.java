@@ -23,6 +23,7 @@ import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.cloudformation.CloudFormationCloudWatchAlarmIntegrationTest.ROLLBACK_TEMPLATE;
 import static io.floci.aws.testing.CfnRequests.cfn;
 import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
 import static io.restassured.RestAssured.given;
@@ -311,18 +312,15 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
         String restoreFailure = "simulated alarm restore failure";
         try (CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
             cfn("CreateStack", stackName)
-                .formParam("TemplateBody", alarmTemplate(stackName, 10, ""))
+                .formParam("TemplateBody", ROLLBACK_TEMPLATE.formatted(stackName, 10, "", ""))
                 .when().post("/").then().statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
             String physicalId = physicalIdUnauthenticated(stackName, "Alarm");
-            assertEquals(stackName, physicalId);
-
             Mockito.clearInvocations(metricsService);
             ArgumentMatcher<MetricAlarm> previousAlarm = alarm -> alarm != null
                     && stackName.equals(alarm.getAlarmName()) && alarm.getThreshold() == 10.0;
             Mockito.doThrow(new IllegalStateException(restoreFailure))
-                    .doCallRealMethod()
-                    .when(metricsService)
+                    .doCallRealMethod().when(metricsService)
                     .putMetricAlarm(argThat(previousAlarm), anyString(), any(AlarmEvaluation.class));
 
             updateAlarmAndAwaitFailedRollback(stackName);
@@ -330,21 +328,17 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
                     .metricAlarms().getFirst().threshold());
 
             cfn("ContinueUpdateRollback", stackName).when().post("/").then().statusCode(200);
-            CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stackName);
-            assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(), () -> alarmStatusReason(stackName));
+            CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
             assertEquals("UPDATE_COMPLETE", resourceStatuses(stackName).get("Alarm"));
             assertEquals(physicalId, physicalIdUnauthenticated(stackName, "Alarm"));
             assertEquals(10.0, cloudWatch.describeAlarms(request -> request.alarmNames(physicalId))
                     .metricAlarms().getFirst().threshold());
-            verify(metricsService, times(2))
-                    .putMetricAlarm(argThat(previousAlarm), anyString(), any(AlarmEvaluation.class));
+            verify(metricsService, times(2)).putMetricAlarm(argThat(previousAlarm), anyString(), any(AlarmEvaluation.class));
 
             String retryFailure = "simulated alarm restore retry failure";
             Mockito.doThrow(new IllegalStateException(restoreFailure), new IllegalStateException(retryFailure))
-                    .doCallRealMethod()
-                    .when(metricsService)
+                    .doCallRealMethod().when(metricsService)
                     .putMetricAlarm(argThat(previousAlarm), anyString(), any(AlarmEvaluation.class));
-
             updateAlarmAndAwaitFailedRollback(stackName);
             cfn("ContinueUpdateRollback", stackName).when().post("/").then().statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_FAILED");
@@ -606,25 +600,10 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
                 """.formatted(dashboardName, title, fail);
     }
 
-    private static String alarmTemplate(String alarmName, int threshold, String extraResources) {
-        return """
-                {"Resources": {
-                  "Queue": {"Type": "AWS::SQS::Queue"},
-                  "Alarm": {
-                    "Type": "AWS::CloudWatch::Alarm",
-                    "Properties": {
-                      "AlarmName": "%s", "Namespace": "AWS/EC2", "MetricName": "CPUUtilization",
-                      "Statistic": "Average", "Period": 300, "EvaluationPeriods": 2,
-                      "ComparisonOperator": "GreaterThanThreshold", "Threshold": %d
-                    }
-                  }%s
-                }}
-                """.formatted(alarmName, threshold, extraResources);
-    }
-
     private static void updateAlarmAndAwaitFailedRollback(String stackName) {
         cfn("UpdateStack", stackName)
-            .formParam("TemplateBody", alarmTemplate(stackName, 20, CfnStackWaits.failingResourceAfter("Alarm")))
+            .formParam("TemplateBody", ROLLBACK_TEMPLATE.formatted(stackName, 20, "",
+                    CfnStackWaits.failingResourceAfter("Alarm")))
             .when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_FAILED");
         assertEquals("UPDATE_FAILED", resourceStatuses(stackName).get("Alarm"));
