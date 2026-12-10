@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit;
  * EKS Auto Mode's load balancing capability, for Services here and for Ingresses through
  * {@link EksAutoModeIngresses}: while a cluster has it on, a Service of type
  * LoadBalancer whose {@code loadBalancerClass} is {@code eks.amazonaws.com/nlb} gets a Network Load Balancer in the
- * cluster's scheme-tagged subnets, one per Availability Zone, as on AWS. Each of the Service's TCP ports gets a target
+ * cluster's subnets for its scheme, one per Availability Zone, as on AWS. Each of the Service's TCP ports gets a target
  * group on its NodePort, with the cluster's node registered by instance ID as node group target groups register it
  * and a TCP health check, and a listener on the Service port. Once the node is registered, its load balancer's DNS name
  * is written to the Service's {@code status.loadBalancer}. The load balancer is deleted with the Service or cluster, or
