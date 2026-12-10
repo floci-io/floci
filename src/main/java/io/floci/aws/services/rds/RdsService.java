@@ -131,6 +131,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     private static final int REPORTED_CLUSTER_ZONES = 3;
     /** Value AWS reports as the OwningService of a secret RDS manages. */
     private static final String MANAGED_SECRET_OWNING_SERVICE = "rds";
+    /** The AWS managed key an instance created with StorageEncrypted and no KmsKeyId is encrypted with. */
+    private static final String DEFAULT_RDS_KMS_KEY_ALIAS = "alias/aws/rds";
     private static final List<ManagedClusterParameterGroup> MANAGED_CLUSTER_PARAMETER_GROUPS = List.of(
             managedDefault("aurora-mysql5.7"),
             managedDefault("aurora-mysql8.0"),
@@ -963,7 +965,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         validateInstanceOptionGroup(optionGroupName, engineParam, engineVersion, effectiveRegion);
         // resolved with the other validations, before a port is taken or a container started
         DbInstanceSettings resolvedSettings = withEffectiveWindows(settings, null)
-                .withKmsKeyId(resolveKmsKeyArn(settings.kmsKeyId(), effectiveRegion));
+                .withKmsKeyId(resolveKmsKeyArn(kmsKeyIdOrDefault(settings, dbClusterIdentifier), effectiveRegion));
         if (isBlank(dbClusterIdentifier) && !isAuroraEngine(engineParam)) {
             resolvedSettings = resolvedSettings.withIopsDefaultType();
             resolvedSettings.validateStorageType();
@@ -5077,6 +5079,20 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             throw kmsKeyNotAccessible(kmsKeyId);
         }
         return key.getArn();
+    }
+
+    /**
+     * The key to resolve for a new instance: the one given or, for a standalone instance created
+     * with {@code StorageEncrypted} and no key, the account's default RDS key, which a live account
+     * reports as the instance's {@code KmsKeyId}. A cluster's instance takes its encryption from
+     * its cluster.
+     */
+    private String kmsKeyIdOrDefault(DbInstanceSettings settings, String dbClusterIdentifier) {
+        if (!isBlank(settings.kmsKeyId()) || !Boolean.TRUE.equals(settings.storageEncrypted())
+                || !isBlank(dbClusterIdentifier) || kmsService == null) {
+            return settings.kmsKeyId();
+        }
+        return DEFAULT_RDS_KMS_KEY_ALIAS;
     }
 
     private static AwsException kmsKeyNotAccessible(String kmsKeyId) {

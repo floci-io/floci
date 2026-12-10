@@ -194,7 +194,9 @@ the windows. The same checks as on AWS apply (`KmsKeyId` needs `StorageEncrypted
 windows are at least 30 minutes and may not overlap). `KmsKeyId` is accepted as a key ARN,
 key id, alias ARN or alias name, resolved against the KMS store in the request's region and
 returned as the key ARN; a key that does not exist or is not enabled is
-`KMSKeyNotAccessibleFault`. Where AWS picks a random window,
+`KMSKeyNotAccessibleFault`. An instance created with `StorageEncrypted` and no `KmsKeyId` is
+encrypted with the account's AWS managed `aws/rds` key, which `DescribeDBInstances` returns as its
+`KmsKeyId`, as AWS does; an instance in a DB cluster takes its encryption from the cluster. Where AWS picks a random window,
 Floci uses `04:00-06:00` and `mon:00:00-mon:03:00` (or, when the window given on create overlaps the
 usual default, a 30-minute window starting where the given one ends); a window given on modify is
 checked against the instance's other window. Modifications apply immediately —

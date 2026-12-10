@@ -216,6 +216,17 @@ class RdsServiceTest {
             key.setArn("arn:aws:kms:" + invocation.getArgument(1) + ":123456789012:key/secrets-manager");
             return key;
         }).when(kmsService).describeKey(eq("alias/aws/secretsmanager"), any());
+        doAnswer(invocation -> {
+            KmsKey key = new KmsKey();
+            key.setArn("arn:aws:kms:" + invocation.getArgument(1) + ":123456789012:key/rds");
+            return key;
+        }).when(kmsService).describeKey(eq("alias/aws/rds"), any());
+        // a snapshot restored from an instance on the default key resolves the key ARN it carries
+        doAnswer(invocation -> {
+            KmsKey key = new KmsKey();
+            key.setArn(invocation.getArgument(0));
+            return key;
+        }).when(kmsService).describeKey(eq("arn:aws:kms:us-east-1:123456789012:key/rds"), any());
         config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
         rdsConfig = mock(EmulatorConfig.RdsServiceConfig.class);
@@ -8364,7 +8375,7 @@ class RdsServiceTest {
     }
 
     @Test
-    void createCopyAndRestoreDbSnapshotPreserveEncryptionWithoutExplicitKmsKey() {
+    void createCopyAndRestoreDbSnapshotPreserveEncryptionAndTheDefaultKmsKey() {
         DbInstance sourceInstance = rdsService.createDbInstance("mydb", "postgres", "13",
                 "admin", "password", "dbname", "db.t3.micro",
                 20, false, null, null, null, null, false, false, null,
@@ -8379,14 +8390,59 @@ class RdsServiceTest {
                 "restored", "copy", "db.t3.micro", null, false,
                 null, null, Map.of(), "us-east-1");
 
+        String defaultKey = "arn:aws:kms:us-east-1:123456789012:key/rds";
         assertTrue(sourceInstance.isStorageEncrypted());
-        assertNull(sourceInstance.getKmsKeyId());
+        assertEquals(defaultKey, sourceInstance.getKmsKeyId());
         assertTrue(snapshot.isStorageEncrypted());
-        assertNull(snapshot.getKmsKeyId());
+        assertEquals(defaultKey, snapshot.getKmsKeyId());
         assertTrue(copy.isStorageEncrypted());
-        assertNull(copy.getKmsKeyId());
+        assertEquals(defaultKey, copy.getKmsKeyId());
         assertTrue(restored.isStorageEncrypted());
-        assertNull(restored.getKmsKeyId());
+        assertEquals(defaultKey, restored.getKmsKeyId());
+    }
+
+    @Test
+    void anEncryptedInstanceCreatedWithoutAKeyIsEncryptedWithTheDefaultRdsKey() {
+        DbInstance instance = rdsService.createDbInstance("default-key", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false, false, null,
+                Map.of(), List.of(), null, null, true,
+                new DbInstanceSettings(true, null, null, null, null, null));
+
+        assertTrue(instance.isStorageEncrypted());
+        assertEquals("arn:aws:kms:us-east-1:123456789012:key/rds", instance.getKmsKeyId());
+        assertEquals("arn:aws:kms:us-east-1:123456789012:key/rds",
+                rdsService.getDbInstance("default-key").getKmsKeyId());
+    }
+
+    @Test
+    void anUnencryptedInstanceHasNoKmsKeyAndTheDefaultKeyIsNotLookedUp() {
+        DbInstance instance = rdsService.createDbInstance("plain", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false, false, null,
+                Map.of(), List.of(), null, null, true,
+                new DbInstanceSettings(null, null, null, null, null, null));
+
+        assertFalse(instance.isStorageEncrypted());
+        assertNull(instance.getKmsKeyId());
+        verify(kmsService, never()).describeKey(eq("alias/aws/rds"), any());
+    }
+
+    @Test
+    void aGivenKmsKeyIsKeptAndTheDefaultKeyIsNotLookedUp() {
+        String given = "arn:aws:kms:us-east-1:123456789012:key/given";
+        KmsKey key = new KmsKey();
+        key.setArn(given);
+        doReturn(key).when(kmsService).describeKey(given, "us-east-1");
+
+        DbInstance instance = rdsService.createDbInstance("own-key", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false, false, null,
+                Map.of(), List.of(), null, null, true,
+                new DbInstanceSettings(true, given, null, null, null, null));
+
+        assertEquals(given, instance.getKmsKeyId());
+        verify(kmsService, never()).describeKey(eq("alias/aws/rds"), any());
     }
 
     @Test
