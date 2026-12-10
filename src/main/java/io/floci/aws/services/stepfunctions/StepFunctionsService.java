@@ -1286,8 +1286,24 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         describeActivity(activityArn); // validate exists
         BlockingQueue<ActivityTask> queue = activityQueues.computeIfAbsent(activityArn,
                 k -> new LinkedBlockingQueue<>());
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         try {
-            return queue.poll(60, TimeUnit.SECONDS);
+            while (true) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    return null;
+                }
+                ActivityTask task = queue.poll(remaining, TimeUnit.NANOSECONDS);
+                if (task == null) {
+                    return null;
+                }
+                synchronized (this) {
+                    PendingTask pending = pendingTaskTokens.get(task.getTaskToken());
+                    if (pending != null && pending.result() == null && activityArn.equals(pending.resourceArn())) {
+                        return task;
+                    }
+                }
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
@@ -1295,9 +1311,15 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     public void enqueueActivityTask(String activityArn, String taskToken, String input) {
-        BlockingQueue<ActivityTask> queue = activityQueues.computeIfAbsent(activityArn,
-                k -> new LinkedBlockingQueue<>());
-        queue.add(new ActivityTask(taskToken, input));
+        synchronized (this) {
+            PendingTask pending = pendingTaskTokens.get(taskToken);
+            if (pending == null || pending.result() != null || !activityArn.equals(pending.resourceArn())) {
+                return;
+            }
+            BlockingQueue<ActivityTask> queue = activityQueues.computeIfAbsent(activityArn,
+                    k -> new LinkedBlockingQueue<>());
+            queue.add(new ActivityTask(taskToken, input));
+        }
     }
 
     public CompletableFuture<JsonNode> registerPendingToken(String token, String accountId, String resourceArn) {
@@ -1403,6 +1425,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             taskHeartbeatNanos.remove(taskToken);
             if (pending != null) {
                 rememberClosed(taskToken, pending);
+                BlockingQueue<ActivityTask> queue = activityQueues.get(pending.resourceArn());
+                if (queue != null) {
+                    queue.removeIf(task -> taskToken.equals(task.getTaskToken()));
+                }
             }
         }
     }
