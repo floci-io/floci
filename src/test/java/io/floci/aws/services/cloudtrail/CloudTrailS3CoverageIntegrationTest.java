@@ -107,6 +107,31 @@ class CloudTrailS3CoverageIntegrationTest {
     }
 
     @Test
+    void createBucketRecordsTheConfigurationItWasSent() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String located = "ct-s3-located-" + suffix;
+        String plain = "ct-s3-plain-" + suffix;
+        String logs = startTrail(suffix, located);
+        given().body("<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
+                        + "<LocationConstraint>eu-west-1</LocationConstraint></CreateBucketConfiguration>")
+                .when().put("/" + located).then().statusCode(200);
+        // S3 answers a request for a bucket in another Region with a redirect, so it is removed in its own.
+        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth("test", "eu-west-1", "s3"),
+                located));
+        given().when().put("/" + plain).then().statusCode(200);
+        removeBucketAfterTest(plain);
+
+        List<JsonNode> records = records(logs, located);
+        assertThat(names(records), contains("CreateBucket"));
+        JsonNode configuration = records.get(0).path("requestParameters").path("CreateBucketConfiguration");
+        assertThat(configuration.path("LocationConstraint").asString(), equalTo("eu-west-1"));
+        assertThat(configuration.path("xmlns").asString(), equalTo("http://s3.amazonaws.com/doc/2006-03-01/"));
+        List<JsonNode> unconfigured = records(logs, plain);
+        assertThat(names(unconfigured), contains("CreateBucket"));
+        assertThat(unconfigured.get(0).path("requestParameters").has("CreateBucketConfiguration"), equalTo(false));
+    }
+
+    @Test
     void bucketCallsReachTheEventHistoryWithoutATrail() {
         String account = String.valueOf(ThreadLocalRandom.current().nextLong(100_000_000_000L, 1_000_000_000_000L));
         String bucket = "ct-s3-history-" + UUID.randomUUID().toString().substring(0, 8);

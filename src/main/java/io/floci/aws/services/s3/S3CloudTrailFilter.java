@@ -84,8 +84,9 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
     }
 
     /**
-     * Holds a bucket configuration's body, which the resource method consumes, so its record can carry it. A
-     * management event reaches the event history whether or not the account has a trail.
+     * Holds a bucket configuration's body, which the resource method consumes, so its record can carry it: a
+     * sub-resource's, or the {@code CreateBucketConfiguration} naming a new bucket's Region. A management event
+     * reaches the event history whether or not the account has a trail.
      */
     @Override
     public void filter(ContainerRequestContext request) throws IOException {
@@ -93,7 +94,8 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
             return;
         }
         S3CloudTrailEvents.Event event = event(request);
-        if (event == null || event.category() != S3CloudTrailEvents.Category.MANAGEMENT || event.subresource() == null) {
+        if (event == null || event.category() != S3CloudTrailEvents.Category.MANAGEMENT
+                || event.subresource() == null && !"CreateBucket".equals(event.name())) {
             return;
         }
         HeldBody held = hold(request.getEntityStream(), MAX_RECORDED_BODY);

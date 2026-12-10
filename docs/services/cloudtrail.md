@@ -135,7 +135,8 @@ named the same way, as AWS's sample events and EventBridge schema for S3's Cloud
   payment, accelerate, and the analytics, inventory, metrics and Intelligent-Tiering configurations).
   `requestParameters` carries `bucketName`, `Host`, the request's query parameters (a sub-resource with an empty
   value, `"versioning": ""`), an XML configuration body as the guide's `PutBucketAcl` record writes one
-  (`"VersioningConfiguration": {"Status": "Suspended", "xmlns": "..."}`, booleans and numbers such as `Days` typed),
+  (`"VersioningConfiguration": {"Status": "Suspended", "xmlns": "..."}`, booleans and numbers such as `Days` typed;
+  for `CreateBucket`, the `CreateBucketConfiguration` that names the bucket's Region),
   a bucket policy as its document under `bucketPolicy`, and the request headers S3 records: for `CreateBucket`
   `x-amz-acl`, `x-amz-object-ownership` and the `x-amz-grant-full-control`, `x-amz-grant-read` and `x-amz-grant-write`
   grants under `accessControlList`, `x-amz-acl` for `PutBucketAcl`, and `x-amz-request-payer` for `GetBucketAcl`,
