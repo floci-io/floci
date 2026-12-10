@@ -38,6 +38,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -475,5 +476,35 @@ class LambdaVersionAliasCfnProvisionerTest {
 
         verify(lambda, never()).putProvisionedConcurrency(any(), any(), any(), anyInt());
         verify(lambda, never()).deleteProvisionedConcurrency(any(), any(), any());
+    }
+
+    @Test
+    void unchangedProvisionedConcurrencyIsNotPutAgainWhenTheAliasMoves() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any()))
+                .thenThrow(new AwsException("ResourceConflictException", "Alias already exists: production", 409));
+        when(lambda.updateAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("4"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+        r.setPhysicalId(ALIAS_ARN);
+
+        provisioner.provision(r, mapper.readTree(WITH_PROVISIONED.replace("\"3\"", "\"4\"")),
+                ProvisionContexts.update("us-east-1", "000000000000", "my-stack", ALIAS_ARN, WITH_PROVISIONED));
+
+        verify(lambda, never()).putProvisionedConcurrency(any(), any(), any(), anyInt());
+        verify(lambda, never()).deleteProvisionedConcurrency(any(), any(), any());
+    }
+
+    @Test
+    void putWaitsWhileThePreviousAllocationIsStillStopping() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        doThrow(new AwsException("ResourceConflictException",
+                "The previous provisioned allocation is still being removed", 409))
+                .doNothing()
+                .when(lambda).putProvisionedConcurrency("us-east-1", "my-fn", "production", 2);
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+
+        provisioner.provision(r, mapper.readTree(WITH_PROVISIONED), ctx());
+
+        verify(lambda, times(2)).putProvisionedConcurrency("us-east-1", "my-fn", "production", 2);
+        assertEquals(ALIAS_ARN, r.getPhysicalId());
     }
 }

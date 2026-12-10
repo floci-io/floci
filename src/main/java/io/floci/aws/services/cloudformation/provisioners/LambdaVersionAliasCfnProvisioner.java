@@ -11,6 +11,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -31,6 +32,9 @@ import java.util.Set;
 public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(LambdaVersionAliasCfnProvisioner.class);
+
+    private static final Duration PROVISIONED_RETIREMENT_WAIT = Duration.ofSeconds(30);
+    private static final Duration PROVISIONED_RETIREMENT_POLL = Duration.ofMillis(200);
 
     private final LambdaService lambdaService;
 
@@ -180,9 +184,13 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             }
         }
 
-        if (provisionedExecutions != null) {
+        // An allocation follows its alias to a new version by itself, so an update that leaves the
+        // configuration as it was does not put it again.
+        if (provisionedExecutions != null && (!ctx.isUpdate()
+                || ctx.changes(r.getResourceType(), props).kindOf("ProvisionedConcurrencyConfig")
+                        != PropertyChanges.Kind.UNCHANGED)) {
             try {
-                lambdaService.putProvisionedConcurrency(ctx.region(), functionName, aliasName, provisionedExecutions);
+                putProvisionedConcurrency(ctx.region(), functionName, aliasName, provisionedExecutions);
             } catch (RuntimeException e) {
                 // A failed resource is not deleted on rollback, and the alias this call just created
                 // would keep its version from being deleted.
@@ -195,6 +203,33 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
 
         r.setPhysicalId(alias.getAliasArn());
         r.getAttributes().put("AliasArn", alias.getAliasArn());
+    }
+
+    /**
+     * Retries while the pool is still stopping the environments of the version the alias left, which
+     * it refuses with a conflict until they are gone.
+     */
+    private void putProvisionedConcurrency(String region, String functionName, String aliasName, int executions) {
+        long deadline = System.nanoTime() + PROVISIONED_RETIREMENT_WAIT.toNanos();
+        while (true) {
+            try {
+                lambdaService.putProvisionedConcurrency(region, functionName, aliasName, executions);
+                return;
+            } catch (AwsException e) {
+                boolean retiring = "ResourceConflictException".equals(e.getErrorCode())
+                        && e.getMessage() != null && e.getMessage().contains("still being removed");
+                if (!retiring || System.nanoTime() > deadline) {
+                    throw e;
+                }
+            }
+            try {
+                Thread.sleep(PROVISIONED_RETIREMENT_POLL.toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while waiting for the previous provisioned allocation of "
+                        + functionName + ":" + aliasName + " to stop", e);
+            }
+        }
     }
 
     private void deleteCreatedAlias(String region, String functionName, String aliasName, RuntimeException cause) {
