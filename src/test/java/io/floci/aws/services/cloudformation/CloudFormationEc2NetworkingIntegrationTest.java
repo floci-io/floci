@@ -31,7 +31,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * every one of the seven networking resources, which the legacy switch left behind. A second case
  * changes a route table's tag and a subnet's MapPublicIpOnLaunch in place next to a resource that
  * fails, and asserts the rollback puts both back. A third provisions a prefix list that a route
- * targets, updates it in place and rolls a change back. The VPC is
+ * targets, updates it in place and rolls a change back. Another routes to a transit gateway attached
+ * through the EC2 API. The VPC is
  * created through the EC2 API and passed in as a literal: {@code Ec2VpcCfnProvisioner} still
  * re-creates a VPC on every update (the #3033 fix), which would rightly replace everything in it.
  */
@@ -556,6 +557,56 @@ class CloudFormationEc2NetworkingIntegrationTest {
           }
         }
         """.formatted(vpcId, family, maxEntries, entries, tags.isEmpty() ? "" : ", \"Tags\": " + tags, boom);
+    }
+
+    private static final String TRANSIT_GATEWAY_STACK = "ec2-networking-tgw-route-it";
+
+    @Test
+    void aRouteCanTargetATransitGatewayAttachedToItsVpc() {
+        String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.44.0.0/16")), "<vpcId>", "</vpcId>");
+        String subnetId = null;
+        String gatewayId = null;
+        String attachmentId = null;
+        try {
+            subnetId = between(ec2("CreateSubnet", Map.of("VpcId", vpcId, "CidrBlock", "10.44.1.0/24")),
+                    "<subnetId>", "</subnetId>");
+            gatewayId = between(ec2("CreateTransitGateway"), "<transitGatewayId>", "</transitGatewayId>");
+            attachmentId = between(ec2("CreateTransitGatewayVpcAttachment", Map.of("TransitGatewayId", gatewayId,
+                    "VpcId", vpcId, "SubnetIds.1", subnetId)), "<transitGatewayAttachmentId>",
+                    "</transitGatewayAttachmentId>");
+            cloudFormation(TRANSIT_GATEWAY_STACK, "CreateStack", """
+            {
+              "Resources": {
+                "Rt": {"Type": "AWS::EC2::RouteTable", "Properties": {"VpcId": "%s"}},
+                "ToTgw": {"Type": "AWS::EC2::Route",
+                          "Properties": {"RouteTableId": {"Ref": "Rt"}, "DestinationCidrBlock": "10.45.0.0/16",
+                                         "TransitGatewayId": "%s"}}
+              },
+              "Outputs": {"RtId": {"Value": {"Ref": "Rt"}}}
+            }
+            """.formatted(vpcId, gatewayId));
+
+            String rtId = XmlParser.extractPairs(describeStacks(TRANSIT_GATEWAY_STACK, "CREATE_COMPLETE"),
+                    "Outputs", "OutputKey", "OutputValue").get("RtId");
+            String routes = ec2("DescribeRouteTables", Map.of("RouteTableId.1", rtId,
+                    "Filter.1.Name", "route.transit-gateway-id", "Filter.1.Value.1", gatewayId));
+            String route = between(routes, "<destinationCidrBlock>10.45.0.0/16</destinationCidrBlock>", "</item>");
+            assertEquals(gatewayId, between(route, "<transitGatewayId>", "</transitGatewayId>"));
+            assertEquals("active", between(route, "<state>", "</state>"));
+        } finally {
+            cloudFormation(TRANSIT_GATEWAY_STACK, "DeleteStack", null);
+            CfnStackWaits.awaitStackDeleted(TRANSIT_GATEWAY_STACK);
+            if (attachmentId != null) {
+                ec2("DeleteTransitGatewayVpcAttachment", Map.of("TransitGatewayAttachmentId", attachmentId));
+            }
+            if (gatewayId != null) {
+                ec2("DeleteTransitGateway", Map.of("TransitGatewayId", gatewayId));
+            }
+            if (subnetId != null) {
+                ec2("DeleteSubnet", Map.of("SubnetId", subnetId));
+            }
+            ec2("DeleteVpc", Map.of("VpcId", vpcId));
+        }
     }
 
     @Test
