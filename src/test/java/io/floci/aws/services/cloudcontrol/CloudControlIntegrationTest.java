@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudcontrol;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AppSyncRequests;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -9,14 +10,19 @@ import io.restassured.parsing.Parser;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iam.IamClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static io.restassured.config.EncoderConfig.encoderConfig;
+import static io.restassured.config.HttpClientConfig.httpClientConfig;
 import static io.restassured.config.RestAssuredConfig.config;
 import static io.restassured.http.ContentType.TEXT;
 import static org.awaitility.Awaitility.await;
@@ -31,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudControlIntegrationTest {
 
     private static final Set<String> TERMINAL_STATUSES = Set.of("SUCCESS", "FAILED", "CANCEL_COMPLETE");
+    private static final Duration CREATE_TIMEOUT = Duration.ofSeconds(2);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String EC2_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
@@ -142,18 +149,53 @@ class CloudControlIntegrationTest {
     void failedCreateReportsTheProvisioningErrorByRequestToken() {
         String contentType = "application/x-amz-json-1.0";
         String desiredState = MAPPER.createObjectNode().put("LogGroupName", "cloudcontrol-missing-group").toString();
-        String create = MAPPER.createObjectNode().put("TypeName", "AWS::Logs::LogStream")
-                .put("DesiredState", desiredState).toString();
-        String token = given()
-                .config(config().encoderConfig(encoderConfig().encodeContentTypeAs(contentType, TEXT)))
-                .contentType(contentType).header("X-Amz-Target", "CloudApiService.CreateResource")
-                .body(create)
-                .when().post("/").then().statusCode(200).extract().path("ProgressEvent.RequestToken");
+        String token = startCreate("AWS::Logs::LogStream", desiredState, contentType, ACCOUNT_A_AUTH);
 
-        JsonNode progress = awaitCreateProgress(token, contentType, null);
+        JsonNode progress = awaitCreateProgress(token, contentType, ACCOUNT_A_AUTH);
 
         assertEquals("FAILED", progress.path("OperationStatus").asString(), progress::toString);
         assertThat(progress.path("StatusMessage").asString(), containsString("log group does not exist"));
+    }
+
+    @Test
+    void failedInlinePolicyCreateCanDeleteItsSuccessfulAttachment() {
+        String role = "cc-partial-" + UUID.randomUUID();
+        String policy = role + "-policy";
+        String type = "AWS::IAM::Policy";
+        String ct = "application/x-amz-json-1.0";
+        String desired = """
+                {"PolicyName":"%s","Roles":["%s","%s-missing"],
+                 "PolicyDocument":{"Version":"2012-10-17","Statement":[
+                   {"Effect":"Allow","Action":"s3:ListAllMyBuckets","Resource":"*"}]}}
+                """.formatted(policy, role, role);
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), "111111111111", Region.US_EAST_1)) {
+            iam.createRole(r -> r.roleName(role).assumeRolePolicyDocument(TRUST_POLICY));
+            try {
+                String token = startCreate(type, desired, ct, ACCOUNT_A_AUTH);
+                JsonNode failed = awaitCreateProgress(token, ct, ACCOUNT_A_AUTH);
+                assertEquals("FAILED", failed.path("OperationStatus").asString(), failed::toString);
+                String identifier = failed.path("Identifier").asString();
+                assertEquals(policy, identifier, failed::toString);
+                assertEquals(List.of(policy), iam.listRolePolicies(r -> r.roleName(role)).policyNames());
+                assertNotFoundWithAuth(type, identifier, ACCOUNT_A_AUTH, ct);
+
+                deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, type, identifier, "SUCCESS");
+                assertTrue(iam.listRolePolicies(r -> r.roleName(role)).policyNames().isEmpty());
+            } finally {
+                for (String name : iam.listRolePolicies(r -> r.roleName(role)).policyNames()) {
+                    iam.deleteRolePolicy(r -> r.roleName(role).policyName(name));
+                }
+                iam.deleteRole(r -> r.roleName(role));
+            }
+        }
+    }
+
+    private String startCreate(String type, String desiredState, String contentType, String auth) {
+        String create = MAPPER.createObjectNode().put("TypeName", type).put("DesiredState", desiredState).toString();
+        return given().config(config().encoderConfig(encoderConfig().encodeContentTypeAs(contentType, TEXT)))
+                .contentType(contentType).header("Authorization", auth)
+                .header("X-Amz-Target", "CloudApiService.CreateResource")
+                .body(create).when().post("/").then().statusCode(200).extract().path("ProgressEvent.RequestToken");
     }
 
     @Test
@@ -365,8 +407,8 @@ class CloudControlIntegrationTest {
     }
 
     private JsonNode awaitCreateProgress(String token, String contentType, String auth) {
-        JsonNode progress = await("Cloud Control create " + token).pollInSameThread()
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50)).atMost(Duration.ofSeconds(2))
+        JsonNode progress = await("Cloud Control create " + token)
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50)).atMost(CREATE_TIMEOUT)
                 .until(() -> requestProgress(token, contentType, auth),
                         event -> TERMINAL_STATUSES.contains(event.path("OperationStatus").asString("")));
         assertEquals(token, progress.path("RequestToken").asString(), progress::toString);
@@ -374,8 +416,11 @@ class CloudControlIntegrationTest {
     }
 
     private JsonNode requestProgress(String token, String contentType, String auth) {
+        int timeoutMillis = Math.toIntExact(CREATE_TIMEOUT.toMillis());
         RequestSpecification request = given()
-                .config(config().encoderConfig(encoderConfig().encodeContentTypeAs(contentType, TEXT)))
+                .config(config().encoderConfig(encoderConfig().encodeContentTypeAs(contentType, TEXT))
+                        .httpClient(httpClientConfig().setParam("http.connection.timeout", timeoutMillis)
+                                .setParam("http.socket.timeout", timeoutMillis)))
                 .contentType(contentType).header("X-Amz-Target", "CloudApiService.GetResourceRequestStatus");
         if (auth != null) {
             request.header("Authorization", auth);

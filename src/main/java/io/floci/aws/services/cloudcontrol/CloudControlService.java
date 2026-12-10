@@ -8,6 +8,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
@@ -54,6 +55,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public class CloudControlService {
 
     private static final String DEFAULT_ACCOUNT = "000000000000";
+    private static final String CLEANUP_KEY_PREFIX = "cleanup/";
 
     private final S3Service s3Service;
     private final Ec2Service ec2Service;
@@ -84,6 +86,8 @@ public class CloudControlService {
      * Entries are dropped when the resource is deleted.
      */
     private final Map<String, CreatedResource> created = new ConcurrentHashMap<>();
+    /** Owned partial creates survive request-token eviction until an explicit delete succeeds. */
+    private final Map<String, PersistedRequest> partialCreates = new ConcurrentHashMap<>();
     /** For the constructors that take no {@link EmulatorConfig}; match its cloudcontrol defaults. */
     private static final int DEFAULT_WORKER_COUNT = 4;
     private static final int DEFAULT_QUEUE_CAPACITY = 64;
@@ -128,8 +132,15 @@ public class CloudControlService {
                             persisted.attributes() == null ? Map.of() : Map.copyOf(persisted.attributes()),
                             persisted.model()));
         }
-        List<AccountAwareStorageBackend.AccountEntry<PersistedRequest>> persistedRequests =
-                requestStore.scanAllAccountEntries(key -> true);
+        List<AccountAwareStorageBackend.AccountEntry<PersistedRequest>> persistedRequests = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<PersistedRequest> entry
+                : requestStore.scanAllAccountEntries(key -> true)) {
+            if (entry.key().startsWith(CLEANUP_KEY_PREFIX)) {
+                partialCreates.put(entry.value().event().requestToken(), entry.value());
+            } else {
+                persistedRequests.add(entry);
+            }
+        }
         persistedRequests.sort(Comparator.comparingLong(
                         (AccountAwareStorageBackend.AccountEntry<PersistedRequest> entry) -> entry.value().createdAt())
                 .thenComparing(entry -> entry.value().event().requestToken()));
@@ -199,7 +210,12 @@ public class CloudControlService {
                                    Map<String, String> attributes, String model) {}
 
     @RegisterForReflection
-    record PersistedRequest(ProgressEvent event, String region, String desiredStateJson, long createdAt) {
+    record PersistedRequest(ProgressEvent event, String region, String desiredStateJson, long createdAt,
+                            Map<String, String> deleteAttributes) {
+        PersistedRequest(ProgressEvent event, String region, String desiredStateJson, long createdAt) {
+            this(event, region, desiredStateJson, createdAt, null);
+        }
+
         PersistedRequest(ProgressEvent event, String region, String desiredStateJson) {
             this(event, region, desiredStateJson, 0L);
         }
@@ -321,7 +337,7 @@ public class CloudControlService {
             try {
                 StackResource resource = provisioner.provisionStandalone(typeName, props, region, accountId);
                 if (resource != null && "CREATE_FAILED".equals(resource.getStatus())) {
-                    recordCreateFailure(pending, resource.getStatusReason());
+                    recordProvisioningFailure(pending, resource, props);
                 } else if (resource == null || resource.getPhysicalId() == null) {
                     recordCreateFailure(pending, "CreateResource is not supported for " + typeName + ".");
                 } else {
@@ -371,6 +387,19 @@ public class CloudControlService {
             return;
         }
         record(pending.failed(message));
+    }
+
+    private void recordProvisioningFailure(ProgressEvent pending, StackResource resource, JsonNode props) {
+        Map<String, String> attributes = resource.getAttributes();
+        if (resource.getPhysicalId() == null || attributes == null
+                || !"true".equals(attributes.get(CfnRollback.ROLLBACK_OWNED_ATTR))) {
+            recordCreateFailure(pending, resource.getStatusReason());
+            return;
+        }
+        String identifier = identifierOf(pending.typeName(), resource.getPhysicalId(), props);
+        ProgressEvent failed = new ProgressEvent(pending.typeName(), identifier, pending.requestToken(),
+                pending.operation(), "FAILED", resource.getStatusReason(), null, pending.accountId());
+        record(failed, Map.copyOf(attributes));
     }
 
     /**
@@ -510,13 +539,22 @@ public class CloudControlService {
         String key = createdKey(accountId, region, typeName, identifier);
         CreatedResource state = created.get(key);
         Map<String, String> attributes = state == null ? Map.of() : state.attributes();
-        if (state == null && hasCreatedResourceForAnotherAccount(region, typeName, identifier, accountId)) {
+        List<PersistedRequest> matching = partialCreates.values().stream()
+                .filter(request -> region.equals(request.region()) && typeName.equals(request.event().typeName())
+                        && identifier.equals(request.event().identifier()))
+                .toList();
+        List<PersistedRequest> owned = matching.stream()
+                .filter(request -> accountId.equals(request.event().accountId())).toList();
+        if (state == null && owned.isEmpty() && (!matching.isEmpty()
+                || hasCreatedResourceForAnotherAccount(region, typeName, identifier, accountId))) {
             return record(new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(),
                     "DELETE", "FAILED", "Resource belongs to another account.", null, accountId));
         }
         boolean custom = typeName != null
                 && (typeName.startsWith("Custom::") || "AWS::CloudFormation::CustomResource".equals(typeName));
-        if (attributes.isEmpty() && (custom || ATTRIBUTE_BACKED_DELETES.contains(typeName))) {
+        boolean deleteFromCreatedStateOrIdentifier = state != null || owned.isEmpty();
+        if (deleteFromCreatedStateOrIdentifier && attributes.isEmpty()
+                && (custom || ATTRIBUTE_BACKED_DELETES.contains(typeName))) {
             // The delete would no-op. Reporting SUCCESS over a resource that is still there is the
             // worse failure, so surface it instead.
             return record(new ProgressEvent(typeName, identifier, UUID.randomUUID().toString(),
@@ -525,10 +563,19 @@ public class CloudControlService {
                     + "not hold for " + identifier + ".", null, accountId));
         }
 
-        RequestScopes.runAs(accountId, region,
-                () -> provisioner.deleteStandalone(typeName, identifier, region, attributes));
-        created.remove(key);
-        removePersistedCreated(accountId, region, typeName, identifier);
+        for (PersistedRequest partial : owned) {
+            RequestScopes.runAs(accountId, region,
+                    () -> provisioner.deleteStandalone(typeName, identifier, region, partial.deleteAttributes()));
+            String token = partial.event().requestToken();
+            requestStore.deleteForAccount(accountId, CLEANUP_KEY_PREFIX + token);
+            partialCreates.remove(token);
+        }
+        if (deleteFromCreatedStateOrIdentifier) {
+            RequestScopes.runAs(accountId, region,
+                    () -> provisioner.deleteStandalone(typeName, identifier, region, attributes));
+            created.remove(key);
+            removePersistedCreated(accountId, region, typeName, identifier);
+        }
         return record(new ProgressEvent(typeName, identifier,
                 UUID.randomUUID().toString(), "DELETE", "SUCCESS", null, null, accountId));
     }
@@ -580,15 +627,28 @@ public class CloudControlService {
      * must not get RequestTokenNotFound.
      */
     private ProgressEvent record(ProgressEvent event) {
-        if (requests.put(event.requestToken(), event) == null) {
-            requestOrder.add(event.requestToken());
-        }
-        PersistedRequest previous = requestStore.getForAccount(
-                event.accountId() == null ? DEFAULT_ACCOUNT : event.accountId(), event.requestToken()).orElse(null);
-        persistRequest(new PersistedRequest(event,
-                previous == null ? null : previous.region(),
+        return record(event, Map.of());
+    }
+
+    private ProgressEvent record(ProgressEvent event, Map<String, String> deleteAttributes) {
+        String accountId = event.accountId() == null ? DEFAULT_ACCOUNT : event.accountId();
+        String token = event.requestToken();
+        PersistedRequest previous = requestStore.getForAccount(accountId, token).orElse(null);
+        String region = previous == null ? null : previous.region();
+        PersistedRequest next = new PersistedRequest(event, region,
                 previous == null ? null : previous.desiredStateJson(),
-                previous == null ? System.currentTimeMillis() : previous.createdAt()));
+                previous == null ? System.currentTimeMillis() : previous.createdAt());
+        if (deleteAttributes.isEmpty()) {
+            persistRequest(next);
+        } else {
+            PersistedRequest cleanup = new PersistedRequest(event, region, null, next.createdAt(), deleteAttributes);
+            requestStore.putAllAtomicallyForAccount(accountId,
+                    Map.of(token, next, CLEANUP_KEY_PREFIX + token, cleanup));
+            partialCreates.put(token, cleanup);
+        }
+        if (requests.put(token, event) == null) {
+            requestOrder.add(token);
+        }
         trimPersistedRequests();
         return event;
     }

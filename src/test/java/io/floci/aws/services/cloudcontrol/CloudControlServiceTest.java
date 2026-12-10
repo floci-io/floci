@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
+import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Vpc;
@@ -29,6 +30,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -111,9 +113,58 @@ class CloudControlServiceTest {
 
         assertEquals("FAILED", result.operationStatus());
         assertEquals(partial.getStatusReason(), result.statusMessage());
+        assertNull(result.identifier());
         AwsException missing = assertThrows(AwsException.class,
                 () -> service.getResource(region, account, type, partial.getPhysicalId()));
         assertEquals("ResourceNotFoundException", missing.getErrorCode());
+    }
+
+    @Test
+    void ownedPartialCreatePreservesPriorSuccessAndDeleteStateAcrossRestart() {
+        String type = "AWS::IAM::Policy";
+        String id = "inline";
+        String account = "111111111111";
+        String region = "us-east-1";
+        Map<String, String> priorTargets = Map.of("InlineRoleTargets", "first-role");
+        Map<String, String> partialTargets = Map.of("InlineRoleTargets", "second-role",
+                CfnRollback.ROLLBACK_OWNED_ATTR, "true");
+        StackResource success = new StackResource();
+        success.setPhysicalId(id);
+        success.setAttributes(priorTargets);
+        StackResource partial = new StackResource();
+        partial.setPhysicalId(id);
+        partial.setAttributes(partialTargets);
+        partial.setStatus("CREATE_FAILED");
+        partial.setStatusReason("The next role does not exist.");
+        CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
+        when(provisioner.provisionStandalone(eq(type), any(), eq(region), eq(account))).thenReturn(success, partial);
+        AccountAwareStorageBackend<CloudControlService.PersistedRequest> requests =
+                AccountAwareStorageBackend.inMemory(account);
+        AccountAwareStorageBackend<CloudControlService.PersistedCreatedResource> created =
+                AccountAwareStorageBackend.inMemory(account);
+        CloudControlService first = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
+                mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), requests, created));
+        String priorToken = first.createResource(region, account, type, "{\"Roles\":[\"first-role\"]}").requestToken();
+        awaitSuccess(first, account, priorToken);
+        String token = first.createResource(region, account, type, "{}").requestToken();
+        CloudControlService.ProgressEvent failed = awaitCreateResult(first, account, token);
+        assertEquals("FAILED", failed.operationStatus());
+        assertEquals(id, failed.identifier());
+        first.shutdown();
+
+        CloudControlService restarted = track(new CloudControlService(mock(S3Service.class), mock(Ec2Service.class),
+                mock(IamService.class), provisioner, JacksonConfig.jsonMapper(), requests, created));
+        assertEquals(failed, restarted.requestStatus(account, token));
+        assertEquals(restarted.requestStatus(account, priorToken).resourceModel(),
+                restarted.getResource(region, account, type, id).properties());
+        assertEquals("FAILED", restarted.deleteResource(region, "222222222222", type, id).operationStatus());
+        assertEquals("FAILED", restarted.deleteResource("us-west-2", account, type, id).operationStatus());
+        verify(provisioner, never()).deleteStandalone(anyString(), anyString(), anyString(), anyMap());
+
+        assertEquals("SUCCESS", restarted.deleteResource(region, account, type, id).operationStatus());
+        verify(provisioner).deleteStandalone(type, id, region, partialTargets);
+        verify(provisioner).deleteStandalone(type, id, region, priorTargets);
+        assertEquals("FAILED", restarted.deleteResource(region, account, type, id).operationStatus());
     }
 
     /**
