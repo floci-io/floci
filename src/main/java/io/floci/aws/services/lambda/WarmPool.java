@@ -540,6 +540,14 @@ public class WarmPool implements ContainerTeardown, Resettable {
         return provisioned.put(region, name, qualifier, count, account);
     }
 
+    ProvisionedConcurrencyPool.Status getProvisioned(String region, String name, String qualifier, String account) {
+        if (provisioned == null) {
+            throw new AwsException("ProvisionedConcurrencyConfigNotFoundException",
+                    "No Provisioned Concurrency Config found for this function", 404);
+        }
+        return provisioned.get(region, name, qualifier, account);
+    }
+
     void deleteProvisioned(String region, String name, String qualifier, String account) {
         if (provisioned != null) {
             provisioned.delete(region, name, qualifier, account);

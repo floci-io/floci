@@ -11,11 +11,14 @@ import io.floci.aws.services.lambda.LambdaConcurrencyLimiter;
 import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.LambdaTargetResolver;
+import io.floci.aws.services.lambda.ProvisionedAllocationRetiringException;
+import io.floci.aws.services.lambda.ProvisionedConcurrencyPool;
 import io.floci.aws.services.lambda.WarmPool;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
@@ -23,12 +26,14 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -55,6 +60,16 @@ class LambdaVersionAliasCfnProvisionerTest {
     private final LambdaService lambda = mock(LambdaService.class);
     private final LambdaVersionAliasCfnProvisioner provisioner = new LambdaVersionAliasCfnProvisioner(lambda);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+
+    @BeforeEach
+    void provisionedAllocationsBecomeReady() {
+        when(lambda.getProvisionedConcurrency(any(), any(), any())).thenReturn(provisionedStatus("READY", null));
+    }
+
+    private static ProvisionedConcurrencyPool.Status provisionedStatus(String status, String reason) {
+        return new ProvisionedConcurrencyPool.Status(2, "READY".equals(status) ? 2 : 0, 0, status, reason,
+                "2026-12-10T00:00:00Z");
+    }
 
     private ProvisionContext ctx() {
         return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "000000000000", "my-stack");
@@ -496,9 +511,8 @@ class LambdaVersionAliasCfnProvisionerTest {
     @Test
     void putWaitsWhileThePreviousAllocationIsStillStopping() throws Exception {
         when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
-        doThrow(new AwsException("ResourceConflictException",
-                "The previous provisioned allocation is still being removed", 409))
-                .doNothing()
+        doThrow(new ProvisionedAllocationRetiringException())
+                .doReturn(provisionedStatus("IN_PROGRESS", null))
                 .when(lambda).putProvisionedConcurrency("us-east-1", "my-fn", "production", 2);
         StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
 
@@ -521,5 +535,53 @@ class LambdaVersionAliasCfnProvisionerTest {
                 ProvisionContexts.update("us-east-1", "000000000000", "my-stack", ALIAS_ARN, WITH_PROVISIONED));
 
         verify(lambda).putProvisionedConcurrency("us-east-1", "my-fn", "live", 2);
+    }
+
+    @Test
+    void aliasCompletesOnlyOnceItsAllocationIsReady() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        when(lambda.putProvisionedConcurrency(any(), any(), any(), anyInt()))
+                .thenReturn(provisionedStatus("IN_PROGRESS", null));
+        when(lambda.getProvisionedConcurrency("us-east-1", "my-fn", "production"))
+                .thenReturn(provisionedStatus("IN_PROGRESS", null), provisionedStatus("READY", null));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+
+        new LambdaVersionAliasCfnProvisioner(lambda, Duration.ofSeconds(5), Duration.ofMillis(1))
+                .provision(r, mapper.readTree(WITH_PROVISIONED), ctx());
+
+        verify(lambda, times(2)).getProvisionedConcurrency("us-east-1", "my-fn", "production");
+        assertEquals(ALIAS_ARN, r.getPhysicalId());
+    }
+
+    @Test
+    void aFailedAllocationFailsTheAliasWithTheInitializationError() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        when(lambda.putProvisionedConcurrency(any(), any(), any(), anyInt()))
+                .thenReturn(provisionedStatus("IN_PROGRESS", null));
+        when(lambda.getProvisionedConcurrency("us-east-1", "my-fn", "production"))
+                .thenReturn(provisionedStatus("FAILED", "Runtime exited with error: exit status 1"));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+
+        RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> provisioner.provision(r, mapper.readTree(WITH_PROVISIONED), ctx()));
+
+        assertTrue(thrown.getMessage().contains("Runtime exited with error: exit status 1"), thrown.getMessage());
+        verify(lambda).deleteAlias("us-east-1", "my-fn", "production");
+    }
+
+    @Test
+    void anAllocationThatNeverBecomesReadyFailsTheAlias() throws Exception {
+        when(lambda.createAlias(any(), any(), any(), any(), any(), any())).thenReturn(alias("3"));
+        when(lambda.putProvisionedConcurrency(any(), any(), any(), anyInt()))
+                .thenReturn(provisionedStatus("IN_PROGRESS", null));
+        when(lambda.getProvisionedConcurrency(any(), any(), any())).thenReturn(provisionedStatus("IN_PROGRESS", null));
+        StackResource r = resource("AWS::Lambda::Alias", "MyFuncAliasproduction");
+
+        RuntimeException thrown = assertThrows(RuntimeException.class,
+                () -> new LambdaVersionAliasCfnProvisioner(lambda, Duration.ofMillis(20), Duration.ofMillis(1))
+                        .provision(r, mapper.readTree(WITH_PROVISIONED), ctx()));
+
+        assertTrue(thrown.getMessage().contains("READY"), thrown.getMessage());
+        verify(lambda).deleteAlias("us-east-1", "my-fn", "production");
     }
 }

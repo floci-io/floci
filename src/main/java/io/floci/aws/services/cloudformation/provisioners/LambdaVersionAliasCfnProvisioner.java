@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.ProvisionedAllocationRetiringException;
+import io.floci.aws.services.lambda.ProvisionedConcurrencyPool;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -34,13 +36,23 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
     private static final Logger LOG = Logger.getLogger(LambdaVersionAliasCfnProvisioner.class);
 
     private static final Duration PROVISIONED_RETIREMENT_WAIT = Duration.ofSeconds(30);
-    private static final Duration PROVISIONED_RETIREMENT_POLL = Duration.ofMillis(200);
+    private static final Duration PROVISIONED_POLL = Duration.ofMillis(200);
+    /** Long enough for a first image pull and a slow runtime initialization. */
+    private static final Duration PROVISIONED_READY_WAIT = Duration.ofMinutes(10);
 
     private final LambdaService lambdaService;
+    private final Duration readyWait;
+    private final Duration poll;
 
     @Inject
     public LambdaVersionAliasCfnProvisioner(LambdaService lambdaService) {
+        this(lambdaService, PROVISIONED_READY_WAIT, PROVISIONED_POLL);
+    }
+
+    LambdaVersionAliasCfnProvisioner(LambdaService lambdaService, Duration readyWait, Duration poll) {
         this.lambdaService = lambdaService;
+        this.readyWait = readyWait;
+        this.poll = poll;
     }
 
     @Override
@@ -192,6 +204,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
                         != PropertyChanges.Kind.UNCHANGED)) {
             try {
                 putProvisionedConcurrency(ctx.region(), functionName, aliasName, provisionedExecutions);
+                awaitProvisionedConcurrency(ctx.region(), functionName, aliasName);
             } catch (RuntimeException e) {
                 // A failed resource is not deleted on rollback, and the alias this call just created
                 // would keep its version from being deleted.
@@ -208,7 +221,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
 
     /**
      * Retries while the pool is still stopping the environments of the version the alias left, which
-     * it refuses with a conflict until they are gone.
+     * it refuses with {@link ProvisionedAllocationRetiringException} until they are gone.
      */
     private void putProvisionedConcurrency(String region, String functionName, String aliasName, int executions) {
         long deadline = System.nanoTime() + PROVISIONED_RETIREMENT_WAIT.toNanos();
@@ -216,20 +229,47 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
             try {
                 lambdaService.putProvisionedConcurrency(region, functionName, aliasName, executions);
                 return;
-            } catch (AwsException e) {
-                boolean retiring = "ResourceConflictException".equals(e.getErrorCode())
-                        && e.getMessage() != null && e.getMessage().contains("still being removed");
-                if (!retiring || System.nanoTime() > deadline) {
+            } catch (ProvisionedAllocationRetiringException e) {
+                if (System.nanoTime() > deadline) {
                     throw e;
                 }
             }
-            try {
-                Thread.sleep(PROVISIONED_RETIREMENT_POLL.toMillis());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted while waiting for the previous provisioned allocation of "
-                        + functionName + ":" + aliasName + " to stop", e);
+            pause(functionName, aliasName);
+        }
+    }
+
+    /**
+     * Waits for the allocation to reach {@code READY}, as CloudFormation does, and fails the resource
+     * with the initialization error when it turns {@code FAILED}.
+     */
+    private void awaitProvisionedConcurrency(String region, String functionName, String aliasName) {
+        long deadline = System.nanoTime() + readyWait.toNanos();
+        while (true) {
+            ProvisionedConcurrencyPool.Status status =
+                    lambdaService.getProvisionedConcurrency(region, functionName, aliasName);
+            String state = status == null ? null : status.status();
+            if ("READY".equals(state)) {
+                return;
             }
+            if ("FAILED".equals(state)) {
+                throw new IllegalStateException("Provisioned concurrency for " + functionName + ":" + aliasName
+                        + " failed: " + (status.reason() != null ? status.reason() : "initialization failed"));
+            }
+            if (System.nanoTime() > deadline) {
+                throw new IllegalStateException("Provisioned concurrency for " + functionName + ":" + aliasName
+                        + " did not become READY within " + readyWait.toSeconds() + " seconds");
+            }
+            pause(functionName, aliasName);
+        }
+    }
+
+    private void pause(String functionName, String aliasName) {
+        try {
+            Thread.sleep(poll.toMillis());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while waiting for the provisioned concurrency of "
+                    + functionName + ":" + aliasName, e);
         }
     }
 
@@ -237,7 +277,7 @@ public class LambdaVersionAliasCfnProvisioner implements CfnResourceProvisioner 
         try {
             lambdaService.deleteAlias(region, functionName, aliasName);
         } catch (RuntimeException cleanup) {
-            LOG.warnv(cleanup, "Could not delete alias {0} of {1} after its provisioned concurrency was refused",
+            LOG.warnv(cleanup, "Could not delete alias {0} of {1} after its provisioned concurrency failed",
                     aliasName, functionName);
             cause.addSuppressed(cleanup);
         }

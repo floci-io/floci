@@ -6,6 +6,7 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
@@ -90,6 +91,12 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
 
     @InjectMock
     ProvisionedConcurrencyPool pool;
+
+    @BeforeEach
+    void allocationsBecomeReady() {
+        when(pool.get(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(new ProvisionedConcurrencyPool.Status(1, 1, 1, "READY", null, "2026-12-10T00:00:00Z"));
+    }
 
     @Test
     void aliasAllocatesResizesAndRemovesProvisionedConcurrency() {
@@ -194,6 +201,28 @@ class CloudFormationLambdaAliasProvisionedConcurrencyIntegrationTest {
 
     private static String provisioned(int executions) {
         return ",\n\"ProvisionedConcurrencyConfig\": {\"ProvisionedConcurrentExecutions\": " + executions + "}";
+    }
+
+    @Test
+    void anAllocationThatFailsToInitializeFailsTheAlias() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-alias-pc-init-" + suffix;
+        String fn = "alias-pc-init-fn-" + suffix;
+        when(pool.put(anyString(), eq(fn), anyString(), anyInt(), anyString()))
+                .thenReturn(new ProvisionedConcurrencyPool.Status(1, 0, 0, "IN_PROGRESS", null,
+                        "2026-12-10T00:00:00Z"));
+        when(pool.get(anyString(), eq(fn), anyString(), anyString()))
+                .thenReturn(new ProvisionedConcurrencyPool.Status(1, 0, 0, "FAILED",
+                        "Runtime exited with error: exit status 1", "2026-12-10T00:00:00Z"));
+
+        cloudFormation(stack, "CreateStack", template(fn, provisioned(1)));
+        assertEquals("ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(stack, CFN_AUTH).status());
+        assertThat(CfnStackWaits.failedResourceReason(stack, CFN_AUTH),
+                containsString("Runtime exited with error: exit status 1"));
+        given().when().get("/2015-03-31/functions/" + fn + "/aliases/live").then().statusCode(404);
+
+        CfnStackWaits.deleteStack(stack, CFN_AUTH);
+        CfnStackWaits.awaitStackDeleted(stack);
     }
 
     private static void cloudFormation(String stack, String action, String templateBody) {
