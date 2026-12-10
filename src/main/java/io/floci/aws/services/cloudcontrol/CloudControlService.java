@@ -24,10 +24,15 @@ import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.Bucket;
+import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PreDestroy;
+import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.event.Reception;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -54,6 +59,7 @@ import java.util.concurrent.atomic.AtomicLong;
 @ApplicationScoped
 public class CloudControlService {
 
+    private static final Logger LOG = Logger.getLogger(CloudControlService.class);
     private static final String DEFAULT_ACCOUNT = "000000000000";
     private static final String CLEANUP_KEY_PREFIX = "cleanup/";
 
@@ -112,6 +118,19 @@ public class CloudControlService {
     private volatile Thread replayDrainer;
     /** How many replayed creates were parked because the worker queue was full at recovery time. */
     private final AtomicLong replayOverflowCount = new AtomicLong();
+
+    /** Let interrupted workers save owned resources before the lifecycle observer flushes storage. */
+    void onStop(@Observes(notifyObserver = Reception.IF_EXISTS) @Priority(1000) ShutdownEvent event) {
+        shutdown();
+        try {
+            if (!executor.awaitTermination(5, TimeUnit.SECONDS)) {
+                LOG.warn("Cloud Control create workers are still running at storage shutdown");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOG.warnv(e, "Interrupted while stopping Cloud Control create workers");
+        }
+    }
 
     @PreDestroy
     void shutdown() {
@@ -179,11 +198,11 @@ public class CloudControlService {
                 try {
                     props = mapper.readTree(persisted.desiredStateJson());
                 } catch (JacksonException e) {
-                    record(normalized.failed("Persisted DesiredState is not valid JSON."));
+                    record(normalized.failed("Persisted DesiredState is not valid JSON."),
+                            persisted.deleteAttributes() == null ? Map.of() : persisted.deleteAttributes());
                     continue;
                 }
-                submitCreate(persisted.region(), accountId, normalized.typeName(),
-                        persisted.desiredStateJson(), normalized.requestToken(), normalized, props, true);
+                submitCreate(persisted.region(), normalized, props, persisted.deleteAttributes(), true);
             }
         }
         trimPersistedRequests();
@@ -320,38 +339,31 @@ public class CloudControlService {
         }
         String token = UUID.randomUUID().toString();
         ProgressEvent pending = new ProgressEvent(typeName, null, token, "CREATE", "IN_PROGRESS", null, null, accountId);
-        record(pending);
-        submitCreate(region, accountId, typeName, desiredStateJson, token, pending, props);
+        persistRequest(new PersistedRequest(pending, region, desiredStateJson, System.currentTimeMillis()));
+        remember(pending);
+        submitCreate(region, pending, props, null, false);
         return pending;
     }
 
-    private void submitCreate(String region, String accountId, String typeName, String desiredStateJson,
-                              String token, ProgressEvent pending, JsonNode props) {
-        submitCreate(region, accountId, typeName, desiredStateJson, token, pending, props, false);
-    }
-
-    private void submitCreate(String region, String accountId, String typeName, String desiredStateJson,
-                              String token, ProgressEvent pending, JsonNode props, boolean replay) {
-        persistRequest(new PersistedRequest(pending, region, desiredStateJson, System.currentTimeMillis()));
+    private void submitCreate(String region, ProgressEvent pending, JsonNode props,
+                              Map<String, String> interruptedAttributes, boolean replay) {
+        String accountId = pending.accountId();
+        String token = pending.requestToken();
         Runnable task = () -> RequestScopes.runAs(accountId, region, () -> {
-            try {
-                StackResource resource = provisioner.provisionStandalone(typeName, props, region, accountId);
-                if (resource != null && "CREATE_FAILED".equals(resource.getStatus())) {
-                    recordProvisioningFailure(pending, resource, props);
-                } else if (resource == null || resource.getPhysicalId() == null) {
-                    recordCreateFailure(pending, "CreateResource is not supported for " + typeName + ".");
-                } else {
-                    String identifier = identifierOf(typeName, resource.getPhysicalId(), props);
-                    String model = resourceModel(region, typeName, resource.getPhysicalId(), props);
-                    CreatedResource createdResource = new CreatedResource(token, accountId,
-                            resource.getAttributes() == null ? Map.of() : Map.copyOf(resource.getAttributes()), model);
-                    created.put(createdKey(accountId, region, typeName, identifier), createdResource);
-                    persistCreated(accountId, region, typeName, identifier, createdResource);
-                    record(new ProgressEvent(typeName, identifier,
-                            token, "CREATE", "SUCCESS", null, model, accountId));
+            ProgressEvent attempt = pending;
+            if (interruptedAttributes != null && !interruptedAttributes.isEmpty()) {
+                try {
+                    provisioner.deleteStandalone(pending.typeName(), pending.identifier(), region, interruptedAttributes);
+                } catch (Exception e) {
+                    recordCreateFailure(pending, "Could not clean up the interrupted create: " + e.getMessage(),
+                            interruptedAttributes);
+                    return;
                 }
-            } catch (Exception e) {
-                recordCreateFailure(pending, e.getMessage() == null ? e.toString() : e.getMessage());
+                attempt = pending.withIdentifier(null);
+                record(attempt);
+            }
+            if (!executor.isShutdown()) {
+                provisionCreate(region, attempt, props);
             }
         });
         try {
@@ -377,29 +389,60 @@ public class CloudControlService {
         }
     }
 
-    /**
-     * Records a create as FAILED, unless Cloud Control is shutting down. Shutdown interrupts in-flight
-     * provisioning, so a failure then is the shutdown's, not the request's: the request stays
-     * persisted as IN_PROGRESS and replays on the next start, like a create still in the queue.
-     */
-    private void recordCreateFailure(ProgressEvent pending, String message) {
-        if (executor.isShutdown()) {
-            return;
+    private void provisionCreate(String region, ProgressEvent pending, JsonNode props) {
+        String typeName = pending.typeName();
+        String accountId = pending.accountId();
+        try {
+            StackResource resource = provisioner.provisionStandalone(typeName, props, region, accountId);
+            if (resource != null && "CREATE_FAILED".equals(resource.getStatus())) {
+                recordProvisioningFailure(pending, resource, props);
+            } else if (resource == null || resource.getPhysicalId() == null) {
+                recordCreateFailure(pending, "CreateResource is not supported for " + typeName + ".", Map.of());
+            } else {
+                String identifier = identifierOf(typeName, resource.getPhysicalId(), props);
+                String model = resourceModel(region, typeName, resource.getPhysicalId(), props);
+                CreatedResource createdResource = new CreatedResource(pending.requestToken(), accountId,
+                        resource.getAttributes() == null ? Map.of() : Map.copyOf(resource.getAttributes()), model);
+                created.put(createdKey(accountId, region, typeName, identifier), createdResource);
+                persistCreated(accountId, region, typeName, identifier, createdResource);
+                record(new ProgressEvent(typeName, identifier, pending.requestToken(),
+                        "CREATE", "SUCCESS", null, model, accountId));
+            }
+        } catch (Exception e) {
+            recordCreateFailure(pending, e.getMessage() == null ? e.toString() : e.getMessage(), Map.of());
         }
-        record(pending.failed(message));
     }
 
     private void recordProvisioningFailure(ProgressEvent pending, StackResource resource, JsonNode props) {
         Map<String, String> attributes = resource.getAttributes();
         if (resource.getPhysicalId() == null || attributes == null
                 || !"true".equals(attributes.get(CfnRollback.ROLLBACK_OWNED_ATTR))) {
-            recordCreateFailure(pending, resource.getStatusReason());
+            recordCreateFailure(pending, resource.getStatusReason(), Map.of());
             return;
         }
         String identifier = identifierOf(pending.typeName(), resource.getPhysicalId(), props);
-        ProgressEvent failed = new ProgressEvent(pending.typeName(), identifier, pending.requestToken(),
-                pending.operation(), "FAILED", resource.getStatusReason(), null, pending.accountId());
-        record(failed, Map.copyOf(attributes));
+        recordCreateFailure(pending.withIdentifier(identifier), resource.getStatusReason(), Map.copyOf(attributes));
+    }
+
+    /**
+     * Records a create as FAILED, unless Cloud Control is shutting down. Shutdown interrupts in-flight
+     * provisioning, so a failure then is the shutdown's, not the request's: the request stays
+     * persisted as IN_PROGRESS and replays on the next start, like a create still in the queue.
+     */
+    private void recordCreateFailure(ProgressEvent pending, String message, Map<String, String> deleteAttributes) {
+        if (!executor.isShutdown()) {
+            record(pending.failed(message), deleteAttributes);
+        } else if (!deleteAttributes.isEmpty()) {
+            // The interrupted worker may need a file channel to persist its cleanup state.
+            boolean interrupted = Thread.interrupted();
+            try {
+                record(pending, deleteAttributes);
+            } finally {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
     }
 
     /**
@@ -635,22 +678,27 @@ public class CloudControlService {
         String token = event.requestToken();
         PersistedRequest previous = requestStore.getForAccount(accountId, token).orElse(null);
         String region = previous == null ? null : previous.region();
-        PersistedRequest next = new PersistedRequest(event, region,
-                previous == null ? null : previous.desiredStateJson(),
-                previous == null ? System.currentTimeMillis() : previous.createdAt());
-        if (deleteAttributes.isEmpty()) {
-            persistRequest(next);
+        String desiredState = previous == null ? null : previous.desiredStateJson();
+        long createdAt = previous == null ? System.currentTimeMillis() : previous.createdAt();
+        if (deleteAttributes.isEmpty() || "IN_PROGRESS".equals(event.operationStatus())) {
+            persistRequest(new PersistedRequest(event, region, desiredState, createdAt,
+                    deleteAttributes.isEmpty() ? null : deleteAttributes));
         } else {
-            PersistedRequest cleanup = new PersistedRequest(event, region, null, next.createdAt(), deleteAttributes);
+            PersistedRequest next = new PersistedRequest(event, region, desiredState, createdAt);
+            PersistedRequest cleanup = new PersistedRequest(event, region, null, createdAt, deleteAttributes);
             requestStore.putAllAtomicallyForAccount(accountId,
                     Map.of(token, next, CLEANUP_KEY_PREFIX + token, cleanup));
             partialCreates.put(token, cleanup);
         }
-        if (requests.put(token, event) == null) {
-            requestOrder.add(token);
+        remember(event);
+        return event;
+    }
+
+    private void remember(ProgressEvent event) {
+        if (requests.put(event.requestToken(), event) == null) {
+            requestOrder.add(event.requestToken());
         }
         trimPersistedRequests();
-        return event;
     }
 
     private void trimPersistedRequests() {
@@ -688,6 +736,11 @@ public class CloudControlService {
 
         ProgressEvent failed(String message) {
             return new ProgressEvent(typeName, identifier, requestToken, operation, "FAILED", message, resourceModel, accountId);
+        }
+
+        ProgressEvent withIdentifier(String resourceIdentifier) {
+            return new ProgressEvent(typeName, resourceIdentifier, requestToken, operation, operationStatus,
+                    statusMessage, resourceModel, accountId);
         }
     }
 

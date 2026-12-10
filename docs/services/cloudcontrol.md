@@ -35,7 +35,11 @@ Cloud Control.
   `CreateResource` beyond that fails with `ThrottlingException` (HTTP 400) and no
   request token; the AWS SDKs retry it automatically. Outside `memory` storage mode,
   creates still `IN_PROGRESS` when Floci stopped are replayed on the next start, even
-  past that limit.
+  past that limit. If shutdown interrupted a create after the provisioner marked a
+  resource as owned, replay first removes that attempt's partial resource using its
+  saved delete attributes. The retry keeps the original request token and can produce
+  a new resource identifier. If cleanup fails, the token reports the failure and the
+  original identifier so the caller can use `DeleteResource`.
 - **`ListResources` / `GetResource` type coverage**: the read side lists
   `AWS::S3::Bucket`, `AWS::EC2::VPC`, `AWS::EC2::Subnet`, `AWS::EC2::SecurityGroup`,
   `AWS::EC2::Instance`, `AWS::EC2::LaunchTemplate`, `AWS::IAM::Role`, `AWS::IAM::User`,
