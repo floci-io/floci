@@ -10,10 +10,11 @@
 # Kept apart from instance-type-catalog.yaml, which feeds DescribeInstanceTypes
 # and does not list these types. This file changes no API response.
 #
-# Only NVIDIA GPU types whose count is certain are listed. A type of a GPU
-# family (g*, gr*, p*) that is missing here is refused while the feature is on,
-# rather than guessed at: AMD (g4ad), fractional GPU (g6f, gr6f) and newer
-# families are left out until their rows are added.
+# Only NVIDIA GPU types whose count is certain are listed. A type of an
+# accelerated family (g*, gr*, p*, inf*, trn*) that is missing here is refused
+# while the feature is on, rather than run on CPU: AMD (g4ad), fractional GPU
+# (g6f, gr6f) and newer families are left out until their rows are added, and
+# Inferentia (inf*) and Trainium (trn*) have no device Floci could attach.
 #
 # Arm GPU types (g5g) are left out on purpose: they run only arm64 AMIs, and
 # RunInstances can check an AMI's architecture only for types in the full

@@ -33,7 +33,7 @@ final class Ec2GpuResolver {
     /**
      * Whether a launch of this type gets GPUs, refusing one whose GPUs this host will not give.
      *
-     * @throws AwsException {@code Unsupported} for a GPU family size Floci has no count for,
+     * @throws AwsException {@code Unsupported} for an accelerated type Floci has no count for,
      *                      {@code InsufficientInstanceCapacity} when the allowed devices fall short
      */
     boolean requestsGpu(String instanceType) {
@@ -48,7 +48,7 @@ final class Ec2GpuResolver {
      * allowed, as CPU and memory limits are not resized either.
      *
      * @throws AwsException {@code UnsupportedOperation} when the GPU count would change, or
-     *                      {@code Unsupported} when the new type is a GPU family size Floci has
+     *                      {@code Unsupported} when the new type is an accelerated type Floci has
      *                      no count for
      */
     void validateTypeChange(String instanceId, String currentType, String newType) {
@@ -93,18 +93,18 @@ final class Ec2GpuResolver {
     /**
      * How many GPUs the type carries: zero for a CPU type.
      *
-     * @throws AwsException {@code Unsupported} for a GPU family size the table does not list
+     * @throws AwsException {@code Unsupported} for an accelerated type the table does not list
      */
     private int gpusOf(String instanceType) {
         Optional<Integer> listed = catalog.gpuCount(instanceType);
         if (listed.isPresent()) {
             return listed.get();
         }
-        if (Ec2InstanceTypeCatalog.isGpuFamily(instanceType)) {
+        if (Ec2InstanceTypeCatalog.isAcceleratorFamily(instanceType)) {
             throw new AwsException("Unsupported",
-                    "Instance type " + instanceType + " is a GPU instance type but is not in Floci's "
-                            + "EC2 GPU table (ec2/instance-type-gpus.yaml), so the number of GPUs it "
-                            + "should receive is unknown. Add it to the table or choose a listed type.",
+                    "Instance type " + instanceType + " is an accelerated instance type but is not in "
+                            + "Floci's EC2 GPU table (ec2/instance-type-gpus.yaml), so Floci has no GPU count "
+                            + "to give it and will not run it without its accelerator. Choose a listed type.",
                     400);
         }
         return 0;

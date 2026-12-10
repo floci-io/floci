@@ -39,13 +39,14 @@ public class Ec2InstanceTypeCatalog {
             "t4g", "unlimited");
 
     /**
-     * The GPU families: g (g4dn, g5, g5g, g6e...), gr (gr6) and p (p3, p4d, p5, p6-b200...).
-     * Used only to decide whether a type missing from {@code ec2/instance-type-gpus.yaml} must
-     * be refused rather than run without a GPU; never to infer a count. Inferentia, Trainium
-     * and other non-GPU accelerators are not GPUs Floci could attach, so they keep running as
-     * before.
+     * The accelerated families: g (g4dn, g5, g5g, g6e...), gr (gr6), p (p3, p4d, p5,
+     * p6-b200...), inf (Inferentia) and trn (Trainium), the same set SageMaker's catalog
+     * refuses. Used only to decide whether a type missing from
+     * {@code ec2/instance-type-gpus.yaml} must be refused rather than run without its
+     * accelerator; never to infer a count. Floci has no device to attach for Inferentia or
+     * Trainium, so those are never listed and are always refused while the feature is on.
      */
-    private static final Pattern GPU_FAMILY = Pattern.compile("(g|gr|p)[0-9].*");
+    private static final Pattern ACCELERATOR_FAMILY = Pattern.compile("(g|gr|p|inf|trn)[0-9].*");
 
     private volatile Loaded loaded;
     private volatile Map<String, Integer> defaultVcpus;
@@ -99,7 +100,7 @@ public class Ec2InstanceTypeCatalog {
 
     /**
      * How many GPUs the type has on AWS, or empty when {@code ec2/instance-type-gpus.yaml} does
-     * not list it. Empty is not "no GPU": see {@link #isGpuFamily(String)}.
+     * not list it. Empty is not "no GPU": see {@link #isAcceleratorFamily(String)}.
      */
     public Optional<Integer> gpuCount(String instanceType) {
         Map<String, Integer> values = gpuCounts;
@@ -123,11 +124,11 @@ public class Ec2InstanceTypeCatalog {
     }
 
     /**
-     * Whether the type belongs to a family whose members carry GPUs on AWS, whether or not
-     * {@link #gpuCount(String)} lists this size. Case sensitive, like {@link #find(String)}.
+     * Whether the type belongs to a family whose members carry an accelerator on AWS, whether
+     * or not {@link #gpuCount(String)} lists this size. Case sensitive, like {@link #find(String)}.
      */
-    public static boolean isGpuFamily(String instanceType) {
-        return instanceType != null && GPU_FAMILY.matcher(familyOf(instanceType)).matches();
+    public static boolean isAcceleratorFamily(String instanceType) {
+        return instanceType != null && ACCELERATOR_FAMILY.matcher(familyOf(instanceType)).matches();
     }
 
     /**

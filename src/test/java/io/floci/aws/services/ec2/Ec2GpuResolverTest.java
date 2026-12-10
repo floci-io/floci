@@ -54,10 +54,21 @@ class Ec2GpuResolverTest {
     }
 
     @Test
-    void nonGpuAcceleratorTypesKeepRunningAsBefore() {
+    void inferentiaAndTrainiumTypesAreRefusedAsSageMakerRefusesThem() {
         Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A));
 
-        // Inferentia and Trainium are not GPUs Floci could attach, so the feature leaves them be.
+        // Floci has no device to attach for them, and running them on CPU would break the rule.
+        for (String instanceType : List.of("inf2.xlarge", "trn1.2xlarge")) {
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> fixture.resolver.requestsGpu(instanceType));
+            assertEquals("Unsupported", refused.getErrorCode());
+        }
+    }
+
+    @Test
+    void inferentiaAndTrainiumTypesLaunchAsBeforeWhileTheFeatureIsOff() {
+        Fixture fixture = new Fixture(false, GpuRequestMode.CDI, List.of(UUID_A));
+
         assertEquals(List.of(), fixture.resolve("inf2.xlarge").deviceRequests());
         assertEquals(List.of(), fixture.resolve("trn1.2xlarge").deviceRequests());
     }
@@ -194,15 +205,17 @@ class Ec2GpuResolverTest {
     }
 
     @Test
-    void gpuFamiliesAreMatchedOnTheLettersBeforeTheGeneration() {
-        assertTrue(Ec2InstanceTypeCatalog.isGpuFamily("g4dn.xlarge"));
-        assertTrue(Ec2InstanceTypeCatalog.isGpuFamily("g5g.metal"));
-        assertTrue(Ec2InstanceTypeCatalog.isGpuFamily("gr6.4xlarge"));
-        assertTrue(Ec2InstanceTypeCatalog.isGpuFamily("p6-b200.48xlarge"));
-        assertFalse(Ec2InstanceTypeCatalog.isGpuFamily("t3.micro"));
-        assertFalse(Ec2InstanceTypeCatalog.isGpuFamily("inf2.xlarge"));
-        assertFalse(Ec2InstanceTypeCatalog.isGpuFamily("gp3"));
-        assertFalse(Ec2InstanceTypeCatalog.isGpuFamily(null));
+    void acceleratedFamiliesAreMatchedOnTheLettersBeforeTheGeneration() {
+        assertTrue(Ec2InstanceTypeCatalog.isAcceleratorFamily("g4dn.xlarge"));
+        assertTrue(Ec2InstanceTypeCatalog.isAcceleratorFamily("g5g.metal"));
+        assertTrue(Ec2InstanceTypeCatalog.isAcceleratorFamily("gr6.4xlarge"));
+        assertTrue(Ec2InstanceTypeCatalog.isAcceleratorFamily("p6-b200.48xlarge"));
+        assertFalse(Ec2InstanceTypeCatalog.isAcceleratorFamily("t3.micro"));
+        assertTrue(Ec2InstanceTypeCatalog.isAcceleratorFamily("inf2.xlarge"));
+        assertTrue(Ec2InstanceTypeCatalog.isAcceleratorFamily("trn1.2xlarge"));
+        assertFalse(Ec2InstanceTypeCatalog.isAcceleratorFamily("i3.large"));
+        assertFalse(Ec2InstanceTypeCatalog.isAcceleratorFamily("gp3"));
+        assertFalse(Ec2InstanceTypeCatalog.isAcceleratorFamily(null));
     }
 
     @Test
