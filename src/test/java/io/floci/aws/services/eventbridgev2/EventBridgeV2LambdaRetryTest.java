@@ -908,7 +908,7 @@ class EventBridgeV2LambdaRetryTest {
     }
 
     @Test
-    void failedDeadLetterSend_isLoggedAndTheNextBatchStillRuns() {
+    void failedDeadLetterSend_isRetriedBeforeTheNextFifoBatchRuns() {
         outcome = attempt -> FUNCTION_ERROR;
         failFirstSend = true;
         subscribe("FIFO", "{\"MaxRetryAttempts\":0}", true, null);
@@ -916,9 +916,10 @@ class EventBridgeV2LambdaRetryTest {
         put(entry("one", "{\"EventGroupId\":\"group-1\"}"));
         put(entry("two", "{\"EventGroupId\":\"group-1\"}"));
 
-        awaitSent(1);
-        assertEquals(2, sendAttempts.get());
-        assertEquals(List.of("one", "two"), invoked);
+        List<String> expected = List.of("invoke one", "dead-letter", "invoke two", "dead-letter");
+        await().atMost(10, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(expected, timeline));
+        assertEquals(3, sendAttempts.get());
+        assertEquals(List.of(Duration.ofMillis(500)), waits);
     }
 
     private void assertWaitingRetryEnds(String type, Runnable cancel) {
