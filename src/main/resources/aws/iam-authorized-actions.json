@@ -268,6 +268,7 @@
       "AttachDataSource": "es:AttachDataSource",
       "AuthorizeVpcEndpointAccess": "es:AuthorizeVpcEndpointAccess",
       "CancelDomainConfigChange": "es:CancelDomainConfigChange",
+      "CancelIngestionJob": "es:CancelIngestionJob",
       "CompareDomainConfiguration": "es:CompareDomainConfiguration",
       "CreateIndex": "es:CreateIndex",
       "CreatePackage": "es:CreatePackage",
@@ -277,6 +278,7 @@
       "DeleteDirectQueryDataSource": "es:DeleteDirectQueryDataSource",
       "DeleteInboundConnection": "es:DeleteInboundConnection",
       "DeleteIndex": "es:DeleteIndex",
+      "DeleteIngestionStream": "es:DeleteIngestionStream",
       "DeletePackage": "es:DeletePackage",
       "DeleteVpcEndpoint": "es:DeleteVpcEndpoint",
       "DeregisterCapability": "es:DeregisterCapability",
@@ -301,6 +303,8 @@
       "GetDirectQueryDataSource": "es:GetDirectQueryDataSource",
       "GetDomainMaintenanceStatus": "es:GetDomainMaintenanceStatus",
       "GetIndex": "es:GetIndex",
+      "GetIngestionJob": "es:GetIngestionJob",
+      "GetIngestionStream": "es:GetIngestionStream",
       "GetMigration": "es:GetMigration",
       "GetPackageVersionHistory": "es:GetPackageVersionHistory",
       "GetUpgradeHistory": "es:GetUpgradeHistory",
@@ -313,6 +317,8 @@
       "ListDomainMaintenances": "es:ListDomainMaintenances",
       "ListDomainNames": "es:ListDomainNames",
       "ListDomainsForPackage": "es:ListDomainsForPackage",
+      "ListIngestionJobs": "es:ListIngestionJobs",
+      "ListIngestionStreams": "es:ListIngestionStreams",
       "ListInsights": "es:ListInsights",
       "ListMigrations": "es:ListMigrations",
       "ListPackagesForDomain": "es:ListPackagesForDomain",
@@ -2533,6 +2539,29 @@
       "unclaimed": "false",
       "delimiter": ";"
     }
+  },
+  "functionUrlInvocation": {
+    "actions": [
+      {
+        "action": "lambda:InvokeFunctionUrl",
+        "keys": {
+          "lambda:FunctionArn": {
+            "member": "FunctionArn"
+          },
+          "lambda:FunctionUrlAuthType": {
+            "member": "AuthType"
+          }
+        }
+      },
+      {
+        "action": "lambda:InvokeFunction",
+        "keys": {
+          "lambda:InvokedViaFunctionUrl": {
+            "value": "true"
+          }
+        }
+      }
+    ]
   },
   "scopeNamespaces": {
     "IoTSecuredTunneling": "iot",

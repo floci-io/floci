@@ -25,6 +25,12 @@ def service(namespace: str, operations: dict[str, list[str]], actions: list[str]
     }
 
 
+# Lambda's two invocation actions with the keys the reference lists for them, which a function URL's invocation reads.
+LAMBDA_INVOKE = {"Name": "lambda", "Operations": [], "Actions": [
+    {"Name": "InvokeFunction", "ActionConditionKeys": ["lambda:EventSourceToken", "lambda:InvokedViaFunctionUrl"]},
+    {"Name": "InvokeFunctionUrl", "ActionConditionKeys": ["aws:ResourceTag/${TagKey}", "lambda:EventSourceToken",
+                                                          "lambda:FunctionArn", "lambda:FunctionUrlAuthType"]}]}
+
 ANCHOR_SERVICES = [
     service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
                     "DeleteMessageBatch": ["sqs:DeleteMessage"],
@@ -35,6 +41,7 @@ ANCHOR_SERVICES = [
     service("budgets", {"CreateBudget": ["aws-portal:ModifyBilling", "budgets:ModifyBudget", "budgets:TagResource"],
                         "DescribeBudgets": ["aws-portal:ViewBilling", "budgets:ViewBudget"]},
             ["ModifyBudget", "TagResource", "ViewBudget"]),
+    LAMBDA_INVOKE,
 ]
 
 
@@ -1363,3 +1370,96 @@ def test_a_malformed_scope_table_is_rejected(scopes):
     document = anchored()
     document["scopeNamespaces"] = scopes
     assert any("scopeNamespaces" in problem for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# function_url_invocation: what a Lambda function URL invocation is checked for
+# --------------------------------------------------------------------------- #
+def url_statement(action: str, operator: str, key: str, value: str) -> dict:
+    return {"Effect": "Allow", "Principal": "*", "Action": action, "Resource": "arn:aws:lambda:us-east-1:1:function:f",
+            "Condition": {operator: {key: value}}}
+
+
+def url_auth_type(auth_type: str, actions: list[str] | None = None, statements: list[dict] | None = None) -> dict:
+    return {"authType": auth_type,
+            "required": {"paragraph": f"If you choose the {auth_type} auth type, ...",
+                         "actions": actions or ["lambda:InvokeFunctionUrl", "lambda:InvokeFunction"]},
+            "example": statements if statements is not None else [
+                url_statement("lambda:InvokeFunctionUrl", "StringEquals", "lambda:FunctionUrlAuthType", auth_type),
+                url_statement("lambda:InvokeFunction", "Bool", "lambda:InvokedViaFunctionUrl", "true")]}
+
+
+# The governance section's key describing what a URL has, with the member the actions configuring a URL set.
+URL_KEYS = [{"key": "lambda:FunctionUrlAuthType", "operations": ["CreateFunctionUrlConfig", "UpdateFunctionUrlConfig"],
+             "member": "AuthType", "row": "...", "says": ["..."]}]
+URL_PERMISSIONS = {"authTypes": [url_auth_type("AWS_IAM"), url_auth_type("NONE")], "keys": URL_KEYS}
+URL_MEMBERS = {"FunctionUrl": "FunctionUrl", "FunctionArn": "FunctionArn", "AuthType": "FunctionUrlAuthType",
+               "InvokeMode": "InvokeMode"}
+
+
+def test_a_function_url_invocation_needs_the_actions_the_guide_names_with_the_keys_it_carries():
+    assert r.function_url_invocation([LAMBDA_INVOKE], URL_PERMISSIONS, URL_MEMBERS) == {"actions": [
+        {"action": "lambda:InvokeFunctionUrl", "keys": {
+            # Each example gives its own auth type: the stored URL's member the page says the key describes.
+            "lambda:FunctionArn": {"member": "FunctionArn"},
+            "lambda:FunctionUrlAuthType": {"member": "AuthType"}}},
+        # Every example gives one value; no member of the URL is named as lambda:EventSourceToken.
+        {"action": "lambda:InvokeFunction", "keys": {"lambda:InvokedViaFunctionUrl": {"value": "true"}}}]}
+
+
+def test_no_guide_or_no_lambda_reference_gives_no_function_url_invocation():
+    assert r.function_url_invocation([LAMBDA_INVOKE], None, URL_MEMBERS) == {}
+    assert r.function_url_invocation([CLOUDWATCH], URL_PERMISSIONS, URL_MEMBERS) == {}
+
+
+@pytest.mark.parametrize(("auth_types", "message"), [
+    ([url_auth_type("AWS_IAM"), url_auth_type("NONE", ["lambda:InvokeFunctionUrl"])],
+     "names .* for NONE but"),
+    ([url_auth_type("AWS_IAM", statements=[url_statement("lambda:InvokeFunctionUrl", "StringEquals",
+                                                         "lambda:FunctionUrlAuthType", "AWS_IAM")]),
+      url_auth_type("NONE")], "AWS_IAM example grants .* but its paragraph names"),
+    # A paragraph read as naming fewer actions than its example grants: the table would drop a check.
+    ([url_auth_type("AWS_IAM", ["lambda:InvokeFunctionUrl"]), url_auth_type("NONE", ["lambda:InvokeFunctionUrl"])],
+     "AWS_IAM example grants .* but its paragraph names"),
+    ([url_auth_type("AWS_IAM", ["lambda:InvokeFunctionUrl", "lambda:InvokeUrl"],
+                    [url_statement("lambda:InvokeFunctionUrl", "StringEquals", "lambda:FunctionUrlAuthType",
+                                   "AWS_IAM"), url_statement("lambda:InvokeUrl", "Bool", "lambda:Url", "true")]),
+      url_auth_type("NONE", ["lambda:InvokeFunctionUrl", "lambda:InvokeUrl"],
+                    [url_statement("lambda:InvokeFunctionUrl", "StringEquals", "lambda:FunctionUrlAuthType", "NONE"),
+                     url_statement("lambda:InvokeUrl", "Bool", "lambda:Url", "true")])],
+     "which the reference does not list"),
+    ([url_auth_type("AWS_IAM", statements=[
+        url_statement("lambda:InvokeFunctionUrl", "StringEquals", "lambda:Principal", "AWS_IAM"),
+        url_statement("lambda:InvokeFunction", "Bool", "lambda:InvokedViaFunctionUrl", "true")]),
+      url_auth_type("NONE")], "which the reference does not list for it"),
+    ([url_auth_type("AWS_IAM", statements=[
+        url_statement("lambda:InvokeFunctionUrl", "StringEquals", "lambda:FunctionUrlAuthType", "AWS_IAM"),
+        url_statement("lambda:InvokeFunction", "Bool", "lambda:InvokedViaFunctionUrl", "false")]),
+      url_auth_type("NONE")], "neither each auth type's own nor one value for all"),
+])
+def test_function_url_permissions_that_no_longer_say_one_thing_fail_the_generation(auth_types, message):
+    with pytest.raises(ValueError, match=message):
+        r.function_url_invocation([LAMBDA_INVOKE], {"authTypes": auth_types, "keys": URL_KEYS}, URL_MEMBERS)
+
+
+@pytest.mark.parametrize("described", [[], [{**URL_KEYS[0], "member": "Type"}]])
+def test_an_auth_type_key_the_page_gives_no_member_of_the_stored_url_fails_the_generation(described):
+    with pytest.raises(ValueError, match="lambda:FunctionUrlAuthType for lambda:InvokeFunctionUrl .* neither"):
+        r.function_url_invocation([LAMBDA_INVOKE], {**URL_PERMISSIONS, "keys": described}, URL_MEMBERS)
+
+
+@pytest.mark.parametrize("invocation", [
+    None,
+    {"actions": []},
+    {"actions": [{"action": "iam:PassRole", "keys": {}}]},
+    {"actions": [{"action": "lambda:InvokeFunction", "keys": {"lambda:InvokedViaFunctionUrl": {}}}]},
+    {"actions": [{"action": "lambda:InvokeFunction",
+                  "keys": {"lambda:InvokedViaFunctionUrl": {"member": "A", "value": "true"}}}]},
+    {"actions": [{"action": "lambda:InvokeFunctionUrl", "keys": {"lambda:FunctionUrlAuthType": {"member": "AuthType"},
+                                                                  "lambda:FunctionArn": {"member": "FunctionArn"}}}]},
+    {"actions": [{"action": "lambda:InvokeFunction", "keys": {}}, {"action": "lambda:InvokeFunction", "keys": {}}]},
+])
+def test_a_malformed_function_url_invocation_is_rejected(invocation):
+    document = anchored()
+    document["functionUrlInvocation"] = invocation
+    assert any(problem.startswith("functionUrlInvocation") for problem in r.validate(document, []))

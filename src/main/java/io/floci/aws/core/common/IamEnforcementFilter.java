@@ -2,6 +2,8 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestOperationResolver.ResolvedOperation;
+import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
+import io.floci.aws.core.common.auth.SigV4aSignature;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.S3DataEvents;
 import io.floci.aws.services.cloudwatch.metrics.OtlpMetricsController;
@@ -1393,6 +1395,102 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * Authorizes {@code action} on {@code resource} for the caller signing a request whose route maps no action, which
+     * {@link #filter} lets through for its handler to check, as {@link #filter} checks a request's own action: the
+     * request has to carry a credential IAM knows, and the caller's policies and the resource's decide together, with
+     * the resource's tags and {@code requestConditions} as condition keys. A function URL whose auth type is AWS_IAM is
+     * invoked so: "users who need to invoke your Lambda function URL must have the lambda:InvokeFunctionUrl and
+     * lambda:InvokeFunction permissions". Nothing is checked with IAM enforcement off.
+     *
+     * <p>The caller is the one {@code Credential} the signature verifier reads ({@link SigV4AuthorizationHeader}), so a
+     * header that names a second credential elsewhere in its text is never evaluated as that other key. The credential
+     * has to be scoped to the action's service, as SigV4 requires of a request to that service; the route maps no
+     * action, so nothing else holds a request signed for another service to it. An account's root key is
+     * checked as the account's root even where no service control policy limits it, which {@link #filter} lets act
+     * unchecked in its own account: a resource reached by its own address, as a function URL is, may be another
+     * account's, whose policy then has to allow the root.
+     *
+     * @throws AwsException when the request carries no readable credential, one scoped to another service or one IAM
+     *         does not know, with the codes {@link #filter} answers an inactive key or an expired session with, and as
+     *         {@code AccessDenied} when the policies refuse the action
+     */
+    public void authorizeSignedCaller(String authorizationHeader, String action, String resource,
+                                      Map<String, List<String>> requestConditions) {
+        if (!enforces()) {
+            return;
+        }
+        String credentialScope = action.split(":", 2)[0];
+        String signedCredential = signedCredential(authorizationHeader);
+        String akid = signedCredential == null ? null : accountResolver.extractAccessKeyId(signedCredential);
+        String signedFor = signedCredential == null ? null : extractCredentialScope(signedCredential);
+        if (akid == null || signedFor == null) {
+            throw new AwsException("MissingAuthenticationTokenException", MISSING_AUTHENTICATION_TOKEN, 403);
+        }
+        if (!credentialScope.equals(IamAuthorizedActions.namespaceOf(signedFor))) {
+            throw new AwsException("InvalidSignatureException",
+                    "Credential should be scoped to correct service: '" + credentialScope + "'.", 403);
+        }
+        if (LEGACY_ACCESS_KEY_ID.equals(akid)) {
+            return;
+        }
+        String accountId = resolveCredentialAccountId(akid, signedCredential);
+        if (!akid.equals(accountId) && !iamService.isKnownAccessKey(akid)) {
+            throw unrecognizedClientException(credentialScope);
+        }
+        Map<String, List<String>> conditions = conditionContextResolver.withResourceContext(
+                requestConditions == null ? Map.of() : requestConditions, action, resource);
+        authorizeAdditionalResource(signedCredential, action, resource, null, null, null, conditions, true);
+    }
+
+    /**
+     * The header's one {@code Credential} parameter as the signature verifier parses it, alone behind its algorithm, or
+     * null for a header that carries none or names it twice.
+     */
+    private static String signedCredential(String authorizationHeader) {
+        for (String algorithm : List.of(AccountResolver.SIGV4_SCHEME, SigV4aSignature.ALGORITHM)) {
+            SigV4AuthorizationHeader signed = SigV4AuthorizationHeader.parse(authorizationHeader, algorithm);
+            if (signed != null) {
+                return signed.credential() == null || signed.credential().isBlank()
+                        ? null : algorithm + " Credential=" + signed.credential();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Whether a caller no credential names may take {@code action} on {@code resource}, which only the resource's own
+     * policy can allow, with the resource's tags and {@code requestConditions} as condition keys: a function URL whose
+     * auth type is NONE is invoked so ("Lambda doesn't use IAM to authenticate requests to your function URL. However,
+     * your function must have a resource-based policy that allows lambda:InvokeFunctionUrl and
+     * lambda:InvokeFunction"). Always, with IAM enforcement off.
+     */
+    public boolean allowsAnonymousCaller(String action, String resource, Map<String, List<String>> requestConditions) {
+        if (!enforces()) {
+            return true;
+        }
+        String resourcePolicyScope = catalog.canonicalCredentialScope(action.split(":", 2)[0]);
+        List<ResourcePolicyProvider.ResourcePolicy> resourcePolicies =
+                resolveResourcePolicies(resourcePolicyScope, action, resource);
+        List<String> policyDocs = resourcePolicies.stream()
+                .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
+                .filter(doc -> doc != null && !doc.isBlank())
+                .toList();
+        String region = requestContext.getRegion() == null ? config.defaultRegion() : requestContext.getRegion();
+        Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
+                conditionContextResolver.withResourceContext(
+                        requestConditions == null ? Map.of() : requestConditions, action, resource),
+                resource, region, null, ResourcePolicyProviders.ownerAccount(resourcePolicies, resource), action);
+        ResourcePolicyDecision decision = policyDocs.isEmpty() ? ResourcePolicyDecision.NEUTRAL
+                : evaluator.evaluateResourcePolicyFor(policyDocs, RequestPrincipal.anonymous(), action, resource,
+                        context);
+        if (decision != ResourcePolicyDecision.ALLOW) {
+            LOG.infov("IAM enforcement DENY: anonymous action={0} resource={1}", action, resource);
+            return false;
+        }
+        return true;
+    }
+
+    /**
      * Authorizes a secondary resource using an already principal-filtered resource-policy
      * decision. This preserves explicit-deny precedence while allowing either the identity or
      * resource policy to provide the base grant.
@@ -1430,7 +1528,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             ResourcePolicyDecision resourcePolicyDecision,
             String resourceOwnerAccountId) {
         authorizeAdditionalResource(authorizationHeader, action, resource, resourcePolicyDecision,
-                resourceOwnerAccountId, null, null);
+                resourceOwnerAccountId, null, null, false);
     }
 
     /**
@@ -1456,7 +1554,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             String action,
             String resource,
             Map<String, List<String>> requestConditions) {
-        authorizeAdditionalResource(authorizationHeader, action, resource, null, null, null, requestConditions);
+        authorizeAdditionalResource(authorizationHeader, action, resource, null, null, null, requestConditions, false);
     }
 
     /**
@@ -1489,7 +1587,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     public void authorizePostObject(String authorizationHeader, String resource, String region,
                                     Map<String, List<String>> requestConditions) {
         authorizeAdditionalResource(authorizationHeader, "s3:PutObject", resource, null, null,
-                new DeniedEvent("PostObject", region), requestConditions);
+                new DeniedEvent("PostObject", region), requestConditions, false);
     }
 
     /** A CloudTrail record to write when IAM refuses a request: its event name and its Region. */
@@ -1497,8 +1595,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
-     * As the public overloads; a denial is also recorded in CloudTrail when {@code deniedEvent} is given, and
-     * {@code requestConditions}, when given, joins the condition context.
+     * As the public overloads; a denial is also recorded in CloudTrail when {@code deniedEvent} is given,
+     * {@code requestConditions}, when given, joins the condition context, and an account's root key is checked as the
+     * account's root, its service control policies aside, when {@code accountRootChecked} is set
+     * ({@link #authorizeSignedCaller}).
      */
     private void authorizeAdditionalResource(
             String authorizationHeader,
@@ -1507,7 +1607,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             ResourcePolicyDecision resourcePolicyDecision,
             String resourceOwnerAccountId,
             DeniedEvent deniedEvent,
-            Map<String, List<String>> requestConditions) {
+            Map<String, List<String>> requestConditions,
+            boolean accountRootChecked) {
         if (!config.services().iam().enforcementEnabled()) {
             return;
         }
@@ -1556,7 +1657,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // no action maps the route. For both, S3's own request authentication refuses an
             // unknown key when S3 auth enforcement is on; with it off, the request proceeds as an
             // unsigned one would.
-            Caller caller = callerOf(akid, accountId, now);
+            Caller caller = callerOf(akid, accountId, now, accountRootChecked);
             if (caller == null) {
                 return;
             }
@@ -1613,7 +1714,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return Optional.empty();
         }
         String accountId = requestContext.getAccountId();
-        Caller caller = callerOf(akid, accountId, clock.instant());
+        Caller caller = callerOf(akid, accountId, clock.instant(), false);
         if (caller == null) {
             return Optional.empty();
         }
@@ -1706,15 +1807,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /**
      * The caller {@code akid} acts as in {@code accountId}: the policies IAM holds for it, or, for the account's own
      * root key, which IAM holds none for, an allow of everything its service control policies still limit. Null for
-     * a key IAM holds nothing for and has nothing else to check it against.
+     * a key IAM holds nothing for and has nothing else to check it against, and for a root key no service control
+     * policy limits unless {@code accountRootChecked}, when the resource's own policy still has a say.
      */
-    private Caller callerOf(String akid, String accountId, Instant now) {
+    private Caller callerOf(String akid, String accountId, Instant now, boolean accountRootChecked) {
         List<List<String>> scpLevels = scpProvider.isResolvable()
                 ? scpProvider.get().effectiveScpLevels(accountId) : null;
         boolean accountRootPrincipal = false;
         CallerContext caller = iamService.resolveCallerContext(akid, now);
         if (caller == null) {
-            if (scpLevels == null || !akid.equals(accountId)) {
+            if (!akid.equals(accountId) || (scpLevels == null && !accountRootChecked)) {
                 return null;
             }
             caller = CallerContext.of(List.of(ROOT_ALLOW_ALL));

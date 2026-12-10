@@ -31,7 +31,9 @@ it. Two readings say which, and where:
     page does not say which value of holds the key, and a member the request carries in its path are not read.
   - `lambda`: a Lambda Web Functions request is checked with the endpoint's authType as
     `lambda:Request/WebFunctionAuthType`, the one the request names, and `lambda:Resource/WebFunctionAuthType`, the
-    one the endpoint has before the request, read from the stored endpoint.
+    one the endpoint has before the request, read from the stored endpoint. A CreateFunctionUrlConfig or
+    UpdateFunctionUrlConfig request is checked with the `AuthType` it sets as `lambda:FunctionUrlAuthType`, which
+    AddPermission's request, named so, carries by name (`NAMED_BESIDE_PAGE_NAMESPACES`).
   - `route53`: a ChangeResourceRecordSets request is checked with every change's action, record type and record name
     as `route53:ChangeResourceRecordSetsActions`, `...RecordTypes` and `...NormalizedRecordNames`. The names are read
     as `DNSName` members, which Route 53 spells as AWS normalizes them for the key, through the spelling the service
@@ -118,6 +120,7 @@ import fetch_eic_tunnel_parameters
 import fetch_eks_conditions
 import fetch_eventbridge_conditions
 import fetch_lambda_conditions
+import fetch_lambda_function_url_permissions
 import fetch_route53_conditions
 import fetch_s3tables_conditions
 import fetch_sts_source_identity
@@ -154,7 +157,13 @@ FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
 # `lambda:Request/WebFunctionAuthType` as "the auth type specified in the request" of three operations, and
 # `lambda:Resource/WebFunctionAuthType` as "the auth type configured on the web function endpoint resource";
 # tools/aws/fetch_lambda_conditions.py vendors that page and `vendored_service` reads it, the first from the request's
-# `authType`, the second from the stored endpoint. And granted for STS: the IAM user guide's page on source identity says "to pass source identity while
+# `authType`, the second from the stored endpoint; and its developer guide's page on function URL access control lists
+# "lambda:CreateFunctionUrlConfig – Create a function URL and set its AuthType" and "lambda:UpdateFunctionUrlConfig –
+# Update a function URL configuration and its AuthType" among the actions configuring a URL, and
+# "lambda:FunctionUrlAuthType – Defines an enum value describing the auth type that your function URL uses" among its
+# keys; tools/aws/fetch_lambda_function_url_permissions.py vendors that page and `vendored_service` reads the key from
+# the two requests' `AuthType`, in botocore's `lambda` model, as Lambda Web Functions' keys are read in its
+# `lambda-web` model. And granted for STS: the IAM user guide's page on source identity says "to pass source identity while
 # assuming a role, use the -–source-identity AWS CLI option or the SourceIdentity AWS API parameter", and "when an
 # identity sets a source identity, the sts:SourceIdentity key is present in the request";
 # tools/aws/fetch_sts_source_identity.py vendors that page and `vendored_service` reads it. And granted for S3 Tables:
@@ -168,22 +177,24 @@ FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
 # as the ARN followed by `:1` and the DRAFT version's as the ARN alone; tools/aws/fetch_bedrock_guardrail_conditions.py
 # vendors the three pages and `vendored_service` reads them. Each file is written by its own script from the page,
 # unchanged, and nothing about an operation is stated here.
-CONDITION_SOURCES: dict[str, dict] = {
-    "eks": {"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
-            "fetcher": fetch_eks_conditions},
-    "events": {"model": "events", "source": REPO_ROOT / "tools/aws/sources/eventbridge-condition-keys.json",
-               "fetcher": fetch_eventbridge_conditions},
-    "lambda": {"model": "lambda-web", "source": REPO_ROOT / "tools/aws/sources/lambda-condition-keys.json",
-               "fetcher": fetch_lambda_conditions},
-    "route53": {"model": "route53", "source": REPO_ROOT / "tools/aws/sources/route53-condition-keys.json",
-                "fetcher": fetch_route53_conditions},
-    "sts": {"model": "sts", "source": REPO_ROOT / "tools/aws/sources/sts-source-identity.json",
-            "fetcher": fetch_sts_source_identity},
-    "s3tables": {"model": "s3tables", "source": REPO_ROOT / "tools/aws/sources/s3tables-condition-keys.json",
-                 "fetcher": fetch_s3tables_conditions},
-    "bedrock": {"model": "bedrock-runtime",
-                "source": REPO_ROOT / "tools/aws/sources/bedrock-guardrail-condition-keys.json",
-                "fetcher": fetch_bedrock_guardrail_conditions},
+CONDITION_SOURCES: dict[str, list[dict]] = {
+    "eks": [{"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
+             "fetcher": fetch_eks_conditions}],
+    "events": [{"model": "events", "source": REPO_ROOT / "tools/aws/sources/eventbridge-condition-keys.json",
+                "fetcher": fetch_eventbridge_conditions}],
+    "lambda": [{"model": "lambda-web", "source": REPO_ROOT / "tools/aws/sources/lambda-condition-keys.json",
+                "fetcher": fetch_lambda_conditions},
+               {"model": "lambda", "source": REPO_ROOT / "tools/aws/sources/lambda-function-url-permissions.json",
+                "fetcher": fetch_lambda_function_url_permissions}],
+    "route53": [{"model": "route53", "source": REPO_ROOT / "tools/aws/sources/route53-condition-keys.json",
+                 "fetcher": fetch_route53_conditions}],
+    "sts": [{"model": "sts", "source": REPO_ROOT / "tools/aws/sources/sts-source-identity.json",
+             "fetcher": fetch_sts_source_identity}],
+    "s3tables": [{"model": "s3tables", "source": REPO_ROOT / "tools/aws/sources/s3tables-condition-keys.json",
+                  "fetcher": fetch_s3tables_conditions}],
+    "bedrock": [{"model": "bedrock-runtime",
+                 "source": REPO_ROOT / "tools/aws/sources/bedrock-guardrail-condition-keys.json",
+                 "fetcher": fetch_bedrock_guardrail_conditions}],
 }
 
 # PARAMETER_SOURCES: the namespaces with an operation botocore does not model, with the vendored source of the
@@ -210,10 +221,22 @@ def vendored_service(namespace: str) -> dict:
     whose version's place, and the separator before it, a version the page names (`unversioned`) leaves out (`omitted`):
     `{guardrailIdentifier}:{guardrailVersion}`, the identifier alone for `DRAFT`. The page gives what a request carries,
     so a key is read from an action's request only where the reference lists it on that action, not only on a resource
-    type, whose key is the stored resource's value (`vendored`)."""
-    granted = CONDITION_SOURCES[namespace]
-    document = json.loads(granted["source"].read_text(encoding="utf-8"))
-    request, operations, stored, omitted = {}, {}, [], {}
+    type, whose key is the stored resource's value (`vendored`). A namespace may have several pages, each read in the
+    botocore model of its own SDK client (`models`, by key); a key two pages give is refused."""
+    request, operations, stored, omitted, models = {}, {}, [], {}, {}
+    for granted in CONDITION_SOURCES[namespace]:
+        document = json.loads(granted["source"].read_text(encoding="utf-8"))
+        for entry in document["keys"]:
+            if entry["key"] in models:
+                raise ValueError(f"{entry['key']} is given by two vendored pages")
+            models[entry["key"]] = granted["model"]
+        _vendored_entries(document, request, operations, stored, omitted)
+    return {"models": models, "request": request, "stored": tuple(stored), "operations": operations,
+            "omitted": omitted, "vendored": frozenset(models)}
+
+
+def _vendored_entries(document: dict, request: dict, operations: dict, stored: list, omitted: dict) -> None:
+    """Adds what one vendored page gives (`vendored_service`) to what a namespace's pages give."""
     for entry in document["keys"]:
         if "stored" in entry:
             stored.append(entry["key"])
@@ -228,14 +251,30 @@ def vendored_service(namespace: str) -> dict:
             request[entry["key"]] = entry["member"] + (f"#{entry['field']}.*" if "field" in entry else "")
         if "operation" in entry or "operations" in entry:
             operations[entry["key"]] = frozenset(entry.get("operations") or [entry["operation"]])
-    return {"model": granted["model"], "request": request, "stored": tuple(stored), "operations": operations,
-            "omitted": omitted, "vendored": frozenset(entry["key"] for entry in document["keys"])}
 
 
 # For each namespace a vendored page gives keys of: its botocore model, each key read from the request with the member
 # that carries it, each key read from the stored resource, and the operations each is read from.
 SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES}
 NO_SERVICE = {"request": {}, "stored": ()}
+# The namespaces whose key a vendored page gives for the operations it names is read by name, as any other key, on the
+# namespace's other actions taking it; in another namespace, a key a page gives is read from no other action's request.
+# Granted for Lambda: its developer guide gives `lambda:FunctionUrlAuthType` the `AuthType` of CreateFunctionUrlConfig
+# and UpdateFunctionUrlConfig, and the Service Authorization Reference gives it as "authorization type specified in
+# request", "available during" AddPermission and RemovePermission too, whose requests name it `FunctionUrlAuthType`
+# where they carry it.
+NAMED_BESIDE_PAGE_NAMESPACES = ("lambda",)
+
+
+def page_reads(namespace: str, key: str, operation: str) -> bool:
+    """Whether a vendored page (`SERVICES`) says where the request of `operation`, or the resource it acts on, carries
+    `key`: for every operation taking a key the page gives, but, in a namespace `NAMED_BESIDE_PAGE_NAMESPACES` grants,
+    only for the operations the page names for it, where it names them."""
+    service = SERVICES.get(namespace, NO_SERVICE)
+    if key not in service["request"] and key not in service["stored"]:
+        return False
+    named = service.get("operations", {}).get(key)
+    return namespace not in NAMED_BESIDE_PAGE_NAMESPACES or named is None or operation in named
 
 # The namespaces whose requests are also read by name, with the SDK clients each is read from: every namespace the
 # request resources table reads the requests of (`regen_iam_request_resources.py`).
@@ -375,11 +414,9 @@ def read_elsewhere() -> frozenset[tuple[str, str]]:
 def named_candidates(namespace: str, action: dict, defined: frozenset[str] = frozenset()) -> list[str]:
     """The keys an action takes that its request may name by their own names: its own keys of its namespace, or, in a
     namespace `DEFINED_KEY_NAMESPACES` grants, of another prefix its reference defines (`defined`, letter case aside),
-    not a tag's, not one a vendored page gives (`SERVICES`), and not one whose name holds a slash
+    not a tag's, not one a vendored page gives for it (`page_reads`), and not one whose name holds a slash
     (`Request/WebFunctionAuthType`), as no member's does, but before the variable of a key naming a path of members in
     a namespace `PATH_KEY_NAMESPACES` grants (`codebuild:secondarySources/${sourceIdentifier}.location`)."""
-    service = SERVICES.get(namespace, NO_SERVICE)
-    read = set(service["request"]) | set(service["stored"])
     name = f"{namespace}:{action['Name']}"
     return sorted(key for key in action.get("ActionConditionKeys") or ()
                   if (key.startswith(f"{namespace}:")
@@ -387,7 +424,7 @@ def named_candidates(namespace: str, action: dict, defined: frozenset[str] = fro
                   and not TAG_KEY_RE.search(key)
                   and ("/" not in key or namespace in PATH_KEY_NAMESPACES
                        and PATH_KEY_RE.fullmatch(key.split(":", 1)[1]))
-                  and key not in read and (name, key) not in read_elsewhere())
+                  and not page_reads(namespace, key, action["Name"]) and (name, key) not in read_elsewhere())
 
 
 def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, str] | None:
@@ -601,20 +638,22 @@ def _sent_as_named(model: dict, shape: str, path: str, protocol: str) -> bool:
     return True
 
 
-def request_members(namespace: str, model: dict | None,
-                    actions: dict[str, list[str]]) -> dict[str, dict[str, list[str]]]:
-    """For every action of the namespace and key read from its request, where the request carries the value."""
+def request_members(namespace: str, model: dict | None, actions: dict[str, list[str]],
+                    client: str | None = None) -> dict[str, dict[str, list[str]]]:
+    """For every action of the namespace and key read from its request, where the request carries the value; only the
+    keys a page read in `client`'s model gives, where it is named."""
     found = {}
-    for action, key, path, _ in _located(namespace, model, actions):
+    for action, key, path, _ in _located(namespace, model, actions, client):
         found.setdefault(action, {}).setdefault(key, []).append(path)
     return found
 
 
-def member_shapes(namespace: str, model: dict | None,
-                  actions: dict[str, list[str]]) -> dict[str, dict[str, str]]:
-    """For every action of the namespace, the botocore shape of each request member a key is read from."""
+def member_shapes(namespace: str, model: dict | None, actions: dict[str, list[str]],
+                  client: str | None = None) -> dict[str, dict[str, str]]:
+    """For every action of the namespace, the botocore shape of each request member a key is read from; only the keys
+    a page read in `client`'s model gives, where it is named."""
     found = {}
-    for action, _, path, shape in _located(namespace, model, actions):
+    for action, _, path, shape in _located(namespace, model, actions, client):
         if shape is not None:
             found.setdefault(action, {})[path] = shape
     return found
@@ -626,16 +665,17 @@ def unsigned(model: dict | None, action: str) -> bool:
     return served_unsigned((model or {}).get("operations", {}).get(action.split(":", 1)[1], {}))
 
 
-def _located(namespace: str, model: dict | None, actions: dict[str, list[str]]):
+def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], client: str | None = None):
     """Each (action, key, path, shape) of a key the namespace reads from its requests, the path as `members` gives
-    it and the shape botocore gives the member."""
+    it and the shape botocore gives the member; only the keys a page read in `client`'s model gives, where it is
+    named."""
     service = SERVICES[namespace]
     protocol = model["metadata"]["protocol"]
     for action, keys in sorted(actions.items()):
         if not action.startswith(f"{namespace}:") or unsigned(model, action):
             continue
         for key in keys:
-            if key not in service["request"]:
+            if key not in service["request"] or client is not None and service["models"][key] != client:
                 continue
             # A vendored page names the operations it reads a key from; another taking the key is not read.
             if action.split(":", 1)[1] not in service.get("operations", {}).get(key, {action.split(":", 1)[1]}):
@@ -909,7 +949,9 @@ def operation_entries(actions: dict[str, list[str]], key_types: dict[str, list[s
                 if key in service["request"] or key in service["stored"]:
                     if operation in service.get("operations", {}).get(key, ()):
                         keys.append(key)
-                    continue
+                        continue
+                    if page_reads(namespace, key, operation):
+                        continue
                 member = named_member(entry, key, models(namespace))
                 typed = set(key_types.get(key.lower(), ()))
                 if member is not None and (not typed or not typed <= BOOLEAN_KEY_TYPES
@@ -928,13 +970,15 @@ def unread_operations(actions: dict[str, list[str]]) -> list[str]:
                   if key not in actions.get(f"{namespace}:{operation}", ()))
 
 
-def omitted_places(namespace: str, model: dict, actions: dict[str, list[str]]) -> dict[str, dict[str, list[str]]]:
+def omitted_places(namespace: str, model: dict, actions: dict[str, list[str]],
+                   client: str | None = None) -> dict[str, dict[str, list[str]]]:
     """For each action of the namespace, or operation under its own name, whose key a vendored page gives as a format
     with a version (`omitted`), each member of its request whose place, and the separator before it, the page's
-    versions leave out of the format, as the request carries it, with those versions."""
+    versions leave out of the format, as the request carries it, with those versions; only the keys a page read in
+    `client`'s model gives, where it is named."""
     service = SERVICES[namespace]
     found: dict[str, dict[str, list[str]]] = {}
-    for action, key, _, _ in _located(namespace, model, actions):
+    for action, key, _, _ in _located(namespace, model, actions, client):
         shape = model["operations"][action.split(":", 1)[1]]["input"]["shape"]
         for member, values in service["omitted"].get(key, {}).items():
             paths = member_paths(model, shape, {member})
@@ -952,22 +996,30 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple
     data, provenance = resolve_botocore_data(botocore_data)
     members, shapes, types, omitted, protocols = {}, {}, {}, {}, {}
     for namespace, service in SERVICES.items():
-        model = _model(data, service["model"])
-        read = request_members(namespace, model, actions)
-        members.update(read)
-        omitted.update(omitted_places(namespace, model, actions))
-        for action, paths in member_shapes(namespace, model, actions).items():
-            shapes[action] = paths
-            types[action] = {path: model["shapes"][shape]["type"] for path, shape in paths.items()}
-        protocols.update({action: model["metadata"]["protocol"] for action in read})
+        for client in sorted(set(service["models"].values())):
+            model = _model(data, client)
+            read = request_members(namespace, model, actions, client)
+            for action, keys in read.items():
+                members.setdefault(action, {}).update(keys)
+            omitted.update(omitted_places(namespace, model, actions, client))
+            for action, paths in member_shapes(namespace, model, actions, client).items():
+                shapes.setdefault(action, {}).update(paths)
+                types.setdefault(action, {}).update({path: model["shapes"][shape]["type"]
+                                                     for path, shape in paths.items()})
+            for action in read:
+                if protocols.setdefault(action, model["metadata"]["protocol"]) != model["metadata"]["protocol"]:
+                    raise ValueError(f"{action} is read in {protocols[action]} and in {model['metadata']['protocol']}")
     for action, keys in actions.items():
-        namespace = action.split(":", 1)[0]
+        namespace, operation = action.split(":", 1)
         service = SERVICES.get(namespace, NO_SERVICE)
         for key in keys:
-            if key in service["request"] or key in service["stored"]:
+            if page_reads(namespace, key, operation):
                 continue
             models = _models(data, namespace)
             found = named_member(action, key, models)
+            if found is None and (key in service["request"] or key in service["stored"]):
+                # A key a page gives for other operations, which this request names no member of, is not read here.
+                continue
             if found is None:
                 raise ValueError(f"{action} takes {key}, but its request names no one member "
                                  f"{key.split(':', 1)[1]}")
@@ -993,7 +1045,8 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple
 def verify_condition_sources() -> list[str]:
     """Where a vendored page (`CONDITION_SOURCES`, `PARAMETER_SOURCES`) no longer says what its file does: online."""
     problems = []
-    for granted in [*CONDITION_SOURCES.values(), *PARAMETER_SOURCES.values()]:
+    for granted in [*(grant for grants in CONDITION_SOURCES.values() for grant in grants),
+                    *PARAMETER_SOURCES.values()]:
         fetcher = granted["fetcher"]
         # A fetcher reading several pages names them all, in the order its `stale` takes them.
         urls = getattr(fetcher, "PAGES", (fetcher.PAGE,))

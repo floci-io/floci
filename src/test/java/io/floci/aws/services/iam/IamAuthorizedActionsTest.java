@@ -361,16 +361,65 @@ class IamAuthorizedActionsTest {
         assertEquals("iotjobsdata", IamAuthorizedActions.authorizingNamespace("iotjobsdata", "DescribeJobExecution"));
     }
 
+    /** An invocation of a function URL as the file gives it, for a fixture that has to carry one. */
+    private static final String URL_INVOCATION = """
+            "functionUrlInvocation": {"actions": [
+              {"action": "lambda:InvokeFunctionUrl", "keys": {"lambda:FunctionUrlAuthType": {"member": "AuthType"}}},
+              {"action": "lambda:InvokeFunction", "keys": {"lambda:InvokedViaFunctionUrl": {"value": "true"}}}]}""";
+
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
-                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}""";
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
         assertEquals(Map.of("iotdata", "iot"), IamAuthorizedActions.vendored(
                 json(actions + ", \"scopeNamespaces\": {\"iotdata\": \"iot\"}}")).scopeNamespaces());
+    }
+
+    @Test
+    void theVendoredFileMustGiveWhatInvokingAFunctionUrlNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"}""";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
+        assertEquals(List.of(
+                new IamAuthorizedActions.UrlInvocationAction("lambda:InvokeFunctionUrl",
+                        Map.of("lambda:FunctionUrlAuthType", new IamAuthorizedActions.UrlKey("AuthType", null))),
+                new IamAuthorizedActions.UrlInvocationAction("lambda:InvokeFunction",
+                        Map.of("lambda:InvokedViaFunctionUrl", new IamAuthorizedActions.UrlKey(null, "true")))),
+                IamAuthorizedActions.vendored(json(actions + "," + URL_INVOCATION + "}")).functionUrlInvocation());
+    }
+
+    @Test
+    void aFunctionUrlKeyTakesItsValueFromOneMemberOrIsOneValue() {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "functionUrlInvocation": {"actions": [{"action": "%s", "keys": {"lambda:FunctionUrlAuthType": %s}}]}}""";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "lambda:InvokeFunctionUrl", "{\"member\": \"AuthType\", \"value\": \"NONE\"}"))));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "lambda:InvokeFunctionUrl", "{}"))));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "iam:PassRole", "{\"member\": \"AuthType\"}"))));
+    }
+
+    @Test
+    void theShippedFileGivesBothActionsAFunctionUrlInvocationNeedsWithTheKeysItCarries() {
+        assertEquals(List.of("lambda:InvokeFunctionUrl", "lambda:InvokeFunction"),
+                IamAuthorizedActions.functionUrlInvocation().stream()
+                        .map(IamAuthorizedActions.UrlInvocationAction::action).toList());
+        assertEquals(Map.of("lambda:FunctionArn", new IamAuthorizedActions.UrlKey("FunctionArn", null),
+                        "lambda:FunctionUrlAuthType", new IamAuthorizedActions.UrlKey("AuthType", null)),
+                IamAuthorizedActions.functionUrlInvocation().getFirst().keys());
+        assertEquals(Map.of("lambda:InvokedViaFunctionUrl", new IamAuthorizedActions.UrlKey(null, "true")),
+                IamAuthorizedActions.functionUrlInvocation().get(1).keys());
     }
 
     @Test

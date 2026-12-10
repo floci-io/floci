@@ -3665,7 +3665,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
         functionName = ref.name();
         qualifier = ref.qualifier();
-        Object authType = request.getOrDefault("AuthType", "NONE");
+        // AuthType is required, so a URL never takes an auth type its creator did not name, and an IAM condition on
+        // lambda:FunctionUrlAuthType always sees the one the URL gets.
+        Object authType = request.get("AuthType");
+        if (authType == null) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("authType"));
+        }
         validateEnum(authType, "authType", FUNCTION_URL_AUTH_TYPE_VALUES);
         Object invokeMode = request.get("InvokeMode");
         validateEnum(invokeMode, "invokeMode", INVOKE_MODE_VALUES);
@@ -3795,15 +3800,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
         // urlConfig is the live object nested in the stored function or alias, so both enums are
         // validated before either is applied: a rejected request must leave the config unchanged.
+        // A null AuthType is an absent one, which keeps the URL's auth type: no update leaves a URL without one.
         Object authType = request.get("AuthType");
         Object invokeMode = request.get("InvokeMode");
-        if (request.containsKey("AuthType")) {
+        if (authType != null) {
             validateEnum(authType, "authType", FUNCTION_URL_AUTH_TYPE_VALUES);
         }
         if (request.containsKey("InvokeMode")) {
             validateEnum(invokeMode, "invokeMode", INVOKE_MODE_VALUES);
         }
-        if (request.containsKey("AuthType")) {
+        if (authType != null) {
             urlConfig.setAuthType((String) authType);
         }
         if (request.containsKey("InvokeMode")) {
