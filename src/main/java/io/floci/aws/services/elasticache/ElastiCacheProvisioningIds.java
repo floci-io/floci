@@ -1,9 +1,14 @@
 package io.floci.aws.services.elasticache;
 
+import io.floci.aws.core.common.AwsException;
 import jakarta.enterprise.context.ApplicationScoped;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 
 /**
  * Ids claimed by in-flight creates: replication groups, standalone cache clusters and Memcached
@@ -19,18 +24,48 @@ import java.util.concurrent.ConcurrentHashMap;
 @ApplicationScoped
 public class ElastiCacheProvisioningIds {
 
-    private final Set<String> claimed = ConcurrentHashMap.newKeySet();
+    private final Set<String> claimed = new HashSet<>();
+    private final List<CompletableFuture<Void>> restores = new ArrayList<>();
+    private boolean resetting;
 
     /**
      * Claims the id for the calling create. Returns false when another in-flight create already
      * holds it, in which case the caller must not release it.
      */
-    public boolean claim(String id) {
+    public synchronized boolean claim(String id) {
+        requireProvisioningAllowed();
         return claimed.add(id);
     }
 
     /** Releases a claim this caller took. Safe to call on any exit path. */
-    public void release(String id) {
+    public synchronized void release(String id) {
         claimed.remove(id);
+    }
+
+    synchronized CompletableFuture<Void> restore(Supplier<CompletableFuture<Void>> start) {
+        requireProvisioningAllowed();
+        CompletableFuture<Void> restore = start.get();
+        restores.add(restore);
+        return restore;
+    }
+
+    /** Reserves a reset only when no runtime can still be published by a create or a restore. */
+    synchronized void checkReset() {
+        restores.removeIf(CompletableFuture::isDone);
+        if (!claimed.isEmpty() || !restores.isEmpty()) {
+            throw new AwsException("ServiceUnavailable",
+                    "ElastiCache provisioning is still in progress. Retry the reset.", 503);
+        }
+        resetting = true;
+    }
+
+    synchronized void resume() {
+        resetting = false;
+    }
+
+    private void requireProvisioningAllowed() {
+        if (resetting) {
+            throw new AwsException("ServiceUnavailable", "ElastiCache state reset is in progress.", 503);
+        }
     }
 }

@@ -556,7 +556,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     @Override
     public void stopManagedContainers() {
-        // EmulatorLifecycle stops the RDS proxy and container managers after preparing all services.
+        // The ordered shutdown hooks handle shutdown. beforeReset handles reset.
     }
 
     public void shutdownInstanceStarts() {
@@ -609,6 +609,12 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         synchronized (instanceCreationLock) {
             instanceStartDrain = null;
         }
+    }
+
+    @Override
+    public void beforeReset() {
+        proxyManager.stopAll();
+        containerManager.stopAll();
     }
 
     @Override

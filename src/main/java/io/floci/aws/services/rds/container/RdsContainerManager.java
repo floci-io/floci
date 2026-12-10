@@ -699,13 +699,13 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     public void stopAll() {
         List<RdsContainerHandle> handles = new ArrayList<>(activeContainers.values());
         if (!handles.isEmpty()) {
-            LOG.infov("Stopping {0} RDS container(s) on shutdown", handles.size());
+            LOG.infov("Stopping {0} RDS container(s)", handles.size());
         }
         for (RdsContainerHandle handle : handles) {
             try {
                 stop(handle);
             } catch (RuntimeException | Error e) {
-                LOG.warnv(e, "Failed to stop RDS container {0} during shutdown; continuing",
+                LOG.warnv(e, "Failed to stop RDS container {0}; continuing",
                         handle.getContainerId());
             }
         }
@@ -751,9 +751,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     }
 
     /**
-     * A reset wipes the RDS records but leaves their containers running, as it always has. It
-     * releases their auto-pause, which thaws a paused container, so none stays frozen with no
-     * cluster left to resume it.
+     * Release auto-pause for any runtime still tracked after the best-effort reset teardown.
      */
     @Override
     public void clear() {

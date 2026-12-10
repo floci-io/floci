@@ -8,6 +8,7 @@ import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -82,7 +83,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount
  * Creates Valkey containers and auth proxies on group creation.
  */
 @ApplicationScoped
-public class ElastiCacheService implements ResourceProvider {
+public class ElastiCacheService implements ResourceProvider, Resettable {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheService.class);
 
@@ -809,6 +810,34 @@ public class ElastiCacheService implements ResourceProvider {
         }
     }
 
+    @Override
+    public void checkReset() {
+        provisioningIds.checkReset();
+    }
+
+    @Override
+    public void cancelResetCheck() {
+        provisioningIds.resume();
+    }
+
+    @Override
+    public void beforeReset() {
+        proxyManager.stopAll();
+        containerManager.stopAll();
+    }
+
+    @Override
+    public void clear() {
+        usedPorts.clear();
+        recordsHoldingTheirPort.clear();
+        securedClusterReplication.clear();
+    }
+
+    @Override
+    public void afterReset() {
+        provisioningIds.resume();
+    }
+
     /**
      * Brings the data plane back up for every group restored from disk. Invoked from
      * {@link ElastiCacheStartupHook} after {@code storageFactory.loadAll()}, alongside the other
@@ -836,6 +865,10 @@ public class ElastiCacheService implements ResourceProvider {
      * or to the failure status their store models as their restoration finishes.
      */
     public CompletableFuture<Void> restorePersistedRuntime() {
+        return provisioningIds.restore(this::restoreRuntime);
+    }
+
+    private CompletableFuture<Void> restoreRuntime() {
         // Every account's records, each written back under the account that owns it: there is no
         // request context at boot, so the plain scan and put see and write the default account only,
         // leaving other accounts' groups without a data plane and their ports free for the next create.

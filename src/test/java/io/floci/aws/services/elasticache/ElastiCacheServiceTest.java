@@ -3,6 +3,7 @@ package io.floci.aws.services.elasticache;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -59,6 +60,7 @@ import java.util.stream.Collectors;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -72,6 +74,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -130,6 +133,43 @@ class ElastiCacheServiceTest {
         service = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
                 storageFactory, config, ec2Service, new RegionResolver("us-east-1", "000000000000"),
                 kmsService, mock(CloudWatchLogsService.class), provisioningIds, groupDeleted);
+    }
+
+    @Test
+    void resetStopsProxiesBeforeContainersAndReleasesPorts() {
+        CacheCluster before = service.createCacheCluster(cacheClusterRequest("before-reset", "redis", 1));
+        Resettable reset = assertInstanceOf(Resettable.class, service);
+        reset.checkReset();
+        try {
+            reset.beforeReset();
+            reset.clear();
+            var teardown = inOrder(proxyManager, containerManager);
+            teardown.verify(proxyManager).stopAll();
+            teardown.verify(containerManager).stopAll();
+            AwsException blocked = assertThrows(AwsException.class,
+                    () -> service.createCacheCluster(cacheClusterRequest("during-reset", "redis", 1)));
+            assertEquals(503, blocked.getHttpStatus());
+        } finally {
+            reset.afterReset();
+        }
+
+        CacheCluster after = service.createCacheCluster(cacheClusterRequest("after-reset", "redis", 1));
+        assertEquals(before.getConfigurationEndpoint().port(), after.getConfigurationEndpoint().port());
+    }
+
+    @Test
+    void resetRefusesWhileAClusterIsBeingProvisioned() {
+        Resettable reset = assertInstanceOf(Resettable.class, service);
+        assertTrue(provisioningIds.claim("starting"));
+        try {
+            AwsException busy = assertThrows(AwsException.class, reset::checkReset);
+            assertEquals(503, busy.getHttpStatus());
+        } finally {
+            reset.cancelResetCheck();
+            provisioningIds.release("starting");
+        }
+        verify(proxyManager, never()).stopAll();
+        verify(containerManager, never()).stopAll();
     }
 
     @Test
