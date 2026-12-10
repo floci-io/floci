@@ -101,6 +101,22 @@ class RequestShapeCheckTest {
     }
 
     @Test
+    void aBlobSentAsTextGoesThroughTheServicesOwnCheckInBodyOrder() {
+        RequestShapeCheck.Messages checked = new RequestShapeCheck.Messages("Refused", "object", "list",
+                ByPosition.same("structure"), ByPosition.same("list"), ByPosition.same("map"), "%s as %s", false,
+                "boolean text", "blob", Set.of("string", "blob"), Map.of(), Map.of(), false, text -> {
+                    if (!text.startsWith("ok")) {
+                        throw new AwsException("Refused", "blob text " + text, 400);
+                    }
+                });
+        assertAccepted("{\"Data\": \"ok\", \"Items\": [{\"Data\": \"ok too\"}]}", checked);
+        assertRefused("{\"Items\": [{\"Data\": \"ok\"}, {\"Data\": \"bad\"}]}", checked, "blob text bad");
+        assertRefused("{\"Name\": 5, \"Data\": \"bad\"}", checked, "NUMBER_VALUE as String");
+        assertRefused("{\"Data\": \"bad\", \"Name\": 5}", checked, "blob text bad");
+        assertAccepted("{\"Data\": \"bad\"}");
+    }
+
+    @Test
     void aScalarNameReplacesTheTokenItIsGivenForAndOnlyThatToken() {
         RequestShapeCheck.Messages named = new RequestShapeCheck.Messages("Refused", "object", "list",
                 ByPosition.same("structure"), ByPosition.same("list"), ByPosition.same("map"), "%s as %s", true,

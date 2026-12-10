@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -13,6 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class DynamoDbRequestShapesTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String UNUSED_BITS = "Invalid last non-pad Base64 character dectected";
 
     @Test
     void stringMemberNamesTheJsonTokenItGot() {
@@ -56,6 +59,70 @@ class DynamoDbRequestShapesTest {
                 "only base-64-encoded strings are convertible to bytes");
         assertRejected("PutItem", "{\"TableName\":\"t\",\"Item\":{\"a\":{\"BS\":[true]}}}",
                 "only base-64-encoded strings are convertible to bytes");
+    }
+
+    @Test
+    void binaryValueWithUnusedBitsSetIsRefused() {
+        for (String spelling : List.of("AR==", "AAB=", "A/==")) {
+            assertRejected("PutItem", "{\"TableName\":\"t\",\"Item\":{\"a\":{\"B\":\"" + spelling + "\"}}}", UNUSED_BITS);
+        }
+        assertAccepted("PutItem", "{\"TableName\":\"t\",\"Item\":{\"a\":{\"B\":\"AQ==\"},\"b\":{\"B\":\"AAE=\"},"
+                + "\"c\":{\"B\":\"AQID\"},\"d\":{\"BS\":[\"Ag==\",\"Aw==\"]}}}");
+    }
+
+    @Test
+    void misplacedBase64PaddingIsRefused() {
+        for (String spelling : List.of("A===", "AA=A", "====", "=AAA", "AA==AA==", "AAA=AAA=", "AAAA====")) {
+            AwsException error = assertThrows(AwsException.class, () -> DynamoDbRequestShapes.check("PutItem",
+                    json("{\"TableName\":\"t\",\"Item\":{\"a\":{\"B\":\"" + spelling + "\"}}}")));
+            assertEquals("SerializationException", error.getErrorCode(), spelling);
+        }
+        assertAccepted("PutItem", "{\"TableName\":\"t\",\"Item\":{\"a\":{\"B\":\"\"},\"b\":{\"B\":\"+/w=\"}}}");
+    }
+
+    @Test
+    void everyBinaryValueOfARequestIsRead() {
+        String bad = "{\"B\":\"AR==\"}";
+        String table = "\"TableName\":\"t\"";
+        String key = "{\"pk\":" + bad + "}";
+        String condition = "\"ConditionExpression\":\"a <> :v\",\"ExpressionAttributeValues\":{\":v\":" + bad + "}";
+        String filter = "{\"a\":{\"ComparisonOperator\":\"NE\",\"AttributeValueList\":[" + bad + "]}}";
+        String parameters = "\"Statement\":\"SELECT * FROM t WHERE pk = ?\",\"Parameters\":[" + bad + "]";
+        assertRejected("PutItem", "{" + table + ",\"Item\":{\"a\":{\"BS\":[\"AQ==\",\"AR==\"]}}}", UNUSED_BITS);
+        assertRejected("PutItem", "{" + table + ",\"Item\":{\"a\":{\"L\":[{\"M\":{\"b\":" + bad + "}}]}}}", UNUSED_BITS);
+        assertRejected("PutItem", "{" + table + ",\"Item\":{\"a\":{\"S\":\"x\"}}," + condition + "}", UNUSED_BITS);
+        assertRejected("PutItem", "{" + table + ",\"Item\":{\"a\":{\"S\":\"x\"}},\"Expected\":{\"a\":{\"Value\":"
+                + bad + "}}}", UNUSED_BITS);
+        assertRejected("PutItem", "{" + table + ",\"Item\":{\"a\":{\"S\":\"x\"}},\"Expected\":" + filter + "}",
+                UNUSED_BITS);
+        assertRejected("UpdateItem", "{" + table + ",\"Key\":" + key + "}", UNUSED_BITS);
+        assertRejected("UpdateItem", "{" + table + ",\"Key\":{\"pk\":{\"S\":\"p\"}},\"AttributeUpdates\":{\"a\":"
+                + "{\"Action\":\"PUT\",\"Value\":" + bad + "}}}", UNUSED_BITS);
+        assertRejected("Query", "{" + table + ",\"KeyConditions\":{\"pk\":{\"ComparisonOperator\":\"EQ\","
+                + "\"AttributeValueList\":[" + bad + "]}}}", UNUSED_BITS);
+        assertRejected("Query", "{" + table + ",\"QueryFilter\":" + filter + "}", UNUSED_BITS);
+        assertRejected("Query", "{" + table + ",\"ExclusiveStartKey\":" + key + "}", UNUSED_BITS);
+        assertRejected("Scan", "{" + table + ",\"ScanFilter\":" + filter + "}", UNUSED_BITS);
+        assertRejected("Scan", "{" + table + ",\"FilterExpression\":\"a <> :v\",\"ExpressionAttributeValues\":{\":v\":"
+                + bad + "}}", UNUSED_BITS);
+        assertRejected("BatchGetItem", "{\"RequestItems\":{\"t\":{\"Keys\":[" + key + "]}}}", UNUSED_BITS);
+        assertRejected("BatchWriteItem", "{\"RequestItems\":{\"t\":[{\"PutRequest\":{\"Item\":{\"a\":{\"L\":[" + bad
+                + "]}}}}]}}", UNUSED_BITS);
+        assertRejected("TransactWriteItems", "{\"TransactItems\":[{\"ConditionCheck\":{" + table
+                + ",\"Key\":{\"pk\":{\"S\":\"p\"}}," + condition + "}}]}", UNUSED_BITS);
+        assertRejected("ExecuteStatement", "{" + parameters + "}", UNUSED_BITS);
+        assertRejected("BatchExecuteStatement", "{\"Statements\":[{" + parameters + "}]}", UNUSED_BITS);
+        assertRejected("ExecuteTransaction", "{\"TransactStatements\":[{" + parameters + "}]}", UNUSED_BITS);
+    }
+
+    @Test
+    void firstBadBinaryValueInBodyOrderWins() {
+        String item = "{\"TableName\":\"t\",\"Item\":{\"a\":{\"B\":\"%s\"},\"b\":{\"B\":\"%s\"}}}";
+        assertRejected("PutItem", item.formatted("AR==", "!!!!"), UNUSED_BITS);
+        assertRejected("PutItem", item.formatted("!!!!", "AR=="), "Unexpected value type in payload");
+        assertRejected("PutItem", item.formatted("YR", "AR=="),
+                "Base64 encoded length is expected a multiple of 4 bytes but found: 2");
+        assertRejected("PutItem", item.formatted("AR==", "YR"), UNUSED_BITS);
     }
 
     @Test
