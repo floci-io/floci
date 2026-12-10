@@ -221,7 +221,14 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V> {
             apply(batch);
             return;
         }
-        String accountId = currentScope();
+        applyRemovingLegacy(currentScope(), batch, legacyKeys);
+    }
+
+    /**
+     * As {@link #applyRemovingLegacy(StorageBatch, Set)}, in {@code accountId} rather than the request's account: for
+     * a record a caller writes back into the account storing it, another's when a resource is shared.
+     */
+    public void applyRemovingLegacy(String accountId, StorageBatch<String, V> batch, Set<String> legacyKeys) {
         String prefix = codec().prefix(accountId);
         Map<String, V> prefixedPuts = new LinkedHashMap<>();
         batch.puts().forEach((key, value) -> prefixedPuts.put(prefix + key, value));

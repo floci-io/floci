@@ -3434,8 +3434,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         // What the table owned goes with it, or the propagations and routes
                         // outlive the table they belong to and nothing can reach them again.
                         String routeTableId = routeTable.getTransitGatewayRouteTableId();
-                        propagationEntries(region, routeTableId).forEach(entry -> deleteInRecordAccount(
-                                transitGatewayPropagations, entry.accountId(), entry.key()));
+                        deletePropagationsInto(region, routeTableId);
                         routesOf(region, routeTableId).forEach(route -> transitGatewayRoutes
                                 .delete(routeKey(region, routeTableId, route.getDestinationCidrBlock())));
                         transitGatewayRouteTables.delete(key(region, routeTableId));
@@ -3463,10 +3462,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     static <V> List<AccountAwareStorageBackend.AccountEntry<V>> entriesOnceInEveryAccount(
             StorageBackend<String, V> store, String defaultAccountId, Predicate<String> keyFilter) {
+        return onceEach(store, AccountAwareStorageBackend.entriesInEveryAccount(store, defaultAccountId, keyFilter));
+    }
+
+    /** Each (account, key) of {@code listed} once, read as that account reads it: its scoped entry over a legacy copy. */
+    private static <V> List<AccountAwareStorageBackend.AccountEntry<V>> onceEach(
+            StorageBackend<String, V> store, List<AccountAwareStorageBackend.AccountEntry<V>> listed) {
         Set<String> seen = new HashSet<>();
         List<AccountAwareStorageBackend.AccountEntry<V>> entries = new ArrayList<>();
-        for (AccountAwareStorageBackend.AccountEntry<V> entry : AccountAwareStorageBackend
-                .entriesInEveryAccount(store, defaultAccountId, keyFilter)) {
+        for (AccountAwareStorageBackend.AccountEntry<V> entry : listed) {
             if (seen.add(entry.accountId() + "/" + entry.key())) {
                 AccountAwareStorageBackend.readInAccount(store, entry.accountId(), entry.key())
                         .ifPresent(value -> entries.add(
@@ -3479,30 +3483,48 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** As {@link #entriesOnceInEveryAccount}, the records of {@code region}: under its key prefix, and naming it. */
     private <V> List<AccountAwareStorageBackend.AccountEntry<V>> inRegionInEveryAccount(
             StorageBackend<String, V> store, String region, Function<V, String> regionOf) {
-        return entriesOnceInEveryAccount(store, defaultAccountId, storeKey -> storeKey.startsWith(region + "::"))
+        return inRegionInEveryAccount(store, region, region + "::", regionOf);
+    }
+
+    /** As {@link #inRegionInEveryAccount(StorageBackend, String, Function)}, under the narrower key prefix given. */
+    private <V> List<AccountAwareStorageBackend.AccountEntry<V>> inRegionInEveryAccount(
+            StorageBackend<String, V> store, String region, String keyPrefix, Function<V, String> regionOf) {
+        return entriesOnceInEveryAccount(store, defaultAccountId, storeKey -> storeKey.startsWith(keyPrefix))
                 .stream()
                 .filter(entry -> region.equals(regionOf.apply(entry.value())))
                 .toList();
     }
 
-    /** Writes a record into {@code accountId}, which stores it, dropping its copy under the key from before accounts. */
+    /**
+     * Writes a record into {@code accountId}, which stores it, dropping its copy under the key from before accounts in
+     * the same batch, so the copy never shows alone.
+     */
     private static <V> void putInRecordAccount(StorageBackend<String, V> store, String accountId, String key,
                                                V value) {
-        AccountAwareStorageBackend.putInAccount(store, accountId, key, value);
-        dropLegacyCopy(store, accountId, key);
-    }
-
-    /** Deletes a record from {@code accountId}, which stores it, with its copy under the key from before accounts. */
-    private static <V> void deleteInRecordAccount(StorageBackend<String, V> store, String accountId, String key) {
-        AccountAwareStorageBackend.deleteInAccount(store, accountId, key);
-        dropLegacyCopy(store, accountId, key);
-    }
-
-    private static <V> void dropLegacyCopy(StorageBackend<String, V> store, String accountId, String key) {
-        if (accountId != null && store instanceof AccountAwareStorageBackend<V> aware
-                && aware.getLegacyForAccount(accountId, key).isPresent()) {
-            aware.applyRemovingLegacy(StorageBatch.of(Map.of(), Set.of()), Set.of(key));
+        if (hasLegacyCopy(store, accountId, key)) {
+            ((AccountAwareStorageBackend<V>) store).applyRemovingLegacy(accountId,
+                    StorageBatch.of(Map.of(key, value), Set.of()), Set.of(key));
+        } else {
+            AccountAwareStorageBackend.putInAccount(store, accountId, key, value);
         }
+    }
+
+    /**
+     * Deletes a record from {@code accountId}, which stores it, with its copy under the key from before accounts in
+     * the same batch: a batch the store refuses leaves both.
+     */
+    private static <V> void deleteInRecordAccount(StorageBackend<String, V> store, String accountId, String key) {
+        if (hasLegacyCopy(store, accountId, key)) {
+            ((AccountAwareStorageBackend<V>) store).applyRemovingLegacy(accountId,
+                    StorageBatch.of(Map.of(), Set.of(key)), Set.of(key));
+        } else {
+            AccountAwareStorageBackend.deleteInAccount(store, accountId, key);
+        }
+    }
+
+    private static <V> boolean hasLegacyCopy(StorageBackend<String, V> store, String accountId, String key) {
+        return accountId != null && store instanceof AccountAwareStorageBackend<V> aware
+                && aware.getLegacyForAccount(accountId, key).isPresent();
     }
 
     private TransitGateway getRequiredTransitGateway(String region, String transitGatewayId) {
@@ -4248,8 +4270,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if (!associationsOf(region, routeTableId).isEmpty()) {
                 throw new AwsException("IncorrectState", routeTableId + " has associated attachments", 400);
             }
-            propagationEntries(region, routeTableId).forEach(entry -> deleteInRecordAccount(
-                    transitGatewayPropagations, entry.accountId(), entry.key()));
+            deletePropagationsInto(region, routeTableId);
             routesOf(region, routeTableId).forEach(route -> transitGatewayRoutes
                     .delete(routeKey(region, routeTableId, route.getDestinationCidrBlock())));
             transitGatewayRouteTables.delete(key(region, routeTableId));
@@ -4311,7 +4332,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     static <V> Optional<AccountAwareStorageBackend.AccountEntry<V>> entryInAnyAccount(
             StorageBackend<String, V> store, String defaultAccountId, String key, Predicate<V> accept) {
-        return entriesOnceInEveryAccount(store, defaultAccountId, key::equals).stream()
+        // One get per account storing entries, where the store keeps that index, rather than a scan of every key.
+        List<AccountAwareStorageBackend.AccountEntry<V>> listed = store instanceof AccountAwareStorageBackend<V> aware
+                ? aware.findAllAccountEntries(key)
+                : AccountAwareStorageBackend.entriesInEveryAccount(store, defaultAccountId, key::equals);
+        return onceEach(store, listed).stream()
                 .filter(entry -> accept.test(entry.value()))
                 .findFirst();
     }
@@ -4332,7 +4357,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** Whether the route table {@code routeTableId} is the caller's, whose views reach other accounts' attachments. */
     private boolean ownsRouteTable(String region, String routeTableId) {
-        return routeTableId != null && transitGatewayRouteTables.get(key(region, routeTableId)).isPresent();
+        // Read in place: an unmigrated table is the default account's, and a migrating read would move it into the
+        // caller's account.
+        return routeTableId != null && AccountAwareStorageBackend.readInAccount(transitGatewayRouteTables,
+                callerAccountId(), key(region, routeTableId)).isPresent();
     }
 
     public List<TransitGatewayVpcAttachment> associationsOf(String region, String routeTableId) {
@@ -4424,6 +4452,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .collect(Collectors.toList());
     }
 
+    /** Deletes every propagation into the route table {@code routeTableId}, each in the account storing it. */
+    private void deletePropagationsInto(String region, String routeTableId) {
+        propagationEntries(region, routeTableId).forEach(entry -> deleteInRecordAccount(transitGatewayPropagations,
+                entry.accountId(), entry.key()));
+    }
+
     /**
      * The propagations into the route table {@code routeTableId}, each with the account storing it. Into the caller's
      * table, those of every account: an attachment of another account's VPC to the caller's gateway, shared through
@@ -4434,11 +4468,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (routeTableId == null) {
             return List.of();
         }
+        // Its propagations' keys, region::table::attachment, start with this, so no other table's are read.
+        String tablePrefix = propagationKey(region, routeTableId, "");
         List<AccountAwareStorageBackend.AccountEntry<TransitGatewayRouteTablePropagation>> entries =
                 ownsRouteTable(region, routeTableId)
-                        ? inRegionInEveryAccount(transitGatewayPropagations, region,
+                        ? inRegionInEveryAccount(transitGatewayPropagations, region, tablePrefix,
                                 TransitGatewayRouteTablePropagation::getRegion)
-                        : transitGatewayPropagations.scan(storeKey -> storeKey.startsWith(region + "::")).stream()
+                        : transitGatewayPropagations.scan(storeKey -> storeKey.startsWith(tablePrefix)).stream()
                                 .map(propagation -> new AccountAwareStorageBackend.AccountEntry<>(callerAccountId(),
                                         propagationKey(region, propagation.getTransitGatewayRouteTableId(),
                                                 propagation.getTransitGatewayAttachmentId()), propagation))
@@ -4828,7 +4864,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         requireWellFormedAttachmentId(attachmentId);
         String storeKey = key(region, attachmentId);
-        return transitGatewayVpcAttachments.get(storeKey)
+        // Read in place, as the default account's unmigrated record is written back into its account, without its old
+        // copy; another account's read mustn't move it.
+        return AccountAwareStorageBackend.readInAccount(transitGatewayVpcAttachments, callerAccountId(), storeKey)
                 .map(attachment -> new AccountAwareStorageBackend.AccountEntry<>(callerAccountId(), storeKey,
                         attachment))
                 .or(() -> callersGatewayId == null ? Optional.empty() : entryInAnyAccount(

@@ -1,14 +1,19 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.TransitGateway;
+import io.floci.aws.services.ec2.model.TransitGatewayRouteTable;
 import io.floci.aws.services.ec2.model.TransitGatewayRouteTablePropagation;
 import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachment;
 import io.floci.aws.services.ec2.model.Vpc;
+import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.StorageBackend;
 import io.floci.core.storage.StorageBatch;
+import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
@@ -20,10 +25,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * The owner of a transit gateway shared through RAM sees and changes a consumer's attachment in its own route tables,
@@ -198,6 +208,71 @@ class Ec2TransitGatewayCrossAccountTest {
                 .stream().map(route -> route.getDestinationCidrBlock()).toList());
     }
 
+    /**
+     * Another account listing the associations or propagations of a route table an older Floci stored under the key
+     * from before accounts leaves it where it is: such a record is the default account's, so the listing neither moves
+     * it into the caller's account nor treats it as the caller's own.
+     */
+    @Test
+    void anotherAccountsListingLeavesAnUnmigratedRouteTableWhereItIs() {
+        RequestContext context = new RequestContext();
+        context.setAccountId(ACCOUNT);
+        @SuppressWarnings("unchecked")
+        Instance<RequestContext> contexts = mock(Instance.class);
+        when(contexts.isResolvable()).thenReturn(true);
+        when(contexts.get()).thenReturn(context);
+        Map<String, TransitGatewayRouteTable> raw = new LinkedHashMap<>();
+        InMemoryStorageFactory stores = new InMemoryStorageFactory(ACCOUNT).withStore(
+                "ec2-transit-gateway-route-tables.json",
+                new AccountAwareStorageBackend<>(new MapStorage<>(raw), contexts, ACCOUNT));
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.defaultAccountId()).thenReturn(ACCOUNT);
+        when(config.services().ec2().mock()).thenReturn(true);
+        Ec2Service scoped = new Ec2Service(config, mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
+                mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), stores,
+                contexts);
+        String tableId = "tgw-rtb-0123456789abcdef0";
+        TransitGatewayRouteTable table = new TransitGatewayRouteTable();
+        table.setTransitGatewayRouteTableId(tableId);
+        table.setTransitGatewayId("tgw-0123456789abcdef0");
+        table.setState("available");
+        table.setRegion(REGION);
+        raw.put(REGION + "::" + tableId, table);
+
+        context.setAccountId("111111111111");
+        assertEquals(List.of(), scoped.associationsOf(REGION, tableId));
+        assertEquals(List.of(), scoped.propagationsOf(REGION, tableId));
+
+        assertEquals(Set.of(REGION + "::" + tableId), raw.keySet());
+    }
+
+    /**
+     * Disabling a propagation stored both in its account and, from an older Floci, under the key from before accounts
+     * removes the two in one batch: a batch the store refuses leaves both, so the old copy never shows alone.
+     */
+    @Test
+    void aRefusedDisableLeavesAPropagationAndItsOldCopyAsTheyWere() {
+        Map<String, TransitGatewayRouteTablePropagation> raw = new LinkedHashMap<>();
+        MapStorage<TransitGatewayRouteTablePropagation> propagations = new MapStorage<>(raw);
+        InMemoryStorageFactory stores = new InMemoryStorageFactory(ACCOUNT)
+                .withStore("ec2-transit-gateway-propagations.json", propagations);
+        Ec2Service legacy = Ec2ServiceFixtures.mockModeService(stores);
+        TransitGateway hub = legacy.createTransitGateway(REGION, "hub", null, List.of());
+        String table = hub.getOptions().getPropagationDefaultRouteTableId();
+        String vpc = legacy.createVpc(REGION, "10.94.0.0/16", false).getVpcId();
+        String subnet = legacy.createSubnet(REGION, vpc, "10.94.1.0/24", REGION + "a").getSubnetId();
+        String attachmentId = legacy.createTransitGatewayVpcAttachment(REGION, hub.getTransitGatewayId(), vpc,
+                List.of(subnet), null, List.of()).getTransitGatewayAttachmentId();
+        String key = REGION + "::" + table + "::" + attachmentId;
+        raw.put(key, raw.get(ACCOUNT + "/" + key));
+        propagations.refuseBatches().set(true);
+
+        assertThrows(RuntimeException.class,
+                () -> legacy.disableTransitGatewayRouteTablePropagation(REGION, table, attachmentId));
+
+        assertEquals(Set.of(ACCOUNT + "/" + key, key), Set.copyOf(raw.keySet()));
+    }
+
     private Ec2Service serviceOver(Map<String, TransitGatewayVpcAttachment> attachments,
                                    Map<String, TransitGatewayRouteTablePropagation> propagations) {
         InMemoryStorageFactory legacy = new InMemoryStorageFactory(ACCOUNT)
@@ -207,7 +282,12 @@ class Ec2TransitGatewayCrossAccountTest {
     }
 
     /** A store over a map, listing its keys in the map's order. */
-    private record MapStorage<V>(Map<String, V> entries) implements StorageBackend<String, V> {
+    private record MapStorage<V>(Map<String, V> entries, AtomicBoolean refuseBatches)
+            implements StorageBackend<String, V> {
+
+        MapStorage(Map<String, V> entries) {
+            this(entries, new AtomicBoolean());
+        }
 
         @Override
         public void put(String key, V value) {
@@ -250,6 +330,9 @@ class Ec2TransitGatewayCrossAccountTest {
 
         @Override
         public void apply(StorageBatch<String, V> batch) {
+            if (refuseBatches.get()) {
+                throw new IllegalStateException("batch refused");
+            }
             entries.putAll(batch.puts());
             batch.deletes().forEach(entries::remove);
         }
