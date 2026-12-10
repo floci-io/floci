@@ -11,7 +11,7 @@ import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
-import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBatch;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -19,14 +19,12 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -91,24 +89,24 @@ class Ec2TransitGatewayCrossAccountTest {
     void anAttachmentFoundInAnyAccountIsItsAccountScopedEntry() {
         String key = REGION + "::tgw-attach-0123456789abcdef0";
         for (boolean legacyFirst : List.of(true, false)) {
-            Map<String, TransitGatewayVpcAttachment> raw = new LinkedHashMap<>();
+            List<String> listed = legacyFirst ? List.of(key, ACCOUNT + "/" + key) : List.of(ACCOUNT + "/" + key, key);
+            InMemoryStorage<String, TransitGatewayVpcAttachment> raw = listingIn(listed);
             TransitGatewayVpcAttachment legacy = attachmentOf(gateway, "tgw-rtb-stale");
             TransitGatewayVpcAttachment scoped = attachmentOf(gateway, null);
-            if (legacyFirst) {
-                raw.put(key, legacy);
-                raw.put(ACCOUNT + "/" + key, scoped);
-            } else {
-                raw.put(ACCOUNT + "/" + key, scoped);
-                raw.put(key, legacy);
-            }
+            raw.put(key, legacy);
+            raw.put(ACCOUNT + "/" + key, scoped);
             AccountAwareStorageBackend<TransitGatewayVpcAttachment> store =
-                    new AccountAwareStorageBackend<>(new MapStorage<>(raw), null, ACCOUNT);
+                    new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
 
             AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> found = Ec2Service.entryInAnyAccount(
                     store, ACCOUNT, key, attachment -> gateway.equals(attachment.getTransitGatewayId())).orElseThrow();
+            List<AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment>> scanned =
+                    Ec2Service.entriesOnceInEveryAccount(store, ACCOUNT, key::equals);
 
             assertEquals(ACCOUNT, found.accountId());
             assertSame(scoped, found.value(), "legacy listed first: " + legacyFirst);
+            assertEquals(1, scanned.size());
+            assertSame(scoped, scanned.getFirst().value(), "legacy listed first: " + legacyFirst);
         }
     }
 
@@ -118,8 +116,8 @@ class Ec2TransitGatewayCrossAccountTest {
      */
     @Test
     void anUnmigratedAttachmentCopyIsNotListed() {
-        Map<String, TransitGatewayVpcAttachment> raw = new LinkedHashMap<>();
-        Ec2Service legacy = serviceOver(raw, new LinkedHashMap<>());
+        InMemoryStorage<String, TransitGatewayVpcAttachment> raw = new InMemoryStorage<>();
+        Ec2Service legacy = serviceOver(raw, new InMemoryStorage<>());
         TransitGateway hub = legacy.createTransitGateway(REGION, "hub", null, List.of());
         String table = hub.getOptions().getAssociationDefaultRouteTableId();
         String vpc = legacy.createVpc(REGION, "10.91.0.0/16", false).getVpcId();
@@ -140,14 +138,14 @@ class Ec2TransitGatewayCrossAccountTest {
 
         // Written back, the record leaves no copy under the old key.
         legacy.associateTransitGatewayRouteTable(REGION, table, attachmentId);
-        assertEquals(Set.of(ACCOUNT + "/" + REGION + "::" + attachmentId), raw.keySet());
+        assertEquals(Set.of(ACCOUNT + "/" + REGION + "::" + attachmentId), raw.keys());
     }
 
     /** Disabling a propagation an older Floci stored under the key from before accounts ends it. */
     @Test
     void disablingAnUnmigratedPropagationEndsIt() {
-        Map<String, TransitGatewayRouteTablePropagation> raw = new LinkedHashMap<>();
-        Ec2Service legacy = serviceOver(new LinkedHashMap<>(), raw);
+        InMemoryStorage<String, TransitGatewayRouteTablePropagation> raw = new InMemoryStorage<>();
+        Ec2Service legacy = serviceOver(new InMemoryStorage<>(), raw);
         TransitGateway hub = legacy.createTransitGateway(REGION, "hub", null, List.of());
         String vpc = legacy.createVpc(REGION, "10.92.0.0/16", false).getVpcId();
         String subnet = legacy.createSubnet(REGION, vpc, "10.92.1.0/24", REGION + "a").getSubnetId();
@@ -168,7 +166,7 @@ class Ec2TransitGatewayCrossAccountTest {
 
         assertEquals(List.of(), legacy.propagationsOf(REGION, other));
         // Neither the scoped entry nor the copy under the old key is left.
-        assertEquals(List.of(), raw.keySet().stream().filter(key -> key.contains(other)).toList());
+        assertEquals(List.of(), raw.keys().stream().filter(key -> key.contains(other)).toList());
     }
 
     /**
@@ -221,10 +219,10 @@ class Ec2TransitGatewayCrossAccountTest {
         Instance<RequestContext> contexts = mock(Instance.class);
         when(contexts.isResolvable()).thenReturn(true);
         when(contexts.get()).thenReturn(context);
-        Map<String, TransitGatewayRouteTable> raw = new LinkedHashMap<>();
+        InMemoryStorage<String, TransitGatewayRouteTable> raw = new InMemoryStorage<>();
         InMemoryStorageFactory stores = new InMemoryStorageFactory(ACCOUNT).withStore(
                 "ec2-transit-gateway-route-tables.json",
-                new AccountAwareStorageBackend<>(new MapStorage<>(raw), contexts, ACCOUNT));
+                new AccountAwareStorageBackend<>(raw, contexts, ACCOUNT));
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.defaultAccountId()).thenReturn(ACCOUNT);
         when(config.services().ec2().mock()).thenReturn(true);
@@ -243,7 +241,7 @@ class Ec2TransitGatewayCrossAccountTest {
         assertEquals(List.of(), scoped.associationsOf(REGION, tableId));
         assertEquals(List.of(), scoped.propagationsOf(REGION, tableId));
 
-        assertEquals(Set.of(REGION + "::" + tableId), raw.keySet());
+        assertEquals(Set.of(REGION + "::" + tableId), raw.keys());
     }
 
     /**
@@ -252,10 +250,18 @@ class Ec2TransitGatewayCrossAccountTest {
      */
     @Test
     void aRefusedDisableLeavesAPropagationAndItsOldCopyAsTheyWere() {
-        Map<String, TransitGatewayRouteTablePropagation> raw = new LinkedHashMap<>();
-        MapStorage<TransitGatewayRouteTablePropagation> propagations = new MapStorage<>(raw);
+        AtomicBoolean refuseBatches = new AtomicBoolean();
+        InMemoryStorage<String, TransitGatewayRouteTablePropagation> raw = new InMemoryStorage<>() {
+            @Override
+            public synchronized void apply(StorageBatch<String, TransitGatewayRouteTablePropagation> batch) {
+                if (refuseBatches.get()) {
+                    throw new IllegalStateException("batch refused");
+                }
+                super.apply(batch);
+            }
+        };
         InMemoryStorageFactory stores = new InMemoryStorageFactory(ACCOUNT)
-                .withStore("ec2-transit-gateway-propagations.json", propagations);
+                .withStore("ec2-transit-gateway-propagations.json", raw);
         Ec2Service legacy = Ec2ServiceFixtures.mockModeService(stores);
         TransitGateway hub = legacy.createTransitGateway(REGION, "hub", null, List.of());
         String table = hub.getOptions().getPropagationDefaultRouteTableId();
@@ -264,77 +270,43 @@ class Ec2TransitGatewayCrossAccountTest {
         String attachmentId = legacy.createTransitGatewayVpcAttachment(REGION, hub.getTransitGatewayId(), vpc,
                 List.of(subnet), null, List.of()).getTransitGatewayAttachmentId();
         String key = REGION + "::" + table + "::" + attachmentId;
-        raw.put(key, raw.get(ACCOUNT + "/" + key));
-        propagations.refuseBatches().set(true);
+        raw.put(key, raw.get(ACCOUNT + "/" + key).orElseThrow());
+        refuseBatches.set(true);
 
         assertThrows(RuntimeException.class,
                 () -> legacy.disableTransitGatewayRouteTablePropagation(REGION, table, attachmentId));
 
-        assertEquals(Set.of(ACCOUNT + "/" + key, key), Set.copyOf(raw.keySet()));
+        assertEquals(Set.of(ACCOUNT + "/" + key, key), Set.copyOf(raw.keys()));
     }
 
-    private Ec2Service serviceOver(Map<String, TransitGatewayVpcAttachment> attachments,
-                                   Map<String, TransitGatewayRouteTablePropagation> propagations) {
+    private Ec2Service serviceOver(InMemoryStorage<String, TransitGatewayVpcAttachment> attachments,
+                                   InMemoryStorage<String, TransitGatewayRouteTablePropagation> propagations) {
         InMemoryStorageFactory legacy = new InMemoryStorageFactory(ACCOUNT)
-                .withStore("ec2-transit-gateway-vpc-attachments.json", new MapStorage<>(attachments))
-                .withStore("ec2-transit-gateway-propagations.json", new MapStorage<>(propagations));
+                .withStore("ec2-transit-gateway-vpc-attachments.json", attachments)
+                .withStore("ec2-transit-gateway-propagations.json", propagations);
         return Ec2ServiceFixtures.mockModeService(legacy);
     }
 
-    /** A store over a map, listing its keys in the map's order. */
-    private record MapStorage<V>(Map<String, V> entries, AtomicBoolean refuseBatches)
-            implements StorageBackend<String, V> {
+    /** An in-memory store listing its keys in the order given, whichever order it holds them in. */
+    private static <V> InMemoryStorage<String, V> listingIn(List<String> order) {
+        return new OrderedListing<>(order);
+    }
 
-        MapStorage(Map<String, V> entries) {
-            this(entries, new AtomicBoolean());
-        }
+    private static final class OrderedListing<V> extends InMemoryStorage<String, V> {
 
-        @Override
-        public void put(String key, V value) {
-            entries.put(key, value);
-        }
+        private final List<String> order;
 
-        @Override
-        public Optional<V> get(String key) {
-            return Optional.ofNullable(entries.get(key));
-        }
-
-        @Override
-        public void delete(String key) {
-            entries.remove(key);
-        }
-
-        @Override
-        public List<V> scan(Predicate<String> keyFilter) {
-            return entries.entrySet().stream().filter(entry -> keyFilter.test(entry.getKey()))
-                    .map(Map.Entry::getValue).toList();
+        private OrderedListing(List<String> order) {
+            this.order = order;
         }
 
         @Override
         public Set<String> keys() {
-            return new LinkedHashSet<>(entries.keySet());
-        }
-
-        @Override
-        public void flush() {
-        }
-
-        @Override
-        public void load() {
-        }
-
-        @Override
-        public void clear() {
-            entries.clear();
-        }
-
-        @Override
-        public void apply(StorageBatch<String, V> batch) {
-            if (refuseBatches.get()) {
-                throw new IllegalStateException("batch refused");
-            }
-            entries.putAll(batch.puts());
-            batch.deletes().forEach(entries::remove);
+            Set<String> held = super.keys();
+            Set<String> listed = new LinkedHashSet<>(order);
+            listed.retainAll(held);
+            listed.addAll(held);
+            return listed;
         }
     }
 
