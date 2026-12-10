@@ -6,18 +6,20 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.parsing.Parser;
-import io.restassured.response.ExtractableResponse;
-import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
+import java.util.Set;
+
 import static io.restassured.RestAssured.given;
 import static io.restassured.config.EncoderConfig.encoderConfig;
 import static io.restassured.config.RestAssuredConfig.config;
 import static io.restassured.http.ContentType.TEXT;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -28,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudControlIntegrationTest {
 
+    private static final Set<String> TERMINAL_STATUSES = Set.of("SUCCESS", "FAILED", "CANCEL_COMPLETE");
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String EC2_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
@@ -115,7 +118,7 @@ class CloudControlIntegrationTest {
     }
 
     @Test
-    void createResourceProvisionsViaCloudControlAndTokenRoundTrips() throws InterruptedException {
+    void createResourceProvisionsViaCloudControlAndTokenRoundTrips() {
         String ct = "application/x-amz-json-1.0";
         // CreateResource AWS::EC2::VPC — Cloud Control is how Formae drives AWS. It is async:
         // the call returns IN_PROGRESS + a request token immediately.
@@ -128,23 +131,7 @@ class CloudControlIntegrationTest {
                 .then().statusCode(200)
                 .extract().path("ProgressEvent.RequestToken");
 
-        // Poll GetResourceRequestStatus until the async provision reaches SUCCESS.
-        String identifier = null;
-        for (int i = 0; i < 20 && identifier == null; i++) {
-            ExtractableResponse<Response> pe = given()
-                    .config(config().encoderConfig(encoderConfig().encodeContentTypeAs(ct, TEXT)))
-                    .contentType(ct)
-                    .header("X-Amz-Target", "CloudApiService.GetResourceRequestStatus")
-                    .body("{\"RequestToken\":\"" + token + "\"}")
-                    .when().post("/")
-                    .then().statusCode(200)
-                    .extract();
-            if ("SUCCESS".equals(pe.path("ProgressEvent.OperationStatus"))) {
-                identifier = pe.path("ProgressEvent.Identifier");
-            } else {
-                Thread.sleep(100);
-            }
-        }
+        String identifier = awaitIdentifier(token, ct);
         assertThat(identifier, containsString("vpc-"));
 
         // The created VPC is now visible on the read side.
@@ -152,7 +139,7 @@ class CloudControlIntegrationTest {
     }
 
     @Test
-    void cloudControlResourcesAndTokensAreIsolatedByAccount() throws InterruptedException {
+    void cloudControlResourcesAndTokensAreIsolatedByAccount() {
         String ct = "application/x-amz-json-1.0";
         String tokenA = createVpcThroughCloudControl(ct, ACCOUNT_A_AUTH, "10.81.0.0/16");
         String tokenB = createVpcThroughCloudControl(ct, ACCOUNT_B_AUTH, "10.82.0.0/16");
@@ -250,7 +237,7 @@ class CloudControlIntegrationTest {
     }
 
     @Test
-    void getResourceReadsBackATypeTheReadSideDoesNotList() throws InterruptedException {
+    void getResourceReadsBackATypeTheReadSideDoesNotList() {
         String ct = "application/x-amz-json-1.0";
         // AWS::EC2::InternetGateway is provisionable but not one of the listed types, so before
         // the create-time record existed this GetResource returned ResourceNotFoundException.
@@ -284,7 +271,7 @@ class CloudControlIntegrationTest {
      * the delete removes it.
      */
     @Test
-    void aResourceIsCreatedAndDeletedInTheRequestsRegion() throws InterruptedException {
+    void aResourceIsCreatedAndDeletedInTheRequestsRegion() {
         String ct = "application/x-amz-json-1.0";
         String account = "333333333333";
         String region = "eu-west-1";
@@ -300,7 +287,6 @@ class CloudControlIntegrationTest {
 
         // The identifier is the API's ARN, the primary identifier its registry schema names.
         String apiArn = awaitIdentifier(token, ct, auth);
-        assertNotNull(apiArn, "the create succeeds");
         assertTrue(apiArn.contains(":appsync:" + region + ":" + account + ":apis/"),
                 "the identifier should be the api's ARN: " + apiArn);
         String apiId = apiArn.substring(apiArn.lastIndexOf('/') + 1);
@@ -349,23 +335,36 @@ class CloudControlIntegrationTest {
                 .body("ProgressEvent.OperationStatus", equalTo(status));
     }
 
-    private String awaitIdentifier(String token, String ct) throws InterruptedException {
+    private String awaitIdentifier(String token, String ct) {
         return awaitIdentifier(token, ct, null);
     }
 
-    private String awaitIdentifier(String token, String ct, String auth) throws InterruptedException {
-        for (int i = 0; i < 20; i++) {
-            RequestSpecification request = given().config(config().encoderConfig(encoderConfig().encodeContentTypeAs(ct, TEXT)))
-                    .contentType(ct).header("X-Amz-Target", "CloudApiService.GetResourceRequestStatus");
-            if (auth != null) request.header("Authorization", auth);
-            ExtractableResponse<Response> pe = request.body("{\"RequestToken\":\"" + token + "\"}")
-                    .when().post("/").then().statusCode(200).extract();
-            if ("SUCCESS".equals(pe.path("ProgressEvent.OperationStatus"))) {
-                return pe.path("ProgressEvent.Identifier");
-            }
-            Thread.sleep(100);
+    private String awaitIdentifier(String token, String ct, String auth) {
+        JsonNode progress = awaitCreateProgress(token, ct, auth);
+        assertEquals("SUCCESS", progress.path("OperationStatus").asString(), progress::toString);
+        assertTrue(progress.path("Identifier").isString(), progress::toString);
+        return progress.path("Identifier").asString();
+    }
+
+    private JsonNode awaitCreateProgress(String token, String contentType, String auth) {
+        JsonNode progress = await("Cloud Control create " + token).pollInSameThread()
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50)).atMost(Duration.ofSeconds(2))
+                .until(() -> requestProgress(token, contentType, auth),
+                        event -> TERMINAL_STATUSES.contains(event.path("OperationStatus").asString("")));
+        assertEquals(token, progress.path("RequestToken").asString(), progress::toString);
+        return progress;
+    }
+
+    private JsonNode requestProgress(String token, String contentType, String auth) {
+        RequestSpecification request = given()
+                .config(config().encoderConfig(encoderConfig().encodeContentTypeAs(contentType, TEXT)))
+                .contentType(contentType).header("X-Amz-Target", "CloudApiService.GetResourceRequestStatus");
+        if (auth != null) {
+            request.header("Authorization", auth);
         }
-        return null;
+        String body = request.body(MAPPER.createObjectNode().put("RequestToken", token).toString())
+                .when().post("/").then().statusCode(200).extract().asString();
+        return MAPPER.readTree(body).path("ProgressEvent");
     }
 
     @Test
