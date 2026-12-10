@@ -659,6 +659,40 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     /**
+     * Fails an import whose integration names a path parameter by its greedy template spelling,
+     * {@code method.request.path.proxy+}, as a request parameter source or a cache key. The method
+     * stores that parameter as {@code method.request.path.proxy}, and AWS refuses both spellings with
+     * these messages, measured against real AWS. Without the check the mapping would import and
+     * resolve to nothing.
+     */
+    private static void rejectGreedySpellingInIntegration(String httpMethod, String path,
+                                                          Map<String, Object> integrationExt) {
+        String envelope = "Errors found during import:\n\tUnable to put integration on '" + httpMethod
+                + "' for resource at path '" + path + "': ";
+        if (integrationExt.get("requestParameters") instanceof Map<?, ?> parameters) {
+            for (Object source : parameters.values()) {
+                if (source instanceof String expression && isGreedyPathSpelling(expression)) {
+                    throw new AwsException("BadRequestException", envelope
+                            + "Invalid mapping expression specified: Validation Result: warnings : [], errors : "
+                            + "[Invalid mapping expression parameter specified: " + expression + "]", 400);
+                }
+            }
+        }
+        if (integrationExt.get("cacheKeyParameters") instanceof List<?> keys) {
+            for (Object key : keys) {
+                if (key instanceof String expression && isGreedyPathSpelling(expression)) {
+                    throw new AwsException("BadRequestException",
+                            envelope + "Invalid cache key parameter specified", 400);
+                }
+            }
+        }
+    }
+
+    private static boolean isGreedyPathSpelling(String expression) {
+        return expression.startsWith("method.request.path.") && expression.endsWith("+");
+    }
+
+    /**
      * Validates the names in a method's {@code requestParameters} map, which are of the form
      * {@code method.request.<location>.<name>}. A name may itself contain dots ({@code filter.a}),
      * so everything after the location prefix is the name. Keys that do not carry a recognised
@@ -5291,7 +5325,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 for (Map.Entry<PathItem.HttpMethod, Operation> opEntry : operations.entrySet()) {
                     String httpMethod = opEntry.getKey().name().toUpperCase();
                     try {
-                        applyOperation(region, apiId, resourceId, httpMethod, opEntry.getValue(), openAPI,
+                        applyOperation(region, apiId, resourceId, path, httpMethod, opEntry.getValue(), openAPI,
                                 schemeToAuthorizerId, schemeToAuthType, apiKeySchemes,
                                 validatorNameToId, defaultValidatorId);
                     } catch (AwsException e) {
@@ -5313,7 +5347,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 if (anyMethodExt != null) {
                     Operation anyOperation = parseAnyMethodOperation(path, anyMethodExt);
                     try {
-                        applyOperation(region, apiId, resourceId, "ANY", anyOperation, openAPI,
+                        applyOperation(region, apiId, resourceId, path, "ANY", anyOperation, openAPI,
                                 schemeToAuthorizerId, schemeToAuthType, apiKeySchemes,
                                 validatorNameToId, defaultValidatorId);
                     } catch (AwsException e) {
@@ -5375,7 +5409,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 "paths.'" + path + "'.x-amazon-apigateway-any-method", result);
     }
 
-    private void applyOperation(String region, String apiId, String resourceId, String httpMethod,
+    private void applyOperation(String region, String apiId, String resourceId, String path, String httpMethod,
             Operation operation, OpenAPI openAPI, Map<String, String> schemeToAuthorizerId,
             Map<String, String> schemeToAuthType, Set<String> apiKeySchemes,
             Map<String, String> validatorNameToId,
@@ -5450,7 +5484,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 String location = switch (param.getIn()) {
                     case "query" -> "method.request.querystring." + param.getName();
                     case "header" -> "method.request.header." + param.getName();
-                    case "path" -> "method.request.path." + param.getName();
+                    case "path" -> "method.request.path." + pathParameterName(param.getName(), path);
                     default -> null;
                 };
                 if (location != null) {
@@ -5495,6 +5529,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
 
         if (integrationExt != null) {
+            rejectGreedySpellingInIntegration(httpMethod, path, integrationExt);
             applyIntegration(region, apiId, resourceId, httpMethod, integrationExt);
         }
         if (operation.getResponses() != null) {
@@ -5510,6 +5545,22 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 putMethodResponse(region, apiId, resourceId, httpMethod, status, Map.of("responseParameters", headers));
             });
         }
+    }
+
+    /**
+     * The name a path parameter is stored under. A greedy path variable {@code {proxy+}} is filled
+     * as {@code proxy}, and a definition that declares it by its template spelling, {@code proxy+},
+     * imports as {@code method.request.path.proxy}, measured against real AWS. AWS's own examples
+     * declare it as {@code proxy}. Only a name spelled like the greedy variable that ends {@code path},
+     * the one place AWS allows one, is read that way; any other name is kept, and a {@code +} in it
+     * fails the parameter-name check.
+     */
+    private static String pathParameterName(String declared, String path) {
+        if (declared != null && declared.length() > 1 && declared.endsWith("+")
+                && path.endsWith("/{" + declared + "}")) {
+            return declared.substring(0, declared.length() - 1);
+        }
+        return declared;
     }
 
     private static final String PARAMETER_REF_PREFIX = "#/components/parameters/";
