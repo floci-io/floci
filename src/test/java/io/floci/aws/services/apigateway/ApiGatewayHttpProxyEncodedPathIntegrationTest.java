@@ -221,6 +221,7 @@ class ApiGatewayHttpProxyEncodedPathIntegrationTest {
     @ParameterizedTest
     @CsvSource({
             "/execute-api/{apiId}/test, 127.0.0.1",
+            "/execute-api//{apiId}/test, 127.0.0.1",
             "/_aws/execute-api/{apiId}/test, 127.0.0.1",
             "/restapis/{apiId}/test/_user_request_, 127.0.0.1",
             "/test, {apiId}.execute-api.localhost.floci.io"
@@ -235,6 +236,22 @@ class ApiGatewayHttpProxyEncodedPathIntegrationTest {
         lastRawPath.set(null);
         getVerbatim(RestAssured.port, host.replace("{apiId}", apiId), invokePrefix.replace("{apiId}", apiId) + suffix);
         assertEquals(suffix, lastRawPath.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "/documents/{proxy+}, /backend/{proxy}, /documents//version/example, /backend//version/example",
+            "/catalog/{kind}/{proxy+}, /backend/{kind}/{proxy}, /catalog//scopes/a%2Fb/c, /backend/scopes/a%2Fb/c",
+            "/catalog/{kind}/{proxy+}, /backend/{kind}/{proxy}, /catalog//scopes//a%2Fb/c, /backend/scopes//a%2Fb/c"
+    })
+    void restNestedProxyUsesTheOriginalGreedyCapture(String resourcePath, String targetPath,
+                                                     String requestPath, String expectedPath) throws IOException {
+        String apiId = createRestApi("HTTP_PROXY", resourcePath, targetPath,
+                "{\"integration.request.path.proxy\":\"method.request.path.proxy\"}");
+
+        getVerbatim(RestAssured.port, "127.0.0.1", "/execute-api/" + apiId + "/test" + requestPath);
+
+        assertEquals(expectedPath, lastRawPath.get());
     }
 
     private static void getVerbatim(int port, String host, String path) throws IOException {

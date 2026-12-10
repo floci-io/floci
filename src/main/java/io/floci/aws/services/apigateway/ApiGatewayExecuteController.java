@@ -717,17 +717,20 @@ public class ApiGatewayExecuteController {
         pathMap.putAll(extractPathParams(resource.getPath(), path));
         pathMap.putAll(greedyPathParam(resource.getPath(), path));
 
-        String rawPath = rawStagelessPath(path, restHttpProxyRequestPath(uriInfo));
+        String routedPath = rawRequestPath(uriInfo);
+        String rawPath = rawStagelessPath(path, routedPath);
         Map<String, String> rawPathMap = new LinkedHashMap<>();
         rawPathMap.putAll(extractPathParams(resource.getPath(), rawPath));
         Map<String, String> rawGreedyParams = greedyPathParam(resource.getPath(), rawPath);
         rawPathMap.putAll(rawGreedyParams);
         rawGreedyParams.forEach((name, rawValue) -> {
-            if (rawValue.contains("//")) {
-                String collapsed = collapseRepeatedSlashes(rawValue).replace("+", "%2B");
+            String receivedValue = restoreGreedyPathValue(routedPath, rawValue);
+            if (!receivedValue.equals(rawValue)) {
                 try {
-                    if (URLDecoder.decode(collapsed, StandardCharsets.UTF_8).equals(pathMap.get(name))) {
-                        pathMap.put(name, URLDecoder.decode(rawValue.replace("+", "%2B"), StandardCharsets.UTF_8));
+                    if (URLDecoder.decode(rawValue.replace("+", "%2B"), StandardCharsets.UTF_8)
+                            .equals(pathMap.get(name))) {
+                        pathMap.put(name, URLDecoder.decode(receivedValue.replace("+", "%2B"), StandardCharsets.UTF_8));
+                        rawPathMap.put(name, receivedValue);
                     }
                 } catch (IllegalArgumentException ignored) {
                     // A malformed escape cannot stand for the matched path parameter.
@@ -4666,23 +4669,41 @@ public class ApiGatewayExecuteController {
         return rewrittenPath != null ? rewrittenPath : uriInfo.getRequestUri().getRawPath();
     }
 
-    private String restHttpProxyRequestPath(UriInfo uriInfo) {
-        String routed = rawRequestPath(uriInfo);
+    private String restoreGreedyPathValue(String routed, String rawValue) {
         String received = routeContext.receivedPath();
-        if (routed != null && received != null && received.contains("//")) {
-            // RESTEasy collapses repeated slashes before binding the route. Keep the verified
-            // route prefix (including the execute-api rewrite when present) and restore only
-            // the suffix whose spelling differs solely by those slashes.
-            String collapsed = collapseRepeatedSlashes(received);
-            if (routed.endsWith(collapsed)) {
-                return routed.substring(0, routed.length() - collapsed.length()) + received;
-            }
+        if (routed == null || received == null || !received.contains("//")) {
+            return rawValue;
         }
-        return routed;
+
+        // The received path must match the routed suffix once RESTEasy's slash collapsing is applied.
+        // Use the already extracted value to locate its boundary, including the separator before it.
+        String collapsed = received.replaceAll("/{2,}", "/");
+        if (!routed.endsWith(collapsed)) {
+            return rawValue;
+        }
+        String suffix = "/" + rawValue;
+        int end = collapsed.length();
+        if (!collapsed.endsWith(suffix)) {
+            if (!collapsed.endsWith(suffix + "/")) {
+                return rawValue;
+            }
+            end--;  // The routed capture omitted the trailing slash.
+        }
+
+        int boundary = receivedPathOffset(received, end - suffix.length());
+        return received.substring(boundary + 1, receivedPathOffset(received, end));
     }
 
-    private static String collapseRepeatedSlashes(String path) {
-        return path.replaceAll("/{2,}", "/");
+    private static int receivedPathOffset(String received, int collapsedOffset) {
+        int offset = 0;
+        for (int i = 0; i < collapsedOffset; i++) {
+            if (received.charAt(offset++) == '/') {
+                while (offset < received.length() && received.charAt(offset) == '/') {
+                    offset++;
+                }
+            }
+        }
+        return offset;
     }
 
     private String proxyTargetPath(String normalizedPath, UriInfo uriInfo, String stageName) {
