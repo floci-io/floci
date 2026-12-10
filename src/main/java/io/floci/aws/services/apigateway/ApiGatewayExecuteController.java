@@ -46,6 +46,7 @@ import io.floci.aws.services.apigatewayv2.proxy.CloudMapInstanceResolver;
 import io.floci.aws.services.apigatewayv2.proxy.ContextValueResolver;
 import io.floci.aws.services.apigatewayv2.proxy.HttpApiForwardedHeaders;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
+import io.floci.aws.services.apigatewayv2.proxy.PathTemplateResolver;
 import io.floci.aws.services.apigatewayv2.proxy.ResponseParameterMapper;
 import io.floci.aws.services.apigatewayv2.websocket.ConnectionInfo;
 import io.floci.aws.services.apigatewayv2.websocket.WebSocketConnectionManager;
@@ -725,16 +726,14 @@ public class ApiGatewayExecuteController {
         rawPathMap.putAll(rawGreedyParams);
         rawGreedyParams.forEach((name, rawValue) -> {
             String receivedValue = restoreGreedyPathValue(routedPath, rawValue);
-            if (!receivedValue.equals(rawValue)) {
-                try {
-                    if (URLDecoder.decode(rawValue.replace("+", "%2B"), StandardCharsets.UTF_8)
-                            .equals(pathMap.get(name))) {
-                        pathMap.put(name, URLDecoder.decode(receivedValue.replace("+", "%2B"), StandardCharsets.UTF_8));
-                        rawPathMap.put(name, receivedValue);
-                    }
-                } catch (IllegalArgumentException ignored) {
-                    // A malformed escape cannot stand for the matched path parameter.
-                }
+            if (receivedValue.equals(rawValue)
+                    || !PathTemplateResolver.pathValueDecodesTo(rawValue, pathMap.get(name))) {
+                return;
+            }
+            String decodedReceivedValue = PathTemplateResolver.decodePathValue(receivedValue);
+            if (decodedReceivedValue != null) {
+                pathMap.put(name, decodedReceivedValue);
+                rawPathMap.put(name, receivedValue);
             }
         });
 
