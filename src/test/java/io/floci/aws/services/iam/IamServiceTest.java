@@ -150,6 +150,11 @@ class IamServiceTest {
         assertEquals(Optional.of(role), iamService.heldPrincipalArn(role));
         assertEquals(Optional.of(role), iamService.heldPrincipalArn("arn:aws:iam::000000000000:role/reader"));
         assertEquals(Optional.of(user), iamService.heldPrincipalArn("arn:aws:iam::000000000000:user/x/writer"));
+        assertEquals(IamService.PrincipalArnMatch.EXACT, iamService.matchHeldPrincipalArn(role));
+        assertEquals(IamService.PrincipalArnMatch.DIFFERENT_RESOURCE,
+                iamService.matchHeldPrincipalArn("arn:aws:iam::000000000000:user/x/writer"));
+        assertEquals(IamService.PrincipalArnMatch.MISSING,
+                iamService.matchHeldPrincipalArn("arn:aws:iam::111122223333:role/team/reader"));
         assertEquals(Optional.of("arn:aws:iam::111122223333:root"),
                 iamService.heldPrincipalArn("arn:aws:iam::111122223333:root"));
         assertEquals(Optional.of("arn:aws-cn:iam::000000000000:role/team/reader"),

@@ -90,9 +90,8 @@ public class KmsService implements ResourceProvider {
                         new TypeReference<>() {}),
                 storageFactory.create("kms", "kms-grants.json",
                         new TypeReference<>() {}),
-                regionResolver, new SecureRandom(), arn -> iamService.heldPrincipalArn(arn)
-                        .map(held -> AwsArnUtils.parse(held).resource().equals(AwsArnUtils.parse(arn).resource()))
-                        .orElse(false));
+                regionResolver, new SecureRandom(),
+                arn -> iamService.matchHeldPrincipalArn(arn) == IamService.PrincipalArnMatch.EXACT);
     }
 
     public KmsService(StorageFactory storageFactory, RegionResolver regionResolver) {
@@ -169,7 +168,7 @@ public class KmsService implements ResourceProvider {
 
     public KmsKey createKey(String description, String keyUsage, String keySpec, String policy,
                             Map<String, String> tags, String origin, boolean multiRegion, String region) {
-        KmsPolicyPrincipals.requireExisting(policy, regionResolver.getAccountId(), principalExists);
+        KmsPolicyPrincipals.requireExisting(policy, principalExists);
         String keyId = resolveKeyId(tags, multiRegion);
         if (keyStore.get(region + "::" + keyId).isPresent()) {
             throw new AwsException("AlreadyExistsException", "Key already exists", 400);
@@ -334,7 +333,7 @@ public class KmsService implements ResourceProvider {
 
     public KmsKey replicateKey(String keyId, String description, String policy,
                                Map<String, String> tags, String replicaRegion, String primaryRegion) {
-        KmsPolicyPrincipals.requireExisting(policy, regionResolver.getAccountId(), principalExists);
+        KmsPolicyPrincipals.requireExisting(policy, principalExists);
         if (replicaRegion == null || replicaRegion.isBlank()) {
             throw new AwsException("ValidationException", "ReplicaRegion is required.", 400);
         }
@@ -880,7 +879,7 @@ public class KmsService implements ResourceProvider {
         synchronized (backingKeyMaterialLocks.lockFor(storedKeyId)) {
             KmsKey key = resolveKey(keyId, storedKeyId, region);
             requireCustomerManaged(key, "kms:PutKeyPolicy");
-            KmsPolicyPrincipals.requireExisting(policy, AwsArnUtils.parse(key.getArn()).accountId(), principalExists);
+            KmsPolicyPrincipals.requireExisting(policy, principalExists);
             key.setPolicy(policy);
             keyStore.put(region + "::" + key.getKeyId(), key);
             LOG.infov("Updated key policy for KMS key: {0} in {1}", key.getKeyId(), region);

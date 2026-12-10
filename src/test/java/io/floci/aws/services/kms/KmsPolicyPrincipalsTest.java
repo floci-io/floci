@@ -21,7 +21,7 @@ class KmsPolicyPrincipalsTest {
             for (String resource : List.of("role/team/missing", "user/team/missing")) {
                 String arn = AwsArnUtils.Arn.global(partition, "iam", ACCOUNT, resource).toString();
                 AwsException error = assertThrows(AwsException.class,
-                        () -> KmsPolicyPrincipals.requireExisting(policy(arn), ACCOUNT, value -> false));
+                        () -> KmsPolicyPrincipals.requireExisting(policy(arn), value -> false));
                 assertEquals("MalformedPolicyDocumentException", error.getErrorCode());
                 assertEquals("Policy contains a statement with one or more invalid principals.", error.getMessage());
                 assertEquals(400, error.getHttpStatus());
@@ -32,7 +32,7 @@ class KmsPolicyPrincipalsTest {
     @Test
     void rejectsUnparseablePolicyWithAnEmptyMessage() {
         AwsException error = assertThrows(AwsException.class,
-                () -> KmsPolicyPrincipals.requireExisting("{", ACCOUNT, value -> true));
+                () -> KmsPolicyPrincipals.requireExisting("{", value -> true));
         assertEquals("MalformedPolicyDocumentException", error.getErrorCode());
         assertEquals("", error.getMessage());
         assertEquals(400, error.getHttpStatus());
@@ -42,7 +42,7 @@ class KmsPolicyPrincipalsTest {
     void looksUpExistingPathPrincipals() {
         String arn = AwsArnUtils.Arn.global("aws", "iam", ACCOUNT, "role/team/held").toString();
         List<String> lookedUp = new ArrayList<>();
-        assertDoesNotThrow(() -> KmsPolicyPrincipals.requireExisting(policy(arn), ACCOUNT, value -> {
+        assertDoesNotThrow(() -> KmsPolicyPrincipals.requireExisting(policy(arn), value -> {
             lookedUp.add(value);
             return true;
         }));
@@ -50,14 +50,21 @@ class KmsPolicyPrincipalsTest {
     }
 
     @Test
-    void acceptsNonLocalAndNonIdentityPrincipalsWithoutLookup() {
+    void acceptsNonIdentityPrincipalsWithoutLookup() {
         String root = AwsArnUtils.Arn.global("aws", "iam", ACCOUNT, "root").toString();
-        String otherAccount = AwsArnUtils.Arn.global("aws", "iam", "123456789012", "role/other").toString();
-        for (String principal : List.of("*", ACCOUNT, root, otherAccount)) {
-            assertDoesNotThrow(() -> KmsPolicyPrincipals.requireExisting(policy(principal), ACCOUNT, value -> {
+        for (String principal : List.of("*", ACCOUNT, root)) {
+            assertDoesNotThrow(() -> KmsPolicyPrincipals.requireExisting(policy(principal), value -> {
                 throw new AssertionError("Unexpected IAM lookup: " + value);
             }));
         }
+    }
+
+    @Test
+    void checksRoleInItsNamedAccount() {
+        String arn = AwsArnUtils.Arn.global("aws", "iam", "123456789012", "role/other").toString();
+        assertDoesNotThrow(() -> KmsPolicyPrincipals.requireExisting(policy(arn), arn::equals));
+        assertThrows(AwsException.class,
+                () -> KmsPolicyPrincipals.requireExisting(policy(arn), value -> false));
     }
 
     @Test
@@ -66,7 +73,7 @@ class KmsPolicyPrincipalsTest {
         String policy = "{\"Statement\":[{\"Principal\":{\"Service\":\"lambda.amazonaws.com\"}},"
                 + "{\"Principal\":{\"AWS\":[\"*\",\"" + missing + "\"]}}]}";
         assertThrows(AwsException.class,
-                () -> KmsPolicyPrincipals.requireExisting(policy, ACCOUNT, value -> false));
+                () -> KmsPolicyPrincipals.requireExisting(policy, value -> false));
     }
 
     private static String policy(String principal) {

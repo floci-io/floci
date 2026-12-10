@@ -1668,6 +1668,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         return Optional.empty();
     }
 
+    public enum PrincipalArnMatch {
+        MISSING, DIFFERENT_RESOURCE, EXACT
+    }
+
+    public PrincipalArnMatch matchHeldPrincipalArn(String principalArn) {
+        return heldPrincipalArn(principalArn)
+                .map(held -> AwsArnUtils.parse(held).resource().equals(AwsArnUtils.parse(principalArn).resource())
+                        ? PrincipalArnMatch.EXACT : PrincipalArnMatch.DIFFERENT_RESOURCE)
+                .orElse(PrincipalArnMatch.MISSING);
+    }
+
     private static String heldArn(AwsArnUtils.Arn named, String type, String path, String name) {
         return AwsArnUtils.Arn.global(named.partition(), "iam", named.accountId(), type + normalizePath(path) + name)
                 .toString();
