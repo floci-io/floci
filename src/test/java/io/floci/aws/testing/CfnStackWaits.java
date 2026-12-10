@@ -4,6 +4,7 @@ import io.restassured.path.xml.XmlPath;
 import io.restassured.path.xml.element.Node;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
+import org.awaitility.core.ConditionTimeoutException;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.DeleteStackRequest;
 import software.amazon.awssdk.services.cloudformation.model.DescribeStacksRequest;
@@ -12,6 +13,7 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
@@ -295,20 +297,27 @@ public final class CfnStackWaits {
     }
 
     public static void awaitStackDeleted(String stackName, String authorization) {
-        Response response = await("DescribeStacks to stop resolving " + stackName)
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50)).atMost(Duration.ofSeconds(10))
-                .until(() -> {
-                    RequestSpecification request = given()
-                            .contentType("application/x-www-form-urlencoded")
-                            .formParam("Action", "DescribeStacks")
-                            .formParam("StackName", stackName);
-                    if (authorization != null) {
-                        request.header("Authorization", authorization);
-                    }
-                    Response probe = request.when().post("/");
-                    assertThat(probe.asString(), not(containsString("<StackStatus>DELETE_FAILED</StackStatus>")));
-                    return probe;
-                }, probe -> probe.statusCode() != 200);
+        AtomicReference<String> lastResponse = new AtomicReference<>("No completed DescribeStacks response");
+        Response response;
+        try {
+            response = await("DescribeStacks to stop resolving " + stackName)
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50)).atMost(Duration.ofSeconds(10))
+                    .until(() -> {
+                        RequestSpecification request = given()
+                                .contentType("application/x-www-form-urlencoded")
+                                .formParam("Action", "DescribeStacks")
+                                .formParam("StackName", stackName);
+                        if (authorization != null) {
+                            request.header("Authorization", authorization);
+                        }
+                        Response probe = request.when().post("/");
+                        lastResponse.set(probe.asString());
+                        assertThat(probe.asString(), not(containsString("<StackStatus>DELETE_FAILED</StackStatus>")));
+                        return probe;
+                    }, probe -> probe.statusCode() != 200);
+        } catch (ConditionTimeoutException timeout) {
+            throw new AssertionError("Stack " + stackName + " was not deleted: " + lastResponse.get(), timeout);
+        }
         response.then().statusCode(400)
                 .body("ErrorResponse.Error.Code", equalTo("ValidationError"))
                 .body("ErrorResponse.Error.Message",

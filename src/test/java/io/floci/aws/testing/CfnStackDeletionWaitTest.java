@@ -2,9 +2,11 @@ package io.floci.aws.testing;
 
 import com.sun.net.httpserver.HttpServer;
 import io.restassured.RestAssured;
+import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -16,6 +18,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@ResourceLock(ParallelLocks.PORTS)
 class CfnStackDeletionWaitTest {
 
     private static final String NAME = "deletion-wait";
@@ -27,9 +30,10 @@ class CfnStackDeletionWaitTest {
     private int previousPort;
     private String previousBaseUri;
     private String previousBasePath;
-    private int responseStatus = 400;
-    private String responseBody = error("ValidationError", MISSING);
-    private boolean firstInProgress;
+    private volatile Scenario scenario = new Scenario(400, error("ValidationError", MISSING), false);
+
+    private record Scenario(int status, String body, boolean firstInProgress) {
+    }
 
     @BeforeEach
     void startServer() throws IOException {
@@ -40,11 +44,12 @@ class CfnStackDeletionWaitTest {
         server.createContext("/", exchange -> {
             authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
             requestBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-            boolean pending = requests.incrementAndGet() == 1 && firstInProgress;
-            byte[] body = (pending ? "<StackStatus>DELETE_IN_PROGRESS</StackStatus>" : responseBody)
+            Scenario current = scenario;
+            boolean pending = requests.incrementAndGet() == 1 && current.firstInProgress();
+            byte[] body = (pending ? "<StackStatus>DELETE_IN_PROGRESS</StackStatus>" : current.body())
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "text/xml");
-            exchange.sendResponseHeaders(pending ? 200 : responseStatus, body.length);
+            exchange.sendResponseHeaders(pending ? 200 : current.status(), body.length);
             try (exchange) {
                 exchange.getResponseBody().write(body);
             }
@@ -77,7 +82,7 @@ class CfnStackDeletionWaitTest {
 
     @Test
     void waitsThroughDeletionAndPreservesAuthorization() {
-        firstInProgress = true;
+        scenario = new Scenario(400, error("ValidationError", MISSING), true);
 
         CfnStackWaits.awaitStackDeleted(NAME, "test-authorization");
 
@@ -93,7 +98,7 @@ class CfnStackDeletionWaitTest {
         "ValidationError, Stack [deletion-wait] does not exist"
     })
     void otherBadRequestsAreNotDeletionProof(String code, String message) {
-        responseBody = error(code, message);
+        scenario = new Scenario(400, error(code, message), false);
 
         assertThrows(AssertionError.class, () -> CfnStackWaits.awaitStackDeleted(NAME));
         assertEquals(1, requests.get());
@@ -101,7 +106,7 @@ class CfnStackDeletionWaitTest {
 
     @Test
     void emptyBadRequestIsNotDeletionProof() {
-        responseBody = "<ErrorResponse/>";
+        scenario = new Scenario(400, "<ErrorResponse/>", false);
 
         assertThrows(AssertionError.class, () -> CfnStackWaits.awaitStackDeleted(NAME));
         assertEquals(1, requests.get());
@@ -109,7 +114,7 @@ class CfnStackDeletionWaitTest {
 
     @Test
     void nonBadRequestErrorFailsWithoutPollingAgain() {
-        responseStatus = 500;
+        scenario = new Scenario(500, error("ValidationError", MISSING), false);
 
         assertThrows(AssertionError.class, () -> CfnStackWaits.awaitStackDeleted(NAME));
         assertEquals(1, requests.get());
@@ -117,11 +122,24 @@ class CfnStackDeletionWaitTest {
 
     @Test
     void deletionFailureFailsWithoutPollingAgain() {
-        responseStatus = 200;
-        responseBody = "<StackStatus>DELETE_FAILED</StackStatus>";
+        scenario = new Scenario(200, "<StackStatus>DELETE_FAILED</StackStatus>", false);
 
         assertThrows(AssertionError.class, () -> CfnStackWaits.awaitStackDeleted(NAME));
         assertEquals(1, requests.get());
+    }
+
+    @Test
+    void timeoutRetainsLastResponseAndCause() {
+        String body = "<StackStatus>DELETE_IN_PROGRESS</StackStatus>"
+                + "<StackStatusReason>Waiting for resource cleanup</StackStatusReason>";
+        scenario = new Scenario(200, body, false);
+
+        AssertionError failure = assertThrows(AssertionError.class, () -> CfnStackWaits.awaitStackDeleted(NAME));
+
+        assertTrue(failure.getMessage().contains(NAME));
+        assertTrue(failure.getMessage().contains(body));
+        assertInstanceOf(ConditionTimeoutException.class, failure.getCause());
+        assertTrue(requests.get() > 1);
     }
 
     private static String error(String code, String message) {
