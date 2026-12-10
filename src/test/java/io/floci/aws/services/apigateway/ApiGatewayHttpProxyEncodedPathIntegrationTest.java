@@ -242,7 +242,8 @@ class ApiGatewayHttpProxyEncodedPathIntegrationTest {
             socket.setSoTimeout(5000);
             String request = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
             socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
-            var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
             String status = reader.readLine();
             assertTrue(status != null && status.startsWith("HTTP/1.1 200"), status);
         }
