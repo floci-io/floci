@@ -31,13 +31,41 @@ final class Ec2GpuResolver {
     }
 
     /**
-     * Refuses a launch whose instance type needs GPUs this host will not give.
+     * Whether a launch of this type gets GPUs, refusing one whose GPUs this host will not give.
      *
      * @throws AwsException {@code Unsupported} for a GPU family size Floci has no count for,
      *                      {@code InsufficientInstanceCapacity} when the allowed devices fall short
      */
-    void validate(String instanceType) {
-        select(instanceType);
+    boolean requestsGpu(String instanceType) {
+        return select(instanceType).isPresent();
+    }
+
+    /**
+     * Refuses a type change the instance's container cannot follow. Its device request was fixed
+     * when the container was created, and Docker keeps it across a stop and start, so a change
+     * that would give the instance a different number of GPUs is refused rather than reported
+     * and not applied. A change between sizes with the same GPU count, or between CPU types, is
+     * allowed, as CPU and memory limits are not resized either.
+     *
+     * @throws AwsException {@code UnsupportedOperation} when the GPU count would change, or
+     *                      {@code Unsupported} when the new type is a GPU family size Floci has
+     *                      no count for
+     */
+    void validateTypeChange(String instanceId, String currentType, String newType) {
+        if (!enabled()) {
+            return;
+        }
+        // Compared on what the types carry, not on what the allowlist could supply: the change
+        // is refused either way, and the reason should not depend on the configured devices.
+        int wanted = gpusOf(newType);
+        int current = catalog.gpuCount(currentType).orElse(0);
+        if (wanted != current) {
+            throw new AwsException("UnsupportedOperation",
+                    "Instance " + instanceId + " is a " + currentType + " with " + current + " GPU(s), and "
+                            + "Floci cannot change the GPUs of an instance's container, so it cannot become a "
+                            + newType + " with " + wanted + ". Launch a new " + newType + " instance instead.",
+                    400);
+        }
     }
 
     /** Adds the instance type's GPUs to {@code builder}, when it has any and the feature is on. */
@@ -46,26 +74,44 @@ final class Ec2GpuResolver {
     }
 
     private Optional<GpuDeviceSelection> select(String instanceType) {
+        if (!enabled()) {
+            // Feature off, or no containers at all in mock mode: every type launches as before.
+            return Optional.empty();
+        }
+        int requested = gpusOf(instanceType);
+        if (requested == 0) {
+            return Optional.empty();
+        }
         EmulatorConfig.GpuConfig gpu = config.services().ec2().gpu();
-        if (gpu == null || !gpu.enabled()) {
-            // Feature off: every instance type launches exactly as before.
-            return Optional.empty();
-        }
-        Optional<Integer> listed = catalog.gpuCount(instanceType);
-        if (listed.isEmpty()) {
-            if (Ec2InstanceTypeCatalog.isGpuFamily(instanceType)) {
-                throw new AwsException("Unsupported",
-                        "Instance type " + instanceType + " is a GPU instance type but is not in Floci's "
-                                + "EC2 GPU table (ec2/instance-type-gpus.yaml), so the number of GPUs it "
-                                + "should receive is unknown. Add it to the table or choose a listed type.",
-                        400);
-            }
-            return Optional.empty();
-        }
         try {
-            return Optional.of(GpuDeviceSelection.select(gpu, listed.get(), instanceType, SETTINGS_PREFIX));
+            return Optional.of(GpuDeviceSelection.select(gpu, requested, instanceType, SETTINGS_PREFIX));
         } catch (GpuDeviceSelection.UnavailableException e) {
             throw new AwsException("InsufficientInstanceCapacity", e.getMessage(), 400);
         }
+    }
+
+    /**
+     * How many GPUs the type carries: zero for a CPU type.
+     *
+     * @throws AwsException {@code Unsupported} for a GPU family size the table does not list
+     */
+    private int gpusOf(String instanceType) {
+        Optional<Integer> listed = catalog.gpuCount(instanceType);
+        if (listed.isPresent()) {
+            return listed.get();
+        }
+        if (Ec2InstanceTypeCatalog.isGpuFamily(instanceType)) {
+            throw new AwsException("Unsupported",
+                    "Instance type " + instanceType + " is a GPU instance type but is not in Floci's "
+                            + "EC2 GPU table (ec2/instance-type-gpus.yaml), so the number of GPUs it "
+                            + "should receive is unknown. Add it to the table or choose a listed type.",
+                    400);
+        }
+        return 0;
+    }
+
+    private boolean enabled() {
+        EmulatorConfig.GpuConfig gpu = config.services().ec2().gpu();
+        return gpu != null && gpu.enabled() && !config.services().ec2().mock();
     }
 }

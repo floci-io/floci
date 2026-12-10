@@ -15,6 +15,11 @@
 # rather than guessed at: AMD (g4ad), fractional GPU (g6f, gr6f) and newer
 # families are left out until their rows are added.
 #
+# Arm GPU types (g5g) are left out on purpose: they run only arm64 AMIs, and
+# RunInstances can check an AMI's architecture only for types in the full
+# instance-type-catalog.yaml, which does not list them. Listing them here would
+# hand a GPU to an x86_64 guest that AWS would refuse to launch.
+#
 # Counts are not a multiplier of size: g4dn.16xlarge has one GPU while the
 # smaller g4dn.12xlarge has four. Hence a table.
 gpuCounts:
@@ -39,12 +44,6 @@ gpuCounts:
   g5.12xlarge: 4
   g5.24xlarge: 4
   g5.48xlarge: 8
-  g5g.xlarge: 1
-  g5g.2xlarge: 1
-  g5g.4xlarge: 1
-  g5g.8xlarge: 1
-  g5g.16xlarge: 2
-  g5g.metal: 2
   g6.xlarge: 1
   g6.2xlarge: 1
   g6.4xlarge: 1

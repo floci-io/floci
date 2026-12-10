@@ -12,6 +12,7 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -583,7 +584,9 @@ public class Ec2ContainerManager {
         // instead of dying: Floci in Docker without a mounted socket, or a stopped daemon
         // on the host, would otherwise terminate every instance the moment it launched.
         if (!isDockerAvailable()) {
-            if (firewallManager != null && firewallManager.enabled()) {
+            // A GPU instance never runs as metadata only: that would be a GPU request answered
+            // without the GPU.
+            if ((firewallManager != null && firewallManager.enabled()) || requestsGpu(instance)) {
                 failLaunch(instance);
             } else {
                 markContainerlessRunning(instance);
@@ -758,7 +761,8 @@ public class Ec2ContainerManager {
                     // The daemon can disappear between the probe above and any of the calls in
                     // this block. Losing Docker is not the instance's fault, so degrade to a
                     // metadata-only instance; a genuine container failure still fails the launch.
-                    if ((firewallManager != null && firewallManager.enabled()) || isDockerAvailable()) {
+                    if ((firewallManager != null && firewallManager.enabled()) || requestsGpu(instance)
+                            || isDockerAvailable()) {
                         failLaunch(instance, leasedPrivateIp);
                     } else {
                         markContainerlessRunning(instance);
@@ -1380,6 +1384,17 @@ public class Ec2ContainerManager {
                         + "until a daemon is reachable.", e.getMessage());
             }
             return false;
+        }
+    }
+
+    /** Whether the instance's container is due GPUs, counting a type its launch would refuse as one. */
+    private boolean requestsGpu(Instance instance) {
+        try {
+            return gpuResolver.requestsGpu(instance.getInstanceType());
+        } catch (AwsException refused) {
+            LOG.debugv("EC2 instance {0} asks for GPUs Floci cannot give: {1}",
+                    instance.getInstanceId(), refused.getMessage());
+            return true;
         }
     }
 

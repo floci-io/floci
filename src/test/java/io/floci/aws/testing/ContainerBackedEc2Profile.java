@@ -22,7 +22,8 @@ import java.util.Map;
  *   <li>{@code floci.services.ec2.gpu.enabled=true} gives an instance of a GPU instance type a GPU:
  *   in {@code cdi} mode with the device the {@value #EC2_GPU_CDI_DEVICE_PROPERTY} system property
  *   names, or in {@code count} mode when it names none. {@code Ec2GpuDockerIntegrationTest} relies
- *   on it.</li>
+ *   on it, and so does {@code Ec2GpuIntegrationTest}, with the container manager mocked, for the
+ *   refusals that hold in either mode.</li>
  *   <li>{@code floci.security.extra-cors-allowed-origins=}{@value #EXTRA_CORS_ORIGIN} allows one
  *   extra CORS origin and leaves every other CORS setting at its default, private network access
  *   included. {@code ApiGatewayPreflightRoutingIntegrationTest}, {@code CognitoCorsIntegrationTest}
@@ -38,7 +39,8 @@ import java.util.Map;
  * </ul>
  *
  * <p>Each override is inert for the other classes: EC2 mode only reaches EC2 requests, the GPU
- * settings only a launch of a GPU instance type, which no other class makes, the extra
+ * settings only a launch of a GPU instance type or a type change to or from one, which no other
+ * class makes, the extra
  * origin only a request that sends that {@code Origin}, the Lambda settings only the code a function
  * is created or updated with, and the endpoint strategy only SQS queue URLs, and no other class here
  * makes such a request.

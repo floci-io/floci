@@ -36,7 +36,7 @@ class Ec2GpuResolverTest {
         // The guard on every existing deployment: with the feature off, a GPU type launches as it
         // always has, and even a GPU type Floci has no count for is not refused.
         assertEquals(List.of(), fixture.resolve("g5.xlarge").deviceRequests());
-        assertDoesNotThrow(() -> fixture.resolver.validate("g7e.2xlarge"));
+        assertFalse(fixture.resolver.requestsGpu("g7e.2xlarge"));
     }
 
     @Test
@@ -88,7 +88,7 @@ class Ec2GpuResolverTest {
     void multiGpuTypeIsRefusedWhenTheHostAllowsFewerDevices() {
         Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B));
 
-        AwsException thrown = assertThrows(AwsException.class, () -> fixture.resolver.validate("p3.8xlarge"));
+        AwsException thrown = assertThrows(AwsException.class, () -> fixture.resolver.requestsGpu("p3.8xlarge"));
 
         assertEquals("InsufficientInstanceCapacity", thrown.getErrorCode());
         assertTrue(thrown.getMessage().contains("needs 4 GPUs"), thrown.getMessage());
@@ -118,7 +118,7 @@ class Ec2GpuResolverTest {
 
         // The caller asked for a GPU, and running the instance without one would look like a
         // working launch until the workload quietly ran on CPU.
-        AwsException thrown = assertThrows(AwsException.class, () -> fixture.resolver.validate("g6f.large"));
+        AwsException thrown = assertThrows(AwsException.class, () -> fixture.resolver.requestsGpu("g6f.large"));
 
         assertEquals("Unsupported", thrown.getErrorCode());
         assertTrue(thrown.getMessage().contains("g6f.large"), thrown.getMessage());
@@ -129,10 +129,68 @@ class Ec2GpuResolverTest {
     void explicitModeWithNoDevicesConfiguredIsRefused() {
         Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of());
 
-        AwsException thrown = assertThrows(AwsException.class, () -> fixture.resolver.validate("g5.xlarge"));
+        AwsException thrown = assertThrows(AwsException.class, () -> fixture.resolver.requestsGpu("g5.xlarge"));
 
         assertEquals("InsufficientInstanceCapacity", thrown.getErrorCode());
         assertTrue(thrown.getMessage().contains("floci.services.ec2.gpu.devices is empty"), thrown.getMessage());
+    }
+
+    @Test
+    void mockModeHasNoContainerSoTheSettingsAreNotConsulted() {
+        Fixture fixture = new Fixture(Fixture.gpu(true, GpuRequestMode.CDI, List.of()), true);
+
+        assertFalse(fixture.resolver.requestsGpu("g5.xlarge"));
+        assertFalse(fixture.resolver.requestsGpu("g7e.2xlarge"));
+        assertDoesNotThrow(() -> fixture.resolver.validateTypeChange("i-1", "t3.micro", "g5.xlarge"));
+    }
+
+    @Test
+    void armGpuTypesAreRefusedBecauseTheirArchitectureCannotBeChecked() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.COUNT, List.of());
+
+        AwsException thrown = assertThrows(AwsException.class, () -> fixture.resolver.requestsGpu("g5g.xlarge"));
+
+        assertEquals("Unsupported", thrown.getErrorCode());
+    }
+
+    @Test
+    void typeChangeKeepingTheGpuCountIsAllowed() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.COUNT, List.of());
+
+        assertDoesNotThrow(() -> fixture.resolver.validateTypeChange("i-1", "g5.xlarge", "g5.2xlarge"));
+        assertDoesNotThrow(() -> fixture.resolver.validateTypeChange("i-1", "t3.micro", "m5.large"));
+    }
+
+    @Test
+    void typeChangeThatWouldChangeTheGpuCountIsRefused() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.COUNT, List.of());
+
+        // The container's device request was fixed at launch, so each of these would be reported
+        // and not applied.
+        for (String[] change : List.of(new String[]{"t3.micro", "g5.xlarge"}, new String[]{"g5.xlarge", "t3.micro"},
+                new String[]{"g5.xlarge", "g5.12xlarge"})) {
+            AwsException thrown = assertThrows(AwsException.class,
+                    () -> fixture.resolver.validateTypeChange("i-1", change[0], change[1]));
+            assertEquals("UnsupportedOperation", thrown.getErrorCode());
+            assertTrue(thrown.getMessage().contains("Launch a new " + change[1]), thrown.getMessage());
+        }
+    }
+
+    @Test
+    void typeChangeToAnUnlistedGpuTypeIsRefusedAsALaunchWouldBe() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.COUNT, List.of());
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> fixture.resolver.validateTypeChange("i-1", "g5.xlarge", "g6f.large"));
+
+        assertEquals("Unsupported", thrown.getErrorCode());
+    }
+
+    @Test
+    void typeChangesAreUnrestrictedWhileTheFeatureIsOff() {
+        Fixture fixture = new Fixture(false, GpuRequestMode.CDI, List.of());
+
+        assertDoesNotThrow(() -> fixture.resolver.validateTypeChange("i-1", "t3.micro", "g5.12xlarge"));
     }
 
     @Test
@@ -167,10 +225,14 @@ class Ec2GpuResolverTest {
         private final ContainerBuilder containerBuilder;
 
         private Fixture(boolean enabled, GpuRequestMode mode, List<String> devices) {
-            this(gpu(enabled, mode, devices));
+            this(gpu(enabled, mode, devices), false);
         }
 
         private Fixture(EmulatorConfig.GpuConfig gpu) {
+            this(gpu, false);
+        }
+
+        private Fixture(EmulatorConfig.GpuConfig gpu, boolean mock) {
             EmulatorConfig config = mock(EmulatorConfig.class);
             EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
             EmulatorConfig.Ec2ServiceConfig ec2 = mock(EmulatorConfig.Ec2ServiceConfig.class);
@@ -179,6 +241,7 @@ class Ec2GpuResolverTest {
             when(config.services()).thenReturn(services);
             when(services.ec2()).thenReturn(ec2);
             when(ec2.gpu()).thenReturn(gpu);
+            when(ec2.mock()).thenReturn(mock);
             when(config.docker()).thenReturn(docker);
             when(docker.imageRegistryBase()).thenReturn(Optional.empty());
 

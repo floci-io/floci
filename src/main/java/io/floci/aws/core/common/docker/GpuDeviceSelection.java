@@ -3,6 +3,8 @@ package io.floci.aws.core.common.docker;
 import io.floci.aws.config.EmulatorConfig.GpuConfig;
 import io.floci.aws.config.EmulatorConfig.GpuRequestMode;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 /**
@@ -46,8 +48,12 @@ public final class GpuDeviceSelection {
      */
     public static GpuDeviceSelection select(GpuConfig gpu, int requested, String instanceType,
                                             String settingsPrefix) {
-        List<String> devices = gpu.devices().orElse(List.of());
+        // A device listed twice is still one device, so it must not count towards a request twice.
+        List<String> devices = new ArrayList<>(new LinkedHashSet<>(gpu.devices().orElse(List.of())));
         GpuRequestMode mode = gpu.mode();
+        if (mode != GpuRequestMode.COUNT) {
+            requireSingleDevices(devices, settingsPrefix);
+        }
         if (mode != GpuRequestMode.COUNT && !devices.isEmpty() && devices.size() < requested) {
             throw new UnavailableException(
                     "Instance type " + instanceType + " needs " + requested + " GPUs but only "
@@ -69,12 +75,33 @@ public final class GpuDeviceSelection {
         };
     }
 
+    /** How many GPUs the container is given. */
+    public int count() {
+        return count;
+    }
+
     /** Adds the chosen devices to {@code builder} as its device request. */
     public void applyTo(ContainerBuilder.Builder builder) {
         switch (mode) {
             case CDI -> builder.withCdiDevices(devices);
             case DEVICE_IDS -> builder.withGpuDeviceIds(devices);
             case COUNT -> builder.withGpuCount(count);
+        }
+    }
+
+    /**
+     * An allowlist entry that selects every device ({@code all}, or a CDI name ending
+     * {@code =all}) is not one device: counting it as one would hand a one-GPU type every GPU on
+     * the host, which is what the allowlist exists to prevent.
+     */
+    private static void requireSingleDevices(List<String> devices, String settingsPrefix) {
+        for (String device : devices) {
+            if ("all".equals(device) || device.endsWith("=all")) {
+                throw new UnavailableException(
+                        settingsPrefix + ".devices lists " + device + ", which selects every device "
+                                + "rather than one. List each device Floci may use, or switch to count mode "
+                                + "to let the daemon choose.");
+            }
         }
     }
 

@@ -11,6 +11,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -60,6 +61,37 @@ class GpuDeviceSelectionTest {
         assertEquals("GPU support is enabled in device-ids mode but floci.services.example.gpu.devices is "
                 + "empty, so there is no device to give x.large. List the devices Floci may use, or switch "
                 + "to count mode to let the daemon choose.", none.getMessage());
+    }
+
+    @Test
+    void aDeviceListedTwiceCountsOnce() {
+        GpuDeviceSelection.UnavailableException thrown = assertThrows(GpuDeviceSelection.UnavailableException.class,
+                () -> GpuDeviceSelection.select(gpu(GpuRequestMode.CDI,
+                        List.of("vendor.com/gpu=0", "vendor.com/gpu=0")), 2, "x.large", PREFIX));
+
+        assertEquals("Instance type x.large needs 2 GPUs but only 1 device(s) are allowed by "
+                + "floci.services.example.gpu.devices.", thrown.getMessage());
+    }
+
+    @Test
+    void anAllDevicesSelectorIsNotOneDevice() {
+        for (GpuDeviceSelection.UnavailableException thrown : List.of(
+                assertThrows(GpuDeviceSelection.UnavailableException.class,
+                        () -> GpuDeviceSelection.select(gpu(GpuRequestMode.CDI, List.of("vendor.com/gpu=all")), 1,
+                                "x.large", PREFIX)),
+                assertThrows(GpuDeviceSelection.UnavailableException.class,
+                        () -> GpuDeviceSelection.select(gpu(GpuRequestMode.DEVICE_IDS, List.of("0", "all")), 1,
+                                "x.large", PREFIX)))) {
+            assertTrue(thrown.getMessage().startsWith("floci.services.example.gpu.devices lists "),
+                    thrown.getMessage());
+            assertTrue(thrown.getMessage().contains("selects every device"), thrown.getMessage());
+        }
+    }
+
+    @Test
+    void countModeIgnoresAnAllDevicesSelector() {
+        assertEquals(1, GpuDeviceSelection.select(gpu(GpuRequestMode.COUNT, List.of("all")), 1, "x.large", PREFIX)
+                .count());
     }
 
     private static EmulatorConfig.GpuConfig gpu(GpuRequestMode mode, List<String> devices) {
