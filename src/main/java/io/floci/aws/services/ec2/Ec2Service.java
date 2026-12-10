@@ -14511,7 +14511,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * us-east-1). A GatewayId with a NatGatewayId alone stays accepted, as CreateRoute always has: refusing it would be
      * a behaviour change beyond these targets.
      */
-    private static void requireOneTarget(String gatewayId, String natGatewayId, String egressOnlyInternetGatewayId,
+    public static void requireOneTarget(String gatewayId, String natGatewayId, String egressOnlyInternetGatewayId,
                                          String vpcPeeringConnectionId, String instanceId, String networkInterfaceId,
                                          String transitGatewayId) {
         // A blank TransitGatewayId is a target AWS counts, and refuses as malformed only when it is the only one.

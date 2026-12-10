@@ -214,11 +214,8 @@ AWS::EC2::NatGateway	VpcId	accepted and ignored
 AWS::EC2::NetworkAcl	Tags	accepted and ignored
 AWS::EC2::Route	CarrierGatewayId	accepted and ignored
 AWS::EC2::Route	CoreNetworkArn	accepted and ignored
-AWS::EC2::Route	InstanceId	accepted and ignored
 AWS::EC2::Route	LocalGatewayId	accepted and ignored
-AWS::EC2::Route	NetworkInterfaceId	accepted and ignored
 AWS::EC2::Route	OdbNetworkArn	accepted and ignored
-AWS::EC2::Route	TransitGatewayId	accepted and ignored
 AWS::EC2::Route	VpcEndpointId	accepted and ignored
 AWS::EC2::Subnet	AssignIpv6AddressOnCreation	accepted and ignored
 AWS::EC2::Subnet	AvailabilityZoneId	accepted and ignored
