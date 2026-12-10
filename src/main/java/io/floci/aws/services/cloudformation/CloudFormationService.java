@@ -735,8 +735,9 @@ public class CloudFormationService implements ResourceProvider {
                 ? captureChangeSetIncludes(submitted, parameters, region, accountId, preflightStackName, preflightStackId)
                 : ChangeSetIncludes.NONE;
         String previewBody = includes.body() != null ? includes.body() : resolvedTemplate;
-        String transformFailure = includes.failureReason() != null ? includes.failureReason()
-                : samTransformFailureReason(stackName, previewBody, parameters, region);
+        SamPreflight sam = includes.failureReason() != null ? new SamPreflight(includes.failureReason(), null)
+                : samTransformPreflight(stackName, previewBody, parameters, region);
+        String transformFailure = sam.failureReason();
 
         // Reject an unresolvable or circular dependency graph up front, before any stack state is
         // created, so CreateStack/UpdateStack fail synchronously the way real CloudFormation does.
@@ -863,6 +864,13 @@ public class CloudFormationService implements ResourceProvider {
             } else {
                 cs.setStatus("CREATE_COMPLETE");
                 cs.setExecutionStatus("AVAILABLE");
+                // An implicit change set has not merged its includes yet; it records what it
+                // deployed once it executes.
+                if (explicitChangeSet) {
+                    cs.setProcessedTemplateBody(sam.expanded() != null
+                            ? objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(sam.expanded())
+                            : previewBody);
+                }
             }
             // No operation runs on a stack that takes a change set, and what this one records carries
             // no token: CreateChangeSet's ClientToken is not a ClientRequestToken.
@@ -1104,26 +1112,26 @@ public class CloudFormationService implements ResourceProvider {
      * transform's own per-resource message. The count is always 1: {@code expandSamTemplate}
      * throws on the first bad resource rather than accumulating them.
      */
-    private String samTransformFailureReason(String stackName, String templateBody, Map<String, String> parameters,
-                                             String region) {
+    private SamPreflight samTransformPreflight(String stackName, String templateBody, Map<String, String> parameters,
+                                               String region) {
         JsonNode template;
         try {
             template = parseTemplate(templateBody);
         } catch (Exception e) {
             // Template parse failures are reported by validateResourceDependencies and by
             // execution itself, with their own messages; not this transform-specific one.
-            return null;
+            return SamPreflight.NONE;
         }
         if (!samTransformProcessor.hasSamTransform(template)) {
-            return null;
+            return SamPreflight.NONE;
         }
         JsonNode expanded;
         try {
             expanded = samTransformProcessor.expandSamTemplate(template, samTransformParameters(template, parameters, region));
         } catch (AwsException e) {
-            return "Transform AWS::Serverless-2016-10-31 failed with: Invalid Serverless "
+            return new SamPreflight("Transform AWS::Serverless-2016-10-31 failed with: Invalid Serverless "
                     + "Application Specification document. Number of errors found: 1. "
-                    + e.getMessage();
+                    + e.getMessage(), null);
         } catch (Exception e) {
             // Anything other than the transform's own validation error (a ClassCastException or
             // NPE from inside expandSamTemplate) is a real bug, not a template-authoring mistake.
@@ -1139,9 +1147,14 @@ public class CloudFormationService implements ResourceProvider {
         try {
             requireStringConditionReferencesIn(expanded);
         } catch (AwsException e) {
-            return e.getMessage();
+            return new SamPreflight(e.getMessage(), null);
         }
-        return null;
+        return new SamPreflight(null, expanded);
+    }
+
+    /** A change set's SAM transform check: why it fails, or the expanded template when there is one. */
+    private record SamPreflight(String failureReason, JsonNode expanded) {
+        static final SamPreflight NONE = new SamPreflight(null, null);
     }
 
     // ── DescribeChangeSet ─────────────────────────────────────────────────────
@@ -2238,6 +2251,9 @@ public class CloudFormationService implements ResourceProvider {
                 String status = stack.getStatus();
                 cs.setExecutionStatus(status != null && (status.contains("ROLLBACK") || status.endsWith("_FAILED"))
                     ? "EXECUTE_FAILED" : "EXECUTE_COMPLETE");
+                if (cs.getProcessedTemplateBody() == null && "EXECUTE_COMPLETE".equals(cs.getExecutionStatus())) {
+                    cs.setProcessedTemplateBody(stack.getTemplateBody());
+                }
                 persistStack(stack);
             } catch (RuntimeException | Error e) {
                 LOG.errorv(e, "Stack {0} execution aborted unexpectedly", stack.getStackName());
@@ -2608,11 +2624,18 @@ public class CloudFormationService implements ResourceProvider {
     // AWS's own StagesAvailable order (Original first), which every GetTemplate call reports.
     private static final List<String> TEMPLATE_STAGES_AVAILABLE = List.of(STAGE_ORIGINAL, STAGE_PROCESSED);
 
-    public String getTemplate(String stackName, String templateStage, String region) {
+    /** A template GetTemplate returns, with the stages its source offers. */
+    public record StagedTemplate(String body, List<String> stagesAvailable) {}
+
+    public StagedTemplate getTemplate(String stackName, String changeSetName, String templateStage,
+                                      String region) {
         // AWS validates TemplateStage before it looks the stack up (measured against a real
         // account: an invalid stage is rejected the same way whether or not the stack exists), so
         // this must run before getStackOrThrow.
         String stage = validateTemplateStage(templateStage);
+        if (changeSetName != null) {
+            return changeSetTemplate(stackName, changeSetName, stage, region);
+        }
         Stack stack = getStackOrThrow(stackName, region);
         // Processed is the SAM/AWS::Include-expanded form templateBody holds after executeTemplate.
         // Original (also the default, matching real AWS) is the template exactly as the caller
@@ -2623,7 +2646,25 @@ public class CloudFormationService implements ResourceProvider {
         if (body == null) {
             body = stack.getTemplateBody();
         }
-        return body != null ? body : "{}";
+        return new StagedTemplate(body != null ? body : "{}", TEMPLATE_STAGES_AVAILABLE);
+    }
+
+    /**
+     * A change set's template: Original is the body it was created from, Processed the body its
+     * execution deploys, with AWS::Include merged and the SAM transform applied, as recorded when
+     * the change set was created. A change set without that record offers only Original.
+     */
+    private StagedTemplate changeSetTemplate(String stackName, String changeSetName, String stage,
+                                             String region) {
+        String accountId = currentAccount();
+        Stack stack = getStackForChangeSet(stackName, changeSetName, region, accountId);
+        ChangeSet cs = getChangeSetOrThrow(stack, changeSetName, region, accountId);
+        String processed = "CREATE_COMPLETE".equals(cs.getStatus()) ? cs.getProcessedTemplateBody() : null;
+        if (processed == null) {
+            return new StagedTemplate(cs.getTemplateBody(), List.of(STAGE_ORIGINAL));
+        }
+        String body = STAGE_PROCESSED.equals(stage) ? processed : cs.getTemplateBody();
+        return new StagedTemplate(body, TEMPLATE_STAGES_AVAILABLE);
     }
 
     private String validateTemplateStage(String templateStage) {
@@ -2640,10 +2681,6 @@ public class CloudFormationService implements ResourceProvider {
                             + String.join(", ", TEMPLATE_STAGE_ENUM) + "]");
         }
         return templateStage;
-    }
-
-    public List<String> templateStagesAvailable() {
-        return TEMPLATE_STAGES_AVAILABLE;
     }
 
     // ── GetTemplateSummary ────────────────────────────────────────────────────

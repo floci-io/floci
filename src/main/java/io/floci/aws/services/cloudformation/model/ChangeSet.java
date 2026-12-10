@@ -20,6 +20,7 @@ public class ChangeSet {
     private String statusReason;
     private String templateBody;
     private String includedTemplateBody;
+    private String processedTemplateBody;
     private Map<String, String> parameters;
     private List<String> capabilities;
     // The resource types the request said it works with (ResourceTypes): a template resource of any other type fails
@@ -50,6 +51,9 @@ public class ChangeSet {
     public void setTemplateBody(String templateBody) { this.templateBody = templateBody; }
     public String getIncludedTemplateBody() { return includedTemplateBody; }
     public void setIncludedTemplateBody(String includedTemplateBody) { this.includedTemplateBody = includedTemplateBody; }
+
+    public String getProcessedTemplateBody() { return processedTemplateBody; }
+    public void setProcessedTemplateBody(String processedTemplateBody) { this.processedTemplateBody = processedTemplateBody; }
 
     public String templateForExecution() {
         return includedTemplateBody != null ? includedTemplateBody : templateBody;

@@ -51,7 +51,7 @@ class CloudFormationTemplateOnCreateTest {
             assertTrue(provisioning.tryAcquire(threads, 30, TimeUnit.SECONDS), "not every operation thread is held");
             runs.add(create(service, "queued", QUEUED));
 
-            assertEquals(QUEUED, service.getTemplate("queued", null, REGION));
+            assertEquals(QUEUED, service.getTemplate("queued", null, null, REGION).body());
             assertEquals(List.of("AWS::SQS::Queue"),
                     service.getTemplateSummary("queued", null, null, REGION).resourceTypes());
         } finally {
