@@ -22,6 +22,8 @@ public class EventBusV2 {
     private String clientToken;
     private String createRequest;
     private long sequenceNumber;
+    private String policyDocument;
+    private String policyRevisionId;
 
     public EventBusV2() {
     }
@@ -123,5 +125,21 @@ public class EventBusV2 {
 
     public void setCreateRequest(String createRequest) {
         this.createRequest = createRequest;
+    }
+
+    public String getPolicyDocument() {
+        return policyDocument;
+    }
+
+    public void setPolicyDocument(String policyDocument) {
+        this.policyDocument = policyDocument;
+    }
+
+    public String getPolicyRevisionId() {
+        return policyRevisionId;
+    }
+
+    public void setPolicyRevisionId(String policyRevisionId) {
+        this.policyRevisionId = policyRevisionId;
     }
 }
