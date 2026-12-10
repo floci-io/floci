@@ -4610,10 +4610,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<TransitGatewayRoute> routes = new ArrayList<>(routesOf(region, routeTableId));
         // An attachment, and the propagation its creation enables, are the VPC owner's: another account's, when it
         // attached its VPC to a gateway shared through RAM, so they are looked up in every account.
+        List<TransitGatewayRouteTablePropagation> propagations = propagationsOf(region, routeTableId);
         Map<String, AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment>> attachments = new HashMap<>();
-        inRegionInEveryAccount(transitGatewayVpcAttachments, region, TransitGatewayVpcAttachment::getRegion)
-                .forEach(entry -> attachments.putIfAbsent(entry.value().getTransitGatewayAttachmentId(), entry));
-        for (TransitGatewayRouteTablePropagation propagation : propagationsOf(region, routeTableId)) {
+        if (!propagations.isEmpty()) {
+            // Built once, and only for a table something propagates into: a static-only table reads no attachment.
+            inRegionInEveryAccount(transitGatewayVpcAttachments, region, TransitGatewayVpcAttachment::getRegion)
+                    .forEach(entry -> attachments.putIfAbsent(entry.value().getTransitGatewayAttachmentId(), entry));
+        }
+        for (TransitGatewayRouteTablePropagation propagation : propagations) {
             AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry =
                     attachments.get(propagation.getTransitGatewayAttachmentId());
             if (entry == null) {
