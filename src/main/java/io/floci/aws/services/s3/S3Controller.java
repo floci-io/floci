@@ -1160,7 +1160,7 @@ public class S3Controller {
             }
             if (params.has("attributes")) {
                 // GetObjectAttributes needs the read beside its own action, as IAM checks it.
-                s3Service.authorizeGetObject(bucket, key, versionId, authorization);
+                authorizeObjectDataRead(httpHeaders, uriInfo, bucket, key, versionId, authorization);
                 s3Service.authorizeObjectRead(bucket, key, versionId, "s3:GetObjectAttributes", authorization);
                 // Merge all x-amz-object-attributes header values (SDK may send multiple lines)
                 List<String> attrHeaders = httpHeaders.getRequestHeader("x-amz-object-attributes");
@@ -1168,7 +1168,7 @@ public class S3Controller {
                 return handleGetObjectAttributes(bucket, key, versionId,
                         mergedAttributes, maxParts, partNumberMarker);
             }
-            s3Service.authorizeGetObject(bucket, key, versionId, authorization);
+            authorizeObjectDataRead(httpHeaders, uriInfo, bucket, key, versionId, authorization);
             // Open metadata and body as one atomic snapshot: resolving the body lazily at
             // entity-write time races concurrent overwrites and can pair one version's
             // Content-Length/checksum headers with another version's bytes. The open stream keeps
@@ -1471,7 +1471,7 @@ public class S3Controller {
             checkVersionId(bucket, params.first("versionId"));
             // Botocore models no HEAD of an annotation, so a HEAD is HeadObject whatever its query names, as IAM
             // checks it.
-            s3Service.authorizeGetObject(bucket, key, versionId, authorization);
+            authorizeObjectDataRead(httpHeaders, uriInfo, bucket, key, versionId, authorization);
 
             S3Object obj = s3Service.headObject(bucket, key, versionId);
             S3Service.validateSseCustomerAccess(
@@ -1797,7 +1797,7 @@ public class S3Controller {
             // request names no version, so it reads the current one.
             if (hasQueryParam(uriInfo, "select")
                     && "2".equals(ResteasyRequests.queryParameters(uriInfo).getFirst("select-type"))) {
-                s3Service.authorizeGetObject(bucket, key, null, authorization);
+                authorizeObjectDataRead(httpHeaders, uriInfo, bucket, key, null, authorization);
                 // The object and its metadata are opened as one snapshot, as for GetObject, and the
                 // query reads it as the response is written, so the object is never held in memory.
                 S3SelectService.EventStream events = s3SelectService.select(
@@ -4987,6 +4987,35 @@ public class S3Controller {
                 resourcePolicyEvaluation.decision(), resourcePolicyEvaluation.resourceOwnerAccountId());
         s3Service.authorizeGetObject(
                 source.bucket(), source.objectKey(), source.versionId(), authorization);
+    }
+
+    /**
+     * Authorizes GetObject, HeadObject, GetObjectAttributes and SelectObjectContent, which AWS answers for a
+     * missing key, or one whose current version is a delete marker, with {@code NoSuchKey} only when the
+     * caller may also list the bucket, and with {@code AccessDenied} otherwise. S3's own check covers the
+     * bucket policy (see {@link S3Service#authorizeObjectDataRead}); IAM, when it enforces, checks
+     * {@code s3:ListBucket} here against the caller's identity policies, as request-level IAM checks only the
+     * read. A version a request names is not covered, nor is an unsigned request, which IAM does not check.
+     */
+    private void authorizeObjectDataRead(HttpHeaders httpHeaders, UriInfo uriInfo, String bucket, String key,
+                                         String versionId, S3Service.RequestAuthorization authorization) {
+        s3Service.authorizeObjectDataRead(bucket, key, versionId, authorization);
+        String credential = iamCredential(httpHeaders, uriInfo);
+        if (versionId != null || credential == null || !iamEnforcementFilter.enforces()
+                || !s3Service.currentObjectMissing(bucket, key)) {
+            return;
+        }
+        // IAM resolves the bucket policy and its owner itself, with the request's global condition keys and the
+        // bucket's tags, as it does for an ordinary listing.
+        String resource = S3ResourceArns.bucket(s3Service.bucketPartition(bucket), bucket);
+        try {
+            iamEnforcementFilter.authorizeEntryResource(credential, "s3:ListBucket", resource);
+        } catch (AwsException e) {
+            if ("AccessDenied".equals(e.getErrorCode())) {
+                throw new AwsException("AccessDenied", "Access Denied", 403);
+            }
+            throw e;
+        }
     }
 
     /**

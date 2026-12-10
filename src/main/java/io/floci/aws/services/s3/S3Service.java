@@ -1414,6 +1414,32 @@ public class S3Service implements Resettable, ResourceProvider {
         authorizeObjectRead(bucketName, key, versionId, action, authorization);
     }
 
+    /**
+     * Authorizes a read of an object's data or metadata: GetObject, HeadObject, GetObjectAttributes and
+     * SelectObjectContent. A key that does not exist, or whose current version is a delete marker, is
+     * answered {@code NoSuchKey} only when the caller may also list the bucket, and {@code AccessDenied}
+     * otherwise, signed or not, as AWS answers those four. A signed caller needs the read itself first.
+     * A version a request names is not covered. Other reads of an object, such as the one a conditional
+     * write makes, go through {@link #authorizeGetObject}, as AWS answers them {@code NoSuchKey} either way.
+     */
+    public void authorizeObjectDataRead(String bucketName, String key, String versionId,
+                                        RequestAuthorization authorization) {
+        if (enforceAuth && versionId == null && !isUnsignedRequest(authorization)) {
+            // The read first, which refuses an unknown key before the bucket's existence is told.
+            authorizeObjectRead(bucketName, key, null, "s3:GetObject", authorization);
+            if (!readableObjectExists(bucketName, key)) {
+                authorizeMissingObjectRead(bucketName, authorization);
+            }
+            return;
+        }
+        authorizeGetObject(bucketName, key, versionId, authorization);
+    }
+
+    /** Whether {@code key} has no current version in the bucket, or only a delete marker. */
+    public boolean currentObjectMissing(String bucketName, String key) {
+        return !readableObjectExists(bucketName, key);
+    }
+
     public void authorizeAnonymousGetObject(String bucketName, String key) {
         authorizeGetObject(bucketName, key, null, RequestAuthorization.unsigned());
     }
@@ -1496,7 +1522,7 @@ public class S3Service implements Resettable, ResourceProvider {
         RequestAuthorization authorization =
                 S3RequestAuthorizationParser.parseIfRequired(
                         enforceAuth, viewerAuthorization, new MultivaluedHashMap<>());
-        authorizeGetObject(bucketName, key, null, authorization);
+        authorizeObjectDataRead(bucketName, key, null, authorization);
     }
 
     private void authorizeCloudFrontGetObject(
