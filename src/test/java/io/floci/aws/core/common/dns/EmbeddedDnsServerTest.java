@@ -540,6 +540,28 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
+    void planQuery_answersAPublicAliasToALoadBalancerInItsVpcAsTheEmulatorAndTheBalancersOwnNameWithItsNodes() {
+        String zoneName = "localhost.floci.io";
+        String alias = "app." + zoneName;
+        String balancer = "web-0123456789abcdef.elb." + zoneName;
+        DnsAnswer nodes = answer("10.0.1.20", "10.0.2.20");
+        DnsRecordSource zone = publicZone((name, type) -> type != 1 ? fromZone(zoneName, DnsAnswer.noData())
+                : fromZone(zoneName, alias.equals(name) ? nodes : answer("192.0.2.10")));
+        DnsRecordSource elb = authoritative((name, type) -> balancer.equals(name)
+                ? Optional.of(type == 1 ? nodes : DnsAnswer.noData()) : Optional.empty());
+        for (List<DnsRecordSource> sources : List.of(List.of(elb, zone), List.of(zone, elb))) {
+            EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of(zoneName), sources);
+            String what = "own source at " + sources.indexOf(elb);
+
+            assertEquals(List.of(MY_IP),
+                    dns.planQuery(alias, CLIENT, MY_IP, 1).answer().orElseThrow().addresses(), what);
+            assertEquals(DnsAnswer.noData(), dns.planQuery(alias, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
+            assertEquals(nodes, dns.planQuery(balancer, CLIENT, MY_IP, 1).answer().orElseThrow(), what);
+            assertEquals(DnsAnswer.noData(), dns.planQuery(balancer, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
+        }
+    }
+
+    @Test
     void planQuery_keepsResolvingWhenARuleSourceThrows() {
         DnsForwardingRuleSource failing = (accountId, region, vpcId) -> {
             throw new IllegalStateException("storage is down");

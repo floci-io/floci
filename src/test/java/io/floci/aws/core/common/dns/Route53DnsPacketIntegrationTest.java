@@ -406,14 +406,7 @@ class Route53DnsPacketIntegrationTest {
         String zone = uniqueName() + ".localhost.floci.io";
         String id = createZone(zone);
         String name = "api.auth." + zone;
-        AliasTarget cloudFront = new AliasTarget();
-        cloudFront.setHostedZoneId("Z2FDTNDATAQYW2");
-        cloudFront.setDnsName("d111111abcdef8.cloudfront.net.");
-        ResourceRecordSet alias = new ResourceRecordSet();
-        alias.setName(name);
-        alias.setType(recordType);
-        alias.setAliasTarget(cloudFront);
-        change(id, "CREATE", alias);
+        change(id, "CREATE", alias(name, recordType, "Z2FDTNDATAQYW2", "d111111abcdef8.cloudfront.net."));
 
         byte[] response = query(DnsTestQuery.query(name, type, 0x1234));
         assertPrivateHeader(response, 0, answers);
@@ -472,14 +465,7 @@ class Route53DnsPacketIntegrationTest {
         change(id, "CREATE", record("txt." + suffix, "TXT", 60, "\"txt\""));
         change(id, "CREATE", record("app.us-east-1." + suffix, "A", 60, "192.0.2.11"));
         change(id, "CREATE", record("x.sqs.us-east-1." + suffix, "A", 60, "192.0.2.12"));
-        AliasTarget regionalDomain = new AliasTarget();
-        regionalDomain.setHostedZoneId("Z1UJRXOUMOOFQ8");
-        regionalDomain.setDnsName("api." + suffix + ".regional.local.");
-        ResourceRecordSet alias = new ResourceRecordSet();
-        alias.setName("api." + suffix);
-        alias.setType("A");
-        alias.setAliasTarget(regionalDomain);
-        change(id, "CREATE", alias);
+        change(id, "CREATE", alias("api." + suffix, "A", "Z1UJRXOUMOOFQ8", "api." + suffix + ".regional.local."));
         createZone("execute-api.us-east-1." + suffix);
 
         DnsAnswer zone = source.resolveAuthoritative(name, type).orElseThrow();
@@ -668,6 +654,17 @@ class Route53DnsPacketIntegrationTest {
         record.setTtl(ttl);
         record.setRecords(Arrays.stream(values).map(ResourceRecord::new).toList());
         return record;
+    }
+
+    private static ResourceRecordSet alias(String name, String type, String hostedZoneId, String dnsName) {
+        AliasTarget target = new AliasTarget();
+        target.setHostedZoneId(hostedZoneId);
+        target.setDnsName(dnsName);
+        ResourceRecordSet alias = new ResourceRecordSet();
+        alias.setName(name);
+        alias.setType(type);
+        alias.setAliasTarget(target);
+        return alias;
     }
 
     private static String uniqueName() {
