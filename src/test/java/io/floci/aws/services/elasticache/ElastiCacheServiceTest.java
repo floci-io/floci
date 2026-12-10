@@ -3,8 +3,8 @@ package io.floci.aws.services.elasticache;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -34,6 +34,7 @@ import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.core.type.TypeReference;
 
@@ -143,7 +144,7 @@ class ElastiCacheServiceTest {
         try {
             reset.beforeReset();
             reset.clear();
-            var teardown = inOrder(proxyManager, containerManager);
+            InOrder teardown = inOrder(proxyManager, containerManager);
             teardown.verify(proxyManager).stopAll();
             teardown.verify(containerManager).stopAll();
             AwsException blocked = assertThrows(AwsException.class,

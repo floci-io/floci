@@ -86,6 +86,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 
@@ -392,7 +393,7 @@ class RdsServiceTest {
 
         controller.reset();
 
-        var teardown = inOrder(proxyManager, containerManager, storage);
+        InOrder teardown = inOrder(proxyManager, containerManager, storage);
         teardown.verify(proxyManager).stopAll();
         teardown.verify(containerManager).stopAll();
         teardown.verify(storage).clearAll();
