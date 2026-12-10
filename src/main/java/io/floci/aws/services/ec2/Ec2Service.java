@@ -14514,20 +14514,39 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static void requireOneTarget(String gatewayId, String natGatewayId, String egressOnlyInternetGatewayId,
                                          String vpcPeeringConnectionId, String instanceId, String networkInterfaceId,
                                          String transitGatewayId) {
+        requireOneTarget(0, gatewayId, natGatewayId, egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId,
+                networkInterfaceId, transitGatewayId);
+    }
+
+    /**
+     * As above; with {@code unmodeledTargets}, the targets the request names that a route here can't hold (a VPC
+     * endpoint, a carrier or local gateway, a core network), counted as AWS counts them rather than dropped first.
+     */
+    private static void requireOneTarget(long unmodeledTargets, String gatewayId, String natGatewayId,
+                                 String egressOnlyInternetGatewayId, String vpcPeeringConnectionId, String instanceId,
+                                 String networkInterfaceId, String transitGatewayId) {
         // A blank TransitGatewayId is a target AWS counts, and refuses as malformed only when it is the only one.
-        long oneTargetOnly = Stream.of(egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId,
-                networkInterfaceId).filter(Ec2Service::isSet).count() + (transitGatewayId != null ? 1 : 0);
+        long oneTargetOnly = unmodeledTargets + Stream.of(egressOnlyInternetGatewayId, vpcPeeringConnectionId,
+                instanceId, networkInterfaceId).filter(Ec2Service::isSet).count() + (transitGatewayId != null ? 1 : 0);
         long others = Stream.of(gatewayId, natGatewayId).filter(Ec2Service::isSet).count();
         if (oneTargetOnly > 0 && oneTargetOnly + others > 1) {
             throw new AwsException("InvalidParameterCombination", ONE_TARGET, 400);
         }
     }
 
+    /** How many of the targets ReplaceRoute can hold a request names, LocalTarget aside. */
+    private static int replaceRouteTargets(String gatewayId, String natGatewayId, String vpcPeeringConnectionId,
+                                   String instanceId, String networkInterfaceId, String transitGatewayId) {
+        // A blank TransitGatewayId is a target AWS counts (measured in us-east-1), refused as malformed later.
+        return (int) Stream.of(gatewayId, natGatewayId, vpcPeeringConnectionId, instanceId, networkInterfaceId)
+                .filter(Ec2Service::isSet).count() + (transitGatewayId != null ? 1 : 0);
+    }
+
     /**
      * ReplaceRoute's answer to a request naming {@code targets} targets, none or several (LocalTarget counted), in AWS's
      * wording (measured in us-east-1).
      */
-    static AwsException replaceRouteTargetCount(int targets) {
+    private static AwsException replaceRouteTargetCount(int targets) {
         return new AwsException(targets == 0 ? "MissingParameter" : "InvalidParameterCombination",
                 ONE_TARGET + ", or must have localTarget set to true", 400);
     }
@@ -14602,9 +14621,25 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             String gatewayId, String natGatewayId,
                             String egressOnlyInternetGatewayId, String vpcPeeringConnectionId,
                             String instanceId, String networkInterfaceId, String transitGatewayId) {
+        createRoute(region, routeTableId, destinationCidrBlock, destinationIpv6CidrBlock, destinationPrefixListId,
+                gatewayId, natGatewayId, egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId,
+                networkInterfaceId, transitGatewayId, List.of());
+    }
+
+    /**
+     * As above; with {@code unmodeledTargets}, the names of the targets the request gives that a route here can't hold
+     * (VpcEndpointId, CarrierGatewayId, ...): not stored, but counted, so one with another target is refused as AWS
+     * refuses it.
+     */
+    public void createRoute(String region, String routeTableId, String destinationCidrBlock,
+                            String destinationIpv6CidrBlock, String destinationPrefixListId,
+                            String gatewayId, String natGatewayId,
+                            String egressOnlyInternetGatewayId, String vpcPeeringConnectionId,
+                            String instanceId, String networkInterfaceId, String transitGatewayId,
+                            List<String> unmodeledTargets) {
         requireExactlyOneDestination("CreateRoute", destinationCidrBlock, destinationIpv6CidrBlock,
                 destinationPrefixListId);
-        requireOneTarget(gatewayId, natGatewayId, egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId,
+        requireOneTarget(unmodeledTargets.size(), gatewayId, natGatewayId, egressOnlyInternetGatewayId, vpcPeeringConnectionId, instanceId,
                 networkInterfaceId, transitGatewayId);
         requireTransitGatewayIdForm(transitGatewayId);
         final String canonicalDestinationCidrBlock = canonicalizeIpv4Cidr(destinationCidrBlock);
@@ -14675,24 +14710,46 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                              String gatewayId, String natGatewayId, String vpcPeeringConnectionId,
                              String instanceId, String networkInterfaceId, String transitGatewayId,
                              boolean dryRun) {
+        replaceRoute(region, routeTableId, destinationCidrBlock, destinationIpv6CidrBlock, destinationPrefixListId,
+                gatewayId, natGatewayId, vpcPeeringConnectionId, instanceId, networkInterfaceId, transitGatewayId,
+                List.of(), false, dryRun);
+    }
+
+    /**
+     * As above; with {@code unmodeledTargets}, the names of the targets the request gives that a route here can't hold,
+     * counted with the others and, named alone, refused as unsupported, a dry run included; and with
+     * {@code localTarget}, the route reset to the {@code local} gateway the table's built-in route carries.
+     */
+    public void replaceRoute(String region, String routeTableId, String destinationCidrBlock,
+                             String destinationIpv6CidrBlock, String destinationPrefixListId,
+                             String gatewayId, String natGatewayId, String vpcPeeringConnectionId,
+                             String instanceId, String networkInterfaceId, String transitGatewayId,
+                             List<String> unmodeledTargets, boolean localTarget, boolean dryRun) {
         requireExactlyOneDestination("ReplaceRoute", destinationCidrBlock, destinationIpv6CidrBlock,
                 destinationPrefixListId);
         // AWS takes exactly one target. Rejecting both-or-neither also keeps the targets this
         // emulator cannot model (VPC endpoint, ...) from silently clearing
         // the route and reporting success.
-        boolean hasGateway = isSet(gatewayId);
-        boolean hasNatGateway = isSet(natGatewayId);
-        boolean hasPeeringConnection = isSet(vpcPeeringConnectionId);
-        boolean hasInstance = isSet(instanceId);
-        boolean hasNetworkInterface = isSet(networkInterfaceId);
-        // A blank TransitGatewayId is a target AWS counts (measured in us-east-1), refused below as malformed.
-        boolean hasTransitGateway = transitGatewayId != null;
-        int targets = (hasGateway ? 1 : 0) + (hasNatGateway ? 1 : 0) + (hasPeeringConnection ? 1 : 0)
-                + (hasInstance ? 1 : 0) + (hasNetworkInterface ? 1 : 0) + (hasTransitGateway ? 1 : 0);
+        int targets = unmodeledTargets.size() + (localTarget ? 1 : 0) + replaceRouteTargets(gatewayId, natGatewayId,
+                vpcPeeringConnectionId, instanceId, networkInterfaceId, transitGatewayId);
         // A dry run is answered before the targets are counted, as AWS answers it (measured in us-east-1).
         if (targets != 1 && !dryRun) {
             throw replaceRouteTargetCount(targets);
         }
+        // A target a route can't hold here, named alone, keeps the UnsupportedOperation it returned before this
+        // action existed, a dry run included, rather than being accepted and quietly clearing the route it was meant
+        // to repoint.
+        if (targets == 1 && !unmodeledTargets.isEmpty()) {
+            throw new AwsException("UnsupportedOperation",
+                    "ReplaceRoute with " + unmodeledTargets.getFirst() + " is not supported.", 400);
+        }
+        final String target = localTarget ? "local" : gatewayId;
+        boolean hasGateway = isSet(target);
+        boolean hasNatGateway = isSet(natGatewayId);
+        boolean hasPeeringConnection = isSet(vpcPeeringConnectionId);
+        boolean hasInstance = isSet(instanceId);
+        boolean hasNetworkInterface = isSet(networkInterfaceId);
+        boolean hasTransitGateway = transitGatewayId != null;
         final String canonicalDestinationCidrBlock = canonicalizeIpv4Cidr(destinationCidrBlock);
 
         ensureDefaultResources(region);
@@ -14721,7 +14778,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
             // The target the request does not name is cleared rather than carried over from the
             // route being replaced.
-            Route replacement = new Route(canonicalDestinationCidrBlock, hasGateway ? gatewayId : null, existing.getOrigin());
+            Route replacement = new Route(canonicalDestinationCidrBlock, hasGateway ? target : null, existing.getOrigin());
             replacement.setDestinationIpv6CidrBlock(destinationIpv6CidrBlock);
             replacement.setDestinationPrefixListId(destinationPrefixListId);
             replacement.setNatGatewayId(hasNatGateway ? natGatewayId : null);

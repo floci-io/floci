@@ -164,6 +164,53 @@ class Ec2TransitGatewayRouteTargetIntegrationTest {
     }
 
     @Test
+    void aTargetFlociDoesNotModelStillCountsTowardsCreateRoutesOneTarget() {
+        attach();
+
+        assertRefused("InvalidParameterCombination", COMBINED,
+                request -> request.transitGatewayId(gateway).vpcEndpointId("vpce-0123456789abcdef0"));
+        assertRefused("InvalidParameterCombination", COMBINED,
+                request -> request.gatewayId(internetGateway).carrierGatewayId("cagw-0123456789abcdef0"));
+        assertRefused("InvalidParameterCombination", COMBINED,
+                request -> request.vpcEndpointId("vpce-0123456789abcdef0").localGatewayId("lgw-0123456789abcdef0"));
+        // A blank one is named all the same, as a blank TransitGatewayId is.
+        assertRefused("InvalidParameterCombination", COMBINED,
+                request -> request.gatewayId(internetGateway).vpcEndpointId(""));
+    }
+
+    @Test
+    void aTargetFlociDoesNotModelStillCountsTowardsReplaceRoutesOneTarget() {
+        attach();
+        client.createRoute(request -> request.routeTableId(table).destinationCidrBlock(DESTINATION)
+                .gatewayId(internetGateway));
+
+        Ec2Exception withTransitGateway = assertThrows(Ec2Exception.class, () -> client.replaceRoute(request -> request
+                .routeTableId(table).destinationCidrBlock(DESTINATION).transitGatewayId(gateway)
+                .vpcEndpointId("vpce-0123456789abcdef0")));
+        Ec2Exception withLocalTarget = assertThrows(Ec2Exception.class, () -> client.replaceRoute(request -> request
+                .routeTableId(table).destinationCidrBlock(DESTINATION).coreNetworkArn(
+                        "arn:aws:networkmanager::" + ACCOUNT + ":core-network/core-network-0123456789abcdef0")
+                .localTarget(true)));
+        Ec2Exception dryRun = assertThrows(Ec2Exception.class, () -> client.replaceRoute(request -> request
+                .routeTableId(table).destinationCidrBlock(DESTINATION).transitGatewayId(gateway)
+                .vpcEndpointId("vpce-0123456789abcdef0").dryRun(true)));
+        Ec2Exception dryRunAlone = assertThrows(Ec2Exception.class, () -> client.replaceRoute(request -> request
+                .routeTableId(table).destinationCidrBlock(DESTINATION).vpcEndpointId("vpce-0123456789abcdef0")
+                .dryRun(true)));
+        Ec2Exception alone = assertThrows(Ec2Exception.class, () -> client.replaceRoute(request -> request
+                .routeTableId(table).destinationCidrBlock(DESTINATION).vpcEndpointId("vpce-0123456789abcdef0")));
+
+        for (Ec2Exception error : List.of(withTransitGateway, withLocalTarget)) {
+            assertEquals("InvalidParameterCombination", error.awsErrorDetails().errorCode());
+            assertEquals(COMBINED + ", or must have localTarget set to true", error.awsErrorDetails().errorMessage());
+        }
+        assertEquals("DryRunOperation", dryRun.awsErrorDetails().errorCode());
+        assertEquals("UnsupportedOperation", dryRunAlone.awsErrorDetails().errorCode());
+        assertEquals("UnsupportedOperation", alone.awsErrorDetails().errorCode());
+        assertEquals(internetGateway, route(DESTINATION).gatewayId());
+    }
+
+    @Test
     void aBlankTransitGatewayIdAloneIsRefusedAsMalformedByReplaceRoute() {
         client.createRoute(request -> request.routeTableId(table).destinationCidrBlock(DESTINATION)
                 .gatewayId(internetGateway));
