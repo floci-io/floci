@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.config.TlsProxyServer.PinnedRoute;
 import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
@@ -292,14 +293,18 @@ public class ElbV2DataPlane implements Resettable {
     private final Map<String, String> listenerRegions = new ConcurrentHashMap<>();
     private final ElbV2StickyCookie stickyCookie = new ElbV2StickyCookie();
 
+    private final ProxyPeerAddresses peerAddresses;
+
     private HttpClient proxyClient;
     private NetClient tcpClient;
 
-    public ElbV2DataPlane() {
-        this(new ConcurrentHashMap<>());
+    @Inject
+    public ElbV2DataPlane(ProxyPeerAddresses peerAddresses) {
+        this(new ConcurrentHashMap<>(), peerAddresses);
     }
 
-    ElbV2DataPlane(ConcurrentMap<String, ListenerBinding> listenerBindings) {
+    ElbV2DataPlane(ConcurrentMap<String, ListenerBinding> listenerBindings, ProxyPeerAddresses peerAddresses) {
+        this.peerAddresses = peerAddresses;
         this.listenerBindings = listenerBindings;
         for (int i = 0; i < DEDICATED_LOCK_STRIPES; i++) {
             dedicatedLocks[i] = new Object();
@@ -1368,7 +1373,7 @@ public class ElbV2DataPlane implements Resettable {
                 PinnedRoute pin = tlsProxyServer.pinnedRoute(req.localAddress().port(), req.remoteAddress());
                 if (pin != null) {
                     listener = routing.listeners().get(pin.routeId());
-                    client = pin.client();
+                    client = peerAddresses.resolve(req.remoteAddress(), req.localAddress());
                 }
             } else {
                 listener = resolveListener(routing, RequestHost.of(req), true);
