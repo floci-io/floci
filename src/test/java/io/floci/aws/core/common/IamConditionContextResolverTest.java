@@ -139,6 +139,37 @@ class IamConditionContextResolverTest {
         assertNull(resolver.resolve("eks", "eks:UpdateClusterConfig", request));
     }
 
+    /**
+     * A key naming a path of members reads the member at that path, and a key holding a variable is read once for
+     * each entry or element its member steps through, under the name each fills the variable with: KMS's encryption
+     * context by each pair's key, CodeBuild's secondary sources by each source's identifier. A blank key, an element
+     * with no identifier or a null one, and an entry holding no value fill nothing; a blank value is a value. A later
+     * element of a name replaces an earlier one, as CodeBuild's build takes the last environment variable of a name.
+     */
+    @Test
+    void aPathKeyReadsItsMemberAndAVariableIsFilledByEachEntryOrElement() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"KeyId":"k","EncryptionContext":{"AppName":"ExampleApp","Stage":"prod","":"blank",
+                 "Owner":" ","Nested":{"a":"b"}}}"""));
+        Map<String, List<String>> encrypt = resolver.resolve("kms", "kms:Encrypt", request);
+        assertEquals(Map.of("kms:EncryptionContext:AppName", List.of("ExampleApp"),
+                "kms:EncryptionContext:Stage", List.of("prod"), "kms:EncryptionContext:Owner", List.of(" ")), encrypt);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"name":"p","vpcConfig":{"vpcId":"vpc-1"},
+                 "environment":{"environmentVariables":[{"name":"MODE","value":"safe"},{"name":"MODE","value":"open"}]},
+                 "secondarySources":[{"sourceIdentifier":"second","location":"bucket/a","insecureSsl":true},
+                                     {"location":"bucket/b"},{"sourceIdentifier":null,"location":"bucket/c"}]}"""));
+        Map<String, List<String>> project = resolver.resolve("codebuild", "codebuild:CreateProject", request);
+        assertEquals(List.of("vpc-1"), project.get("codebuild:vpcConfig.vpcId"));
+        assertEquals(List.of("bucket/a", "bucket/b", "bucket/c"), project.get("codebuild:secondarySources.location"));
+        assertEquals(List.of("bucket/a"), project.get("codebuild:secondarySources/second.location"));
+        assertEquals(List.of("true"), project.get("codebuild:secondarySources/second.insecureSsl"));
+        assertEquals(List.of("open"), project.get("codebuild:environment.environmentVariables/MODE.value"));
+        assertFalse(project.keySet().stream().anyMatch(key -> key.contains("${") || key.contains("/null.")),
+                project.toString());
+    }
+
     @SuppressWarnings("unchecked")
     @BeforeEach
     void setUp() {
