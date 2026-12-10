@@ -39,7 +39,7 @@ class EventBridgeV2ResourcePolicyIamIntegrationTest {
                 Region.US_EAST_1);
              EventBridgeV2Client limited = AwsTestClients.create(EventBridgeV2Client.builder(),
                      credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
-            String bus = root.createEventBus(r -> r.name("policy-" + suffix)).eventBusArn();
+            String bus = createBus(root, "policy-" + suffix);
 
             assertDenied(() -> put(limited, bus));
             assertDenied(() -> limited.describeEventBus(r -> r.eventBusArn(bus)));
@@ -64,7 +64,7 @@ class EventBridgeV2ResourcePolicyIamIntegrationTest {
                 Region.US_EAST_1);
              EventBridgeV2Client limited = AwsTestClients.create(EventBridgeV2Client.builder(),
                      credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
-            String bus = root.createEventBus(r -> r.name("policy-root-" + suffix)).eventBusArn();
+            String bus = createBus(root, "policy-root-" + suffix);
             root.putResourcePolicy(r -> r.resourceArn(bus).policyDocument(
                     statement(bus, "\"arn:aws:iam::000000000000:root\"", "Allow", "events:*")));
 
@@ -86,7 +86,7 @@ class EventBridgeV2ResourcePolicyIamIntegrationTest {
                 Region.US_EAST_1);
              EventBridgeV2Client limited = AwsTestClients.create(EventBridgeV2Client.builder(),
                      credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
-            String bus = root.createEventBus(r -> r.name("policy-deny-" + suffix)).eventBusArn();
+            String bus = createBus(root, "policy-deny-" + suffix);
             assertNotNull(put(limited, bus));
 
             root.putResourcePolicy(r -> r.resourceArn(bus).policyDocument(policy(bus, user, "Deny",
@@ -95,6 +95,17 @@ class EventBridgeV2ResourcePolicyIamIntegrationTest {
             assertDenied(() -> put(limited, bus));
             assertEquals(bus, limited.describeEventBus(r -> r.eventBusArn(bus)).eventBusArn());
         }
+    }
+
+    private String createBus(EventBridgeV2Client root, String name) {
+        String bus = root.createEventBus(r -> r.name(name)).eventBusArn();
+        cleanup.register(() -> {
+            try (EventBridgeV2Client client = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT,
+                    Region.US_EAST_1)) {
+                client.deleteEventBus(r -> r.eventBusArn(bus));
+            }
+        });
+        return bus;
     }
 
     private static Object put(EventBridgeV2Client client, String bus) {
