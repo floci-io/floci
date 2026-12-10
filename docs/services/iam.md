@@ -3106,7 +3106,24 @@ each layer version their `Layers` give, and a request giving none is not checked
 `CreateDBClusterGroup` is checked on `*`, as the Aurora User Guide's IAM page for database cluster groups authorizes
 it ("rds:CreateDBClusterGroup * (the group doesn't exist yet)"), whose table its own script vendors
 (`tools/aws/fetch_rds_cluster_group_permissions.py`): the Service Reference lists `cluster-group` for the action, and
-a group's ARN holds a resource ID the service mints, which the request does not carry. CloudWatch's PromQL
+a group's ARN holds a resource ID the service mints, which the request does not carry. A Verified Permissions
+request naming its policy store by an alias (`policy-store-alias/<name>` in its `policyStoreId`) is checked as the
+user guide's "Controlling access to policy store aliases" says, whose sentence its own script vendors
+(`tools/aws/fetch_verifiedpermissions_alias_permissions.py`): "Amazon Verified Permissions authorizes
+verifiedpermissions:GetPolicyStoreAlias against the policy store alias and the requested operation against the
+associated policy store". So `IsAuthorized` or `GetPolicyStore` naming an alias is checked as its own action on the
+store the alias points at and as `verifiedpermissions:GetPolicyStoreAlias` on the alias, and one naming the store by
+its id as its own action alone, wherever its request takes a `policyStoreId`: at its top level, in each of
+`BatchGetPolicy`'s `requests`, or in `ListPolicyStoreAliases`'s `filter`. A batch call, which the Service Reference
+lists with no action, is checked as the action its API reference page includes, which its own script vendors
+(`tools/aws/fetch_verifiedpermissions_required_actions.py`): "The BatchIsAuthorized operation doesn't have its own IAM
+permission. To authorize this operation for AWS principals, include the permission verifiedpermissions:IsAuthorized in
+their IAM policies." So `BatchIsAuthorized` is checked as `verifiedpermissions:IsAuthorized`,
+`BatchIsAuthorizedWithToken` as `verifiedpermissions:IsAuthorizedWithToken` and `BatchGetPolicy` as
+`verifiedpermissions:GetPolicy`, each on the stores it names. An alias operation's `aliasName`, which botocore documents as "must always be
+prefixed with `policy-store-alias/`", is that alias's resource part as its ARN gives it, read for the namespaces the
+generator grants (`PREFIXED_NAME_NAMESPACES`, Verified Permissions alone). A policy store's tags are read for
+`aws:ResourceTag`. CloudWatch's PromQL
 operations, which neither botocore nor the Service Reference model, are authorized as the CloudWatch user guide's "IAM
 permissions for PromQL" table gives the paths of each, which its own script vendors
 (`tools/aws/fetch_cloudwatch_promql_permissions.py`) with the paths each operation's page gives as its valid URIs: an

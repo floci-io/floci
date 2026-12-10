@@ -410,6 +410,7 @@ import fetch_secretsmanager_required_permissions
 import fetch_sqs_owner_accounts
 import fetch_sqs_redrive_permissions
 import fetch_ssm_session_permissions
+import fetch_verifiedpermissions_alias_permissions
 from regen_iam_authorized_actions import (ROUTES as ROUTES_FILE, authorized_actions, fetch_references,
                                           load_s3_required, s3_query_parameters, s3_version_choices,
                                           vendored_sections)
@@ -446,7 +447,7 @@ NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-aut
               "redshift", "redshift-data", "redshift-serverless",
               "rekognition", "resource-explorer-2", "route53", "s3tables", "s3vectors", "servicediscovery",
               "servicequotas", "ssm", "sso", "states", "textract", "timestream-influxdb", "translate", "signer",
-              "wafv2", "xray",
+              "verifiedpermissions", "wafv2", "xray",
               "securityhub", "guardduty", "secretsmanager", "scheduler", "lambda", "cloudformation", "glue",
               "sqs", "sns", "kinesis", "pipes", "dsql", "sts", "eks", "resource-groups", "logs", "ses", "cloudwatch",
               "comprehend", "config", "dms", "elasticache", "identitystore", "memorydb", "route53resolver",
@@ -648,8 +649,13 @@ PATH_SOURCES: dict[str, Path] = {
 # each group action is authorized against ("rds:CreateDBClusterGroup * (the group doesn't exist yet)"), where the
 # Service Reference lists cluster-group for the create and a group's ARN holds a resource ID its service mints;
 # tools/aws/fetch_rds_cluster_group_permissions.py vendors the page's table and `authorized_against_resources` checks
-# an action its row authorizes against `*` alone there. Each file is written by its own script from the pages,
-# unchanged, and the generator only reads it: nothing about an operation is stated here.
+# an action its row authorizes against `*` alone there. The Verified Permissions User Guide's page on controlling access
+# to policy store aliases gives what a request naming its policy store by an alias is authorized as ("Amazon Verified
+# Permissions authorizes verifiedpermissions:GetPolicyStoreAlias against the policy store alias and the requested
+# operation against the associated policy store"); tools/aws/fetch_verifiedpermissions_alias_permissions.py vendors the
+# sentence and `alias_resources` checks that action through the member on each operation whose request has it. Each
+# file is written by its own script from the pages, unchanged, and the generator only reads it: nothing about an
+# operation is stated here.
 # ---------------------------------------------------------------------------------------------------------------------
 PERMISSION_SOURCES: dict[str, Path] = {
     "codeartifact": REPO_ROOT / "tools/aws/sources/codeartifact-permissions.json",
@@ -661,6 +667,7 @@ PERMISSION_SOURCES: dict[str, Path] = {
     "secretsmanager": REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json",
     "lambda": REPO_ROOT / "tools/aws/sources/lambda-layer-permissions.json",
     "rds": REPO_ROOT / "tools/aws/sources/rds-cluster-group-permissions.json",
+    "verifiedpermissions": REPO_ROOT / "tools/aws/sources/verifiedpermissions-alias-permissions.json",
 }
 # The script that writes each namespace's permission source, whose pages `verify_sources` reads it against.
 PERMISSION_FETCHERS = {
@@ -673,6 +680,7 @@ PERMISSION_FETCHERS = {
     "secretsmanager": fetch_secretsmanager_required_permissions,
     "lambda": fetch_lambda_layer_permissions,
     "rds": fetch_rds_cluster_group_permissions,
+    "verifiedpermissions": fetch_verifiedpermissions_alias_permissions,
 }
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -841,10 +849,6 @@ NOT_COVERED: dict[str, str] = {
     "swf": "not read yet: the Service Reference gives a domain's ARN no Region, `swf::<account>:/domain/<name>`, "
            "while the SWF Developer Guide gives it as arn:aws:swf:Region:AccountID:/domain/DomainName, as Floci mints "
            "it; reading it needs that format corrected",
-    "verifiedpermissions": "not read yet: a policyStoreId may name its store by an alias, `policy-store-alias/<name>`, "
-                           "which AWS authorizes as the action on the store the alias points to and "
-                           "GetPolicyStoreAlias on the alias, and an aliasName carries the `policy-store-alias/` its "
-                           "format already gives; reading it needs both",
 }
 
 
@@ -892,6 +896,13 @@ DOC_QUALIFIER = (r"^(?:specify )?(?:a |an |the )?(?:[a-z]+ )?(?P<first>{words})(
 DOC_THING_IN_RE = re.compile(r"\bfor an? (?P<thing>[a-z][a-z -]*?) in an? (?P<phrase>[a-z][a-z -]*?)(?:[.,;]|$)")
 # A string pattern that takes an alias, `alias/...`, as one of its alternatives.
 ALIAS_PATTERN_RE = re.compile(r"(?:^|[|(])\^?alias/")
+# A member documented as always carrying a prefix: Verified Permissions' `aliasName`, "The alias name must always be
+# prefixed with <code>policy-store-alias/</code>."
+DOC_PREFIXED_RE = re.compile(r"\bmust always be prefixed with <code>(?P<prefix>[^<]+)</code>")
+# The namespaces whose botocore documentation of a member always carrying a prefix (DOC_PREFIXED_RE) is read as that
+# member giving its type's resource part, the prefix being what the type's ARN gives ahead of its one variable
+# (`prefixed_members`), which the reader completes to the ARN as it does a partial ARN.
+PREFIXED_NAME_NAMESPACES = ("verifiedpermissions",)
 # A format's resource that is a word and one variable (`connection/${ConnectionName}`), and the two path segments of
 # its own an ARN pattern takes past that word when its service mints an id after the name (`\\/[...]+\\/[...]+$`).
 MINTED_WORD_RE = re.compile(r"^([A-Za-z][A-Za-z0-9-]*)/\$\{\w+}$")
@@ -4152,6 +4163,11 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
                                                           authorized, models)
         if source is not None and "authorizedAgainst" in source:
             resources = authorized_against_resources(upstream["action"], resources, source["authorizedAgainst"])
+        if source is not None and "aliases" in source:
+            if actions is not None:
+                raise ValueError(f"{operation}: checked as {sorted(actions)} already, and as an alias's action too")
+            resources, actions = alias_resources(operation, upstream["action"], resources, source["aliases"], known,
+                                                 models)
         if source is not None and "arnExamples" in source:
             resources = with_empty_variables(resources, source["arnExamples"], formats)
         omitted = member_sentences(operation, "omitted")
@@ -4765,6 +4781,31 @@ def _request_shapes(models: dict[str, dict], operation: str) -> dict[str, str]:
     return found
 
 
+def _member_paths(models: dict[str, dict], operation: str, member: str) -> list[str]:
+    """The paths of the operation's request holding a string member of that name, in the request's order: at its top
+    level, or in a structure or each of a list's structures it holds, two levels down at most (`filter.policyStoreId`,
+    `requests[].policyStoreId`)."""
+    found: list[str] = []
+
+    def walk(shapes: dict, shape_name: str, prefix: str, depth: int) -> None:
+        for name, held in shapes[shape_name].get("members", {}).items():
+            shape = shapes[held["shape"]]
+            if name == member and shape.get("type") == "string":
+                path = prefix + name
+                if path not in found:
+                    found.append(path)
+            elif depth < 2 and shape.get("type") == "structure":
+                walk(shapes, held["shape"], f"{prefix}{name}.", depth + 1)
+            elif depth < 2 and shape.get("type") == "list" and shapes[shape["member"]["shape"]].get("type") == "structure":
+                walk(shapes, shape["member"]["shape"], f"{prefix}{name}[].", depth + 1)
+
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec and "input" in spec:
+            walk(model["shapes"], spec["input"]["shape"], "", 0)
+    return found
+
+
 def _held_shapes(models: dict[str, dict], member: str) -> set[str]:
     """The botocore shapes the service's structures hold a member of that name in (KMS's `KeyId`, a `KeyIdType`)."""
     return {held["shape"] for model in models.values() for shape in model["shapes"].values()
@@ -4889,6 +4930,44 @@ def authorized_against_resources(checked_as: str, resources: list[dict], rows: l
     if any(row.get("on") == "*" and checked_as in row["actions"] for row in rows):
         return []
     return resources
+
+
+def alias_resources(operation: str, checked_as: str, resources: list[dict], aliases: list[dict],
+                    known: dict[str, list[str]], models: dict[str, dict]) -> tuple[list[dict], dict | None]:
+    """The resources of an operation whose request names a resource by a member that may give an alias of it
+    instead, and its actions, as the namespace's vendored permissions say such a request is authorized (`aliases`:
+    "You can use a policy store alias to reference a policy store in any operation that accepts a policyStoreId field
+    as input. When you do, Amazon Verified Permissions authorizes verifiedpermissions:GetPolicyStoreAlias against the
+    policy store alias and the requested operation against the associated policy store."): the operation's own action
+    on what the rules read, the resource the member names among it, which its service finds through the alias, and
+    the alias's action on the alias, named `through` each path of the request holding the member, at its top level
+    or in a structure or each of a list's structures it holds (`_member_paths`: BatchGetPolicy's
+    `requests[].policyStoreId`), which its service answers with the alias such a value names and nothing for any
+    other value, so a request naming the resource by its own id is checked as its own action alone. The alias and the
+    resource are each the type the Service Reference names by the sentence's words joined by hyphens. An action the
+    Service Reference gives no type of, which is checked on `*` (ListPolicyStoreAliases), is checked so with the
+    alias's action beside it. The resources as they are and no actions for an operation whose request has no such
+    member."""
+    found = [(row, paths) for row in aliases
+             if (paths := _member_paths(models, operation.split(":", 1)[1], row["member"]))]
+    if not found:
+        return resources, None
+    if len(found) > 1:
+        raise ValueError(f"{operation}: the vendored permissions name {len(found)} members of its request that may "
+                         f"give an alias")
+    row, paths = found[0]
+    alias, kind = (row[key].replace(" ", "-") for key in ("alias", "resource"))
+    if known.get(row["action"]) != [alias]:
+        raise ValueError(f"{operation}: the vendored permissions authorize {row['action']} against the "
+                         f"{row['alias']}, which is not the one type the Service Reference gives that action")
+    if kind in known[checked_as] and not any(kind in _kinds(resource)
+                                             and set(paths) & set((resource.get("fill") or {}).values())
+                                             for resource in resources):
+        raise ValueError(f"{operation}: the vendored permissions say {row['member']} names the {row['resource']}, "
+                         f"which the rules read no {kind} from")
+    return ([{**resource, "action": checked_as} for resource in resources]
+            + [{"types": [alias], "through": path, "action": row["action"]} for path in paths],
+            {checked_as: known[checked_as], row["action"]: known[row["action"]]})
 
 
 def check_authorized_against(documents: list[dict], covered: dict[str, dict]) -> None:
@@ -5690,6 +5769,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
     resources = with_optional_qualifier(resources, optional)
     resources = with_qualifier(resources, types, formats, members, models, name)
     resources = with_partial_arns(resources, partial_arn_members(models, name, formats))
+    resources = with_partial_arns(resources, prefixed_members(models, operation, formats))
     resources = with_map_keys(resources, types, formats, models, name)
     # Two rules naming the same resource the same way name it once.
     return [resource for index, resource in enumerate(resources) if resource not in resources[:index]]
@@ -6287,6 +6367,29 @@ def partial_arn_members(models: dict[str, dict], operation: str, formats: dict[s
                         found.setdefault(name, set()).add(kind)
                 except re.error:
                     continue
+    return found
+
+
+def prefixed_members(models: dict[str, dict], operation: str, formats: dict[str, str]) -> dict[str, set[str]]:
+    """The top-level members of the operation's request whose botocore documentation says they always carry a prefix
+    (DOC_PREFIXED_RE) that is a type's resource part ahead of its one variable, each with those types: Verified
+    Permissions' `aliasName`, "The alias name must always be prefixed with policy-store-alias/", gives a policy store
+    alias, `policy-store-alias/${AliasName}`, as its ARN does. None for a namespace not in PREFIXED_NAME_NAMESPACES."""
+    namespace, name = operation.split(":", 1)
+    if namespace not in PREFIXED_NAME_NAMESPACES:
+        return {}
+    found: dict[str, set[str]] = {}
+    for model in models.values():
+        spec = model["operations"].get(name)
+        if spec is None or "input" not in spec:
+            continue
+        for member, held in model["shapes"][spec["input"]["shape"]].get("members", {}).items():
+            prefixes = {match["prefix"] for match in DOC_PREFIXED_RE.finditer(held.get("documentation") or "")}
+            for kind, arn in formats.items():
+                resource = arn.split(":", 5)[5]
+                if any(VARIABLE_RE.fullmatch(resource[len(prefix):]) for prefix in prefixes
+                       if resource.startswith(prefix)):
+                    found.setdefault(member, set()).add(kind)
     return found
 
 

@@ -4327,6 +4327,97 @@ def test_an_action_a_vendored_table_authorizes_against_any_resource_alone_is_che
     assert r.authorized_against_resources("svc:DescribeThings", named, rows) == named
 
 
+# --------------------------------------------------------------------------- #
+# PERMISSION_SOURCES: the vendored Verified Permissions alias sentence
+# --------------------------------------------------------------------------- #
+
+ALIAS_ROW = {"member": "storeId", "alias": "store alias", "resource": "store", "action": "svc:GetStoreAlias",
+             "sentences": ["You can use a store alias to reference a store in any operation that accepts a storeId "
+                           "field as input."]}
+ALIAS_MODELS = {"svc": {"operations": {name: {"input": {"shape": f"{name}Input"}}
+                                       for name in ("Get", "Batch", "List", "Filter")},
+                        "shapes": {"GetInput": {"type": "structure", "members": {"storeId": {"shape": "Id"}}},
+                                   "BatchInput": {"type": "structure", "members": {"requests": {"shape": "Items"}}},
+                                   "Items": {"type": "list", "member": {"shape": "Item"}},
+                                   "Item": {"type": "structure", "members": {"storeId": {"shape": "Id"},
+                                                                             "thingId": {"shape": "Id"}}},
+                                   "ListInput": {"type": "structure", "members": {"nextToken": {"shape": "Id"},
+                                                                                  "storeIds": {"shape": "Ids"}}},
+                                   "Ids": {"type": "list", "member": {"shape": "Id"}},
+                                   "FilterInput": {"type": "structure", "members": {"filter": {"shape": "Filter"}}},
+                                   "Filter": {"type": "structure", "members": {"storeId": {"shape": "Id"}}},
+                                   "Id": {"type": "string"}}}}
+
+
+def test_a_member_that_may_give_an_alias_checks_the_aliases_action_through_it_beside_the_operations_own():
+    known = {"svc:Get": ["store"], "svc:Filter": [], "svc:List": [], "svc:GetStoreAlias": ["store-alias"]}
+    store = {"type": "store", "fill": {"StoreId": "storeId"}}
+    through = {"types": ["store-alias"], "through": "storeId", "action": "svc:GetStoreAlias"}
+    assert r.alias_resources("svc:Get", "svc:Get", [store], [ALIAS_ROW], known, ALIAS_MODELS) == (
+        [{**store, "action": "svc:Get"}, through], {"svc:Get": ["store"], "svc:GetStoreAlias": ["store-alias"]})
+    # The member in each of a list's structures: the store of each item, and its alias through the same path.
+    each = {"type": "store", "fill": {"StoreId": "requests[].storeId"}}
+    assert r.alias_resources("svc:Batch", "svc:Get", [each], [ALIAS_ROW], known, ALIAS_MODELS) == (
+        [{**each, "action": "svc:Get"}, {**through, "through": "requests[].storeId"}],
+        {"svc:Get": ["store"], "svc:GetStoreAlias": ["store-alias"]})
+    # An action the Service Reference gives no type of is checked on `*`, the alias's action beside it, here through a
+    # structure's member.
+    assert r.alias_resources("svc:Filter", "svc:Filter", [], [ALIAS_ROW], known, ALIAS_MODELS) == (
+        [{**through, "through": "filter.storeId"}], {"svc:Filter": [], "svc:GetStoreAlias": ["store-alias"]})
+    # A list of strings of another name holds no such member.
+    assert r.alias_resources("svc:List", "svc:List", [], [ALIAS_ROW], known, ALIAS_MODELS) == ([], None)
+
+
+def test_an_alias_sentence_naming_another_type_or_a_store_the_rules_read_no_other_way_is_refused():
+    known = {"svc:Get": ["store"], "svc:GetStoreAlias": ["store-alias"]}
+    with pytest.raises(ValueError, match="not the one type the Service Reference gives that action"):
+        r.alias_resources("svc:Get", "svc:Get", [], [{**ALIAS_ROW, "alias": "store nickname"}], known, ALIAS_MODELS)
+    with pytest.raises(ValueError, match="which the rules read no store from"):
+        r.alias_resources("svc:Get", "svc:Get", [{"type": "store", "fill": {"StoreId": "otherId"}}], [ALIAS_ROW],
+                          known, ALIAS_MODELS)
+
+
+def test_a_member_documented_as_always_prefixed_with_a_types_resource_part_gives_that_part(monkeypatch):
+    formats = {"store-alias": "arn:${Partition}:svc:${Region}:${Account}:store-alias/${AliasName}",
+               "store": "arn:${Partition}:svc::${Account}:store/${StoreId}"}
+    models = {"svc": {"operations": {"GetStoreAlias": {"input": {"shape": "GetStoreAliasInput"}}},
+                      "shapes": {"GetStoreAliasInput": {"type": "structure", "members": {
+                          "aliasName": {"shape": "Id", "documentation": "<p>The alias.</p> <note> <p>The alias name "
+                                        "must always be prefixed with <code>store-alias/</code>.</p> </note>"},
+                          "storeId": {"shape": "Id", "documentation": "<p>When using an alias name, prefix it with "
+                                      "<code>store-alias/</code>.</p>"}}},
+                          "Id": {"type": "string"}}}}
+    assert r.prefixed_members(models, "svc:GetStoreAlias", formats) == {}
+    monkeypatch.setattr(r, "PREFIXED_NAME_NAMESPACES", ("svc",))
+    assert r.prefixed_members(models, "svc:GetStoreAlias", formats) == {"aliasName": {"store-alias"}}
+
+
+def test_the_vendored_table_checks_a_policy_store_alias_beside_its_store_and_reads_alias_names_whole():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    through = {"types": ["policy-store-alias"], "through": "policyStoreId",
+               "action": "verifiedpermissions:GetPolicyStoreAlias", "apis": ["json/2021-12-01"]}
+    is_authorized = table["operations"]["verifiedpermissions:IsAuthorized"]
+    assert is_authorized["actions"] == {"verifiedpermissions:IsAuthorized": ["policy-store"],
+                                        "verifiedpermissions:GetPolicyStoreAlias": ["policy-store-alias"]}
+    assert is_authorized["resources"] == [
+        {"type": "policy-store", "fill": {"PolicyStoreId": "policyStoreId"},
+         "action": "verifiedpermissions:IsAuthorized", "apis": ["json/2021-12-01"]}, through]
+    # A batch call is checked as the action its API reference includes, on each store its request names.
+    assert table["operations"]["verifiedpermissions:BatchIsAuthorized"]["resources"] == [
+        {**is_authorized["resources"][0]}, through]
+    assert table["operations"]["verifiedpermissions:BatchGetPolicy"]["resources"] == [
+        {"type": "policy-store", "fill": {"PolicyStoreId": "requests[].policyStoreId"},
+         "action": "verifiedpermissions:GetPolicy", "apis": ["json/2021-12-01"]},
+        {**through, "through": "requests[].policyStoreId"}]
+    assert table["operations"]["verifiedpermissions:ListPolicyStoreAliases"]["resources"] == [
+        {**through, "through": "filter.policyStoreId"}]
+    assert table["operations"]["verifiedpermissions:GetPolicyStoreAlias"]["resources"] == [
+        {"type": "policy-store-alias", "fill": {"AliasName": "aliasName"}, "partialArn": True,
+         "apis": ["json/2021-12-01"]}]
+    assert "verifiedpermissions" in table["namespaces"]
+    assert "verifiedpermissions" not in table["notCovered"]
+
+
 def test_a_vendored_table_naming_an_action_the_reference_lacks_or_no_operation_is_checked_as_fails(isolated, tmp_path):
     path = tmp_path / "svc-permissions.json"
     path.write_text(json.dumps({"authorizedAgainst": [{"actions": ["svc:CreateThing"], "authorizedAgainst": "*",
