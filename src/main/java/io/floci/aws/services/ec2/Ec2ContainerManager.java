@@ -1669,7 +1669,20 @@ public class Ec2ContainerManager {
     private boolean runsSystemd(String containerId) {
         ContainerConfig containerConfig = dockerClient.inspectContainerCmd(containerId).exec().getConfig();
         return containerConfig != null && containerConfig.getCmd() != null
-                && SYSTEMD_INIT_COMMAND.equals(Arrays.asList(containerConfig.getCmd()));
+                && isSystemdInitCommand(Arrays.asList(containerConfig.getCmd()));
+    }
+
+    /**
+     * The current systemd command, or the bare {@code /sbin/init} one that a container created before the shared-mount
+     * wrapper still carries.
+     */
+    static boolean isSystemdInitCommand(List<String> command) {
+        return SYSTEMD_INIT_COMMAND.equals(command) || (!command.isEmpty() && "/sbin/init".equals(command.getFirst()));
+    }
+
+    /** Setup slots not held by a running guest setup; all are free once every setup has finished. */
+    int freeGuestSetupSlots() {
+        return guestSetupSlots.availablePermits();
     }
 
     ContainerLiveness probeContainer(String containerId) {

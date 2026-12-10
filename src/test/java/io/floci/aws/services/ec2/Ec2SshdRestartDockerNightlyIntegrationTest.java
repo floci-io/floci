@@ -17,6 +17,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
@@ -33,7 +34,6 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class Ec2SshdRestartDockerNightlyIntegrationTest {
 
     private static final String REGION = "us-east-1";
-    private static final String KEY_NAME = "sshd-restart-key";
 
     @Inject
     Ec2Service ec2Service;
@@ -48,28 +48,43 @@ class Ec2SshdRestartDockerNightlyIntegrationTest {
 
     @Test
     void sshdRunsAgainAfterARebootAndAfterAStopAndStart() {
-        ec2Service.createKeyPair(REGION, KEY_NAME);
-        Instance instance = ec2Service.runInstances(REGION, "ami-alpine", "t3.micro", 1, 1, KEY_NAME, List.of(),
-                null, null, List.of(), null, null).getInstances().getFirst();
-        String instanceId = instance.getInstanceId();
+        String keyName = "sshd-restart-" + UUID.randomUUID();
+        ec2Service.createKeyPair(REGION, keyName);
         try {
-            ec2Service.awaitContainerLaunch(instance);
-            awaitSshd(instanceId);
+            Instance launched = ec2Service.runInstances(REGION, "ami-alpine", "t3.micro", 1, 1, keyName, List.of(),
+                    null, null, List.of(), null, null).getInstances().getFirst();
+            String instanceId = launched.getInstanceId();
+            try {
+                ec2Service.awaitContainerLaunch(launched);
+                awaitSshd(instanceId);
 
-            ec2Service.rebootInstances(REGION, List.of(instanceId));
-            awaitSshd(instanceId);
+                // The reboot is queued: until the container has restarted, the launch's sshd still answers.
+                String bootedAt = startedAt(instanceId);
+                ec2Service.rebootInstances(REGION, List.of(instanceId));
+                await().atMost(Duration.ofSeconds(60)).until(() -> !bootedAt.equals(startedAt(instanceId)));
+                awaitSshd(instanceId);
 
-            ec2Service.stopInstances(REGION, List.of(instanceId));
-            await().atMost(Duration.ofSeconds(60)).until(() -> "stopped".equals(current(instanceId).getState().getName()));
-            ec2Service.startInstances(REGION, List.of(instanceId));
-            await().atMost(Duration.ofSeconds(60)).until(() -> "running".equals(current(instanceId).getState().getName()));
-            awaitSshd(instanceId);
+                ec2Service.stopInstances(REGION, List.of(instanceId));
+                await().atMost(Duration.ofSeconds(60)).until(() -> "stopped".equals(stateOf(instanceId)));
+                ec2Service.startInstances(REGION, List.of(instanceId));
+                await().atMost(Duration.ofSeconds(60)).until(() -> "running".equals(stateOf(instanceId)));
+                awaitSshd(instanceId);
+            } finally {
+                ec2Service.terminateInstances(REGION, List.of(instanceId));
+                await().atMost(Duration.ofSeconds(60)).until(() -> "terminated".equals(stateOf(instanceId)));
+            }
         } finally {
-            ec2Service.terminateInstances(REGION, List.of(instanceId));
-            await().atMost(Duration.ofSeconds(60))
-                    .until(() -> "terminated".equals(current(instanceId).getState().getName()));
-            ec2Service.deleteKeyPair(REGION, KEY_NAME, null);
+            ec2Service.deleteKeyPair(REGION, keyName, null);
         }
+    }
+
+    private String startedAt(String instanceId) {
+        return dockerClient.inspectContainerCmd(current(instanceId).getDockerContainerId()).exec()
+                .getState().getStartedAt();
+    }
+
+    private String stateOf(String instanceId) {
+        return current(instanceId).getState().getName();
     }
 
     /** sshd daemonizes, so a running process is what a reboot or a stop and start would have lost. */

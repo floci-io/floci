@@ -505,7 +505,7 @@ class Ec2ContainerManagerTest {
     /** A minimal guest has no init to start sshd again after its container restarts, as the AMI's would on EC2. */
     @Test
     void startStartsSshdAgainInAMinimalGuest() throws Exception {
-        List<String[]> execs = startStoppedInstance("i-ssh-minimal", null);
+        List<String[]> execs = startStoppedInstance("i-ssh-minimal", null).execs();
 
         awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd,
                 Ec2ContainerManager.sshdInstallProbeCommand())), Duration.ofSeconds(3));
@@ -514,18 +514,32 @@ class Ec2ContainerManagerTest {
     /** A systemd guest starts sshd from the image's own unit; a second one would race it for port 22. */
     @Test
     void startLeavesSshdToTheInitOfASystemdGuest() throws Exception {
-        List<String[]> execs = startStoppedInstance("i-ssh-systemd",
+        StartedInstance started = startStoppedInstance("i-ssh-systemd",
                 Ec2ContainerManager.SYSTEMD_INIT_COMMAND.toArray(String[]::new));
+        List<String[]> execs = started.execs();
 
-        // The IMDS setup runs first on the same thread, so once it has, the sshd decision is made.
+        // The IMDS setup runs first on the same thread; the slot is released only once the sshd decision is made.
         awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd,
                 Ec2ContainerManager.metadataProxyInstallCommand())), Duration.ofSeconds(3));
-        Thread.sleep(200);
+        awaitUntil(() -> started.manager().freeGuestSetupSlots() == 16, Duration.ofSeconds(3));
         assertFalse(execs.stream().anyMatch(cmd -> Arrays.equals(cmd, Ec2ContainerManager.sshdInstallProbeCommand())),
                 "sshd was started outside the systemd guest's own unit");
     }
 
-    private static List<String[]> startStoppedInstance(String instanceId, String[] containerCmd) throws Exception {
+    /** A systemd container created before the shared-mount wrapper runs /sbin/init directly; its unit owns sshd too. */
+    @Test
+    void aSystemdCommandIsRecognisedInItsCurrentAndItsEarlierForm() {
+        assertTrue(Ec2ContainerManager.isSystemdInitCommand(Ec2ContainerManager.SYSTEMD_INIT_COMMAND));
+        assertTrue(Ec2ContainerManager.isSystemdInitCommand(List.of("/sbin/init",
+                "systemd.mask=getty@.service", "systemd.mask=console-getty.service")));
+        assertFalse(Ec2ContainerManager.isSystemdInitCommand(List.of("tail", "-f", "/dev/null")));
+        assertFalse(Ec2ContainerManager.isSystemdInitCommand(List.of()));
+    }
+
+    private record StartedInstance(Ec2ContainerManager manager, List<String[]> execs) {
+    }
+
+    private static StartedInstance startStoppedInstance(String instanceId, String[] containerCmd) throws Exception {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)).thenReturn(true);
         DockerClient dockerClient = mock(DockerClient.class);
@@ -547,7 +561,7 @@ class Ec2ContainerManagerTest {
         instance.setContainerBridgeIp("10.0.1.10");
         manager.start(instance);
         awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
-        return execs;
+        return new StartedInstance(manager, execs);
     }
 
     @Test
