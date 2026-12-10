@@ -69,7 +69,9 @@ both pipes. Forwarding failures and proxy shutdown remove them immediately; dela
 cannot remove a newer connection using the same tuple. Forwarding
 headers do not populate this registry. SNI pins hold only the selected route; the ELBv2
 data plane resolves the accepted client from this same registry for forwarding and access logs.
-This records transport metadata only and does not by itself change request authorization.
+A request's source address resolves through it too, so CloudTrail's `sourceIPAddress`, S3 server
+access logs and the EKS private endpoint's caller lookup see the client the proxy accepted rather
+than loopback. No authorization decision reads it.
 
 ## Local CA and Server Certificate
 

@@ -1,9 +1,11 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.FreePorts;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
+import io.vertx.core.http.HttpServer;
 import io.vertx.core.net.NetClient;
 import io.vertx.core.net.NetClientOptions;
 import io.vertx.core.net.NetServer;
@@ -111,6 +113,33 @@ class TlsProxyPeerAddressesTest {
                 default -> throw new IllegalArgumentException(closeSide);
             }
             await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(remote, peers.resolve(remote, local)));
+        }
+    }
+
+    /**
+     * A request reaching Quarkus through the proxy has the source address of the client the proxy accepted, not the
+     * proxy's own loopback end, nor what a forwarding header claims.
+     */
+    @Test
+    void aRequestThroughTheProxyHasTheSourceAddressOfItsClient() throws Exception {
+        HttpServer http = vertx.createHttpServer().requestHandler(request ->
+                request.response().end(String.valueOf(RequestSourceAddress.of(request, peers))));
+        http.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        try {
+            int port = startProxy(http.actualPort(), backend().actualPort(), 0);
+            try (Socket front = new Socket()) {
+                // A loopback address other than the one the proxy connects to the backend from.
+                front.bind(new InetSocketAddress("127.0.0.2", 0));
+                front.connect(new InetSocketAddress("127.0.0.1", port), 5000);
+                front.setSoTimeout(5000);
+                String get = "GET / HTTP/1.1\r\nHost: example.test\r\nX-Forwarded-For: 192.0.2.98\r\n"
+                        + "Connection: close\r\n\r\n";
+                front.getOutputStream().write(get.getBytes(StandardCharsets.US_ASCII));
+                String response = new String(front.getInputStream().readAllBytes(), StandardCharsets.US_ASCII);
+                assertEquals("127.0.0.2", response.substring(response.indexOf("\r\n\r\n") + 4), response);
+            }
+        } finally {
+            http.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         }
     }
 
