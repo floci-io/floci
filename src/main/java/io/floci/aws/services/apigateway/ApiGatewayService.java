@@ -3111,20 +3111,20 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     /**
-     * The ACM certificates the account's custom domain names serve, each held by its domain, so
-     * ACM lists the domain in {@code InUseBy} and refuses to delete the certificate. Reads the
-     * store without taking {@code domainNameLock}.
+     * The ACM certificate each of the account's custom domain names serves for its current endpoint
+     * type, held by the domain, so ACM lists the domain in {@code InUseBy} and refuses to delete the
+     * certificate. A certificate left in the other endpoint type's field after a migration is not
+     * served, so it is not held. Reads the store without taking {@code domainNameLock}.
      */
     public List<CertificateReference> acmCertificateReferences() {
         List<CertificateReference> references = new ArrayList<>();
         for (String key : domainStore.keys()) {
             String region = key.substring(0, key.indexOf("::"));
             domainStore.get(key).ifPresent(domain -> {
-                String domainArn = domainNameArn(region, domain.getDomainName());
-                for (String certificateArn : new String[] {domain.getCertificateArn(), domain.getRegionalCertificateArn()}) {
-                    if (certificateArn != null && !certificateArn.isBlank()) {
-                        references.add(new CertificateReference(certificateArn, domainArn));
-                    }
+                String certificateArn = v2CertificateArn(domain);
+                if (certificateArn != null && !certificateArn.isBlank()) {
+                    references.add(new CertificateReference(certificateArn,
+                            domainNameArn(region, domain.getDomainName())));
                 }
             });
         }

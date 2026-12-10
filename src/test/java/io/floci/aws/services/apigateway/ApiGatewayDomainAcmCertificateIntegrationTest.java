@@ -1,46 +1,87 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.RestAssured;
-import io.restassured.config.EncoderConfig;
-import io.restassured.http.ContentType;
-import io.restassured.parsing.Parser;
-import io.restassured.response.ValidatableResponse;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.acm.AcmClient;
+import software.amazon.awssdk.services.acm.model.ResourceInUseException;
+import software.amazon.awssdk.services.acm.model.ValidationMethod;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.apigateway.model.EndpointType;
+import software.amazon.awssdk.services.apigateway.model.Op;
+import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
+import software.amazon.awssdk.services.apigatewayv2.model.DomainNameConfiguration;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
-import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
-import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * An ACM certificate a custom domain name serves is in use: ACM lists the domain in
- * {@code InUseBy} and refuses {@code DeleteCertificate} until the domain stops using it.
+ * {@code InUseBy} and refuses {@code DeleteCertificate} until the domain stops serving it.
  */
 @QuarkusTest
 class ApiGatewayDomainAcmCertificateIntegrationTest {
 
-    private static final String ACM_AUTH =
-            "AWS4-HMAC-SHA256 Credential=test/20260227/us-east-1/acm/aws4_request";
-    private static final String JSON_11 = "application/x-amz-json-1.1";
+    private static final String ACCOUNT = "000000000000";
+
+    private AcmClient acm;
+    private ApiGatewayClient apigateway;
+    private ApiGatewayV2Client apigatewayV2;
+    private final List<String> domains = new ArrayList<>();
+    private final List<String> certificates = new ArrayList<>();
+
+    @BeforeEach
+    void createClients() {
+        acm = AwsTestClients.create(AcmClient.builder(), ACCOUNT, Region.US_EAST_1);
+        // UpdateDomainName is a PATCH, which the URL connection client cannot send.
+        apigateway = AwsTestClients.create(ApiGatewayClient.builder(), ACCOUNT, Region.US_EAST_1,
+                Apache5HttpClient.builder());
+        apigatewayV2 = AwsTestClients.create(ApiGatewayV2Client.builder(), ACCOUNT, Region.US_EAST_1);
+    }
+
+    @AfterEach
+    void cleanUp() {
+        for (String domain : domains) {
+            try {
+                apigateway.deleteDomainName(b -> b.domainName(domain));
+            } catch (RuntimeException expected) {
+                // The test already deleted it.
+            }
+        }
+        for (String certificateArn : certificates) {
+            try {
+                acm.deleteCertificate(b -> b.certificateArn(certificateArn));
+            } catch (RuntimeException expected) {
+                // The test already deleted it.
+            }
+        }
+        acm.close();
+        apigateway.close();
+        apigatewayV2.close();
+    }
 
     @Test
     void edgeDomainHoldsItsCertificateUntilTheDomainIsDeleted() {
         String domain = domainName("edge");
         String certificateArn = requestCertificate(domain);
-        given().contentType(ContentType.JSON)
-                .body("""
-                        {"domainName":"%s","certificateArn":"%s","endpointConfiguration":{"types":["EDGE"]}}
-                        """.formatted(domain, certificateArn))
-            .when().post("/domainnames").then().statusCode(201);
+        apigateway.createDomainName(b -> b.domainName(domain).certificateArn(certificateArn)
+                .endpointConfiguration(c -> c.types(EndpointType.EDGE)));
 
         assertHeldBy(certificateArn, domain);
 
-        given().when().delete("/domainnames/" + domain).then().statusCode(202);
-        acm("DescribeCertificate", certificateArn).statusCode(200).body("Certificate.InUseBy", empty());
-        acm("DeleteCertificate", certificateArn).statusCode(200);
+        apigateway.deleteDomainName(b -> b.domainName(domain));
+        assertThat(acm.describeCertificate(b -> b.certificateArn(certificateArn)).certificate().inUseBy(), empty());
+        acm.deleteCertificate(b -> b.certificateArn(certificateArn));
     }
 
     @Test
@@ -48,75 +89,65 @@ class ApiGatewayDomainAcmCertificateIntegrationTest {
         String domain = domainName("regional");
         String first = requestCertificate(domain);
         String second = requestCertificate(domain);
-        given().contentType(ContentType.JSON)
-                .body("""
-                        {"domainName":"%s","regionalCertificateArn":"%s","endpointConfiguration":{"types":["REGIONAL"]}}
-                        """.formatted(domain, first))
-            .when().post("/domainnames").then().statusCode(201);
+        apigateway.createDomainName(b -> b.domainName(domain).regionalCertificateArn(first)
+                .endpointConfiguration(c -> c.types(EndpointType.REGIONAL)));
 
         assertHeldBy(first, domain);
 
-        given().contentType(ContentType.JSON)
-                .body("""
-                        {"patchOperations":[{"op":"replace","path":"/regionalCertificateArn","value":"%s"}]}
-                        """.formatted(second))
-            .when().patch("/domainnames/" + domain).then().statusCode(200);
+        apigateway.updateDomainName(b -> b.domainName(domain).patchOperations(
+                p -> p.op(Op.REPLACE).path("/regionalCertificateArn").value(second)));
 
-        acm("DeleteCertificate", first).statusCode(200);
+        acm.deleteCertificate(b -> b.certificateArn(first));
         assertHeldBy(second, domain);
+    }
 
-        given().when().delete("/domainnames/" + domain).then().statusCode(202);
-        acm("DeleteCertificate", second).statusCode(200);
+    @Test
+    void domainMovedToEdgeReleasesItsRegionalCertificate() {
+        String domain = domainName("migrate");
+        String regional = requestCertificate(domain);
+        String edge = requestCertificate(domain);
+        apigateway.createDomainName(b -> b.domainName(domain).regionalCertificateArn(regional)
+                .endpointConfiguration(c -> c.types(EndpointType.REGIONAL)));
+
+        apigateway.updateDomainName(b -> b.domainName(domain).patchOperations(
+                p -> p.op(Op.REPLACE).path("/endpointConfiguration/types/REGIONAL").value("EDGE"),
+                p -> p.op(Op.REPLACE).path("/certificateArn").value(edge)));
+
+        acm.deleteCertificate(b -> b.certificateArn(regional));
+        assertHeldBy(edge, domain);
     }
 
     @Test
     void v2DomainHoldsItsCertificateUntilTheDomainIsDeleted() {
         String domain = domainName("v2");
         String certificateArn = requestCertificate(domain);
-        given().contentType(ContentType.JSON)
-                .body("""
-                        {"domainName":"%s","domainNameConfigurations":[
-                            {"certificateArn":"%s","endpointType":"REGIONAL","securityPolicy":"TLS_1_2"}]}
-                        """.formatted(domain, certificateArn))
-            .when().post("/v2/domainnames").then().statusCode(201);
+        apigatewayV2.createDomainName(b -> b.domainName(domain).domainNameConfigurations(
+                DomainNameConfiguration.builder().certificateArn(certificateArn)
+                        .endpointType("REGIONAL").securityPolicy("TLS_1_2").build()));
 
         assertHeldBy(certificateArn, domain);
 
-        given().when().delete("/v2/domainnames/" + domain).then().statusCode(204);
-        acm("DeleteCertificate", certificateArn).statusCode(200);
+        apigatewayV2.deleteDomainName(b -> b.domainName(domain));
+        acm.deleteCertificate(b -> b.certificateArn(certificateArn));
     }
 
-    private static void assertHeldBy(String certificateArn, String domain) {
-        acm("DescribeCertificate", certificateArn)
-            .statusCode(200)
-            .body("Certificate.InUseBy", contains("arn:aws:apigateway:us-east-1::/domainnames/" + domain));
-        acm("DeleteCertificate", certificateArn)
-            .statusCode(400)
-            .body("__type", equalTo("ResourceInUseException"));
+    private void assertHeldBy(String certificateArn, String domain) {
+        assertThat(acm.describeCertificate(b -> b.certificateArn(certificateArn)).certificate().inUseBy(),
+                contains("arn:aws:apigateway:us-east-1::/domainnames/" + domain));
+        assertThrows(ResourceInUseException.class,
+                () -> acm.deleteCertificate(b -> b.certificateArn(certificateArn)));
     }
 
-    private static String domainName(String kind) {
-        return kind + "-" + UUID.randomUUID().toString().substring(0, 8) + ".apigw-acm-it.example.com";
+    private String domainName(String kind) {
+        String domain = kind + "-" + UUID.randomUUID().toString().substring(0, 8) + ".apigw-acm-it.example.com";
+        domains.add(domain);
+        return domain;
     }
 
-    private static String requestCertificate(String domain) {
-        return acmRequest("RequestCertificate",
-                "{\"DomainName\": \"" + domain + "\", \"ValidationMethod\": \"DNS\"}")
-            .statusCode(200)
-            .extract().path("CertificateArn");
-    }
-
-    private static ValidatableResponse acm(String target, String certificateArn) {
-        return acmRequest(target, "{\"CertificateArn\": \"" + certificateArn + "\"}");
-    }
-
-    private static ValidatableResponse acmRequest(String target, String body) {
-        return given().header("Authorization", ACM_AUTH)
-                .header("X-Amz-Target", "CertificateManager." + target)
-                .contentType(JSON_11)
-                .config(RestAssured.config().encoderConfig(
-                        EncoderConfig.encoderConfig().encodeContentTypeAs(JSON_11, ContentType.TEXT)))
-                .body(body)
-            .when().post("/").then().using().defaultParser(Parser.JSON);
+    private String requestCertificate(String domain) {
+        String certificateArn = acm.requestCertificate(b -> b.domainName(domain)
+                .validationMethod(ValidationMethod.DNS)).certificateArn();
+        certificates.add(certificateArn);
+        return certificateArn;
     }
 }
