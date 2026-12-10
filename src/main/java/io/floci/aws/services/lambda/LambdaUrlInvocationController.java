@@ -68,14 +68,17 @@ public class LambdaUrlInvocationController {
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final RequestContext requestContext;
+    private final LambdaUrlIamAuth iamAuth;
 
     @Inject
     public LambdaUrlInvocationController(LambdaService lambdaService, RegionResolver regionResolver,
-                                         ObjectMapper objectMapper, RequestContext requestContext) {
+                                         ObjectMapper objectMapper, RequestContext requestContext,
+                                         LambdaUrlIamAuth iamAuth) {
         this.lambdaService = lambdaService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.requestContext = requestContext;
+        this.iamAuth = iamAuth;
     }
 
     @GET
@@ -157,8 +160,17 @@ public class LambdaUrlInvocationController {
             return withCors(Response.ok().build(), cors, headers);
         }
 
+        LambdaUrlIamAuth.Identity caller = null;
+        if (urlConfig != null && "AWS_IAM".equals(urlConfig.getAuthType())) {
+            caller = iamAuth.authenticate(method, "/" + (proxy != null ? proxy : ""),
+                    uriInfo.getRequestUri().getRawQuery(), headers, body, region, accountId).orElse(null);
+            if (caller == null) {
+                return Response.status(403).entity(jsonMessage("Forbidden")).type(MediaType.APPLICATION_JSON).build();
+            }
+        }
+
         String requestId = UUID.randomUUID().toString();
-        String event = buildEvent(method, urlId, proxy, headers, uriInfo, body, requestId, region);
+        String event = buildEvent(method, urlId, proxy, headers, uriInfo, body, requestId, region, caller);
 
         LOG.infov("Lambda URL invocation: {0} {1} -> {2} (region: {3})", method, urlId, functionName, region);
 
@@ -271,7 +283,7 @@ public class LambdaUrlInvocationController {
         }
     }
 
-    private String buildEvent(String method, String urlId, String proxy, HttpHeaders headers, UriInfo uriInfo, byte[] body, String requestId, String region) {
+    private String buildEvent(String method, String urlId, String proxy, HttpHeaders headers, UriInfo uriInfo, byte[] body, String requestId, String region, LambdaUrlIamAuth.Identity caller) {
         ObjectNode root = objectMapper.createObjectNode();
         root.put("version", "2.0");
         root.put("routeKey", "$default");
@@ -302,6 +314,17 @@ public class LambdaUrlInvocationController {
         ctx.put("time", DateTimeFormatter.ofPattern("dd/MMM/yyyy:HH:mm:ss Z", Locale.ENGLISH)
                 .withZone(ZoneOffset.UTC).format(Instant.now()));
         ctx.put("timeEpoch", System.currentTimeMillis());
+
+        if (caller != null) {
+            ObjectNode iam = ctx.putObject("authorizer").putObject("iam");
+            iam.put("accessKey", caller.accessKey());
+            iam.put("accountId", caller.accountId());
+            iam.put("callerId", caller.userId());
+            iam.putNull("cognitoIdentity");
+            iam.putNull("principalOrgId");
+            iam.put("userArn", caller.userArn());
+            iam.put("userId", caller.userId());
+        }
 
         ObjectNode httpNode = ctx.putObject("http");
         httpNode.put("method", method);
