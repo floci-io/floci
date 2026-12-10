@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.cloudformation.model.Stack;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -19,7 +20,6 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * A stack being deleted moves from the live map to the retained-deleted one. Handing it over in
@@ -89,7 +89,7 @@ class CloudFormationDeletedStackListingRaceTest {
             List<String> stillRunning = new ArrayList<>();
             try {
                 deleteStack(stackName);
-                awaitDeleted(stackId);
+                CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
             } finally {
                 // In a finally so a failing delete stops the pollers on its way out rather than
                 // leaving them spinning, which would bury the failure that caused it.
@@ -146,24 +146,5 @@ class CloudFormationDeletedStackListingRaceTest {
             .post("/")
         .then()
             .statusCode(200);
-    }
-
-    private void awaitDeleted(String stackId) throws InterruptedException {
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            String body = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackId)
-            .when()
-                .post("/")
-            .then()
-                .extract().asString();
-            if (body.contains("<StackStatus>DELETE_COMPLETE</StackStatus>")) {
-                return;
-            }
-            Thread.sleep(2);
-        }
-        fail("stack " + stackId + " never reached DELETE_COMPLETE");
     }
 }
