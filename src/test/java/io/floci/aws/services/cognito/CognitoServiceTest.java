@@ -990,8 +990,30 @@ class CognitoServiceTest {
         assertDoesNotThrow(() -> service.adminSetUserPassword(pool.getId(), "alice", "PasswordA1!", true));
     }
 
+    private CognitoService serviceThatSendsCodes() {
+        return new CognitoService(
+                poolStore,
+                new InMemoryStorage<>(),
+                new InMemoryStorage<>(),
+                new InMemoryStorage<>(),
+                new InMemoryStorage<>(),
+                userStore,
+                groupStore,
+                revokedTokenStore,
+                "http://localhost:4566",
+                "cloudfront.net",
+                regionResolver,
+                null,
+                acmService,
+                inlineMock(VerificationCodeService.class),
+                inlineMock(CognitoMessageDispatcher.class),
+                mock(TlsCertificateManager.class)
+        );
+    }
+
     @Test
     void adminResetUserPasswordDoesNotBypassPasswordHistory() {
+        service = serviceThatSendsCodes();
         UserPool pool = createPoolWithStrictPasswordPolicy();
         service.adminCreateUser(pool.getId(), "alice",
                 Map.of("email", "alice@example.com", "email_verified", "true"), "InitialPass1!");
@@ -1008,6 +1030,7 @@ class CognitoServiceTest {
 
     @Test
     void adminResetUserPasswordDoesNotShortenTheHistoryWindow() {
+        service = serviceThatSendsCodes();
         // A reset clears the current password without replacing it, so the freed slot must go
         // to history, not be dropped: with PasswordHistorySize 2, Pass1 -> Pass2 -> Pass3 already
         // ages Pass1 out (only Pass3 + Pass2 are within the window) -- a reset right after must
@@ -1038,6 +1061,7 @@ class CognitoServiceTest {
 
     @Test
     void adminResetUserPasswordRefusesAUserStillOnATemporaryPassword() {
+        service = serviceThatSendsCodes();
         UserPool pool = service.createUserPool(Map.of("PoolName", "ResetTemporaryPool"), "us-east-1");
         service.adminCreateUser(pool.getId(), "alice",
                 Map.of("email", "alice@example.com", "email_verified", "true"), "TempPass1!");

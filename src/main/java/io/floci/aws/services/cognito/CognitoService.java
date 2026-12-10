@@ -3006,6 +3006,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     public void adminResetUserPassword(String userPoolId, String username) {
+        adminResetUserPassword(userPoolId, username, Map.of());
+    }
+
+    public void adminResetUserPassword(String userPoolId, String username, Map<String, String> clientMetadata) {
         UserPool pool = describeUserPool(userPoolId);
         if (accountRecoveryMechanisms(pool).contains("admin_only")) {
             throw new AwsException("NotAuthorizedException",
@@ -3013,12 +3017,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     400);
         }
         CognitoUser resolvedUser = adminGetUser(userPoolId, username);
+        DeliveryTarget deliveryTarget;
         synchronized (userLock(userPoolId, resolvedUser.getUsername())) {
-            adminResetUserPasswordUnderUserLock(userPoolId, resolvedUser.getUsername());
+            deliveryTarget = adminResetUserPasswordUnderUserLock(userPoolId, resolvedUser.getUsername());
         }
+        sendPasswordResetCode(pool, null, adminGetUser(userPoolId, resolvedUser.getUsername()), deliveryTarget,
+                clientMetadata);
     }
 
-    private void adminResetUserPasswordUnderUserLock(String userPoolId, String username) {
+    private DeliveryTarget adminResetUserPasswordUnderUserLock(String userPoolId, String username) {
         CognitoUser user = adminGetUser(userPoolId, username);
         UserPool pool = describeUserPool(userPoolId);
         if ("FORCE_CHANGE_PASSWORD".equals(user.getUserStatus())) {
@@ -3026,7 +3033,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     400);
         }
         // AWS sends the reset code where ForgotPassword would, so a user with no verified contact cannot be reset.
-        resolvePasswordResetDeliveryTarget(pool, user);
+        DeliveryTarget deliveryTarget = resolvePasswordResetDeliveryTarget(pool, user);
         String outgoingPasswordHash = user.getPasswordHash();
         user.setUserStatus("RESET_REQUIRED");
         user.setPasswordHash(null);
@@ -3040,6 +3047,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
         userStore.put(userKey(userPoolId, user.getUsername()), user);
         LOG.infov("Reset password for user {0} in pool {1}", user.getUsername(), userPoolId);
+        return deliveryTarget;
     }
 
     // Serializes adminLinkProviderForUser's check-then-write.
@@ -4664,13 +4672,23 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             throw new AwsException("NotAuthorizedException", "Contact administrator to reset password.", 400);
         }
         CognitoUser user = adminGetUserForClient(client.getUserPoolId(), username);
-        ensureVerificationWiring();
         DeliveryTarget deliveryTarget = resolvePasswordResetDeliveryTarget(pool, user);
+        sendPasswordResetCode(pool, client, user, deliveryTarget, clientMetadata);
 
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("AttributeName", deliveryTarget.attributeName());
+        response.put("DeliveryMedium", deliveryTarget.deliveryMedium());
+        response.put("Destination", deliveryTarget.destination());
+        return response;
+    }
+
+    private void sendPasswordResetCode(UserPool pool, UserPoolClient client, CognitoUser user,
+            DeliveryTarget deliveryTarget, Map<String, String> clientMetadata) {
+        ensureVerificationWiring();
         try {
             String code = verificationCodeService.issue(pool.getId(), user.getUsername(),
                     VerificationCode.Purpose.PASSWORD_RESET, Duration.ofHours(1));
-            if (!sendThroughCustomEmailSender(pool, client.getClientId(), user,
+            if (!sendThroughCustomEmailSender(pool, client == null ? null : client.getClientId(), user,
                     deliveryTarget.deliveryMedium(), "CustomEmailSender_ForgotPassword",
                     VerificationCode.Purpose.PASSWORD_RESET, code, clientMetadata)) {
                 Map<String, Object> customMessage = authFlowHandler.fireCustomMessage(
@@ -4681,12 +4699,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         } catch (VerificationCodeException e) {
             throw mapVerificationCodeException(e);
         }
-
-        Map<String, Object> response = new LinkedHashMap<>();
-        response.put("AttributeName", deliveryTarget.attributeName());
-        response.put("DeliveryMedium", deliveryTarget.deliveryMedium());
-        response.put("Destination", deliveryTarget.destination());
-        return response;
     }
 
     public void confirmForgotPassword(String clientId, String username, String confirmationCode, String newPassword) {

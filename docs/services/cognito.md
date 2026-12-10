@@ -345,7 +345,7 @@ further divergences, both deliberate:
 | AdminConfirmSignUp | Confirms a user's sign-up without a confirmation code. |
 | AdminDisableUser | Disables a user, whose sign-in then fails with `NotAuthorizedException` (`User is disabled.`). Tokens already issued keep working, where AWS revokes the user's access tokens. |
 | AdminEnableUser | Re-enables a disabled user. |
-| AdminResetUserPassword | Clears a user's password and sets the status to `RESET_REQUIRED`, so sign-in fails with `PasswordResetRequiredException`. Floci sends no reset code: finish with `ForgotPassword` and `ConfirmForgotPassword`, or `AdminSetUserPassword`. Refused when the pool's account recovery is `admin_only`, for a user still in `FORCE_CHANGE_PASSWORD` (`NotAuthorizedException`), and for a user with no verified email or phone number to send the code to (`InvalidParameterException`, as `ForgotPassword`). |
+| AdminResetUserPassword | Clears a user's password and sets the status to `RESET_REQUIRED`, so sign-in fails with `PasswordResetRequiredException`. Sends a reset code to the verified email or phone number, as `ForgotPassword` does, through the CustomMessage trigger (`CustomMessage_ForgotPassword`, with the request's `ClientMetadata`) or the Custom Email Sender; the user finishes with `ConfirmForgotPassword`, or an administrator with `AdminSetUserPassword`. Refused when the pool's account recovery is `admin_only`, for a user still in `FORCE_CHANGE_PASSWORD` (`NotAuthorizedException`), and for a user with no verified email or phone number to send the code to (`InvalidParameterException`, as `ForgotPassword`). |
 | AdminSetUserMFAPreference | Sets a user's SMS, email and software-token MFA preferences from `SMSMfaSettings`, `EmailMfaSettings` and `SoftwareTokenMfaSettings`, and passkey MFA from `WebAuthnMfaSettings` (see [Passkeys](#passkeys)). See [MFA preferences](#mfa-preferences). |
 | AdminDeleteSoftwareToken | Removes the user's verified TOTP authenticator and turns software-token MFA off for them, so a pool that requires it asks for a new authenticator (`MFA_SETUP`) at the next sign-in. A user with no verified authenticator, including one whose association still waits for its first code, fails with `ResourceNotFoundException` (`Software token MFA has not been configured for this user.`). |
 | AdminListDevices | Lists the user's remembered devices. Floci does not track devices: sign-in returns no `NewDeviceMetadata` and `ConfirmDevice` is not served, so `Devices` is always empty. A pool without `DeviceConfiguration` fails with `InvalidUserPoolConfigurationException` (`Device tracking not currently enabled for this pool.`). `Limit` is 0 to 60 and `PaginationToken` must be non-empty with no whitespace, as on AWS. No page carries a `PaginationToken`, so a token sent back fails as one AWS cannot decode. |
@@ -673,7 +673,7 @@ as in the [AWS example](https://docs.aws.amazon.com/cognito/latest/developerguid
 |---|---|
 | `CustomEmailSender_SignUp` | `SignUp` |
 | `CustomEmailSender_ResendCode` | `ResendConfirmationCode` |
-| `CustomEmailSender_ForgotPassword` | `ForgotPassword` |
+| `CustomEmailSender_ForgotPassword` | `ForgotPassword`, `AdminResetUserPassword` |
 | `CustomEmailSender_UpdateUserAttribute` | `UpdateUserAttributes` changing `email` |
 | `CustomEmailSender_VerifyUserAttribute` | `GetUserAttributeVerificationCode` for `email` |
 | `CustomEmailSender_Authentication` | the `EMAIL_OTP` sign-in code of `USER_AUTH` and managed login |

@@ -1592,6 +1592,37 @@ class CognitoIntegrationTest {
     }
 
     @Test
+    void adminResetUserPasswordSendsAResetCodeThatConfirmForgotPasswordAccepts() throws Exception {
+        String pool = cognitoJson("CreateUserPool", """
+                {"PoolName": "AdminResetCodePool", "AutoVerifiedAttributes": ["email"]}
+                """).path("UserPool").path("Id").asString();
+        String client = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId": "%s", "ClientName": "admin-reset-code-client"}
+                """.formatted(pool)).path("UserPoolClient").path("ClientId").asString();
+        String email = "admin-reset+" + UUID.randomUUID() + "@example.com";
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId": "%s", "Username": "%s", "MessageAction": "SUPPRESS",
+                 "UserAttributes": [{"Name": "email", "Value": "%s"}, {"Name": "email_verified", "Value": "true"}]}
+                """.formatted(pool, email, email)).then().statusCode(200);
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s", "Password": "Example-Passw0rd-123!", "Permanent": true}
+                """.formatted(pool, email)).then().statusCode(200);
+        given().delete("/_aws/ses").then().statusCode(200);
+
+        cognitoAction("AdminResetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, email)).then().statusCode(200);
+
+        String code = fetchLatestSesVerificationCode(email);
+        cognitoAction("ConfirmForgotPassword", """
+                {"ClientId": "%s", "Username": "%s", "ConfirmationCode": "%s", "Password": "Replaced-Passw0rd-456!"}
+                """.formatted(client, email, code)).then().statusCode(200);
+        assertEquals("CONFIRMED", cognitoJson("AdminGetUser", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, email)).path("UserStatus").asString());
+    }
+
+    @Test
     void createUserPoolRejectsAdminOnlyCombinedWithAnotherRecoveryMechanism() {
         cognitoAction("CreateUserPool", """
                 {
