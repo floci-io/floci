@@ -111,6 +111,9 @@ public class TlsProxyServer {
         failedPorts.forEach(handler::accept);
     }
     private NetClient client;
+    private final ProxyPeerAddresses peerAddresses;
+    private final Set<ProxyConnection> connections = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean stopped = new AtomicBoolean();
     private volatile ServerNameRouting serverNameRouting;
     private final Map<BackendConnection, Pin> pins = new ConcurrentHashMap<>();
     private final ClientHelloDeadline clientHelloDeadline;
@@ -175,17 +178,25 @@ public class TlsProxyServer {
     }
 
     @Inject
-    public TlsProxyServer(Vertx vertx, EmulatorConfig config, Config mpConfig, Instance<DnsSuffixSource> suffixSources) {
+    public TlsProxyServer(Vertx vertx, EmulatorConfig config, Config mpConfig, Instance<DnsSuffixSource> suffixSources,
+                          ProxyPeerAddresses peerAddresses) {
         this(vertx, config, NetworkExposureGuard.publicHost(mpConfig), HTTP_BACKEND_PORT, HTTPS_BACKEND_PORT,
                 ClientHelloDeadline.after(vertx, CLIENT_HELLO_TIMEOUT_MILLIS),
                 key -> mpConfig.getOptionalValue(key, String.class).filter(value -> !value.isBlank()),
-                suffixSources);
+                suffixSources, peerAddresses);
     }
 
     /** Visible for testing: lets tests point the proxy at backends on non-default ports. */
     TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort) {
         this(vertx, config, host, httpBackendPort, httpsBackendPort,
                 ClientHelloDeadline.after(vertx, CLIENT_HELLO_TIMEOUT_MILLIS));
+    }
+
+    TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort,
+                   ProxyPeerAddresses peerAddresses) {
+        this(vertx, config, host, httpBackendPort, httpsBackendPort,
+                ClientHelloDeadline.after(vertx, CLIENT_HELLO_TIMEOUT_MILLIS), key -> Optional.empty(),
+                List.of(), peerAddresses);
     }
 
     /** Visible for testing: lets tests fire the ClientHello deadline themselves. */
@@ -202,6 +213,14 @@ public class TlsProxyServer {
     TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort,
                    ClientHelloDeadline clientHelloDeadline, TlsHostnameContributor.ConfigLookup configLookup,
                    Iterable<DnsSuffixSource> suffixSources) {
+        this(vertx, config, host, httpBackendPort, httpsBackendPort, clientHelloDeadline, configLookup,
+                suffixSources, new ProxyPeerAddresses());
+    }
+
+    private TlsProxyServer(Vertx vertx, EmulatorConfig config, String host, int httpBackendPort, int httpsBackendPort,
+                           ClientHelloDeadline clientHelloDeadline, TlsHostnameContributor.ConfigLookup configLookup,
+                           Iterable<DnsSuffixSource> suffixSources, ProxyPeerAddresses peerAddresses) {
+        this.peerAddresses = peerAddresses;
         this.vertx = vertx;
         this.config = config;
         this.host = host;
@@ -340,6 +359,12 @@ public class TlsProxyServer {
      */
     private Handler<NetSocket> buildConnectHandler(int listenPort) {
         return frontSocket -> {
+            ProxyConnection connection = new ProxyConnection(frontSocket);
+            connections.add(connection);
+            if (stopped.get()) {
+                connection.close();
+                return;
+            }
             // Pause incoming data until we've peeked at the first bytes
             frontSocket.pause();
             Buffer buffer = Buffer.buffer();
@@ -355,6 +380,11 @@ public class TlsProxyServer {
             frontSocket.closeHandler(ignored -> {
                 dispatched.set(true);
                 cancelDeadline.run();
+                connection.close();
+            });
+            frontSocket.exceptionHandler(error -> {
+                LOG.debugv("TLS proxy: front socket failed: {0}", error.getMessage());
+                connection.close();
             });
 
             Runnable dispatch = () -> {
@@ -369,7 +399,7 @@ public class TlsProxyServer {
                 boolean tls = buffer.length() > 0 && buffer.getByte(0) == TLS_HANDSHAKE;
                 ServerNameTarget target = tls ? serverNameTarget(listenPort, route, buffer) : null;
                 int backendPort = target == null ? (tls ? httpsBackendPort : httpBackendPort) : target.port();
-                pipeToBackend(frontSocket, buffer, backendPort, target);
+                pipeToBackend(connection, buffer, backendPort, target);
             };
 
             frontSocket.handler(chunk -> {
@@ -413,38 +443,83 @@ public class TlsProxyServer {
         }
     }
 
-    private void pipeToBackend(NetSocket frontSocket, Buffer buffer, int port, ServerNameTarget target) {
-        // Connect to the appropriate backend
+    private void pipeToBackend(ProxyConnection connection, Buffer buffer, int port, ServerNameTarget target) {
         client.connect(port, "127.0.0.1").onComplete(ar -> {
             if (ar.succeeded()) {
-                NetSocket backSocket = ar.result();
-                if (target != null) {
-                    BackendConnection connection = new BackendConnection(port, backSocket.localAddress());
-                    Pin pin = new Pin(backSocket, new PinnedRoute(target.routeId(), frontSocket.remoteAddress()));
-                    // Publish before sending the ClientHello so the backend can read the pin on its first request.
-                    pins.put(connection, pin);
-                    backSocket.closeHandler(ignored -> pins.remove(connection, pin));
-                }
-
-                // Send the initial buffer that we already read
-                backSocket.write(buffer);
-
-                // Bi-directional pipe: pipeTo handles end-of-stream
-                // propagation and will resume the paused frontSocket.
-                frontSocket.pipeTo(backSocket).onFailure(err ->
-                        LOG.debugv("TLS proxy: pipe front→back failed: {0}", err.getMessage()));
-                backSocket.pipeTo(frontSocket).onFailure(err ->
-                        LOG.debugv("TLS proxy: pipe back→front failed: {0}", err.getMessage()));
+                connection.forward(ar.result(), buffer, port, target);
             } else {
                 LOG.warnv("TLS proxy: failed to connect to backend port {0}: {1}",
                         String.valueOf(port), ar.cause().getMessage());
-                frontSocket.close();
+                connection.close();
             }
         });
     }
 
+    /** Owns both sockets and their metadata, including a backend connect completing after close or stop. */
+    private final class ProxyConnection {
+        private final NetSocket frontSocket;
+        private NetSocket backSocket;
+        private Runnable unregister;
+        private boolean closed;
+
+        private ProxyConnection(NetSocket frontSocket) {
+            this.frontSocket = frontSocket;
+        }
+
+        // stop() can run off the socket's event loop. Serialize it with publication and the first write.
+        private synchronized void forward(NetSocket backend, Buffer buffer, int port, ServerNameTarget target) {
+            if (closed || stopped.get()) {
+                backend.close();
+                close();
+                return;
+            }
+            backSocket = backend;
+            Runnable removePeer = peerAddresses.register(backend.localAddress(), backend.remoteAddress(),
+                    frontSocket.remoteAddress());
+            if (target == null) {
+                unregister = removePeer;
+            } else {
+                BackendConnection key = new BackendConnection(port, backend.localAddress());
+                Pin pin = new Pin(backend, new PinnedRoute(target.routeId(), frontSocket.remoteAddress()));
+                pins.put(key, pin);
+                unregister = () -> {
+                    removePeer.run();
+                    pins.remove(key, pin);
+                };
+            }
+            backend.closeHandler(ignored -> close());
+
+            // Publish the peer and optional route before the backend can receive any bytes.
+            backend.write(buffer).onFailure(this::failed);
+            frontSocket.pipeTo(backend).onFailure(this::failed);
+            backend.pipeTo(frontSocket).onFailure(this::failed);
+        }
+
+        private void failed(Throwable error) {
+            LOG.debugv("TLS proxy: forwarding failed: {0}", error.getMessage());
+            close();
+        }
+
+        private synchronized void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            if (unregister != null) {
+                unregister.run();
+            }
+            connections.remove(this);
+            frontSocket.close();
+            if (backSocket != null) {
+                backSocket.close();
+            }
+        }
+    }
+
     @PreDestroy
     void stop() {
+        stopped.set(true);
+        connections.forEach(ProxyConnection::close);
         for (NetServer server : proxyServers) {
             server.close();
         }
