@@ -751,18 +751,18 @@ public class MemoryDbService {
      * username corresponds to the single-argument {@code AUTH <secret>} form and targets
      * the {@code default} user. The user's own auth mode decides how the secret is
      * checked: a password is compared against the user's passwords, an IAM token is
-     * verified as a SigV4 presigned URL.
+     * verified as a SigV4 presigned URL whose signer may connect to the cluster and user.
      */
     public boolean authenticate(String clusterName, String username, String secret) {
         return authenticate(clusterName, username, secret, currentRegion());
     }
 
     public boolean authenticate(String clusterName, String username, String secret, String region) {
-        return authenticate(clusterName, username, secret, region, regionResolver.getAccountId());
+        return authenticate(clusterName, username, secret, region, regionResolver.getAccountId(), null);
     }
 
     private boolean authenticate(String clusterName, String username, String secret, String region,
-                                  String accountId) {
+                                  String accountId, String sourceIp) {
         Cluster cluster = ownedResourceGet(clusters, accountId, clusterName, region).orElse(null);
         if (cluster == null) {
             return false;
@@ -776,7 +776,9 @@ public class MemoryDbService {
             return false;
         }
         return switch (user.getAuthMode()) {
-            case IAM -> sigV4Validator.validate(secret, clusterName, user.getName());
+            // A long-term key signs only for its own account's cluster.
+            case IAM -> sigV4Validator.admits(secret, clusterName, user.getName(), accountId,
+                    connectResources(cluster, user, region, accountId), sourceIp);
             case PASSWORD -> user.getPasswords() != null && user.getPasswords().contains(secret);
             case NO_PASSWORD -> true;
         };
@@ -809,7 +811,12 @@ public class MemoryDbService {
         return new MemoryDbAuthProxy.AuthValidator() {
             @Override
             public boolean authenticate(String username, String secret) {
-                return MemoryDbService.this.authenticate(name, username, secret, region, accountId);
+                return authenticate(username, secret, null);
+            }
+
+            @Override
+            public boolean authenticate(String username, String secret, String sourceIp) {
+                return MemoryDbService.this.authenticate(name, username, secret, region, accountId, sourceIp);
             }
 
             @Override
@@ -1177,6 +1184,23 @@ public class MemoryDbService {
 
     private String buildArn(String region, String resourceType, String name) {
         return regionResolver.buildArn("memorydb", region, resourceType + "/" + name);
+    }
+
+    /**
+     * The resources an IAM authentication token connects to, on each of which its signer needs the connect action:
+     * "The IAM identity needs an associated policy to grant the memorydb:Connect action to the MemoryDB cluster and
+     * MemoryDB user". A cluster or user persisted without its ARN is named by the ARN MemoryDB mints for it in the
+     * cluster's account and {@code region}.
+     */
+    private List<String> connectResources(Cluster cluster, User user, String region, String accountId) {
+        return List.of(storedOrMintedArn(cluster.getArn(), region, accountId, "cluster", cluster.getName()),
+                storedOrMintedArn(user.getArn(), region, accountId, "user", user.getName()));
+    }
+
+    private String storedOrMintedArn(String stored, String region, String accountId, String resourceType,
+                                     String name) {
+        return stored != null && !stored.isBlank()
+                ? stored : regionResolver.buildArn("memorydb", region, accountId, resourceType + "/" + name);
     }
 
     private String resolveEndpointHost() {

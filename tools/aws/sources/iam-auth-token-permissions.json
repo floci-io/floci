@@ -1,0 +1,72 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html",
+      "https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html"
+    ],
+    "fetcher": "tools/aws/fetch_iam_auth_token_permissions.py",
+    "retrieved": "2026-12-11",
+    "note": "For each namespace whose users sign in with an IAM authentication token, its guide's sentence naming the action the connection needs and what it is granted on, its example identity policy's statements granting that action, and its sentences listing the global condition keys a connection to each kind of resource carries, copied as they stand."
+  },
+  "namespaces": [
+    {
+      "namespace": "elasticache",
+      "page": "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html",
+      "sentence": "The IAM identity needs an associated policy to grant the elasticache:Connect action to the ElastiCache cache and ElastiCache user.",
+      "action": "elasticache:Connect",
+      "example": [
+        {
+          "Effect": "Allow",
+          "Action": [
+            "elasticache:Connect"
+          ],
+          "Resource": [
+            "arn:aws:elasticache:us-east-1:123456789012:serverlesscache:cache-01",
+            "arn:aws:elasticache:us-east-1:123456789012:user:iam-user-01"
+          ]
+        }
+      ],
+      "contextKeys": [
+        {
+          "sentence": "When using IAM authentication with serverless caches with a VPC endpoint, aws:VpcSourceIp, aws:SourceVpc, aws:SourceVpce, aws:CurrentTime, aws:EpochTime, and aws:ResourceTag/%s (from associated serverless caches and users) are supported.",
+          "resources": "serverless caches with a VPC endpoint",
+          "keys": [
+            "aws:VpcSourceIp",
+            "aws:SourceVpc",
+            "aws:SourceVpce",
+            "aws:CurrentTime",
+            "aws:EpochTime",
+            "aws:ResourceTag/%s"
+          ]
+        },
+        {
+          "sentence": "When using IAM authentication with replication groups, aws:SourceIp and aws:ResourceTag/%s (from associated replication groups and users) are supported.",
+          "resources": "replication groups",
+          "keys": [
+            "aws:SourceIp",
+            "aws:ResourceTag/%s"
+          ]
+        }
+      ]
+    },
+    {
+      "namespace": "memorydb",
+      "page": "https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html",
+      "sentence": "The IAM identity needs an associated policy to grant the memorydb:Connect action to the MemoryDB cluster and MemoryDB user.",
+      "action": "memorydb:Connect",
+      "example": [
+        {
+          "Effect": "Allow",
+          "Action": [
+            "memorydb:connect"
+          ],
+          "Resource": [
+            "arn:aws:memorydb:us-east-1:123456789012:cluster/cluster-01",
+            "arn:aws:memorydb:us-east-1:123456789012:user/iam-user-01"
+          ]
+        }
+      ],
+      "contextKeys": []
+    }
+  ]
+}

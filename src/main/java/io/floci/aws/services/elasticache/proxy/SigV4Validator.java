@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticache.proxy;
 
+import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -7,13 +8,15 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
+import java.util.List;
 
 /**
  * Validates ElastiCache IAM auth tokens (SigV4 presigned URLs).
  * Extracted from ElastiCacheQueryHandler so it can be shared with the TCP auth proxy.
  * The SigV4 signature verification itself lives in {@link SigV4RequestValidator}, shared
  * with {@code RdsSigV4Validator}; this class only handles the ElastiCache-specific token
- * shape (cluster ID as the signed host, {@code User} for identity).
+ * shape (cluster ID as the signed host, {@code User} for identity). Whether the token's signer may connect is
+ * {@link #authorizes}, which {@link IamAuthTokenAuthorizer} decides.
  */
 @ApplicationScoped
 public class SigV4Validator {
@@ -21,10 +24,12 @@ public class SigV4Validator {
     private static final Logger LOG = Logger.getLogger(SigV4Validator.class);
 
     private final SigV4RequestValidator requestValidator;
+    private final IamAuthTokenAuthorizer authorizer;
 
     @Inject
-    public SigV4Validator(IamService iamService) {
+    public SigV4Validator(IamService iamService, IamAuthTokenAuthorizer authorizer) {
         this.requestValidator = new SigV4RequestValidator(iamService);
+        this.authorizer = authorizer;
     }
 
     /**
@@ -68,5 +73,30 @@ public class SigV4Validator {
             LOG.debugv("IAM token validation error: {0}", SigV4RequestValidator.sanitizeForLog(e.getMessage()));
             return false;
         }
+    }
+
+    /**
+     * Whether {@code token} signs in as {@code username} to the cache or cluster {@code cacheName} from
+     * {@code sourceIp}: a valid token for them, as {@link #validate} checks with {@code ownerAccountId}, whose signer
+     * may connect to each of {@code resources}, as {@link #authorizes} checks.
+     */
+    public boolean admits(String token, String cacheName, String username, String ownerAccountId,
+                          List<String> resources, String sourceIp) {
+        return validate(token, cacheName, username, ownerAccountId) && authorizes(token, resources, sourceIp);
+    }
+
+    /**
+     * Whether the caller who signed {@code token}, a token {@link #validate} has accepted, may connect to each of
+     * {@code resources}, the cache or cluster it signs in to and the user it signs in as, from {@code sourceIp}, the
+     * address the connection came from, or null where it names none.
+     */
+    public boolean authorizes(String token, List<String> resources, String sourceIp) {
+        String rawQuery;
+        try {
+            rawQuery = URI.create("http://" + token).getRawQuery();
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+        return authorizer.allows(rawQuery, resources, sourceIp);
     }
 }

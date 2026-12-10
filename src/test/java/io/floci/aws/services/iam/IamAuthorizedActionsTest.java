@@ -367,11 +367,16 @@ class IamAuthorizedActionsTest {
               {"action": "lambda:InvokeFunctionUrl", "keys": {"lambda:FunctionUrlAuthType": {"member": "AuthType"}}},
               {"action": "lambda:InvokeFunction", "keys": {"lambda:InvokedViaFunctionUrl": {"value": "true"}}}]}""";
 
+    /** The action an IAM authentication token needs as the file gives it, for a fixture that has to carry one. */
+    private static final String AUTH_TOKENS = """
+            "authTokens": {"elasticache": {"action": "elasticache:Connect",
+                                           "contextKeys": {"replicationgroup": ["aws:SourceIp"]}}}""";
+
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
-                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION;
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + AUTH_TOKENS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
@@ -384,7 +389,7 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"}""";
+                 "scopeNamespaces": {"iotdata": "iot"},""" + AUTH_TOKENS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
@@ -394,6 +399,76 @@ class IamAuthorizedActionsTest {
                 new IamAuthorizedActions.UrlInvocationAction("lambda:InvokeFunction",
                         Map.of("lambda:InvokedViaFunctionUrl", new IamAuthorizedActions.UrlKey(null, "true")))),
                 IamAuthorizedActions.vendored(json(actions + "," + URL_INVOCATION + "}")).functionUrlInvocation());
+    }
+
+    @Test
+    void theVendoredFileMustGiveWhatAnAuthTokenNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
+        assertEquals(Map.of("elasticache", new IamAuthorizedActions.AuthToken("elasticache:Connect",
+                        Map.of("replicationgroup", List.of("aws:SourceIp")))),
+                IamAuthorizedActions.vendored(json(actions + "," + AUTH_TOKENS + "}")).authTokens());
+    }
+
+    @Test
+    void anAuthTokenNeedsAnActionOfItsOwnNamespace() {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "authTokens": {"memorydb": %s}}""";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "{\"action\": \"elasticache:Connect\"}"))));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "{\"action\": \"memorydb:\"}"))));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "\"memorydb:Connect\""))));
+    }
+
+    @Test
+    void anAuthTokensConditionKeysAreGlobalKeysListedByResourceType() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "authTokens": {"memorydb": {"action": "memorydb:Connect", "contextKeys": %s}}}""";
+        for (String malformed : List.of("[]", "{\"cluster\": []}", "{\"cluster\": \"aws:SourceIp\"}",
+                "{\"cluster\": [\"memorydb:Key\"]}", "{\"cluster\": [\"aws:\"]}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertEquals(Map.of("cluster", List.of("aws:SourceIp")), IamAuthorizedActions.parse(json(actions.formatted(
+                "{\"cluster\": [\"aws:SourceIp\"]}"))).authTokens().get("memorydb").contextKeys());
+        assertEquals(Map.of(), IamAuthorizedActions.parse(json(actions.formatted("{}"))).authTokens()
+                .get("memorydb").contextKeys());
+    }
+
+    @Test
+    void theShippedFileGivesTheConnectActionAnElastiCacheAndMemoryDbTokenNeeds() {
+        assertEquals("elasticache:Connect", IamAuthorizedActions.authTokenAction("elasticache"));
+        assertEquals("memorydb:Connect", IamAuthorizedActions.authTokenAction("memorydb"));
+        assertNull(IamAuthorizedActions.authTokenAction("sqs"));
+        assertNull(IamAuthorizedActions.authTokenAction(null));
+    }
+
+    /**
+     * "When using IAM authentication with replication groups, aws:SourceIp and aws:ResourceTag/%s (from associated
+     * replication groups and users) are supported"; the serverless cache's sentence lists no aws:SourceIp, and the
+     * MemoryDB guide lists no keys.
+     */
+    @Test
+    void theShippedFileGivesTheConditionKeysEachGuideListsForATokenConnection() {
+        List<String> group = IamAuthorizedActions.authTokenContextKeys("elasticache", "replicationgroup");
+        List<String> serverless = IamAuthorizedActions.authTokenContextKeys("elasticache", "serverlesscache");
+        assertTrue(group.contains("aws:SourceIp"));
+        assertTrue(serverless.contains("aws:SourceVpc"));
+        assertFalse(serverless.contains("aws:SourceIp"));
+        assertEquals(List.of(), IamAuthorizedActions.authTokenContextKeys("elasticache", "user"));
+        assertEquals(List.of(), IamAuthorizedActions.authTokenContextKeys("memorydb", "cluster"));
+        assertEquals(List.of(), IamAuthorizedActions.authTokenContextKeys("sqs", "queue"));
+        assertEquals(List.of(), IamAuthorizedActions.authTokenContextKeys("elasticache", null));
     }
 
     @Test

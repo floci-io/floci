@@ -138,6 +138,17 @@ tools/aws/fetch_lambda_function_url_permissions.py (`functionUrlInvocation`). Ea
 URL botocore's GetFunctionUrlConfig answers with, the one the page says the key describes, or is the one value every
 example gives it.
 
+An ElastiCache or MemoryDB user whose authentication mode is IAM signs in with an IAM authentication token, a presigned
+request its client hands over as the password, and the connection is no operation of botocore's either. Each guide's
+"Authenticating with IAM" page names the action the connection needs and what it is granted on ("The IAM identity needs
+an associated policy to grant the elasticache:Connect action to the ElastiCache cache and ElastiCache user"), with an
+example policy granting it on both by ARN, copied unchanged into tools/aws/sources/iam-auth-token-permissions.json by
+tools/aws/fetch_iam_auth_token_permissions.py (`authTokens`). The action is kept as the reference spells it, where every
+resource the example grants it on fits the ARN format of a resource type the reference lists for it. The page's
+sentences listing the global condition keys a connection carries ("When using IAM authentication with replication
+groups, aws:SourceIp and aws:ResourceTag/%s (from associated replication groups and users) are supported") give those
+keys to the one resource type of the action whose name the sentence's resources spell, their words run together.
+
 The file also lists, for each credential scope whose REST routes `rest-routes.json` reads, the actions
 of that namespace the reference gives no resource type, from its `Actions`. A REST request
 `IamActionRegistry` maps is checked as the operation whose route it matches only when that operation's
@@ -181,12 +192,14 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   without resource types are listed for exactly the scopes `rest-routes.json` reads routes for; and
   an operation authorized by method is one a route of its scope serves, named nowhere else here;
   every name `scopeNamespaces` moves is a usable name moved to another namespace; and
-  `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value.
+  `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and `authTokens` gives
+  each namespace one action of its own and global condition keys by resource type.
 - `--verify` is the real gate and needs the network. Every vendored entry must still be what AWS
   publishes for that operation, every action listed without resource types must still have none,
   every operation authorized by method must still list its routes' methods, `scopeNamespaces` must still be
-  what the reference's clients and botocore's models give, and `functionUrlInvocation` what the Lambda developer
-  guide, the reference and botocore's function URL give. An entry AWS has
+  what the reference's clients and botocore's models give, `functionUrlInvocation` what the Lambda developer
+  guide, the reference and botocore's function URL give, and `authTokens` what the ElastiCache and MemoryDB guides and
+  the reference give. An entry AWS has
   added is reported without failing: being behind leaves that operation authorized as its own name,
   or that route unchecked, which is where it was before this existed.
 
@@ -240,6 +253,9 @@ ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissi
 FUNCTION_URL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-function-url-permissions.json"
 # The operation botocore answers with a stored function URL, whose members an invocation's keys are read from.
 FUNCTION_URL_OPERATION = ("lambda", "GetFunctionUrlConfig")
+# The ElastiCache and MemoryDB guides' action an IAM authentication token needs to connect, with their example policies'
+# statements, as tools/aws/fetch_iam_auth_token_permissions.py copies them.
+AUTH_TOKEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iam-auth-token-permissions.json"
 # The Amazon Bedrock API reference's action each Bedrock Runtime operation requires, for those the Service Reference
 # lists as authorized by several actions, none of their own name, as tools/aws/fetch_bedrock_runtime_required_actions.py
 # copies them.
@@ -972,6 +988,77 @@ def function_url_invocation(documents: list[dict], source: dict | None,
     return {"actions": invocation}
 
 
+def load_auth_token_permissions(source: Path = AUTH_TOKEN_PERMISSIONS) -> dict | None:
+    """The vendored ElastiCache and MemoryDB guides' IAM authentication token permissions, none when the file is
+    missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def _fits(arn: str, arn_format: str) -> bool:
+    """Whether `arn` is one the reference's `arn_format` describes, each of its variables standing for a nonempty
+    value."""
+    pattern = "".join(".+" if part.startswith("${") else re.escape(part)
+                      for part in re.split(r"(\$\{[^}]+\})", arn_format))
+    return re.fullmatch(pattern, arn) is not None
+
+
+def _named_type(resources: str, types: set[str]) -> str | None:
+    """The one resource type whose name `resources`, a guide's words for a kind of resource, spells with its words run
+    together ("replication groups" spells replicationgroup, "serverless caches with a VPC endpoint" serverlesscache);
+    none when it spells none or several."""
+    joined = re.sub(r"\s+", "", resources).lower()
+    named = [name for name in types if joined.startswith(name.lower())]
+    return named[0] if len(named) == 1 else None
+
+
+def auth_tokens(documents: list[dict], source: dict | None) -> dict[str, dict]:
+    """The action an IAM authentication token needs to connect to a cache or cluster of each namespace, from the
+    ElastiCache and MemoryDB guides (`source`, `load_auth_token_permissions`): the action each page's sentence names,
+    as the Service Reference spells it ("The IAM identity needs an associated policy to grant the elasticache:Connect
+    action to the ElastiCache cache and ElastiCache user"). The reference has to list the action for the page's
+    namespace, and every resource the page's example grants it on has to fit the ARN format of a resource type the
+    reference lists for it; anything else fails the generation, as the page no longer says one thing. The global
+    condition keys each of the page's sentences lists ("When using IAM authentication with replication groups,
+    aws:SourceIp and aws:ResourceTag/%s (from associated replication groups and users) are supported") go to the one
+    resource type of the action the sentence's resources spell, `_named_type`; a sentence spelling none, several or
+    one already given fails it too."""
+    if not source:
+        return {}
+    documents_by_name = {document.get("Name"): document for document in documents}
+    tokens: dict[str, dict] = {}
+    for entry in source["namespaces"]:
+        namespace = entry["namespace"]
+        document = documents_by_name.get(namespace)
+        if document is None:
+            raise ValueError(f"the IAM authentication token page of {namespace} names {entry['action']}, but the "
+                             f"reference gives no document for {namespace}")
+        named = entry["action"].split(":", 1)[1]
+        listed = [action for action in document.get("Actions") or [] if action.get("Name", "").lower() == named.lower()]
+        if len(listed) != 1:
+            raise ValueError(f"the IAM authentication token page of {namespace} names {entry['action']}, which the "
+                             f"reference does not list")
+        types = {resource.get("Name") for resource in listed[0].get("Resources") or []}
+        formats = [arn_format for resource in document.get("Resources") or [] if resource.get("Name") in types
+                   for arn_format in resource.get("ARNFormats") or []]
+        granted = [arn for statement in entry["example"] for arn in statement["Resource"]]
+        unfit = [arn for arn in granted if not any(_fits(arn, arn_format) for arn_format in formats)]
+        if not granted or unfit:
+            raise ValueError(f"the IAM authentication token page of {namespace} grants {entry['action']} on {unfit}, "
+                             f"which fit no resource type the reference lists for it")
+        if namespace in tokens:
+            raise ValueError(f"the IAM authentication token pages name an action for {namespace} twice")
+        context: dict[str, list[str]] = {}
+        for sentence in entry.get("contextKeys") or []:
+            named_type = _named_type(sentence["resources"], types)
+            if named_type is None or named_type in context or not sentence["keys"]:
+                raise ValueError(f"the IAM authentication token page of {namespace} lists condition keys for "
+                                 f"{sentence['resources']!r}, which spells no one resource type the reference lists "
+                                 f"for {entry['action']} that no other sentence gives keys")
+            context[named_type] = list(sentence["keys"])
+        tokens[namespace] = {"action": f"{namespace}:{listed[0]['Name']}", "contextKeys": dict(sorted(context.items()))}
+    return dict(sorted(tokens.items()))
+
+
 def response_members(namespace: str) -> dict[str, set[str]]:
     """The members of each operation's response in botocore's model of the namespace."""
     data, _ = resolve_botocore_data(None)
@@ -1236,6 +1323,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
         "webIdentitySession": web_identity_session(load_web_identity_session()),
         "functionUrlInvocation": function_url_invocation(documents, load_function_url_permissions()),
+        "authTokens": auth_tokens(documents, load_auth_token_permissions()),
         "scopeNamespaces": scope_namespaces(documents) if scopes is None else scopes,
     }
 
@@ -1348,7 +1436,29 @@ def _section_problems(document: dict) -> list[str]:
     if not _function_url_invocation_holds(document.get("functionUrlInvocation")):
         problems.append("functionUrlInvocation is not the lambda: actions invoking a function URL needs, each named "
                         "once with its keys, each read from a member of the stored URL or given one value")
+    if not _auth_tokens_hold(document.get("authTokens")):
+        problems.append("authTokens is not a sorted map from each namespace to the one action of its own an IAM "
+                        "authentication token needs to connect and the global condition keys it carries by type")
     return problems
+
+
+def _auth_tokens_hold(tokens: object) -> bool:
+    """Whether the IAM authentication token section maps each namespace, sorted, to one action of that namespace and
+    the global condition keys, by sorted resource type, a connection to it carries."""
+    return isinstance(tokens, dict) and bool(tokens) and list(tokens) == sorted(tokens) and all(
+        isinstance(namespace, str) and NAMESPACE_RE.match(namespace) and isinstance(entry, dict)
+        and set(entry) == {"action", "contextKeys"}
+        and re.match(rf"^{re.escape(namespace)}:[A-Za-z]+$", str(entry["action"]))
+        and _auth_token_context_holds(entry["contextKeys"])
+        for namespace, entry in tokens.items())
+
+
+def _auth_token_context_holds(context: object) -> bool:
+    """Whether a namespace's token condition keys map each resource type, sorted, to global condition keys."""
+    return isinstance(context, dict) and list(context) == sorted(context) and all(
+        isinstance(resource_type, str) and resource_type and isinstance(keys, list) and keys
+        and all(isinstance(key, str) and re.match(r"^aws:[A-Za-z]+(/.+)?$", key) for key in keys)
+        for resource_type, keys in context.items())
 
 
 def _function_url_invocation_holds(invocation: object) -> bool:
@@ -1676,6 +1786,14 @@ def main(argv: list[str] | None = None) -> int:
                           f"Lambda developer guide does (run tools/aws/fetch_lambda_function_url_permissions.py)",
                           file=sys.stderr)
                     return 1
+            auth_token_permissions = load_auth_token_permissions()
+            if args.source_dir is None and auth_token_permissions is not None:
+                import fetch_iam_auth_token_permissions
+                if fetch_iam_auth_token_permissions.stale(auth_token_permissions):
+                    print(f"error: {AUTH_TOKEN_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the ElastiCache "
+                          f"and MemoryDB guides do (run tools/aws/fetch_iam_auth_token_permissions.py)",
+                          file=sys.stderr)
+                    return 1
             models = _routes(args.routes)["models"]
             query = s3_query_parameters()
             upstream = with_endpoint_operations(authorized_actions(documents, page, models, query), documents,
@@ -1699,6 +1817,7 @@ def main(argv: list[str] | None = None) -> int:
                     "webIdentityClaims": web_identity_claims(claim_keys),
                     "webIdentitySession": web_identity_session(web_session),
                     "functionUrlInvocation": function_url_invocation(documents, function_url_permissions),
+                    "authTokens": auth_tokens(documents, auth_token_permissions),
                     "scopeNamespaces": scopes}
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:
