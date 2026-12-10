@@ -4897,11 +4897,11 @@ class DynamoDbServiceTest {
 
     private static S3Service s3With(S3Object... objects) {
         S3Service s3 = mock(S3Service.class);
+        when(s3.getBucketOwnerAccountId("bucket")).thenReturn("000000000000");
         when(s3.listObjects("bucket", "imp/", null, Integer.MAX_VALUE)).thenReturn(List.of(objects));
         for (S3Object object : objects) {
-            when(s3.getObjectMetadata("bucket", object.getKey(), null)).thenReturn(object);
-            when(s3.openObjectStream("bucket", object.getKey(), null))
-                    .thenAnswer(invocation -> new ByteArrayInputStream(object.getData()));
+            when(s3.openObject("bucket", object.getKey(), null))
+                    .thenAnswer(invocation -> new S3Service.ObjectRead(object, new ByteArrayInputStream(object.getData())));
         }
         return s3;
     }
@@ -5081,7 +5081,7 @@ class DynamoDbServiceTest {
     @Test
     void runImport_missingBucket_failsWithS3NoSuchBucket() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.listObjects("missing", "imp/", null, Integer.MAX_VALUE))
+        when(s3.getBucketOwnerAccountId("missing"))
                 .thenThrow(new AwsException("NoSuchBucket", "The specified bucket does not exist.", 404));
         DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
         createUsersTableInCreating(svc);

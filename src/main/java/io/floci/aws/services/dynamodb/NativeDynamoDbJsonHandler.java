@@ -17,6 +17,7 @@ import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.Throughput;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.UpdateTableRequest;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.WarmThroughput;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
+import io.floci.aws.services.dynamodb.model.BulkOperationDescription;
 import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
 import io.floci.aws.services.dynamodb.model.ContributorInsights;
 import io.floci.aws.services.dynamodb.model.ExportDescription;
@@ -93,30 +94,34 @@ public class NativeDynamoDbJsonHandler {
     private final EmulatorConfig config;
     private final boolean randomizeOrder;
     private final DynamoDbPartiQLHandler partiQLHandler;
+    private final DynamoDbBulkOperationService bulkOperations;
     private final Object importLock = new Object();
 
     @Inject
     public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
-                                     ObjectMapper objectMapper, EmulatorConfig config) {
+                                     ObjectMapper objectMapper, EmulatorConfig config,
+                                     DynamoDbBulkOperationService bulkOperations) {
         this(dynamoDbService, tableService, objectMapper, config,
-                config.services().dynamodb().randomizeAttributeOrder());
+                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations);
     }
 
     private NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
-                                      ObjectMapper objectMapper, EmulatorConfig config, boolean randomizeOrder) {
+                                      ObjectMapper objectMapper, EmulatorConfig config, boolean randomizeOrder,
+                                      DynamoDbBulkOperationService bulkOperations) {
         this.dynamoDbService = dynamoDbService;
         this.tableService = tableService;
         this.objectMapper = objectMapper;
         this.config = config;
         this.randomizeOrder = randomizeOrder;
         this.partiQLHandler = new DynamoDbPartiQLHandler(dynamoDbService, objectMapper);
+        this.bulkOperations = bulkOperations;
     }
 
     /** Package-private constructor for testing. */
     NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, DynamoDbStreamService dynamoDbStreamService,
                               KinesisService kinesisService, ObjectMapper objectMapper) {
         this(dynamoDbService, new NativeDynamoDbTableService(dynamoDbService, dynamoDbStreamService, kinesisService),
-                objectMapper, null, false);
+                objectMapper, null, false, null);
     }
 
     private <T> T withShuffledFailureItem(Supplier<T> call) {
@@ -183,6 +188,11 @@ public class NativeDynamoDbJsonHandler {
             case "ImportTable" -> handleImportTable(request, region);
             case "DescribeImport" -> handleDescribeImport(request, region);
             case "ListImports" -> handleListImports(request, region);
+            case "StartBulkPutItems" -> bulkOperationResponse(
+                    bulkOperations.start(request, region, this::requireValidBulkRecord));
+            case "DescribeBulkOperation" -> bulkOperationResponse(bulkOperations.describe(request, region));
+            case "ListBulkOperations" -> handleListBulkOperations(request, region);
+            case "CancelBulkOperation" -> handleCancelBulkOperation(request, region);
             case "ExecuteStatement" -> handleExecuteStatement(request, region);
             case "ExecuteTransaction" -> handleExecuteTransaction(request, region);
             case "BatchExecuteStatement" -> handleBatchExecuteStatement(request, region);
@@ -4569,6 +4579,52 @@ public class NativeDynamoDbJsonHandler {
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ImportTableDescription", objectMapper.valueToTree(desc));
+        return Response.ok(response).build();
+    }
+
+    private Response bulkOperationResponse(BulkOperationDescription desc) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("BulkOperationDescription", objectMapper.valueToTree(desc));
+        return Response.ok(response).build();
+    }
+
+    private Response handleCancelBulkOperation(JsonNode request, String region) {
+        BulkOperationDescription desc = bulkOperations.cancel(request, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("BulkOperationArn", desc.getBulkOperationArn());
+        response.put("BulkOperationStatus", desc.getBulkOperationStatus());
+        return Response.ok(response).build();
+    }
+
+    /** A bulk put record is checked as a PutItem request carrying the same members is. */
+    private void requireValidBulkRecord(JsonNode record) {
+        JsonNode item = record.path("Item");
+        String conditionExpression = record.has("ConditionExpression")
+                ? JsonNodes.asText(record.get("ConditionExpression")) : null;
+        JsonNode exprAttrNames = record.get("ExpressionAttributeNames");
+        JsonNode exprAttrValues = record.get("ExpressionAttributeValues");
+        requireReadableValues(item, VALIDATION_ENVELOPE);
+        DynamoDbAttributeValueValidator.requireNestingWithinLimit(item);
+        item.forEach(DynamoDbAttributeValueValidator::validate);
+        requireValidConditionMembers(record, conditionExpression, exprAttrNames, exprAttrValues);
+    }
+
+    private Response handleListBulkOperations(JsonNode request, String region) {
+        DynamoDbBulkOperationService.ListResult result = bulkOperations.list(request, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode summaries = response.putArray("BulkOperationsSummaryList");
+        for (BulkOperationDescription desc : result.operations()) {
+            ObjectNode summary = summaries.addObject();
+            summary.put("BulkOperationArn", desc.getBulkOperationArn());
+            summary.put("BulkOperationStatus", desc.getBulkOperationStatus());
+            summary.set("StartTime", objectMapper.valueToTree(desc.getStartTime()));
+            if (desc.getEndTime() != null) {
+                summary.set("EndTime", objectMapper.valueToTree(desc.getEndTime()));
+            }
+        }
+        if (result.nextToken() != null) {
+            response.put("NextToken", result.nextToken());
+        }
         return Response.ok(response).build();
     }
 
