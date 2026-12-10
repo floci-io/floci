@@ -478,18 +478,7 @@ public class EventBridgeV2Delivery {
                 Duration delay = retryDelay(retries[first] + 1);
                 String condition = exhaustedCondition(subscriber, retries[first], delay, ageStart);
                 if (condition == null) {
-                    boolean cancelled;
-                    try {
-                        cancelled = sleeper.sleep(delay, scope);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        LOG.warnv("EventBridge V2 subscriber {0} stopped retrying after {1} retries: interrupted",
-                                subscriber.getArn(), retries[first]);
-                        return;
-                    }
-                    if (cancelled || scope.isClosed()) {
-                        LOG.debugv("EventBridge V2 subscriber {0} dropped a pending retry: the subscriber is gone",
-                                subscriber.getArn());
+                    if (!waitToRetry(subscriber, delay, scope, "retry")) {
                         return;
                     }
                     condition = exhaustedCondition(subscriber, retries[first], Duration.ZERO, ageStart);
@@ -614,21 +603,27 @@ public class EventBridgeV2Delivery {
                         subscriber.getArn(), queueArn, DEAD_LETTER_RETRIES);
                 return;
             }
-            boolean cancelled;
-            try {
-                cancelled = sleeper.sleep(retryDelay(retry), scope);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                LOG.warnv("EventBridge V2 subscriber {0} stopped dead-lettering a batch to {1}: interrupted",
-                        subscriber.getArn(), queueArn);
-                return;
-            }
-            if (cancelled || scope.isClosed()) {
-                LOG.debugv("EventBridge V2 subscriber {0} dropped a pending dead-letter send: the subscriber is gone",
-                        subscriber.getArn());
+            if (!waitToRetry(subscriber, retryDelay(retry), scope, "dead-letter send")) {
                 return;
             }
         }
+    }
+
+    private boolean waitToRetry(SubscriberV2 subscriber, Duration delay, OrderedQueue<?> scope, String pending) {
+        boolean cancelled;
+        try {
+            cancelled = sleeper.sleep(delay, scope);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOG.warnv("EventBridge V2 subscriber {0} dropped a pending {1}: interrupted", subscriber.getArn(), pending);
+            return false;
+        }
+        if (cancelled || scope.isClosed()) {
+            LOG.debugv("EventBridge V2 subscriber {0} dropped a pending {1}: the subscriber is gone",
+                    subscriber.getArn(), pending);
+            return false;
+        }
+        return true;
     }
 
     private boolean sendDeadLetter(SubscriberV2 subscriber, String queueArn, String queueUrl, Runnable send) {
