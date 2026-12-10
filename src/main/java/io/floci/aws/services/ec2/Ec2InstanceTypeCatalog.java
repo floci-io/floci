@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import io.floci.aws.core.common.AcceleratedInstanceFamilies;
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -15,7 +16,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 @ApplicationScoped
 public class Ec2InstanceTypeCatalog {
@@ -37,16 +37,6 @@ public class Ec2InstanceTypeCatalog {
             "t3", "unlimited",
             "t3a", "unlimited",
             "t4g", "unlimited");
-
-    /**
-     * The accelerated families: g (g4dn, g5, g5g, g6e...), gr (gr6), p (p3, p4d, p5,
-     * p6-b200...), inf (Inferentia) and trn (Trainium), the same set SageMaker's catalog
-     * refuses. Used only to decide whether a type missing from
-     * {@code ec2/instance-type-gpus.yaml} must be refused rather than run without its
-     * accelerator; never to infer a count. Floci has no device to attach for Inferentia or
-     * Trainium, so those are never listed and are always refused while the feature is on.
-     */
-    private static final Pattern ACCELERATOR_FAMILY = Pattern.compile("(g|gr|p|inf|trn)[0-9].*");
 
     private volatile Loaded loaded;
     private volatile Map<String, Integer> defaultVcpus;
@@ -124,11 +114,13 @@ public class Ec2InstanceTypeCatalog {
     }
 
     /**
-     * Whether the type belongs to a family whose members carry an accelerator on AWS, whether
-     * or not {@link #gpuCount(String)} lists this size. Case sensitive, like {@link #find(String)}.
+     * Whether the type belongs to one of the {@link AcceleratedInstanceFamilies}, whether or not
+     * {@link #gpuCount(String)} lists this size. Case sensitive, like {@link #find(String)}.
+     * Floci has no device to attach for Inferentia or Trainium, so those are never listed and are
+     * always refused while the feature is on.
      */
     public static boolean isAcceleratorFamily(String instanceType) {
-        return instanceType != null && ACCELERATOR_FAMILY.matcher(familyOf(instanceType)).matches();
+        return instanceType != null && AcceleratedInstanceFamilies.isAccelerated(familyOf(instanceType));
     }
 
     /**

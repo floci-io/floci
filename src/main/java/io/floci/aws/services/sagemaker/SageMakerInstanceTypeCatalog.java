@@ -1,6 +1,7 @@
 package io.floci.aws.services.sagemaker;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import io.floci.aws.core.common.AcceleratedInstanceFamilies;
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -13,7 +14,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * How many accelerators each SageMaker {@code ml.*} instance type carries.
@@ -33,17 +33,7 @@ public class SageMakerInstanceTypeCatalog {
     private static final String CATALOG_RESOURCE_NAME = "sagemaker/instance-type-catalog.yaml";
     private static final ObjectMapper YAML_MAPPER = JacksonConfig.yamlMapper();
 
-    /**
-     * Families whose members carry accelerators. Used only to decide whether an unknown
-     * type should be refused rather than run on CPU: a caller naming an unlisted
-     * {@code ml.g*} clearly wanted a GPU, and silently giving them CPU would produce a
-     * job that reports Completed with a legitimate-looking artifact.
-     *
-     * <p>Never used to infer a count. Counts vary within a family, which is why the
-     * catalog is a table.
-     */
-    private static final Set<String> ACCELERATOR_FAMILY_PREFIXES =
-            Set.of("ml.g", "ml.p", "ml.inf", "ml.trn");
+    private static final String TYPE_PREFIX = "ml.";
 
     private volatile Loaded loaded;
 
@@ -69,7 +59,7 @@ public class SageMakerInstanceTypeCatalog {
     }
 
     /**
-     * Whether the type belongs to a family that carries accelerators on AWS, regardless of
+     * Whether the type belongs to one of the {@link AcceleratedInstanceFamilies}, regardless of
      * whether this catalog lists the specific size.
      *
      * <p>Case sensitive, like {@link #gpuCount(String)} and like EC2's {@code find} and
@@ -82,7 +72,13 @@ public class SageMakerInstanceTypeCatalog {
             return false;
         }
         String normalized = instanceType.trim();
-        return ACCELERATOR_FAMILY_PREFIXES.stream().anyMatch(normalized::startsWith);
+        if (!normalized.startsWith(TYPE_PREFIX)) {
+            return false;
+        }
+        String withoutPrefix = normalized.substring(TYPE_PREFIX.length());
+        int separator = withoutPrefix.indexOf('.');
+        return AcceleratedInstanceFamilies.isAccelerated(
+                separator < 0 ? withoutPrefix : withoutPrefix.substring(0, separator));
     }
 
     private Loaded loaded() {
