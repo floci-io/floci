@@ -14525,21 +14525,32 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static void requireOneTarget(long unmodeledTargets, String gatewayId, String natGatewayId,
                                  String egressOnlyInternetGatewayId, String vpcPeeringConnectionId, String instanceId,
                                  String networkInterfaceId, String transitGatewayId) {
-        // A blank TransitGatewayId is a target AWS counts, and refuses as malformed only when it is the only one.
-        long oneTargetOnly = unmodeledTargets + Stream.of(egressOnlyInternetGatewayId, vpcPeeringConnectionId,
-                instanceId, networkInterfaceId).filter(Ec2Service::isSet).count() + (transitGatewayId != null ? 1 : 0);
-        long others = Stream.of(gatewayId, natGatewayId).filter(Ec2Service::isSet).count();
+        // A blank TransitGatewayId is a target AWS counts, and refuses as malformed only when it is the only one. Next
+        // to a target a route can't hold, a blank modeled one counts too, so the request isn't stored with that blank.
+        boolean byPresence = unmodeledTargets > 0;
+        long oneTargetOnly = unmodeledTargets + countTargets(byPresence, egressOnlyInternetGatewayId,
+                vpcPeeringConnectionId, instanceId, networkInterfaceId) + (transitGatewayId != null ? 1 : 0);
+        long others = countTargets(byPresence, gatewayId, natGatewayId);
         if (oneTargetOnly > 0 && oneTargetOnly + others > 1) {
             throw new AwsException("InvalidParameterCombination", ONE_TARGET, 400);
         }
     }
 
-    /** How many of the targets ReplaceRoute can hold a request names, LocalTarget aside. */
-    private static int replaceRouteTargets(String gatewayId, String natGatewayId, String vpcPeeringConnectionId,
-                                   String instanceId, String networkInterfaceId, String transitGatewayId) {
+    /**
+     * How many of the targets ReplaceRoute can hold a request names, LocalTarget aside; blank ones too when
+     * {@code byPresence}, as next to LocalTarget or a target a route can't hold, where they always counted.
+     */
+    private static int replaceRouteTargets(boolean byPresence, String gatewayId, String natGatewayId,
+                                           String vpcPeeringConnectionId, String instanceId, String networkInterfaceId,
+                                           String transitGatewayId) {
         // A blank TransitGatewayId is a target AWS counts (measured in us-east-1), refused as malformed later.
-        return (int) Stream.of(gatewayId, natGatewayId, vpcPeeringConnectionId, instanceId, networkInterfaceId)
-                .filter(Ec2Service::isSet).count() + (transitGatewayId != null ? 1 : 0);
+        return (int) countTargets(byPresence, gatewayId, natGatewayId, vpcPeeringConnectionId, instanceId,
+                networkInterfaceId) + (transitGatewayId != null ? 1 : 0);
+    }
+
+    /** The ids given, blank ones included when {@code byPresence}. */
+    private static long countTargets(boolean byPresence, String... ids) {
+        return Stream.of(ids).filter(id -> byPresence ? id != null : isSet(id)).count();
     }
 
     /**
@@ -14730,8 +14741,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // AWS takes exactly one target. Rejecting both-or-neither also keeps the targets this
         // emulator cannot model (VPC endpoint, ...) from silently clearing
         // the route and reporting success.
-        int targets = unmodeledTargets.size() + (localTarget ? 1 : 0) + replaceRouteTargets(gatewayId, natGatewayId,
-                vpcPeeringConnectionId, instanceId, networkInterfaceId, transitGatewayId);
+        int targets = unmodeledTargets.size() + (localTarget ? 1 : 0) + replaceRouteTargets(
+                localTarget || !unmodeledTargets.isEmpty(), gatewayId, natGatewayId, vpcPeeringConnectionId, instanceId,
+                networkInterfaceId, transitGatewayId);
         // A dry run is answered before the targets are counted, as AWS answers it (measured in us-east-1).
         if (targets != 1 && !dryRun) {
             throw replaceRouteTargetCount(targets);
@@ -14743,7 +14755,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("UnsupportedOperation",
                     "ReplaceRoute with " + unmodeledTargets.getFirst() + " is not supported.", 400);
         }
-        final String target = localTarget ? "local" : gatewayId;
+        String target = localTarget ? "local" : gatewayId;
         boolean hasGateway = isSet(target);
         boolean hasNatGateway = isSet(natGatewayId);
         boolean hasPeeringConnection = isSet(vpcPeeringConnectionId);
@@ -14766,7 +14778,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                             destinationPrefixListId)
                                     + " does not exist", 400));
 
-            String effectiveInstanceOwnerId = hasInstance
+            // A dry run naming several targets is answered without looking the instance up, as AWS answers it
+            // before checking any target (measured in us-east-1).
+            String effectiveInstanceOwnerId = hasInstance && targets == 1
                     ? resolveInstanceOwnerId(region, instanceId)
                     : null;
 

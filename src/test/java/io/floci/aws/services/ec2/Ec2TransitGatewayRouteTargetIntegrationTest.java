@@ -176,6 +176,9 @@ class Ec2TransitGatewayRouteTargetIntegrationTest {
         // A blank one is named all the same, as a blank TransitGatewayId is.
         assertRefused("InvalidParameterCombination", COMBINED,
                 request -> request.gatewayId(internetGateway).vpcEndpointId(""));
+        // And next to one, a blank modeled target counts too, rather than being stored as the route's target.
+        assertRefused("InvalidParameterCombination", COMBINED,
+                request -> request.gatewayId("").vpcEndpointId("vpce-0123456789abcdef0"));
     }
 
     @Test
@@ -207,6 +210,22 @@ class Ec2TransitGatewayRouteTargetIntegrationTest {
         assertEquals("DryRunOperation", dryRun.awsErrorDetails().errorCode());
         assertEquals("UnsupportedOperation", dryRunAlone.awsErrorDetails().errorCode());
         assertEquals("UnsupportedOperation", alone.awsErrorDetails().errorCode());
+        assertEquals(internetGateway, route(DESTINATION).gatewayId());
+    }
+
+    @Test
+    void aBlankTargetNextToLocalTargetIsCountedAndADryRunDoesNotLookTheInstanceUp() {
+        client.createRoute(request -> request.routeTableId(table).destinationCidrBlock(DESTINATION)
+                .gatewayId(internetGateway));
+
+        Ec2Exception blankGateway = assertThrows(Ec2Exception.class, () -> client.replaceRoute(request -> request
+                .routeTableId(table).destinationCidrBlock(DESTINATION).gatewayId("").localTarget(true)));
+        Ec2Exception dryRun = assertThrows(Ec2Exception.class, () -> client.replaceRoute(request -> request
+                .routeTableId(table).destinationCidrBlock(DESTINATION).vpcEndpointId("vpce-0123456789abcdef0")
+                .instanceId("i-0123456789abcdef0").dryRun(true)));
+
+        assertEquals("InvalidParameterCombination", blankGateway.awsErrorDetails().errorCode());
+        assertEquals("DryRunOperation", dryRun.awsErrorDetails().errorCode());
         assertEquals(internetGateway, route(DESTINATION).gatewayId());
     }
 
