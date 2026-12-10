@@ -72,6 +72,61 @@ def test_a_vendored_member_is_found_by_its_name_letter_case_aside():
         "lambda:Request/WebFunctionAuthType": ["AuthType"]}}
 
 
+def test_a_namespace_reads_each_of_its_pages_in_its_own_client_s_model():
+    # Lambda Web Functions' page is read in botocore's lambda-web model, and the function URL page in its lambda model.
+    import regen_request_condition_keys as r
+    assert r.SERVICES["lambda"]["models"]["lambda:FunctionUrlAuthType"] == "lambda"
+    assert r.SERVICES["lambda"]["models"]["lambda:Request/WebFunctionAuthType"] == "lambda-web"
+    model = {"metadata": {"protocol": "rest-json"},
+             "operations": {"CreateFunctionUrlConfig": {"input": {"shape": "Url"}},
+                            "CreateWebFunctionEndpoint": {"input": {"shape": "Web"}}},
+             "shapes": {"Url": {"members": {"AuthType": {"shape": "FunctionUrlAuthType"}}},
+                        "Web": {"members": {"authType": {"shape": "FunctionUrlAuthType"}}},
+                        "FunctionUrlAuthType": {"type": "string"}}}
+    actions = {"lambda:CreateFunctionUrlConfig": ["lambda:FunctionUrlAuthType"],
+               "lambda:CreateWebFunctionEndpoint": ["lambda:Request/WebFunctionAuthType"]}
+    assert request_members("lambda", model, actions, "lambda") == {
+        "lambda:CreateFunctionUrlConfig": {"lambda:FunctionUrlAuthType": ["AuthType"]}}
+    assert request_members("lambda", model, actions, "lambda-web") == {
+        "lambda:CreateWebFunctionEndpoint": {"lambda:Request/WebFunctionAuthType": ["authType"]}}
+
+
+def test_a_key_two_pages_give_is_refused(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [{"key": "lambda:FunctionUrlAuthType", "member": "AuthType"}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "lambda", [{"model": "lambda", "source": page},
+                                                        {"model": "lambda-web", "source": page}])
+    with pytest.raises(ValueError, match="given by two vendored pages"):
+        r.vendored_service("lambda")
+
+
+def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others_where_granted():
+    # Lambda's guide gives lambda:FunctionUrlAuthType the AuthType of the two requests configuring a URL; AddPermission's
+    # request names it FunctionUrlAuthType, which is read by name.
+    import regen_request_condition_keys as r
+    assert r.page_reads("lambda", "lambda:FunctionUrlAuthType", "CreateFunctionUrlConfig")
+    assert not r.page_reads("lambda", "lambda:FunctionUrlAuthType", "AddPermission")
+    assert named_candidates("lambda", {"Name": "AddPermission", "ActionConditionKeys": [
+        "lambda:FunctionUrlAuthType", "lambda:Principal"]}) == ["lambda:FunctionUrlAuthType", "lambda:Principal"]
+    assert named_candidates("lambda", {"Name": "UpdateFunctionUrlConfig", "ActionConditionKeys": [
+        "lambda:FunctionUrlAuthType", "lambda:FunctionArn"]}) == ["lambda:FunctionArn"]
+    # Another namespace's key a page gives is read from no other action's request: EventBridge's events:source is
+    # PutRule's event pattern's alone.
+    assert r.page_reads("events", "events:source", "PutEvents")
+    assert named_candidates("events", {"Name": "PutEvents", "ActionConditionKeys": ["events:source"]}) == []
+
+
+def test_the_vendored_table_reads_a_function_url_s_auth_type():
+    document = json.loads(OUTPUT.read_text())
+    for action in ("lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig"):
+        assert document["members"][action] == {"lambda:FunctionUrlAuthType": ["AuthType"]}
+    assert document["members"]["lambda:AddPermission"]["lambda:FunctionUrlAuthType"] == ["FunctionUrlAuthType"]
+    # GetFunctionUrlConfig takes the key, and its request carries no auth type.
+    assert "lambda:FunctionUrlAuthType" in document["actions"]["lambda:GetFunctionUrlConfig"]
+    assert "lambda:GetFunctionUrlConfig" not in document["members"]
+
+
 UNSIGNED = {"authtype": "none", "auth": ["smithy.api#noAuth"]}
 STS = {"metadata": {"protocol": "query"}, "operations": {
     "AssumeRole": {"input": {"shape": "AssumeRoleRequest"}},

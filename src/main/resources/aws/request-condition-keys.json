@@ -939,6 +939,9 @@
       "lambda:SecurityGroupIds",
       "lambda:SubnetIds"
     ],
+    "lambda:CreateFunctionUrlConfig": [
+      "lambda:FunctionUrlAuthType"
+    ],
     "lambda:CreateNetworkConnector": [
       "lambda:SecurityGroupIds",
       "lambda:SubnetIds"
@@ -949,21 +952,39 @@
     "lambda:CreateWebFunctionEndpoint": [
       "lambda:Request/WebFunctionAuthType"
     ],
+    "lambda:DeleteFunctionUrlConfig": [
+      "lambda:FunctionUrlAuthType"
+    ],
     "lambda:DeleteWebFunctionEndpoint": [
       "lambda:Resource/WebFunctionAuthType"
+    ],
+    "lambda:GetFunctionUrlConfig": [
+      "lambda:FunctionUrlAuthType"
     ],
     "lambda:GetWebFunctionEndpoint": [
       "lambda:Resource/WebFunctionAuthType"
     ],
+    "lambda:InvokeFunctionUrl": [
+      "lambda:FunctionUrlAuthType"
+    ],
     "lambda:InvokeWebFunctionEndpoint": [
       "lambda:Resource/WebFunctionAuthType"
+    ],
+    "lambda:ListFunctionUrlConfigs": [
+      "lambda:FunctionUrlAuthType"
     ],
     "lambda:PutFunctionCodeSigningConfig": [
       "lambda:CodeSigningConfigArn"
     ],
+    "lambda:RemovePermission": [
+      "lambda:FunctionUrlAuthType"
+    ],
     "lambda:UpdateFunctionConfiguration": [
       "lambda:SecurityGroupIds",
       "lambda:SubnetIds"
+    ],
+    "lambda:UpdateFunctionUrlConfig": [
+      "lambda:FunctionUrlAuthType"
     ],
     "lambda:UpdateWebFunctionEndpoint": [
       "lambda:Request/WebFunctionAuthType",
@@ -4426,6 +4447,11 @@
         "VpcConfig.SubnetIds.*"
       ]
     },
+    "lambda:CreateFunctionUrlConfig": {
+      "lambda:FunctionUrlAuthType": [
+        "AuthType"
+      ]
+    },
     "lambda:CreateNetworkConnector": {
       "lambda:SecurityGroupIds": [
         "Configuration.VpcEgressConfiguration.SecurityGroupIds.*"
@@ -4455,6 +4481,11 @@
       ],
       "lambda:SubnetIds": [
         "VpcConfig.SubnetIds.*"
+      ]
+    },
+    "lambda:UpdateFunctionUrlConfig": {
+      "lambda:FunctionUrlAuthType": [
+        "AuthType"
       ]
     },
     "lambda:UpdateWebFunctionEndpoint": {
@@ -6453,6 +6484,9 @@
       "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
       "VpcConfig.SubnetIds.*": "SubnetId"
     },
+    "lambda:CreateFunctionUrlConfig": {
+      "AuthType": "FunctionUrlAuthType"
+    },
     "lambda:CreateNetworkConnector": {
       "Configuration.VpcEgressConfiguration.SecurityGroupIds.*": "NetworkConnectorSecurityGroupId",
       "Configuration.VpcEgressConfiguration.SubnetIds.*": "NetworkConnectorSubnetId"
@@ -6469,6 +6503,9 @@
     "lambda:UpdateFunctionConfiguration": {
       "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
       "VpcConfig.SubnetIds.*": "SubnetId"
+    },
+    "lambda:UpdateFunctionUrlConfig": {
+      "AuthType": "FunctionUrlAuthType"
     },
     "lambda:UpdateWebFunctionEndpoint": {
       "authType": "AuthType"
@@ -7934,6 +7971,9 @@
       "VpcConfig.SecurityGroupIds.*": "string",
       "VpcConfig.SubnetIds.*": "string"
     },
+    "lambda:CreateFunctionUrlConfig": {
+      "AuthType": "string"
+    },
     "lambda:CreateNetworkConnector": {
       "Configuration.VpcEgressConfiguration.SecurityGroupIds.*": "string",
       "Configuration.VpcEgressConfiguration.SubnetIds.*": "string"
@@ -7950,6 +7990,9 @@
     "lambda:UpdateFunctionConfiguration": {
       "VpcConfig.SecurityGroupIds.*": "string",
       "VpcConfig.SubnetIds.*": "string"
+    },
+    "lambda:UpdateFunctionUrlConfig": {
+      "AuthType": "string"
     },
     "lambda:UpdateWebFunctionEndpoint": {
       "authType": "string"
@@ -8750,11 +8793,13 @@
     "lambda:AddPermission": "rest-json",
     "lambda:CreateCapacityProvider": "rest-json",
     "lambda:CreateFunction": "rest-json",
+    "lambda:CreateFunctionUrlConfig": "rest-json",
     "lambda:CreateNetworkConnector": "rest-json",
     "lambda:CreateWebFunction": "rest-json",
     "lambda:CreateWebFunctionEndpoint": "rest-json",
     "lambda:PutFunctionCodeSigningConfig": "rest-json",
     "lambda:UpdateFunctionConfiguration": "rest-json",
+    "lambda:UpdateFunctionUrlConfig": "rest-json",
     "lambda:UpdateWebFunctionEndpoint": "rest-json",
     "memorydb:CreateCluster": "smithy-rpc-v2-cbor",
     "memorydb:CreateMultiRegionCluster": "smithy-rpc-v2-cbor",

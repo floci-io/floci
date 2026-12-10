@@ -10,6 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -87,14 +88,31 @@ public final class IamAuthorizedActions {
      * reference's spelling of an action named as its operation in another case, the actions each operation needs
      * beside its own when it sets a value, and those it needs on each entry it reads, keyed by
      * {@code <namespace>:<Operation>}, the condition keys a web identity token's claims are read as, the claims it
-     * names, limits and authorizes its session with, null where the file gives none, and the namespace each name a
-     * client signs or is routed under that is no namespace is authorized under.
+     * names, limits and authorizes its session with, null where the file gives none, the namespace each name a
+     * client signs or is routed under that is no namespace is authorized under, and the actions invoking a function URL
+     * needs.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
                  Map<String, List<ReturnedOnlyIf>> returnedOnlyIf, WebIdentityClaims webIdentityClaims,
-                 WebIdentitySession webIdentitySession, Map<String, String> scopeNamespaces) {
+                 WebIdentitySession webIdentitySession, Map<String, String> scopeNamespaces,
+                 List<UrlInvocationAction> functionUrlInvocation) {
+    }
+
+    /**
+     * An action invoking a Lambda function URL needs, as the Lambda developer guide names it for every auth type ("users
+     * who need to invoke your Lambda function URL must have the lambda:InvokeFunctionUrl and lambda:InvokeFunction
+     * permissions"), with the condition keys the invocation carries for it.
+     */
+    public record UrlInvocationAction(String action, Map<String, UrlKey> keys) {
+    }
+
+    /**
+     * Where an invocation's condition key takes its value from: the stored function URL's {@code member}, named as
+     * botocore's GetFunctionUrlConfig answers with it, or else the one {@code value} every invocation gives it.
+     */
+    public record UrlKey(String member, String value) {
     }
 
     /**
@@ -249,11 +267,15 @@ public final class IamAuthorizedActions {
     /**
      * The vendored file's entries, which must give the names clients sign under that are no namespace: without them a
      * request signed {@code iotdata} would be checked under a namespace no action is listed under, and let through.
+     * They must also give the actions invoking a function URL needs, without which every invocation would be.
      */
     static Table vendored(InputStream in) throws IOException {
         Table table = parse(in);
         if (table.scopeNamespaces().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no scopeNamespaces");
+        }
+        if (table.functionUrlInvocation().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no functionUrlInvocation");
         }
         return table;
     }
@@ -349,6 +371,11 @@ public final class IamAuthorizedActions {
                 .findFirst();
     }
 
+    /** The actions invoking a function URL needs, each with the keys it carries; none where the file gives none. */
+    public static List<UrlInvocationAction> functionUrlInvocation() {
+        return Holder.TABLE.functionUrlInvocation();
+    }
+
     /** How a web identity token's claims are read as condition keys; no keys where the file gives none. */
     public static WebIdentityClaims webIdentityClaims() {
         return Holder.TABLE.webIdentityClaims();
@@ -436,7 +463,41 @@ public final class IamAuthorizedActions {
                 companions(document.path("companions")), perEntry(document.path("perEntry")),
                 returnedOnlyIf(document.path("returnedOnlyIf")), webIdentityClaims(document.path("webIdentityClaims")),
                 webIdentitySession(document.path("webIdentitySession")),
-                scopeNamespaces(document.path("scopeNamespaces")));
+                scopeNamespaces(document.path("scopeNamespaces")),
+                functionUrlInvocation(document.path("functionUrlInvocation")));
+    }
+
+    /** The actions invoking a function URL needs, each with the keys it carries and where each value comes from. */
+    private static List<UrlInvocationAction> functionUrlInvocation(JsonNode invocation) {
+        if (invocation.isMissingNode() || invocation.isObject() && invocation.isEmpty()) {
+            return List.of();
+        }
+        JsonNode actions = invocation.path("actions");
+        if (!actions.isArray() || actions.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has functionUrlInvocation without its actions");
+        }
+        List<UrlInvocationAction> found = new ArrayList<>();
+        for (JsonNode entry : actions) {
+            String action = JsonNodes.asText(entry.path("action"), "");
+            if (!action.startsWith("lambda:") || !entry.path("keys").isObject()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives functionUrlInvocation the action " + entry
+                        + ", which is no lambda: action with its keys");
+            }
+            Map<String, UrlKey> keys = new LinkedHashMap<>();
+            entry.path("keys").properties().forEach(key -> {
+                String member = key.getValue().path("member").isString()
+                        ? JsonNodes.asText(key.getValue().path("member"), null) : null;
+                String value = key.getValue().path("value").isString()
+                        ? JsonNodes.asText(key.getValue().path("value"), null) : null;
+                if ((member == null) == (value == null)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + action + "'s key " + key.getKey()
+                            + " " + key.getValue() + ", not one member or one value");
+                }
+                keys.put(key.getKey(), new UrlKey(member, value));
+            });
+            found.add(new UrlInvocationAction(action, Collections.unmodifiableMap(keys)));
+        }
+        return List.copyOf(found);
     }
 
     /** Each name a client signs or is routed under that is no namespace, with the namespace it is authorized under. */

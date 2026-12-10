@@ -129,6 +129,15 @@ the action and no operation or action of the operation's own name: GetSeries and
 QueryMetrics as `cloudwatch:GetMetricData`. A further action its paths require is a companion every request needs
 (`always`): "To execute PromQL queries, you need both cloudwatch:GetMetricData and cloudwatch:ListMetrics permissions".
 
+A Lambda function URL is no operation of botocore's either, and the reference lists its action as a permission only.
+The Lambda developer guide's "Control access to Lambda function URLs" names, for each auth type a URL takes, the actions
+an invocation needs ("users who need to invoke your Lambda function URL must have the lambda:InvokeFunctionUrl and
+lambda:InvokeFunction permissions"), with an example policy granting them under the condition keys an invocation
+carries, both copied unchanged into tools/aws/sources/lambda-function-url-permissions.json by
+tools/aws/fetch_lambda_function_url_permissions.py (`functionUrlInvocation`). Each key's value is read from the stored
+URL botocore's GetFunctionUrlConfig answers with, the one the page says the key describes, or is the one value every
+example gives it.
+
 The file also lists, for each credential scope whose REST routes `rest-routes.json` reads, the actions
 of that namespace the reference gives no resource type, from its `Actions`. A REST request
 `IamActionRegistry` maps is checked as the operation whose route it matches only when that operation's
@@ -170,12 +179,14 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   namespace and differing from the operation or of its name under another namespace, and the anchor
   cases still present; the actions
   without resource types are listed for exactly the scopes `rest-routes.json` reads routes for; and
-  an operation authorized by method is one a route of its scope serves, named nowhere else here; and
-  every name `scopeNamespaces` moves is a usable name moved to another namespace.
+  an operation authorized by method is one a route of its scope serves, named nowhere else here;
+  every name `scopeNamespaces` moves is a usable name moved to another namespace; and
+  `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value.
 - `--verify` is the real gate and needs the network. Every vendored entry must still be what AWS
   publishes for that operation, every action listed without resource types must still have none,
-  every operation authorized by method must still list its routes' methods, and `scopeNamespaces` must still be
-  what the reference's clients and botocore's models give. An entry AWS has
+  every operation authorized by method must still list its routes' methods, `scopeNamespaces` must still be
+  what the reference's clients and botocore's models give, and `functionUrlInvocation` what the Lambda developer
+  guide, the reference and botocore's function URL give. An entry AWS has
   added is reported without failing: being behind leaves that operation authorized as its own name,
   or that route unchecked, which is where it was before this existed.
 
@@ -224,6 +235,11 @@ REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-pe
 # tools/aws/fetch_lambda_response_permissions.py copies them.
 RESPONSE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-response-permissions.json"
 ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissions.json"
+# The AWS Lambda developer guide's actions a function URL invocation needs under each auth type, with its example
+# policies' statements, as tools/aws/fetch_lambda_function_url_permissions.py copies them.
+FUNCTION_URL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-function-url-permissions.json"
+# The operation botocore answers with a stored function URL, whose members an invocation's keys are read from.
+FUNCTION_URL_OPERATION = ("lambda", "GetFunctionUrlConfig")
 # The Amazon Bedrock API reference's action each Bedrock Runtime operation requires, for those the Service Reference
 # lists as authorized by several actions, none of their own name, as tools/aws/fetch_bedrock_runtime_required_actions.py
 # copies them.
@@ -870,6 +886,92 @@ def with_endpoint_operations(renamed: dict[str, dict[str, str]], documents: list
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(merged.items())}
 
 
+def load_function_url_permissions(source: Path = FUNCTION_URL_PERMISSIONS) -> dict | None:
+    """The vendored Lambda developer guide's function URL permissions, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def function_url_members() -> dict[str, str]:
+    """Each member of the function URL botocore's `FUNCTION_URL_OPERATION` answers with, and its shape."""
+    namespace, operation = FUNCTION_URL_OPERATION
+    data, _ = resolve_botocore_data(None)
+    model = load_model(latest_model_dir(data, namespace))
+    shape = model["shapes"][model["operations"][operation]["output"]["shape"]]
+    return {name: member["shape"] for name, member in shape.get("members", {}).items()}
+
+
+def function_url_invocation(documents: list[dict], source: dict | None,
+                            members: dict[str, str] | None = None) -> dict:
+    """The actions invoking a function URL needs, from the Lambda developer guide (`source`,
+    `load_function_url_permissions`): the ones its paragraph on each auth type names, which must be the same for every
+    auth type, each listed by the reference and granted by a statement of that auth type's example policy. Each action
+    comes with the condition keys an invocation carries for it, and where each value comes from. A key its examples
+    give the value of is read from the stored URL's member the page's governance section says the key describes, where
+    each example gives the auth type it is about ("The lambda:FunctionUrlAuthType condition key value is NONE. This
+    means that the policy statement allows access only when your function URL's auth type is also NONE";
+    "lambda:FunctionUrlAuthType – Defines an enum value describing the auth type that your function URL uses", which
+    "lambda:CreateFunctionUrlConfig – Create a function URL and set its AuthType" names), and is that value where every
+    example gives the same one ("The lambda:InvokedViaFunctionUrl condition ensures that the function can only be invoked
+    through the function URL"). Another key the reference lists for the action is read from the stored URL's member of
+    its name, where there is one. The stored URL is what botocore's `FUNCTION_URL_OPERATION` answers with (`members` by
+    name with their shapes, `function_url_members` unless given). An action the reference does not list, a key of the
+    examples the reference does not list for its action, or one whose value follows neither rule fails the generation:
+    the page no longer says one thing."""
+    namespace = FUNCTION_URL_OPERATION[0]
+    document = next((document for document in documents if document.get("Name") == namespace), None)
+    if not source or document is None:
+        return {}
+    listed = {action.get("Name"): action for action in document.get("Actions") or []}
+    auth_types = [entry["authType"] for entry in source["authTypes"]]
+    actions: list[str] | None = None
+    for entry in source["authTypes"]:
+        named = entry["required"]["actions"]
+        if actions is not None and named != actions:
+            raise ValueError(f"the function URL page names {named} for {entry['authType']} but {actions} for another "
+                             f"auth type")
+        actions = named
+        granted = {statement["Action"] for statement in entry["example"]}
+        if set(named) != granted:
+            raise ValueError(f"the function URL page's {entry['authType']} example grants {sorted(granted)}, but its "
+                             f"paragraph names {sorted(set(named))}")
+    unknown = [action for action in actions or [] if action.split(":", 1)[1] not in listed]
+    if unknown:
+        raise ValueError(f"the function URL page names {unknown}, which the reference does not list")
+    if members is None:
+        members = function_url_members()
+    described = {entry["key"]: entry["member"] for entry in source.get("keys") or []}
+    invocation = []
+    for action in actions or []:
+        reference_keys = set(listed[action.split(":", 1)[1]].get("ActionConditionKeys") or [])
+        given: dict[str, list[tuple[str, str]]] = {}
+        for entry in source["authTypes"]:
+            for statement in entry["example"]:
+                if statement["Action"] != action:
+                    continue
+                for conditions in (statement.get("Condition") or {}).values():
+                    for key, value in conditions.items():
+                        given.setdefault(key, []).append((entry["authType"], value))
+        keys: dict[str, dict[str, str]] = {}
+        for key, values in given.items():
+            if key not in reference_keys:
+                raise ValueError(f"the function URL page's examples give {key} for {action}, which the reference "
+                                 f"does not list for it")
+            if [auth for auth, _ in values] == auth_types and all(value == auth for auth, value in values) \
+                    and described.get(key) in members:
+                keys[key] = {"member": described[key]}
+            elif [auth for auth, _ in values] == auth_types and len({value for _, value in values}) == 1:
+                keys[key] = {"value": values[0][1]}
+            else:
+                raise ValueError(f"the function URL page's examples give {key} for {action} as {values}, neither each "
+                                 f"auth type's own nor one value for all")
+        for key in sorted(reference_keys - set(given)):
+            name = key.split(":", 1)[1]
+            if name in members:
+                keys[key] = {"member": name}
+        invocation.append({"action": action, "keys": dict(sorted(keys.items()))})
+    return {"actions": invocation}
+
+
 def response_members(namespace: str) -> dict[str, set[str]]:
     """The members of each operation's response in botocore's model of the namespace."""
     data, _ = resolve_botocore_data(None)
@@ -1133,6 +1235,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "returnedOnlyIf": returned_only_if(documents, load_response_permissions()),
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
         "webIdentitySession": web_identity_session(load_web_identity_session()),
+        "functionUrlInvocation": function_url_invocation(documents, load_function_url_permissions()),
         "scopeNamespaces": scope_namespaces(documents) if scopes is None else scopes,
     }
 
@@ -1242,7 +1345,30 @@ def _section_problems(document: dict) -> list[str]:
         problems.append("webIdentitySession is not the claims naming, limiting and authorizing a session, each with its "
                         "member and error codes, the seconds the limiting one takes and the key the authorizing one "
                         "sets")
+    if not _function_url_invocation_holds(document.get("functionUrlInvocation")):
+        problems.append("functionUrlInvocation is not the lambda: actions invoking a function URL needs, each named "
+                        "once with its keys, each read from a member of the stored URL or given one value")
     return problems
+
+
+def _function_url_invocation_holds(invocation: object) -> bool:
+    """Whether the function URL section is lambda: actions, each named once, with sorted keys each taking its value
+    from one member of the stored URL or one value."""
+    if not isinstance(invocation, dict) or set(invocation) != {"actions"} or not isinstance(invocation["actions"], list) \
+            or not invocation["actions"]:
+        return False
+    named = []
+    for entry in invocation["actions"]:
+        if not isinstance(entry, dict) or set(entry) != {"action", "keys"} \
+                or not re.match(r"^lambda:[A-Za-z]+$", str(entry["action"])) or not isinstance(entry["keys"], dict) \
+                or list(entry["keys"]) != sorted(entry["keys"]):
+            return False
+        named.append(entry["action"])
+        for key, source in entry["keys"].items():
+            if not re.match(r"^[a-z0-9-]+:[A-Za-z/]+$", key) or not isinstance(source, dict) or len(source) != 1 \
+                    or not (NAME_RE.match(str(source.get("member", ""))) or isinstance(source.get("value"), str)):
+                return False
+    return len(named) == len(set(named))
 
 
 def _web_identity_session_holds(session: object) -> bool:
@@ -1541,6 +1667,15 @@ def main(argv: list[str] | None = None) -> int:
                           f"CloudWatch user guide does (run tools/aws/fetch_cloudwatch_promql_permissions.py)",
                           file=sys.stderr)
                     return 1
+            function_url_permissions = load_function_url_permissions()
+            if args.source_dir is None and function_url_permissions is not None:
+                import fetch_lambda_function_url_permissions
+                if fetch_lambda_function_url_permissions.stale(function_url_permissions,
+                                                               *fetch_lambda_function_url_permissions.fetch_all()):
+                    print(f"error: {FUNCTION_URL_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the AWS "
+                          f"Lambda developer guide does (run tools/aws/fetch_lambda_function_url_permissions.py)",
+                          file=sys.stderr)
+                    return 1
             models = _routes(args.routes)["models"]
             query = s3_query_parameters()
             upstream = with_endpoint_operations(authorized_actions(documents, page, models, query), documents,
@@ -1563,6 +1698,7 @@ def main(argv: list[str] | None = None) -> int:
                     "returnedOnlyIf": returned_only_if(documents, load_response_permissions()),
                     "webIdentityClaims": web_identity_claims(claim_keys),
                     "webIdentitySession": web_identity_session(web_session),
+                    "functionUrlInvocation": function_url_invocation(documents, function_url_permissions),
                     "scopeNamespaces": scopes}
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:
