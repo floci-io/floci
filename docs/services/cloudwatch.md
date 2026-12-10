@@ -1131,7 +1131,9 @@ its `Maximum` and whose `Sum` is `Minimum` times `SampleCount` counts, as raw va
 `Values`/`Counts` do. Such a period is missing data. With `EvaluateLowSampleCountPercentile` set to
 `ignore`, the alarm keeps its state while an evaluated period has fewer than 10/(1-p) samples,
 with p the percentile as a fraction (1000 samples for `p99`), or 10/p below `p50`. Other extended
-statistics, such as `tm99` or `PR(:300)`, are stored and returned but not evaluated.
+statistics, such as `tm99` or `PR(:300)`, are stored and returned but not evaluated. Both protocols
+and `AWS::CloudWatch::Alarm` keep `EvaluateLowSampleCountPercentile`, and an SNS notification for a
+percentile alarm names it with `StatisticType` `ExtendedStatistic`.
 
 ### Metric-math alarm definitions
 

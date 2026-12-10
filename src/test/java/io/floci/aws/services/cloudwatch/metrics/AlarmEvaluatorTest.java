@@ -329,6 +329,57 @@ class AlarmEvaluatorTest {
     }
 
     @Test
+    void zeroWeightValuesDoNotHideTheObservedOnes() {
+        MetricDatum unseen = MetricDatum.of("TargetResponseTime", null, 7, List.of(),
+                (Instant.now().getEpochSecond() / 60) * 60 - 30);
+        unseen.setSampleCount(0);
+        unseen.setSum(0);
+        unseen.setMinimum(7);
+        unseen.setMaximum(7);
+        metricsService.putMetricData("AWS/ApplicationELB", List.of(unseen), REGION);
+        publishLatencies(11);
+        MetricAlarm alarm = percentileAlarm("p50", 10.0);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("ALARM"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void fractionalWeightsReachTheLowestValueForALowPercentile() {
+        long timestamp = (Instant.now().getEpochSecond() / 60) * 60 - 30;
+        List<MetricDatum> halves = new ArrayList<>();
+        for (double value : new double[] {10, 100}) {
+            MetricDatum half = MetricDatum.of("TargetResponseTime", null, value, List.of(), timestamp);
+            half.setSampleCount(0.5);
+            half.setSum(value / 2);
+            half.setMinimum(value);
+            half.setMaximum(value);
+            halves.add(half);
+        }
+        metricsService.putMetricData("AWS/ApplicationELB", halves, REGION);
+        MetricAlarm alarm = percentileAlarm("p50", 50.0);
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("OK"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
+    void theLowSampleRuleDoesNotCoverP0() {
+        publishLatencies(oneToTen());
+        MetricAlarm alarm = percentileAlarm("p0", 0.5);
+        alarm.setEvaluateLowSampleCountPercentile("ignore");
+
+        evaluator.evaluate(alarm);
+
+        verify(metricsService).setAlarmState(
+                eq(alarm.getAlarmName()), eq("ALARM"), anyString(), any(), eq(REGION));
+    }
+
+    @Test
     void skipsAlarmsOnExtendedStatisticsOtherThanPercentiles() {
         MetricAlarm alarm = percentileAlarm("tm99", 1.0);
 

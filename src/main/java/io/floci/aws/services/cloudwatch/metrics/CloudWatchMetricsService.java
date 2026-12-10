@@ -39,7 +39,9 @@ import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.math.MathContext;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -466,24 +468,30 @@ public class CloudWatchMetricsService implements Resettable {
     public List<PercentileDatapoint> getMetricPercentiles(String namespace, String metricName,
                                                           List<Dimension> dimensions,
                                                           Instant startTime, Instant endTime,
-                                                          int periodSeconds, double percentile,
+                                                          int periodSeconds, BigDecimal percentile,
                                                           String unit, String region) {
         Map<Long, List<MetricDatum>> buckets = periodBuckets(namespace, metricName, dimensions,
                 startTime, endTime, periodSeconds, unit, region);
         List<PercentileDatapoint> result = new ArrayList<>();
         for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
-            List<MetricDatum> samples = entry.getValue();
-            if (!samples.stream().allMatch(CloudWatchMetricsService::hasRecoverableSamples)) {
+            // A value published with a zero count was never observed.
+            List<MetricDatum> samples = new ArrayList<>(entry.getValue().stream()
+                    .filter(sample -> sample.getSampleCount() != 0)
+                    .toList());
+            if (samples.isEmpty() || !samples.stream().allMatch(CloudWatchMetricsService::hasRecoverableSamples)) {
                 continue;
             }
             samples.sort(Comparator.comparingDouble(MetricDatum::getMinimum));
             double count = samples.stream().mapToDouble(MetricDatum::getSampleCount).sum();
-            double rank = Math.max(Math.ceil(percentile * count / 100), 1);
-            double seen = 0;
+            // Nearest rank: the smallest value whose cumulative weight reaches the percentile's share
+            // of the total, computed in decimal so p99.9 of 10,000 samples is exactly 9,990.
+            BigDecimal target = percentile.multiply(BigDecimal.valueOf(count))
+                    .divide(BigDecimal.valueOf(100), MathContext.DECIMAL64);
+            BigDecimal seen = BigDecimal.ZERO;
             double value = samples.getLast().getMinimum();
             for (MetricDatum sample : samples) {
-                seen += sample.getSampleCount();
-                if (seen >= rank) {
+                seen = seen.add(BigDecimal.valueOf(sample.getSampleCount()));
+                if (seen.compareTo(target) >= 0) {
                     value = sample.getMinimum();
                     break;
                 }
@@ -497,8 +505,9 @@ public class CloudWatchMetricsService implements Resettable {
     private static boolean hasRecoverableSamples(MetricDatum datum) {
         double count = datum.getSampleCount();
         double value = datum.getMinimum();
+        double expected = value * count;
         return count > 0 && value >= 0 && value == datum.getMaximum()
-                && Math.abs(datum.getSum() - value * count) <= 1e-9 * Math.max(1, Math.abs(datum.getSum()));
+                && Math.abs(datum.getSum() - expected) <= 1e-9 * Math.max(Math.abs(datum.getSum()), Math.abs(expected));
     }
 
     private Map<Long, List<MetricDatum>> periodBuckets(String namespace, String metricName,

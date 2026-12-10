@@ -14,6 +14,8 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.math.BigDecimal;
+import java.math.MathContext;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -237,7 +239,7 @@ public class AlarmEvaluator {
 
         Double[] buckets = new Double[range];
         boolean[] lowSamples = new boolean[range];
-        Double percentile = percentileOf(alarm);
+        BigDecimal percentile = percentileOf(alarm);
         if (percentile == null) {
             List<CloudWatchMetricsService.Datapoint> retrieved = metricsService.getMetricStatistics(
                     alarm.getNamespace(), alarm.getMetricName(), alarm.getDimensions(),
@@ -249,14 +251,15 @@ public class AlarmEvaluator {
                 }
             }
         } else {
-            double minimumSamples = minimumSignificantSamples(percentile);
+            BigDecimal minimumSamples = minimumSignificantSamples(percentile);
             for (CloudWatchMetricsService.PercentileDatapoint dp : metricsService.getMetricPercentiles(
                     alarm.getNamespace(), alarm.getMetricName(), alarm.getDimensions(),
                     start, end, period, percentile, alarm.getUnit(), region)) {
                 int index = bucketIndex(dp.timestamp(), period, oldestBucket);
                 if (index >= 0 && index < range) {
                     buckets[index] = dp.value();
-                    lowSamples[index] = dp.sampleCount() < minimumSamples;
+                    lowSamples[index] = minimumSamples != null
+                            && BigDecimal.valueOf(dp.sampleCount()).compareTo(minimumSamples) < 0;
                 }
             }
         }
@@ -540,25 +543,29 @@ public class AlarmEvaluator {
     }
 
     /** The percentile an alarm's {@code pNN} ExtendedStatistic names, or null when it has none. */
-    private static Double percentileOf(MetricAlarm alarm) {
+    private static BigDecimal percentileOf(MetricAlarm alarm) {
         String statistic = alarm.getExtendedStatistic();
         if ((alarm.getStatistic() != null && !alarm.getStatistic().isBlank())
                 || statistic == null || !PERCENTILE.matcher(statistic).matches()) {
             return null;
         }
-        return Double.parseDouble(statistic.substring(1));
+        return new BigDecimal(statistic.substring(1));
     }
 
     /**
      * The fewest samples a period needs before a percentile is statistically significant, below
-     * which an alarm set to ignore low sample counts keeps its state: 10/(1-p) from p50 up to p100,
-     * 10/p below p50, as CloudWatch documents.
+     * which an alarm set to ignore low sample counts keeps its state: 10/(1-p) from p50 up to but
+     * excluding p100, 10/p above p0 and below p50, as CloudWatch documents. Null for p0 and p100,
+     * which the rule does not cover.
      */
-    private static double minimumSignificantSamples(double percentile) {
-        if (percentile >= 100) {
-            return 0;
+    private static BigDecimal minimumSignificantSamples(BigDecimal percentile) {
+        BigDecimal hundred = BigDecimal.valueOf(100);
+        if (percentile.signum() == 0 || percentile.compareTo(hundred) >= 0) {
+            return null;
         }
-        return percentile >= 50 ? 1000 / (100 - percentile) : 1000 / percentile;
+        BigDecimal divisor = percentile.compareTo(BigDecimal.valueOf(50)) >= 0
+                ? hundred.subtract(percentile) : percentile;
+        return BigDecimal.valueOf(1000).divide(divisor, MathContext.DECIMAL64);
     }
 
     private static boolean isEvaluable(MetricAlarm alarm) {
