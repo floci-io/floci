@@ -511,6 +511,21 @@ class Ec2ContainerManagerTest {
                 Ec2ContainerManager.sshdInstallProbeCommand())), Duration.ofSeconds(3));
     }
 
+    /** In a host-recovery burst every setup slot can be busy; a restarted guest waits its turn rather than going without sshd. */
+    @Test
+    void startWaitsForASetupSlotWhenEveryOneIsBusy() throws Exception {
+        StartedInstance started = startStoppedInstance("i-ssh-busy", null, 16);
+        List<String[]> execs = started.execs();
+
+        awaitUntil(() -> started.manager().guestSetupSlots().hasQueuedThreads(), Duration.ofSeconds(3));
+        assertFalse(execs.stream().anyMatch(cmd -> Arrays.equals(cmd, Ec2ContainerManager.sshdInstallProbeCommand())),
+                "the setup ran without a slot");
+        started.manager().guestSetupSlots().release(16);
+        awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd,
+                Ec2ContainerManager.sshdInstallProbeCommand())), Duration.ofSeconds(3));
+        awaitUntil(() -> started.manager().freeGuestSetupSlots() == 16, Duration.ofSeconds(3));
+    }
+
     /** A systemd guest starts sshd from the image's own unit; a second one would race it for port 22. */
     @Test
     void startLeavesSshdToTheInitOfASystemdGuest() throws Exception {
@@ -540,6 +555,11 @@ class Ec2ContainerManagerTest {
     }
 
     private static StartedInstance startStoppedInstance(String instanceId, String[] containerCmd) throws Exception {
+        return startStoppedInstance(instanceId, containerCmd, 0);
+    }
+
+    private static StartedInstance startStoppedInstance(String instanceId, String[] containerCmd, int slotsHeld)
+            throws Exception {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)).thenReturn(true);
         DockerClient dockerClient = mock(DockerClient.class);
@@ -559,6 +579,7 @@ class Ec2ContainerManagerTest {
         instance.setInstanceId(instanceId);
         instance.setDockerContainerId(TEST_CONTAINER_ID);
         instance.setContainerBridgeIp("10.0.1.10");
+        manager.guestSetupSlots().acquire(slotsHeld);
         manager.start(instance);
         awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(5));
         return new StartedInstance(manager, execs);

@@ -1631,20 +1631,26 @@ public class Ec2ContainerManager {
      *
      * <p>Not on {@link #executor}: the start runs on one of its workers, and its backpressure
      * blocks a submitter while the queue is full, so with every worker submitting nothing would
-     * drain it. A setup that finds no free slot is skipped and logged rather than waited for.
+     * drain it. A setup waits for a free slot on its own virtual thread, holding no lifecycle worker,
+     * and stands down if the instance left {@code running} meanwhile.
      */
     private void setUpGuestWhileRunning(Instance instance, String containerId, InstanceState running,
                                         boolean setUpMetadataEndpoint) {
         String instanceId = instance.getInstanceId();
-        if (!guestSetupSlots.tryAcquire()) {
-            LOG.warnv("Skipped guest setup (link-local IMDS, sshd) for EC2 instance {0}: {1} setups already running",
-                    instanceId, GUEST_SETUP_CONCURRENCY);
-            return;
-        }
         BooleanSupplier stillRunning = () -> instance.getState() == running;
         try {
             Thread.ofVirtual().name("ec2-guest-setup-" + instanceId).start(() -> {
                 try {
+                    guestSetupSlots.acquire();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    LOG.warnv("Gave up the guest setup of EC2 instance {0} while waiting for a slot", instanceId);
+                    return;
+                }
+                try {
+                    if (!stillRunning.getAsBoolean()) {
+                        return;
+                    }
                     if (setUpMetadataEndpoint) {
                         configureLinkLocalMetadataEndpoint(containerId, instanceId,
                                 metadataHost(instance, containerId), config.services().ec2().imdsPort(), stillRunning);
@@ -1660,7 +1666,6 @@ public class Ec2ContainerManager {
                 }
             });
         } catch (RuntimeException e) {
-            guestSetupSlots.release();
             LOG.warnv("Could not schedule the guest setup of EC2 instance {0}: {1}", instanceId, e.getMessage());
         }
     }
@@ -1683,6 +1688,11 @@ public class Ec2ContainerManager {
     /** Setup slots not held by a running guest setup; all are free once every setup has finished. */
     int freeGuestSetupSlots() {
         return guestSetupSlots.availablePermits();
+    }
+
+    /** The setup slots themselves, so a test can hold them all as a burst of slow setups would. */
+    Semaphore guestSetupSlots() {
+        return guestSetupSlots;
     }
 
     ContainerLiveness probeContainer(String containerId) {
@@ -2258,7 +2268,10 @@ public class Ec2ContainerManager {
             if (restoredMetadata) {
                 persist(instance);
             }
-            setUpGuestWhileRunning(instance, containerId, instance.getState(), restoredMetadata);
+            InstanceState state = instance.getState();
+            if (state != null && "running".equals(state.getName())) {
+                setUpGuestWhileRunning(instance, containerId, state, restoredMetadata);
+            }
         });
     }
 
