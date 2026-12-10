@@ -1390,18 +1390,18 @@ class SsmServiceTest {
         ssmService.createDocument("Doc3", "{}", "Command", "us-west-2");
 
         List<SsmDocument> eastDocs = ssmService.listDocuments("us-east-1", null);
-        assertEquals(5, eastDocs.size());
+        assertEquals(6, eastDocs.size());
         assertTrue(eastDocs.stream().anyMatch(d -> "Doc1".equals(d.getName())));
         assertTrue(eastDocs.stream().anyMatch(d -> "Doc2".equals(d.getName())));
 
         List<SsmDocument> westDocs = ssmService.listDocuments("us-west-2", Map.of());
-        assertEquals(4, westDocs.size());
+        assertEquals(5, westDocs.size());
         assertTrue(westDocs.stream().anyMatch(d -> "Doc3".equals(d.getName())));
         assertFalse(westDocs.stream().anyMatch(d -> "Doc1".equals(d.getName()) || "Doc2".equals(d.getName())));
 
-        // Filter by DocumentType
+        // Filter by DocumentType, which the AWS-managed agent document now also answers to.
         List<SsmDocument> commandDocs = ssmService.listDocuments("us-east-1", Map.of("DocumentType", List.of("Command")));
-        assertEquals(1, commandDocs.size());
+        assertEquals(2, commandDocs.size());
         assertEquals("Doc1", commandDocs.get(0).getName());
 
         // Filter by Name
@@ -1417,16 +1417,16 @@ class SsmServiceTest {
         List<SsmDocument> selfDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("Self")));
         assertEquals(2, selfDocs.size());
         List<SsmDocument> allDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("All")));
-        assertEquals(5, allDocs.size());
+        assertEquals(6, allDocs.size());
 
         // Amazon selects the built-in documents.
         List<SsmDocument> amazonDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("Amazon")));
-        assertEquals(3, amazonDocs.size());
+        assertEquals(4, amazonDocs.size());
         assertTrue(amazonDocs.stream().allMatch(d -> "Amazon".equals(d.getOwner())));
 
         // Filter by PlatformTypes (all documents default to Windows/Linux/MacOS)
         List<SsmDocument> windowsDocs = ssmService.listDocuments("us-east-1", Map.of("PlatformTypes", List.of("Windows")));
-        assertEquals(5, windowsDocs.size());
+        assertEquals(6, windowsDocs.size());
         List<SsmDocument> aixDocs = ssmService.listDocuments("us-east-1", Map.of("PlatformTypes", List.of("AIX")));
         assertTrue(aixDocs.isEmpty());
     }
@@ -1439,7 +1439,7 @@ class SsmServiceTest {
         List<SsmDocument> documents = ssmService.listDocuments("us-west-2", null);
 
         assertEquals(List.of("AWS-StartPortForwardingSession", "AWS-StartPortForwardingSessionToRemoteHost",
-                        "AWS-StartSSHSession", "WestDoc"),
+                        "AWS-StartSSHSession", "AWS-UpdateSSMAgent", "WestDoc"),
                 documents.stream().map(SsmDocument::getName).sorted().toList());
     }
 
@@ -1463,7 +1463,7 @@ class SsmServiceTest {
         assertEquals("123456789012", accountDocs.get(0).getOwner());
 
         List<SsmDocument> unfilteredDocs = service.listDocuments("us-east-1", null);
-        assertEquals(4, unfilteredDocs.size());
+        assertEquals(5, unfilteredDocs.size());
         assertEquals("123456789012", unfilteredDocs.stream()
                 .filter(d -> "LegacyDoc".equals(d.getName())).findFirst().orElseThrow().getOwner());
 
