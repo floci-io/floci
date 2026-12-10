@@ -237,7 +237,8 @@ class CognitoOAuthControllerTest {
         when(cognitoService.describeIdentityProvider(POOL_ID, "ExampleOidc")).thenReturn(provider);
         when(cognitoService.getIdentityProviderCallbackEndpoint(POOL_ID))
                 .thenReturn("http://localhost:4566/cognito-idp/oauth2/idpresponse");
-        when(cognitoService.provisionFederatedUser(eq(POOL_ID), eq(provider), eq("provider-subject"), any(), any()))
+        when(cognitoService.provisionFederatedUser(eq(POOL_ID), eq(provider), eq("provider-subject"),
+                any(), any(), eq(CLIENT_ID)))
                 .thenReturn(user());
         CognitoOidcClient oidcClient = mock(CognitoOidcClient.class);
         when(oidcClient.exchangeCode(eq(provider), eq("provider-code"), any()))

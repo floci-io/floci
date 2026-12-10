@@ -70,6 +70,7 @@ import tools.jackson.databind.node.ArrayNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.net.URLEncoder;
@@ -105,6 +106,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
@@ -223,6 +225,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private final Object[] poolLocks = newUserLockStripes();
     // Reserve names per account through registration callbacks, without blocking their admin requests.
     private final Set<String> userCreatesInFlight = ConcurrentHashMap.newKeySet();
+    private final Map<FederatedIdentityKey, FederatedCreation> federatedCreatesInFlight = new ConcurrentHashMap<>();
+
+    private record FederatedIdentityKey(String accountId, String poolId, String providerName, String subject) {
+    }
+
+    private record FederatedCreation(Thread owner, CompletableFuture<Void> completed) {
+    }
 
     // Keyed by session token; contains SRP ephemeral state (bPrivate, B, A, secretBlock)
     private final CognitoAuthFlowHandler authFlowHandler;
@@ -3149,11 +3158,79 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     public CognitoUser provisionFederatedUser(String userPoolId, IdentityProvider provider, String subject,
                                                String issuer, Map<String, String> mappedAttributes) {
+        return provisionFederatedUser(userPoolId, provider, subject, issuer, mappedAttributes, null);
+    }
+
+    public CognitoUser provisionFederatedUser(String userPoolId, IdentityProvider provider, String subject,
+                                               String issuer, Map<String, String> mappedAttributes, String clientId) {
         UserPool pool = describeUserPool(userPoolId);
+        while (true) {
+            if (findFederatedUser(userPoolId, provider.getProviderName(), subject).isPresent()) {
+                CognitoUser reconciled = reconcileFederatedUser(userPoolId, provider, subject,
+                        issuer, mappedAttributes, null);
+                if (reconciled != null) {
+                    return reconciled;
+                }
+                continue;
+            }
+
+            FederatedIdentityKey creationKey = new FederatedIdentityKey(regionResolver.getAccountId(),
+                    userPoolId, provider.getProviderName(), subject);
+            FederatedCreation creation = new FederatedCreation(Thread.currentThread(), new CompletableFuture<>());
+            FederatedCreation inFlight = federatedCreatesInFlight.putIfAbsent(creationKey, creation);
+            if (inFlight != null) {
+                if (inFlight.owner() == Thread.currentThread()) {
+                    throw new AwsException("UsernameExistsException", "User creation is already in progress", 400);
+                }
+                inFlight.completed().join();
+                continue;
+            }
+            try {
+                CognitoUser newUser = null;
+                if (findFederatedUser(userPoolId, provider.getProviderName(), subject).isEmpty()) {
+                    newUser = new CognitoUser();
+                    newUser.setUsername(generatedFederatedUsername(pool, provider, subject));
+                    newUser.setUserPoolId(userPoolId);
+                    newUser.getAttributes().put("sub", UUID.randomUUID().toString());
+                    newUser.getAttributes().putAll(mappedAttributes);
+                    newUser.setFederatedAutoProvisioned(true);
+                    UserPoolClient client = null;
+                    if (clientId != null) {
+                        client = new UserPoolClient();
+                        client.setClientId(clientId);
+                        client.setUserPoolId(userPoolId);
+                    }
+                    CognitoAuthFlowHandler.PreSignUpResponse response = authFlowHandler.firePreSignUp(
+                            pool, client, newUser, Map.of(), Map.of(), "PreSignUp_ExternalProvider");
+                    if (response.autoVerifyEmail()) {
+                        newUser.getAttributes().put("email_verified", "true");
+                    }
+                    if (response.autoVerifyPhone()) {
+                        newUser.getAttributes().put("phone_number_verified", "true");
+                    }
+                }
+                CognitoUser reconciled = reconcileFederatedUser(userPoolId, provider, subject,
+                        issuer, mappedAttributes, newUser);
+                if (reconciled != null) {
+                    return reconciled;
+                }
+            } finally {
+                federatedCreatesInFlight.remove(creationKey, creation);
+                creation.completed().complete(null);
+            }
+        }
+    }
+
+    private CognitoUser reconcileFederatedUser(String userPoolId, IdentityProvider provider,
+                                                String subject, String issuer, Map<String, String> mappedAttributes,
+                                                CognitoUser newUser) {
         while (true) {
             String targetUsername = findFederatedUser(userPoolId, provider.getProviderName(), subject)
                     .map(CognitoUser::getUsername)
-                    .orElseGet(() -> generatedFederatedUsername(pool, provider, subject));
+                    .orElseGet(() -> newUser == null ? null : newUser.getUsername());
+            if (targetUsername == null) {
+                return null;
+            }
             Object lock = userLock(userPoolId, targetUsername);
             synchronized (lock) {
                 synchronized (identityLinkLock) {
@@ -3170,21 +3247,22 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                             throw new AwsException("NotAuthorizedException", "User is disabled.", 400);
                         }
                     } else {
+                        if (newUser == null) {
+                            return null;
+                        }
                         if (userStore.get(userKey(userPoolId, targetUsername)).isPresent()) {
                             throw new AwsException("UsernameExistsException", "User already exists", 400);
                         }
-                        user = new CognitoUser();
-                        user.setUsername(targetUsername);
-                        user.setUserPoolId(userPoolId);
-                        user.getAttributes().put("sub", UUID.randomUUID().toString());
-                        user.setFederatedAutoProvisioned(true);
+                        user = newUser;
                     }
                     // Determine whether this is a linked local profile or a federated profile
                     // with a permanent password before reconciliation overwrites identities.
                     boolean linkedOrPermanent = existing.isPresent()
                             && (!user.isFederatedAutoProvisioned()
                                     || (user.getPasswordHash() != null && !user.isTemporaryPassword()));
-                    user.getAttributes().putAll(mappedAttributes);
+                    if (user != newUser) {
+                        user.getAttributes().putAll(mappedAttributes);
+                    }
                     user.setFederatedProviderName(provider.getProviderName());
                     user.setFederatedSubject(subject);
                     updateFederatedIdentity(user, provider, subject, issuer);
