@@ -36,6 +36,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -112,6 +113,18 @@ class AslExecutorExecutionBudgetTest {
 
         assertTimedOut(execution);
         assertEquals(List.of("TaskStateEntered", "ActivityScheduled", "ActivityStarted", "ExecutionTimedOut"), types());
+    }
+
+    @Test
+    void callbackActivityRegistersItsPhysicalArn() {
+        advanceOnceTheTokenIsRegistered();
+
+        run("""
+                {"StartAt":"Await","TimeoutSeconds":1,"States":{
+                  "Await":{"Type":"Task","Resource":"%s.waitForTaskToken","End":true}}}
+                """.formatted(ACTIVITY_ARN));
+
+        verify(tokens).registerPendingToken(anyString(), eq(ACCOUNT), eq(ACTIVITY_ARN));
     }
 
     @Test

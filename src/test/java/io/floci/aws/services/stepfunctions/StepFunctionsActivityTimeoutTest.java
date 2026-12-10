@@ -5,15 +5,27 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.stepfunctions.model.Activity;
+import io.floci.aws.services.stepfunctions.model.ActivityTask;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.reflect.Field;
+import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -65,5 +77,92 @@ class StepFunctionsActivityTimeoutTest {
         service.registerPendingToken("live", OWNER, ACTIVITY);
         service.enqueueActivityTask(ACTIVITY, "live", "{\"live\":true}");
         assertEquals("live", service.getActivityTask(ACTIVITY, "worker").getTaskToken());
+    }
+
+    @Test
+    void claimedAttemptStillInQueueIsSkippedForTheNextWorker() {
+        service.registerPendingToken("claimed", OWNER, ACTIVITY);
+        service.enqueueActivityTask(ACTIVITY, "claimed", "{}");
+        service.claimPendingTask("claimed", new StepFunctionsService.TaskResult(
+                JacksonConfig.jsonMapper().createObjectNode(), null));
+
+        service.registerPendingToken("live", OWNER, ACTIVITY);
+        service.enqueueActivityTask(ACTIVITY, "live", "{\"live\":true}");
+        assertEquals("live", service.getActivityTask(ACTIVITY, "worker").getTaskToken());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void retiringOneActivityDoesNotBlockOtherTokenHeartbeatsDuringQueueRemoval(boolean expired) throws Exception {
+        BlockingQueue<ActivityTask> queue = observedQueue();
+        CountDownLatch removing = new CountDownLatch(1);
+        CountDownLatch finishRemoving = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            removing.countDown();
+            assertTrue(finishRemoving.await(5, TimeUnit.SECONDS));
+            return invocation.callRealMethod();
+        }).when(queue).removeIf(any());
+        doAnswer(invocation -> {
+            removing.countDown();
+            assertTrue(finishRemoving.await(5, TimeUnit.SECONDS));
+            return invocation.callRealMethod();
+        }).when(queue).remove(any());
+
+        service.registerPendingToken("retired", OWNER, ACTIVITY);
+        service.enqueueActivityTask(ACTIVITY, "retired", "{}");
+        service.registerPendingToken("other", OWNER, ACTIVITY);
+        try (ExecutorService workers = Executors.newFixedThreadPool(2)) {
+            Future<?> retirement = workers.submit(() -> {
+                if (expired) {
+                    long now = service.lastTaskHeartbeatNanos("retired") + TimeUnit.SECONDS.toNanos(1);
+                    service.expirePendingToken("retired", now, now, Long.MAX_VALUE, 0);
+                } else {
+                    service.discardPendingToken("retired");
+                }
+            });
+            try {
+                assertTrue(removing.await(2, TimeUnit.SECONDS));
+                workers.submit(() -> service.sendTaskHeartbeat("other")).get(2, TimeUnit.SECONDS);
+            } finally {
+                finishRemoving.countDown();
+            }
+            retirement.get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    void delayedCleanupCannotRemoveNewTaskWithReusedToken() throws Exception {
+        BlockingQueue<ActivityTask> queue = observedQueue();
+        CountDownLatch removing = new CountDownLatch(1);
+        CountDownLatch finishRemoving = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            removing.countDown();
+            assertTrue(finishRemoving.await(5, TimeUnit.SECONDS));
+            return invocation.callRealMethod();
+        }).when(queue).remove(any());
+
+        service.registerPendingToken("reused", OWNER, ACTIVITY);
+        service.enqueueActivityTask(ACTIVITY, "reused", "{\"generation\":1}");
+        try (ExecutorService workers = Executors.newSingleThreadExecutor()) {
+            Future<?> retirement = workers.submit(() -> service.discardPendingToken("reused"));
+            try {
+                assertTrue(removing.await(2, TimeUnit.SECONDS));
+                service.registerPendingToken("reused", OWNER, ACTIVITY);
+                service.enqueueActivityTask(ACTIVITY, "reused", "{\"generation\":2}");
+            } finally {
+                finishRemoving.countDown();
+            }
+            retirement.get(2, TimeUnit.SECONDS);
+        }
+        assertEquals("{\"generation\":2}", service.getActivityTask(ACTIVITY, "worker").getInput());
+    }
+
+    @SuppressWarnings("unchecked")
+    private BlockingQueue<ActivityTask> observedQueue() throws ReflectiveOperationException {
+        Field field = StepFunctionsService.class.getDeclaredField("activityQueues");
+        field.setAccessible(true);
+        BlockingQueue<ActivityTask> queue = spy(new LinkedBlockingQueue<ActivityTask>());
+        ((Map<String, BlockingQueue<ActivityTask>>) field.get(service)).put(ACTIVITY, queue);
+        return queue;
     }
 }
