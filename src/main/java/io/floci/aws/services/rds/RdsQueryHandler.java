@@ -14,6 +14,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
 import io.floci.aws.services.docdb.DocDbQueryHandler;
+import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.neptune.NeptuneQueryHandler;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
@@ -3486,6 +3487,20 @@ public class RdsQueryHandler {
         return xml.end("DBClusterAutomatedBackup").build();
     }
 
+    /**
+     * The standby zone of a Multi-AZ instance. No create or modify parameter carries it: RDS joins
+     * the instance to a second zone of its DB subnet group, so the pairing follows the primary zone.
+     */
+    private String secondaryAvailabilityZone(DbInstance i) {
+        String primary = i.getAvailabilityZone() != null
+                ? i.getAvailabilityZone() : config.defaultAvailabilityZone();
+        Map<String, String> subnetZones = i.getSubnetAvailabilityZones();
+        List<String> candidates = subnetZones == null || subnetZones.isEmpty()
+                ? Ec2Service.modelledAvailabilityZones(regionResolver.regionOf(i.getDbInstanceArn()))
+                : subnetZones.values().stream().filter(zone -> zone != null).distinct().sorted().toList();
+        return candidates.stream().filter(zone -> !zone.equals(primary)).findFirst().orElse(null);
+    }
+
     private String dbInstanceXml(DbInstance i) {
         return new XmlBuilder().start("DBInstance").raw(dbInstanceInnerXml(i)).end("DBInstance").build();
     }
@@ -3625,8 +3640,14 @@ public class RdsQueryHandler {
            .elem("Iops", iops(i))
            .elem("StorageThroughput", storageThroughput(i))
            .elem("PubliclyAccessible", i.isPubliclyAccessible())
-           .elem("AvailabilityZone", i.getAvailabilityZone() != null ? i.getAvailabilityZone() : config.defaultAvailabilityZone())
-           .elem("PreferredMaintenanceWindow", i.getPreferredMaintenanceWindow() != null
+           .elem("AvailabilityZone", i.getAvailabilityZone() != null ? i.getAvailabilityZone() : config.defaultAvailabilityZone());
+        // A cluster member takes its zone from the cluster, which reports the pairing on its own.
+        String secondaryZone = i.isMultiAz() && i.getDbClusterIdentifier() == null
+                ? secondaryAvailabilityZone(i) : null;
+        if (secondaryZone != null) {
+            xml.elem("SecondaryAvailabilityZone", secondaryZone);
+        }
+        xml.elem("PreferredMaintenanceWindow", i.getPreferredMaintenanceWindow() != null
                    ? i.getPreferredMaintenanceWindow() : DbInstanceSettings.DEFAULT_MAINTENANCE_WINDOW)
            .elem("PreferredBackupWindow", i.getPreferredBackupWindow() != null
                    ? i.getPreferredBackupWindow() : DbInstanceSettings.DEFAULT_BACKUP_WINDOW)

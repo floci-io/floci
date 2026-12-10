@@ -488,6 +488,31 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void describeDbInstances_reportsTheStandbyZoneOfAMultiAzInstance() {
+        // No request field sets the standby zone: RDS picks a second zone from the DB subnet group,
+        // and Terraform's aws_db_instance reads the answer back as drift when it is absent.
+        DbInstance instance = makeInstance("multiaz");
+        instance.setAvailabilityZone("us-east-1a");
+        instance.setMultiAz(true);
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+        assertTrue(body.contains("<SecondaryAvailabilityZone>us-east-1b</SecondaryAvailabilityZone>"), body);
+    }
+
+    @Test
+    void describeDbInstances_reportsNoStandbyZoneWithoutMultiAz() {
+        DbInstance instance = makeInstance("singleaz");
+        instance.setAvailabilityZone("us-east-1a");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+        assertFalse(body.contains("SecondaryAvailabilityZone"), body);
+    }
+
+    @Test
     void describeDbInstances_echoesPubliclyAccessible() {
         // AWS returns the requested value; a hard-coded false read back as drift for any client
         // that persists it (Terraform's aws_db_instance re-issued ModifyDBInstance every apply).
