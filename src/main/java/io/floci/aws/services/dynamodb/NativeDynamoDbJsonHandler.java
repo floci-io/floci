@@ -1278,8 +1278,10 @@ public class NativeDynamoDbJsonHandler {
             TableDefinition table = dynamoDbService.requireTableForItemCall(tableName, region);
             String pkName = table.getPartitionKeyName();
             JsonNode pkValue = itemOrKey.get(pkName);
-            if (pkValue == null) return;
-            ObjectNode metrics = itemCollectionEntry(pkName, pkValue);
+            if (pkValue == null || !hasItemCollections(table)) {
+                return;
+            }
+            ObjectNode metrics = itemCollectionEntry(pkName, normalizedKeyValue(pkName, pkValue));
             response.set("ItemCollectionMetrics", metrics);
         } catch (Exception ignored) {}
     }
@@ -1317,14 +1319,17 @@ public class NativeDynamoDbJsonHandler {
             ArrayNode entries = result.putArray(entry.getKey());
             for (JsonNode keyNode : entry.getValue()) {
                 JsonNode value = keyNode.get(pkName);
-                JsonNode normalized = DynamoDbNumberUtils.normalizeNumbersInItem(
-                        objectMapper.createObjectNode().set(pkName, value)).get(pkName);
+                JsonNode normalized = normalizedKeyValue(pkName, value);
                 if (seen.add(normalized.toString())) {
                     entries.add(itemCollectionEntry(pkName, plainSpelling ? plainNumber(value) : normalized));
                 }
             }
         }
         return result;
+    }
+
+    private JsonNode normalizedKeyValue(String keyName, JsonNode value) {
+        return DynamoDbNumberUtils.normalizeNumbersInItem(objectMapper.createObjectNode().set(keyName, value)).get(keyName);
     }
 
     private JsonNode plainNumber(JsonNode value) {

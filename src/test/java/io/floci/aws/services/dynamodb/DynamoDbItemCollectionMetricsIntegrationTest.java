@@ -14,6 +14,7 @@ import java.util.UUID;
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static org.hamcrest.Matchers.anEmptyMap;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
@@ -118,6 +119,18 @@ class DynamoDbItemCollectionMetricsIntegrationTest {
         String member = returnMetrics == null ? "" : ",\"ReturnItemCollectionMetrics\":\"" + returnMetrics + "\"";
         String tokenMember = token == null ? "" : ",\"ClientRequestToken\":\"" + token + "\"";
         return "{\"TransactItems\":[" + String.join(",", actions) + "]" + member + tokenMember + "}";
+    }
+
+    private static String keyOf(String pk, String sk) {
+        return "{\"pk\":" + pk + ",\"sk\":" + s(sk) + "}";
+    }
+
+    private static String sized(String table, String members) {
+        return "{\"TableName\":\"" + table + "\"," + members + ",\"ReturnItemCollectionMetrics\":\"SIZE\"}";
+    }
+
+    private static String setV() {
+        return ",\"UpdateExpression\":\"SET v = :v\",\"ExpressionAttributeValues\":{\":v\":" + n("1") + "}";
     }
 
     private static String entries(String key, String pkType) {
@@ -228,5 +241,31 @@ class DynamoDbItemCollectionMetricsIntegrationTest {
         ddb("TransactWriteItems", transact(null, null, txPut(lsi, s("x2"), "1")))
                 .statusCode(200)
                 .body("ItemCollectionMetrics", nullValue());
+    }
+
+    @Test
+    void singleItemWritesLeaveOutMetricsOnTablesWithoutLocalIndexes() {
+        ddb("PutItem", sized(plain, "\"Item\":" + keyOf(s("y1"), "1")))
+                .statusCode(200)
+                .body("ItemCollectionMetrics", nullValue());
+        ddb("UpdateItem", sized(plain, "\"Key\":" + keyOf(s("y1"), "1") + setV()))
+                .statusCode(200)
+                .body("ItemCollectionMetrics", nullValue());
+        ddb("DeleteItem", sized(plain, "\"Key\":" + keyOf(s("y1"), "1")))
+                .statusCode(200)
+                .body("ItemCollectionMetrics", nullValue());
+    }
+
+    @Test
+    void singleItemWritesNormalizeNumberKeys() {
+        ddb("PutItem", sized(numbers, "\"Item\":" + keyOf(n("5.10"), "1")))
+                .statusCode(200)
+                .body("ItemCollectionMetrics.ItemCollectionKey.pk.N", equalTo("5.1"));
+        ddb("UpdateItem", sized(numbers, "\"Key\":" + keyOf(n("4E2"), "1") + setV()))
+                .statusCode(200)
+                .body("ItemCollectionMetrics.ItemCollectionKey.pk.N", equalTo("400"));
+        ddb("DeleteItem", sized(numbers, "\"Key\":" + keyOf(n("1.50"), "1")))
+                .statusCode(200)
+                .body("ItemCollectionMetrics.ItemCollectionKey.pk.N", equalTo("1.5"));
     }
 }
