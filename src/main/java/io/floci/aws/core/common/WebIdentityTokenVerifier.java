@@ -5,8 +5,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -57,11 +59,15 @@ public class WebIdentityTokenVerifier {
     static final String TRANSITIVE_KEYS_MALFORMED =
             "The web identity token's transitive tag keys do not read as an array of strings";
 
-    private final ObjectMapper objectMapper;
+    /**
+     * Reads a token's segments with their numbers exact, so a claim such as {@code 899.99999999999999} stays the
+     * fraction it is rather than rounding to a whole number through a double.
+     */
+    private final ObjectReader segmentReader;
 
     @Inject
     public WebIdentityTokenVerifier(ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper;
+        this.segmentReader = objectMapper.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     }
 
     /** Thrown when a token claiming a Floci-known issuer fails verification. */
@@ -89,6 +95,14 @@ public class WebIdentityTokenVerifier {
     public Optional<String> peekIssuer(String token) {
         return parseClaims(token).map(claims -> JsonNodes.asText(claims.path("iss"), null))
                 .filter(iss -> iss != null && !iss.isBlank());
+    }
+
+    /**
+     * Reads the claims without verifying the signature, for a token Floci accepts unverified. Empty when
+     * {@code token} is not a parseable JWT.
+     */
+    public Optional<JsonNode> peekClaims(String token) {
+        return parseClaims(token);
     }
 
     /**
@@ -338,7 +352,7 @@ public class WebIdentityTokenVerifier {
     private Optional<JsonNode> decodeJson(String base64UrlSegment) {
         try {
             byte[] decoded = Base64.getUrlDecoder().decode(base64UrlSegment);
-            JsonNode node = objectMapper.readTree(decoded);
+            JsonNode node = segmentReader.readTree(decoded);
             return node != null && node.isObject() ? Optional.of(node) : Optional.empty();
         } catch (IllegalArgumentException | JacksonException e) {
             // Not base64url, or not JSON. Callers treat an empty result as "unparseable segment",

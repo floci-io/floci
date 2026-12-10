@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_rest_routes.py", "botocore": "botocore 1.44.18 (local/aws/botocore)"},
+  "_source": {"generator": "tools/aws/regen_rest_routes.py", "botocore": "botocore 1.44.22 (local/aws/botocore)"},
   "models": {
     "accessanalyzer": {
       "credentialScope": "access-analyzer",
@@ -3696,6 +3696,7 @@
         "CreateEventSourceMapping": {"method": "POST", "requestUri": "/2015-03-31/event-source-mappings"},
         "CreateFunction": {"method": "POST", "requestUri": "/2015-03-31/functions"},
         "CreateFunctionUrlConfig": {"method": "POST", "requestUri": "/2021-10-31/functions/{FunctionName}/url"},
+        "CreateLayer": {"method": "POST", "requestUri": "/2018-10-31/layers"},
         "DeleteAlias": {"method": "DELETE", "requestUri": "/2015-03-31/functions/{FunctionName}/aliases/{Name}"},
         "DeleteCapacityProvider": {"method": "DELETE", "requestUri": "/2025-11-30/capacity-providers/{CapacityProviderName}"},
         "DeleteCodeSigningConfig": {"method": "DELETE", "requestUri": "/2020-04-22/code-signing-configs/{CodeSigningConfigArn}"},
@@ -3706,6 +3707,7 @@
         "DeleteFunctionConcurrency": {"method": "DELETE", "requestUri": "/2017-10-31/functions/{FunctionName}/concurrency"},
         "DeleteFunctionEventInvokeConfig": {"method": "DELETE", "requestUri": "/2019-09-25/functions/{FunctionName}/event-invoke-config"},
         "DeleteFunctionUrlConfig": {"method": "DELETE", "requestUri": "/2021-10-31/functions/{FunctionName}/url"},
+        "DeleteLayer": {"method": "DELETE", "requestUri": "/2018-10-31/layers/{LayerName}"},
         "DeleteLayerVersion": {"method": "DELETE", "requestUri": "/2018-10-31/layers/{LayerName}/versions/{VersionNumber}"},
         "DeleteProvisionedConcurrencyConfig": {"method": "DELETE", "requestUri": "/2019-09-30/functions/{FunctionName}/provisioned-concurrency"},
         "DeleteResourcePolicy": {"method": "DELETE", "requestUri": "/2026-07-09/resource-policy/{ResourceArn}"},
@@ -3725,6 +3727,7 @@
         "GetFunctionRecursionConfig": {"method": "GET", "requestUri": "/2024-08-31/functions/{FunctionName}/recursion-config"},
         "GetFunctionScalingConfig": {"method": "GET", "requestUri": "/2025-11-30/functions/{FunctionName}/function-scaling-config"},
         "GetFunctionUrlConfig": {"method": "GET", "requestUri": "/2021-10-31/functions/{FunctionName}/url"},
+        "GetLayer": {"method": "GET", "requestUri": "/2018-10-31/layers/{LayerName}"},
         "GetLayerVersion": {"method": "GET", "requestUri": "/2018-10-31/layers/{LayerName}/versions/{VersionNumber}"},
         "GetLayerVersionByArn": {"method": "GET", "requestUri": "/2018-10-31/layers?find=LayerVersion"},
         "GetLayerVersionPolicy": {"method": "GET", "requestUri": "/2018-10-31/layers/{LayerName}/versions/{VersionNumber}/policy"},
@@ -3777,7 +3780,8 @@
         "UpdateFunctionCode": {"method": "PUT", "requestUri": "/2015-03-31/functions/{FunctionName}/code"},
         "UpdateFunctionConfiguration": {"method": "PUT", "requestUri": "/2015-03-31/functions/{FunctionName}/configuration"},
         "UpdateFunctionEventInvokeConfig": {"method": "POST", "requestUri": "/2019-09-25/functions/{FunctionName}/event-invoke-config"},
-        "UpdateFunctionUrlConfig": {"method": "PUT", "requestUri": "/2021-10-31/functions/{FunctionName}/url"}
+        "UpdateFunctionUrlConfig": {"method": "PUT", "requestUri": "/2021-10-31/functions/{FunctionName}/url"},
+        "UpdateLayer": {"method": "PUT", "requestUri": "/2018-10-31/layers/{LayerName}"}
       }
     },
     "lambda-core": {
@@ -4014,7 +4018,14 @@
       "apiVersion": "2018-05-10",
       "accessDeniedStatus": 403,
       "operations": {
-        "GetBuyerDashboard": {"method": "POST", "requestUri": "/getBuyerDashboard"}
+        "CreateDataSubscription": {"method": "POST", "requestUri": "/createDataSubscription"},
+        "DeleteDataSubscription": {"method": "POST", "requestUri": "/deleteDataSubscription"},
+        "GetBuyerDashboard": {"method": "POST", "requestUri": "/getBuyerDashboard"},
+        "GetDataSubscription": {"method": "POST", "requestUri": "/getDataSubscription"},
+        "ListDataSubscriptions": {"method": "POST", "requestUri": "/listDataSubscriptions"},
+        "ListTagsForResource": {"method": "POST", "requestUri": "/listTagsForResource"},
+        "TagResource": {"method": "POST", "requestUri": "/tagResource"},
+        "UntagResource": {"method": "POST", "requestUri": "/untagResource"}
       }
     },
     "mq": {

@@ -77,6 +77,7 @@ public final class IamAuthorizedActions {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
     private static final Pattern CLAIM = Pattern.compile("[a-z][a-z0-9_]*");
+    private static final Pattern SESSION_CLAIM = Pattern.compile("https://aws\\.amazon\\.com/[a-z][a-z0-9_]*");
 
     /**
      * The file: the action of each operation it names, keyed by {@code <namespace>:<Operation>}, the actions of
@@ -85,12 +86,50 @@ public final class IamAuthorizedActions {
      * {@code <namespace>:<Operation>@<model>}, the operations whose action a request parameter chooses, and the
      * reference's spelling of an action named as its operation in another case, the actions each operation needs
      * beside its own when it sets a value, and those it needs on each entry it reads, keyed by
-     * {@code <namespace>:<Operation>}, and the condition keys a web identity token's claims are read as.
+     * {@code <namespace>:<Operation>}, the condition keys a web identity token's claims are read as, and the claims it
+     * names, limits and authorizes its session with, null where the file gives none.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
-                 Map<String, List<ReturnedOnlyIf>> returnedOnlyIf, WebIdentityClaims webIdentityClaims) {
+                 Map<String, List<ReturnedOnlyIf>> returnedOnlyIf, WebIdentityClaims webIdentityClaims,
+                 WebIdentitySession webIdentitySession) {
+    }
+
+    /**
+     * The claims a web identity token names, limits and authorizes its session with, as the AWS STS API reference gives
+     * them beside AssumeRoleWithWebIdentity's RoleSessionName, DurationSeconds and RoleArn parameters.
+     */
+    public record WebIdentitySession(SessionNameClaim name, SessionDurationClaim duration, SessionRoleClaim role) {
+    }
+
+    /**
+     * The claim naming the session in place of {@code member}: "When the token carries that claim, its value names the
+     * session; otherwise the RoleSessionName parameter names it", the two having to match exactly where both are
+     * given. A request naming no session, or two, is refused with {@code refused}, and a claim outside the member's
+     * constraints with {@code invalid}.
+     */
+    public record SessionNameClaim(String claim, String member, String refused, String invalid) {
+    }
+
+    /**
+     * The claim limiting the session the request's {@code member} asks for: "AWS STS uses the lower of the claim and
+     * the duration the request asks for". It takes a whole number of seconds from {@code least} to {@code most},
+     * "either as a JSON number or as a numeric string", and is refused with {@code invalid} otherwise.
+     */
+    public record SessionDurationClaim(String claim, String member, int least, int most, String invalid) {
+    }
+
+    /**
+     * The claim listing the roles a token may assume: "When the token carries that claim, the claim's list of role
+     * ARNs must include the value of this parameter. Otherwise, AWS STS returns InvalidIdentityToken"
+     * ({@code invalid}).
+     * It is a JSON array or a string of ARNs separated by {@code delimiter}, and sets {@code key} to
+     * {@code authorized} when it lists the role, and to {@code unclaimed} when the token does not carry it, as the IAM
+     * User Guide gives the key.
+     */
+    public record SessionRoleClaim(String claim, String member, String invalid, String key, String authorized,
+                                   String unclaimed, String delimiter) {
     }
 
     /**
@@ -302,6 +341,18 @@ public final class IamAuthorizedActions {
         return Holder.TABLE.webIdentityClaims();
     }
 
+    /**
+     * The claims a web identity token names, limits and authorizes its session with. The file has to give them: the
+     * model no longer requires RoleSessionName, so without the claims a request naming no session would go unrefused.
+     */
+    public static WebIdentitySession webIdentitySession() {
+        WebIdentitySession session = Holder.TABLE.webIdentitySession();
+        if (session == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no webIdentitySession");
+        }
+        return session;
+    }
+
     /** The file's entries. */
     static Table parse(InputStream in) throws IOException {
         JsonNode document = MAPPER.readTree(in);
@@ -330,7 +381,48 @@ public final class IamAuthorizedActions {
                 byMethod(document.path("authorizedByMethod")), byModel(document.path("authorizedByModel")),
                 versioned(document.path("versioned")), spellings(document.path("spellings")),
                 companions(document.path("companions")), perEntry(document.path("perEntry")),
-                returnedOnlyIf(document.path("returnedOnlyIf")), webIdentityClaims(document.path("webIdentityClaims")));
+                returnedOnlyIf(document.path("returnedOnlyIf")), webIdentityClaims(document.path("webIdentityClaims")),
+                webIdentitySession(document.path("webIdentitySession")));
+    }
+
+    /**
+     * The claims a web identity token names, limits and authorizes its session with; null where the file gives none.
+     */
+    private static WebIdentitySession webIdentitySession(JsonNode session) {
+        if (session.isMissingNode() || session.isObject() && session.isEmpty()) {
+            return null;
+        }
+        JsonNode name = session.path("name");
+        JsonNode duration = session.path("duration");
+        JsonNode role = session.path("role");
+        SessionNameClaim naming = new SessionNameClaim(JsonNodes.asText(name.path("claim"), ""),
+                JsonNodes.asText(name.path("member"), ""), JsonNodes.asText(name.path("refused"), ""),
+                JsonNodes.asText(name.path("invalid"), ""));
+        SessionDurationClaim limiting = new SessionDurationClaim(JsonNodes.asText(duration.path("claim"), ""),
+                JsonNodes.asText(duration.path("member"), ""), duration.path("least").asInt(0),
+                duration.path("most").asInt(0), JsonNodes.asText(duration.path("invalid"), ""));
+        if (!SESSION_CLAIM.matcher(naming.claim()).matches() || !SESSION_CLAIM.matcher(limiting.claim()).matches()
+                || naming.member().isEmpty() || naming.refused().isEmpty() || naming.invalid().isEmpty()
+                || limiting.member().isEmpty() || limiting.invalid().isEmpty()
+                || !duration.path("least").isInt() || !duration.path("most").isInt()
+                || limiting.least() <= 0 || limiting.least() >= limiting.most()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives webIdentitySession " + session
+                    + ", which is not a claim naming the session and one limiting it, each with its member and codes");
+        }
+        SessionRoleClaim authorizing = new SessionRoleClaim(JsonNodes.asText(role.path("claim"), ""),
+                JsonNodes.asText(role.path("member"), ""), JsonNodes.asText(role.path("invalid"), ""),
+                JsonNodes.asText(role.path("key"), ""), JsonNodes.asText(role.path("authorized"), ""),
+                JsonNodes.asText(role.path("unclaimed"), ""), JsonNodes.asText(role.path("delimiter"), ""));
+        if (!SESSION_CLAIM.matcher(authorizing.claim()).matches() || authorizing.member().isEmpty()
+                || authorizing.invalid().isEmpty() || !authorizing.key().startsWith("sts:")
+                || authorizing.authorized().equals(authorizing.unclaimed())
+                || !Set.of("true", "false").containsAll(List.of(authorizing.authorized(), authorizing.unclaimed()))
+                || authorizing.delimiter().length() != 1
+                || Character.isLetterOrDigit(authorizing.delimiter().charAt(0))) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives webIdentitySession " + session
+                    + ", which is not a claim authorizing the role with its member, code, key, values and delimiter");
+        }
+        return new WebIdentitySession(naming, limiting, authorizing);
     }
 
     /** The condition keys a web identity token's claims are read as, and the claims its audience is read from. */
