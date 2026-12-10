@@ -15,7 +15,7 @@ import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.testing.InMemoryStorageFactory;
-import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.ManualClock;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -53,6 +53,8 @@ import static org.mockito.Mockito.when;
  * mode a step's thread, and a bootstrap's, is one the test runs, with {@link #runStepThread}.
  */
 final class EmrServiceFixture {
+
+    private static final Instant START = Instant.parse("2026-01-01T00:00:00Z");
 
     static final String REGION = "us-east-1";
     static final String ACCOUNT = "000000000000";
@@ -381,7 +383,7 @@ final class EmrServiceFixture {
 
     final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     final List<JsonNode> published = new ArrayList<>();
-    final MutableClock clock;
+    final ManualClock clock;
     final EmrEventPublisher publisher;
     // Not final: the events' check reads it, from the mock set up before the service is built.
     EmrService service;
@@ -416,13 +418,13 @@ final class EmrServiceFixture {
     }
 
     EmrServiceFixture(int startupDelaySeconds, int stepDurationSeconds, int terminationDelaySeconds) {
-        this(new InMemoryStorageFactory(ACCOUNT), new MutableClock(), null, null, null, null, null, null,
+        this(new InMemoryStorageFactory(ACCOUNT), new ManualClock(START), null, null, null, null, null, null,
                 startupDelaySeconds, stepDurationSeconds, terminationDelaySeconds);
     }
 
     /** The service as configured by default, every duration 0, on {@code storage}, so a test can seed its stores. */
     static EmrServiceFixture on(InMemoryStorageFactory storage) {
-        return new EmrServiceFixture(storage, new MutableClock(), null, null, null, null, null, null, 0, 0, 0);
+        return new EmrServiceFixture(storage, new ManualClock(START), null, null, null, null, null, null, 0, 0, 0);
     }
 
     /** The service in the {@code docker} runner mode, every duration 0, its steps run by {@code runner}. */
@@ -432,7 +434,7 @@ final class EmrServiceFixture {
 
     /** As {@link #docker(SparkJobRunner, IamService)}, its clusters' bootstrap actions run by {@code bootstrap}. */
     static EmrServiceFixture docker(SparkJobRunner runner, BootstrapRunner bootstrap, IamService iam) {
-        return new EmrServiceFixture(new InMemoryStorageFactory(ACCOUNT), new MutableClock(), runner, bootstrap,
+        return new EmrServiceFixture(new InMemoryStorageFactory(ACCOUNT), new ManualClock(START), runner, bootstrap,
                 new RecordingStorage(), new RecordingReleaseImages(), iam, null, 0, 0, 0);
     }
 
@@ -441,11 +443,11 @@ final class EmrServiceFixture {
      * each on a thread of its own, and asked whether they answer by {@code probe}.
      */
     static EmrServiceFixture dockerSessions(SparkJobRunner runner, IamService iam, SessionServers.Probe probe) {
-        return new EmrServiceFixture(new InMemoryStorageFactory(ACCOUNT), new MutableClock(), runner, null,
+        return new EmrServiceFixture(new InMemoryStorageFactory(ACCOUNT), new ManualClock(START), runner, null,
                 new RecordingStorage(), new RecordingReleaseImages(), iam, probe, 0, 0, 0);
     }
 
-    private EmrServiceFixture(InMemoryStorageFactory storage, MutableClock clock, SparkJobRunner runner,
+    private EmrServiceFixture(InMemoryStorageFactory storage, ManualClock clock, SparkJobRunner runner,
                               BootstrapRunner bootstrap, RecordingStorage clusterStorage,
                               RecordingReleaseImages releaseImages, IamService iam,
                               SessionServers.Probe sessionProbe, int... durations) {
