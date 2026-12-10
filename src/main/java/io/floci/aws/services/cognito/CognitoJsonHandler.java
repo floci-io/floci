@@ -707,7 +707,8 @@ public class CognitoJsonHandler {
     }
 
     private Response handleAdminResetUserPassword(JsonNode request) {
-        service.adminResetUserPassword(JsonNodes.asText(request.path("UserPoolId")), JsonNodes.asText(request.path("Username")));
+        service.adminResetUserPassword(JsonNodes.asText(request.path("UserPoolId")), JsonNodes.asText(request.path("Username")),
+                clientMetadata(request));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 

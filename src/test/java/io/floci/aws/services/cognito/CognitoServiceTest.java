@@ -990,8 +990,74 @@ class CognitoServiceTest {
         assertDoesNotThrow(() -> service.adminSetUserPassword(pool.getId(), "alice", "PasswordA1!", true));
     }
 
+    private VerificationCodeService resetCodes;
+    private CognitoMessageDispatcher resetMessages;
+
+    private CognitoService serviceThatSendsCodes() {
+        resetCodes = inlineMock(VerificationCodeService.class);
+        resetMessages = inlineMock(CognitoMessageDispatcher.class);
+        when(resetCodes.issueTracked(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any()))
+                .thenReturn(new VerificationCodeService.IssuedCode("123456", "hash"));
+        return serviceWithVerification(resetCodes, resetMessages);
+    }
+
+    @Test
+    void adminResetUserPasswordSendsTheCodeToTheContactItChecked() {
+        service = serviceThatSendsCodes();
+        UserPool pool = service.createUserPool(Map.of("PoolName", "ResetSendPool"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "alice",
+                Map.of("email", "alice@example.com", "email_verified", "true"), "TempPass1!");
+        service.adminSetUserPassword(pool.getId(), "alice", "PermPass1!", true);
+
+        service.adminResetUserPassword(pool.getId(), "alice", Map.of("source", "admin"));
+
+        ArgumentCaptor<CognitoUser> recipient = ArgumentCaptor.forClass(CognitoUser.class);
+        verify(resetMessages).dispatch(any(), recipient.capture(), eq(VerificationCode.Purpose.PASSWORD_RESET),
+                eq("123456"), eq(List.of("EMAIL")), any());
+        assertEquals("alice@example.com", recipient.getValue().getAttributes().get("email"));
+        assertEquals("RESET_REQUIRED", service.adminGetUser(pool.getId(), "alice").getUserStatus());
+    }
+
+    @Test
+    void adminResetUserPasswordKeepsThePasswordWhenNoCodeCanBeIssued() {
+        service = serviceThatSendsCodes();
+        UserPool pool = service.createUserPool(Map.of("PoolName", "ResetRateLimitPool"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "alice",
+                Map.of("email", "alice@example.com", "email_verified", "true"), "TempPass1!");
+        service.adminSetUserPassword(pool.getId(), "alice", "PermPass1!", true);
+        when(resetCodes.issueTracked(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET), any()))
+                .thenThrow(new VerificationCodeException(VerificationCodeException.Kind.RATE_LIMIT, "too soon"));
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.adminResetUserPassword(pool.getId(), "alice"));
+        assertEquals("LimitExceededException", refused.getErrorCode());
+        CognitoUser user = service.adminGetUser(pool.getId(), "alice");
+        assertEquals("CONFIRMED", user.getUserStatus());
+        assertNotNull(user.getPasswordHash());
+        verify(resetMessages, never()).dispatch(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET),
+                any(), any(), any());
+    }
+
+    @Test
+    void adminResetUserPasswordWithdrawsACodeThatCannotBeSent() {
+        service = serviceThatSendsCodes();
+        UserPool pool = service.createUserPool(Map.of("PoolName", "ResetUndeliveredPool"), "us-east-1");
+        service.adminCreateUser(pool.getId(), "alice",
+                Map.of("email", "alice@example.com", "email_verified", "true"), "TempPass1!");
+        service.adminSetUserPassword(pool.getId(), "alice", "PermPass1!", true);
+        RuntimeException undelivered = new AwsException("CodeDeliveryFailureException", "not sent", 400);
+        doThrow(undelivered).when(resetMessages).dispatch(any(), any(), eq(VerificationCode.Purpose.PASSWORD_RESET),
+                any(), any(), any());
+
+        assertSame(undelivered, assertThrows(AwsException.class,
+                () -> service.adminResetUserPassword(pool.getId(), "alice")));
+        verify(resetCodes).invalidateIfCurrent(eq(pool.getId()), eq("alice"),
+                eq(VerificationCode.Purpose.PASSWORD_RESET), any());
+    }
+
     @Test
     void adminResetUserPasswordDoesNotBypassPasswordHistory() {
+        service = serviceThatSendsCodes();
         UserPool pool = createPoolWithStrictPasswordPolicy();
         service.adminCreateUser(pool.getId(), "alice",
                 Map.of("email", "alice@example.com", "email_verified", "true"), "InitialPass1!");
@@ -1008,6 +1074,7 @@ class CognitoServiceTest {
 
     @Test
     void adminResetUserPasswordDoesNotShortenTheHistoryWindow() {
+        service = serviceThatSendsCodes();
         // A reset clears the current password without replacing it, so the freed slot must go
         // to history, not be dropped: with PasswordHistorySize 2, Pass1 -> Pass2 -> Pass3 already
         // ages Pass1 out (only Pass3 + Pass2 are within the window) -- a reset right after must
@@ -1038,6 +1105,7 @@ class CognitoServiceTest {
 
     @Test
     void adminResetUserPasswordRefusesAUserStillOnATemporaryPassword() {
+        service = serviceThatSendsCodes();
         UserPool pool = service.createUserPool(Map.of("PoolName", "ResetTemporaryPool"), "us-east-1");
         service.adminCreateUser(pool.getId(), "alice",
                 Map.of("email", "alice@example.com", "email_verified", "true"), "TempPass1!");
