@@ -30,8 +30,7 @@ final class EksAutoModeSubnets {
         for (Subnet subnet : ec2.subnetMetadata(region, candidates)) {
             byId.put(subnet.getSubnetId(), subnet);
         }
-        boolean tagged = byId.values().stream().anyMatch(subnet -> hasRoleTag(subnet, "kubernetes.io/role/elb")
-                || hasRoleTag(subnet, "kubernetes.io/role/internal-elb"));
+        boolean tagged = byId.values().stream().anyMatch(subnet -> hasRoleTag(subnet, role));
         Map<String, RouteTable> routeTables = tagged ? Map.of() : routeTables(ec2, cluster, region, candidates);
         Set<String> zones = new LinkedHashSet<>();
         List<String> selected = new ArrayList<>();

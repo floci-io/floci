@@ -49,18 +49,21 @@ class EksAutoModeSubnetsTest {
     }
 
     @Test
-    void roleTagsTakePrecedenceOverRouteTableFallback() {
+    void roleTagsTakePrecedenceOnlyForTheirScheme() {
         Ec2Service ec2 = mock(Ec2Service.class);
         List<String> ids = List.of("subnet-tagged", "subnet-untagged");
         Cluster cluster = cluster(ids);
         Subnet tagged = subnet("subnet-tagged", "us-east-1a");
         tagged.setTags(List.of(new Tag("kubernetes.io/role/elb", "1")));
         when(ec2.subnetMetadata(REGION, ids)).thenReturn(List.of(tagged, subnet("subnet-untagged", "us-east-1b")));
+        when(ec2.describeRouteTables(ACCOUNT, REGION, List.of(), Map.of("vpc-id", List.of(VPC))))
+                .thenReturn(List.of(table("subnet-untagged", false)));
 
         assertEquals(List.of("subnet-tagged"),
                 EksAutoModeSubnets.forScheme(ec2, cluster, REGION, "internet-facing"));
-        assertEquals(List.of(), EksAutoModeSubnets.forScheme(ec2, cluster, REGION, "internal"));
         verify(ec2, never()).describeRouteTables(ACCOUNT, REGION, List.of(), Map.of("vpc-id", List.of(VPC)));
+        assertEquals(List.of("subnet-untagged"), EksAutoModeSubnets.forScheme(ec2, cluster, REGION, "internal"));
+        verify(ec2).describeRouteTables(ACCOUNT, REGION, List.of(), Map.of("vpc-id", List.of(VPC)));
     }
 
     @Test
