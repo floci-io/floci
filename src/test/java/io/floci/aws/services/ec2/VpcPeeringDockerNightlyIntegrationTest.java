@@ -131,7 +131,7 @@ class VpcPeeringDockerNightlyIntegrationTest {
             requester.createRoute(r -> r.routeTableId(tableC).destinationCidrBlock(CIDR_A).vpcPeeringConnectionId(pcxAc));
             // C's way to B through A's other peering, which AWS doesn't route (edge-to-edge).
             requester.createRoute(r -> r.routeTableId(tableC).destinationCidrBlock(CIDR_B).vpcPeeringConnectionId(pcxAc));
-            ec2.awaitPeeringRouterUpdates();
+            ec2.awaitRouterUpdates();
             assertEquals(2, routers().size(), "one router per active connection");
 
             Workload a = workload("a-" + suffix, REQUESTER, REGION, vpcA, subnetA, workloads);
@@ -152,7 +152,7 @@ class VpcPeeringDockerNightlyIntegrationTest {
 
             // Deleted, the connection has no router, and the route to it is a blackhole.
             requester.deleteVpcPeeringConnection(r -> r.vpcPeeringConnectionId(pcxAb));
-            ec2.awaitPeeringRouterUpdates();
+            ec2.awaitRouterUpdates();
             assertEquals(List.of(pcxAc), routers());
             program(a);
             assertEquals("blackhole " + CIDR_B, run(a, "ip -4 route show " + CIDR_B).stdout().trim());
@@ -177,7 +177,7 @@ class VpcPeeringDockerNightlyIntegrationTest {
             assertEquals(c.address(), seen(fetch(c, a)));
 
             requester.deleteVpcPeeringConnection(r -> r.vpcPeeringConnectionId(pcxAc));
-            ec2.awaitPeeringRouterUpdates();
+            ec2.awaitRouterUpdates();
             assertEquals(List.of(), routers());
         } finally {
             // Subnets, then VPCs, each with its network, and the routers of the connections still active.
