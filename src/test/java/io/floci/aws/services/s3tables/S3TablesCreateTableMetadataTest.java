@@ -70,8 +70,9 @@ class S3TablesCreateTableMetadataTest {
     }
 
     @Test
-    void noSchemaAndNoPropertiesWriteNoMetadata() {
-        for (Object metadata : new Object[] {null, Map.of("iceberg", Map.of())}) {
+    void noSchemaAndNoPropertiesOrASchemaV2WriteNoMetadata() {
+        for (Object metadata : new Object[] {null, Map.of("iceberg", Map.of()), Map.of("iceberg", Map.of(
+                "schemaV2", Map.of("type", "struct", "fields", List.of()), "properties", Map.of("k", "v")))}) {
             S3Table table = create(metadata);
 
             assertNull(table.getMetadataLocation(), String.valueOf(metadata));

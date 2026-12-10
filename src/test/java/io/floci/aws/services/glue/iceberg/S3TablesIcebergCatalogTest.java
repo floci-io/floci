@@ -212,6 +212,21 @@ class S3TablesIcebergCatalogTest {
     }
 
     @Test
+    void aTableThatGainedAMetadataLocationSinceTheLoadStaysNotFound() {
+        S3Table created = Mockito.mock(S3Table.class);
+        when(created.getWarehouseLocation()).thenReturn("s3://created--table-s3");
+        when(created.getMetadataLocation()).thenReturn("s3://created--table-s3/metadata/00000-a.metadata.json");
+        when(s3Tables.getTable(BUCKET, "sales", "created", "us-west-2")).thenReturn(created);
+        when(glueCatalog.loadTable(any(IcebergCatalogStore.class), anyString(), anyString(), anyString(), isNull()))
+                .thenThrow(IcebergRestException.noSuchTable("sales", "created"));
+
+        IcebergRestException missing = assertThrows(IcebergRestException.class,
+                () -> catalog.loadTable(encoded(BUCKET), "sales", "created", null));
+
+        assertEquals("no_such_table", missing.type());
+    }
+
+    @Test
     void aMissingNamespaceKeepsItsType() {
         when(glueCatalog.loadTable(any(IcebergCatalogStore.class), anyString(), anyString(), anyString(), isNull()))
                 .thenThrow(IcebergRestException.noSuchNamespace("sales"));

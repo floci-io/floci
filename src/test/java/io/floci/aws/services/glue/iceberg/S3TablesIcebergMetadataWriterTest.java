@@ -98,13 +98,15 @@ class S3TablesIcebergMetadataWriterTest {
     void primitiveTypesAreAcceptedInAnyCaseAndWrittenAsIcebergWritesThem() throws Exception {
         String location = writer.writeInitialMetadata(WAREHOUSE, Map.of("schema", Map.of("fields", List.of(
                 Map.of("name", "price", "type", "Decimal(10,2)"), Map.of("name", "hash", "type", "fixed[ 16 ]"),
-                Map.of("name", "at", "type", "timestamptz"), Map.of("name", "max", "type", "decimal(38, 0)")))));
+                Map.of("name", "at", "type", "timestamptz"), Map.of("name", "max", "type", "decimal(38, 0)"),
+                Map.of("name", "whole", "type", "decimal(4, 4)")))));
 
         JsonNode fields = written(location).path("schemas").get(0).path("fields");
         assertEquals("decimal(10, 2)", fields.get(0).path("type").asText());
         assertEquals("fixed[16]", fields.get(1).path("type").asText());
         assertEquals("timestamptz", fields.get(2).path("type").asText());
         assertEquals("decimal(38, 0)", fields.get(3).path("type").asText());
+        assertEquals("decimal(4, 4)", fields.get(4).path("type").asText());
     }
 
     @Test
@@ -112,7 +114,7 @@ class S3TablesIcebergMetadataWriterTest {
         String location = writer.writeInitialMetadata(WAREHOUSE, Map.of(
                 "schema", Map.of("fields", List.of(Map.of("name", "at", "type", "timestamp_ns"),
                         Map.of("name", "atz", "type", "TIMESTAMPTZ_NS"), Map.of("name", "doc", "type", "variant"),
-                        Map.of("name", "u", "type", "unknown"), Map.of("name", "g", "type", "geometry"))),
+                        Map.of("name", "u", "type", "unknown", "required", false), Map.of("name", "g", "type", "geometry"))),
                 "properties", Map.of("format-version", "3")));
 
         JsonNode metadata = written(location);
@@ -170,6 +172,10 @@ class S3TablesIcebergMetadataWriterTest {
                 withFields(List.of("id")),
                 withFields(List.of(Map.of("name", "d", "type", "decimal(39,2)"))),
                 withFields(List.of(Map.of("name", "d", "type", "decimal(0,0)"))),
+                withFields(List.of(Map.of("name", "d", "type", "decimal(2,3)"))),
+                withFields(List.of(Map.of("name", "hash", "type", "fixed[0]"))),
+                Map.of("schema", Map.of("fields", List.of(Map.of("name", "u", "type", "unknown", "required", true))),
+                        "properties", Map.of("format-version", "3")),
                 withFields(List.of(Map.of("name", "t", "type", "timestamp_ns"))),
                 withFields(List.of(Map.of("name", "t", "type", "timestamptz_ns"))),
                 withFields(List.of(Map.of("name", "v", "type", "variant"))),

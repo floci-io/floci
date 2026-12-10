@@ -123,7 +123,9 @@ public class S3TablesIcebergCatalog {
             return s3TablesErrors(() -> catalog.loadTable(store, SINGLE_LEVEL_NAMESPACES, namespace, table,
                     snapshots));
         } catch (IcebergRestException e) {
-            if (NO_SUCH_TABLE.equals(e.type()) && store.table(namespace, table).isPresent()) {
+            if (NO_SUCH_TABLE.equals(e.type()) && store.table(namespace, table)
+                    .filter(stored -> stored.metadataLocation() == null)
+                    .isPresent()) {
                 throw new IcebergRestException(400, "invalid_metadata_location",
                         "The specified metadata location is not valid.");
             }

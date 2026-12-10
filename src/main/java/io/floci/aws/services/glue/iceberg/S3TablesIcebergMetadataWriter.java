@@ -28,8 +28,9 @@ import java.util.regex.Pattern;
  * schema's fields numbered from 1 in order, unpartitioned and unsorted, and its other properties with the Parquet
  * compression codec S3 Tables sets unless one is given. Like S3 Tables, it refuses with the one
  * {@code BadRequestException} a request without a schema, a field without a name or a type, a name given twice, ids
- * given for some fields only or given twice, a type that is not an Iceberg primitive of the table's format version, and
- * a decimal precision above 38. Format version 1, which S3 Tables also creates, is refused: the metadata written here
+ * given for some fields only or given twice, a type that is not an Iceberg primitive of the table's format version, a
+ * decimal precision above 38 or below its scale, a {@code fixed} length of 0, and a required {@code unknown} field.
+ * Format version 1, which S3 Tables also creates, is refused: the metadata written here
  * has the version 2 layout.
  */
 @ApplicationScoped
@@ -39,11 +40,12 @@ public class S3TablesIcebergMetadataWriter implements IcebergTableMetadataWriter
     static final String DEFAULT_COMPRESSION_CODEC = "zstd";
     static final String INVALID_METADATA = "The specified metadata is not valid";
     private static final String FORMAT_VERSION = "format-version";
+    private static final String UNKNOWN = "unknown";
     private static final int MAX_DECIMAL_PRECISION = 38;
     private static final Set<String> PRIMITIVE_TYPES = Set.of("boolean", "int", "long", "float", "double", "date",
             "time", "timestamp", "timestamptz", "string", "uuid", "binary");
     private static final Set<String> V3_PRIMITIVE_TYPES = Set.of("timestamp_ns", "timestamptz_ns", "variant",
-            "unknown", "geometry", "geography");
+            UNKNOWN, "geometry", "geography");
     private static final Pattern DECIMAL = Pattern.compile("decimal\\(\\s*(\\d{1,9})\\s*,\\s*(\\d{1,9})\\s*\\)");
     private static final Pattern FIXED = Pattern.compile("fixed\\[\\s*(\\d{1,9})\\s*\\]");
 
@@ -105,11 +107,15 @@ public class S3TablesIcebergMetadataWriter implements IcebergTableMetadataWriter
             if (required != null && !(required instanceof Boolean)) {
                 throw invalid();
             }
+            String icebergType = primitiveType(type, formatVersion);
+            if (Boolean.TRUE.equals(required) && UNKNOWN.equals(icebergType)) {
+                throw invalid();
+            }
             fields.addObject()
                     .put("id", id)
                     .put("name", name)
                     .put("required", Boolean.TRUE.equals(required))
-                    .put("type", primitiveType(type, formatVersion));
+                    .put("type", icebergType);
         }
         ObjectNode requestProperties = request.putObject("properties");
         properties.forEach(requestProperties::put);
@@ -175,14 +181,19 @@ public class S3TablesIcebergMetadataWriter implements IcebergTableMetadataWriter
         Matcher decimal = DECIMAL.matcher(lower);
         if (decimal.matches()) {
             int precision = Integer.parseInt(decimal.group(1));
-            if (precision < 1 || precision > MAX_DECIMAL_PRECISION) {
+            int scale = Integer.parseInt(decimal.group(2));
+            if (precision < 1 || precision > MAX_DECIMAL_PRECISION || scale > precision) {
                 throw invalid();
             }
-            return "decimal(" + precision + ", " + Integer.parseInt(decimal.group(2)) + ")";
+            return "decimal(" + precision + ", " + scale + ")";
         }
         Matcher fixed = FIXED.matcher(lower);
         if (fixed.matches()) {
-            return "fixed[" + Integer.parseInt(fixed.group(1)) + "]";
+            int length = Integer.parseInt(fixed.group(1));
+            if (length < 1) {
+                throw invalid();
+            }
+            return "fixed[" + length + "]";
         }
         throw invalid();
     }

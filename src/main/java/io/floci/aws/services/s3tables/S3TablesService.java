@@ -212,12 +212,14 @@ public class S3TablesService {
     }
 
     /**
-     * {@code metadata.iceberg} when it gives a schema or properties, from which S3 Tables writes the table's first
-     * metadata file (properties without a schema being refused); null otherwise.
+     * {@code metadata.iceberg} when it gives a schema, or properties without a {@code schemaV2}, from which S3 Tables
+     * writes the table's first metadata file (properties without any schema being refused); null otherwise, a
+     * {@code schemaV2} leaving the table without metadata until a client commits some.
      */
     private static Map<?, ?> icebergToWrite(Object metadata) {
         if (metadata instanceof Map<?, ?> tableMetadata && tableMetadata.get("iceberg") instanceof Map<?, ?> iceberg
-                && (iceberg.containsKey("schema") || iceberg.containsKey("properties"))) {
+                && (iceberg.containsKey("schema")
+                        || iceberg.containsKey("properties") && !iceberg.containsKey("schemaV2"))) {
             return iceberg;
         }
         return null;
