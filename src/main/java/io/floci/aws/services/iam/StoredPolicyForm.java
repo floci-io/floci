@@ -1,0 +1,104 @@
+package io.floci.aws.services.iam;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.cfg.JsonNodeFeature;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.BiFunction;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+
+/** The form AWS keeps a resource policy in. Each service passes in its own checks and refusals. */
+public final class StoredPolicyForm {
+    private static final String DEFAULT_VERSION = "2008-10-17";
+    private static final List<String> STATEMENT_ELEMENTS = List.of("Sid", "Effect", "Principal", "NotPrincipal",
+            "Action", "NotAction", "Resource", "NotResource", "Condition");
+    private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
+
+    private StoredPolicyForm() {
+    }
+
+    public static ObjectReader readerKeepingDecimalScale(ObjectMapper mapper) {
+        return mapper.reader()
+                .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+                .without(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES);
+    }
+
+    public static ObjectNode document(ObjectMapper mapper, JsonNode version, JsonNode id,
+                                      List<? extends JsonNode> statements) {
+        ObjectNode document = mapper.createObjectNode();
+        document.set("Version", version == null ? StringNode.valueOf(DEFAULT_VERSION) : version);
+        if (id != null) {
+            document.set("Id", id);
+        }
+        ArrayNode list = document.putArray("Statement");
+        statements.forEach(list::add);
+        return document;
+    }
+
+    public static ObjectNode statement(ObjectMapper mapper, JsonNode statement,
+                                       BiFunction<String, JsonNode, JsonNode> element) {
+        ObjectNode kept = mapper.createObjectNode();
+        for (String name : STATEMENT_ELEMENTS) {
+            JsonNode value = statement.get(name);
+            if (value != null) {
+                kept.set(name, element.apply(name, value));
+            }
+        }
+        return kept;
+    }
+
+    public static String effect(JsonNode value, Supplier<? extends RuntimeException> refused) {
+        if (value.isString()) {
+            String text = value.stringValue().toLowerCase(Locale.ROOT);
+            if (text.equals("allow")) {
+                return "Allow";
+            }
+            if (text.equals("deny")) {
+                return "Deny";
+            }
+        }
+        throw refused.get();
+    }
+
+    public static String accountAsRoot(String partition, String principal) {
+        return ACCOUNT_ID.matcher(principal).matches()
+                ? AwsArnUtils.Arn.global(partition, "iam", principal, "root").toString() : principal;
+    }
+
+    public static JsonNode oneOrMany(ObjectMapper mapper, List<String> values) {
+        if (values.size() == 1) {
+            return StringNode.valueOf(values.getFirst());
+        }
+        ArrayNode array = mapper.createArrayNode();
+        values.forEach(array::add);
+        return array;
+    }
+
+    public static ObjectNode inHashMapOrder(ObjectMapper mapper, Map<String, ? extends JsonNode> entries) {
+        Map<String, JsonNode> held = new HashMap<>();
+        entries.forEach(held::put);
+        ObjectNode node = mapper.createObjectNode();
+        held.forEach(node::set);
+        return node;
+    }
+
+    public static String compact(ObjectMapper mapper, JsonNode document) {
+        try {
+            return mapper.writeValueAsString(document);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("A kept policy is written as JSON", e);
+        }
+    }
+}
