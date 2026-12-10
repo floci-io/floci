@@ -336,7 +336,10 @@ final class DynamoDbAttributeValueValidator {
     }
 
     // AWS checks the length before the alphabet, and names only the length.
-    static void requireBase64Text(String text) {
+    static String requireBase64Text(String text) {
+        if (text.length() == 1) {
+            throw serializationEx("Buffer is too short for base64 encoding");
+        }
         if (text.length() % 4 != 0) {
             throw serializationEx("Base64 encoded length is expected a multiple of 4 bytes but found: " + text.length());
         }
@@ -352,6 +355,11 @@ final class DynamoDbAttributeValueValidator {
             // "dectected" is DynamoDB's own spelling.
             throw serializationEx("Invalid last non-pad Base64 character dectected");
         }
+        return text;
+    }
+
+    static String padBase64Text(String text) {
+        return requireBase64Text(text + "=".repeat((4 - text.length() % 4) % 4));
     }
 
     private static int base64Value(char c) {

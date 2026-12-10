@@ -7,6 +7,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -123,6 +124,88 @@ class DynamoDbRequestShapesTest {
         assertRejected("PutItem", item.formatted("YR", "AR=="),
                 "Base64 encoded length is expected a multiple of 4 bytes but found: 2");
         assertRejected("PutItem", item.formatted("AR==", "YR"), UNUSED_BITS);
+    }
+
+    @Test
+    void aValueWithoutItsPaddingIsReadPadded() throws Exception {
+        JsonNode put = json("{\"TableName\":\"t\",\"Item\":{\"pk\":{\"B\":\"YQ\"},\"a\":{\"B\":\"YQ=\"},"
+                + "\"b\":{\"BS\":[\"Ag==\",\"YWI\"]},\"c\":{\"L\":[{\"M\":{\"d\":{\"B\":\"YWJjZA\"}}}]}},"
+                + "\"ConditionExpression\":\"a <> :v\",\"ExpressionAttributeValues\":{\":v\":{\"B\":\"YWJjZGU\"}}}");
+        DynamoDbRequestShapes.check("PutItem", put);
+        assertEquals(json("{\"TableName\":\"t\",\"Item\":{\"pk\":{\"B\":\"YQ==\"},\"a\":{\"B\":\"YQ==\"},"
+                + "\"b\":{\"BS\":[\"Ag==\",\"YWI=\"]},\"c\":{\"L\":[{\"M\":{\"d\":{\"B\":\"YWJjZA==\"}}}]}},"
+                + "\"ConditionExpression\":\"a <> :v\",\"ExpressionAttributeValues\":{\":v\":{\"B\":\"YWJjZGU=\"}}}"), put);
+
+        String key = "{\"pk\":{\"B\":\"%s\"}}";
+        Map<String, String> requests = Map.of(
+                "GetItem", "{\"TableName\":\"t\",\"Key\":" + key + "}",
+                "DeleteItem", "{\"TableName\":\"t\",\"Expected\":{\"a\":{\"Value\":{\"B\":\"%1$s\"}}},\"Key\":" + key + "}",
+                "UpdateItem", "{\"TableName\":\"t\",\"Key\":" + key + ",\"AttributeUpdates\":{\"a\":"
+                        + "{\"Action\":\"PUT\",\"Value\":{\"B\":\"%1$s\"}}}}",
+                "Query", "{\"TableName\":\"t\",\"KeyConditions\":{\"pk\":{\"ComparisonOperator\":\"EQ\","
+                        + "\"AttributeValueList\":[{\"B\":\"%1$s\"}]}},\"ExclusiveStartKey\":" + key + "}",
+                "Scan", "{\"TableName\":\"t\",\"ScanFilter\":{\"a\":{\"ComparisonOperator\":\"EQ\","
+                        + "\"AttributeValueList\":[{\"B\":\"%1$s\"}]}}}",
+                "BatchGetItem", "{\"RequestItems\":{\"t\":{\"Keys\":[" + key + "]}}}",
+                "TransactGetItems", "{\"TransactItems\":[{\"Get\":{\"TableName\":\"t\",\"Key\":" + key + "}}]}",
+                "TransactWriteItems", "{\"TransactItems\":[{\"ConditionCheck\":{\"TableName\":\"t\",\"Key\":" + key
+                        + ",\"ConditionExpression\":\"a = :v\",\"ExpressionAttributeValues\":{\":v\":{\"B\":\"%1$s\"}}}}]}");
+        for (Map.Entry<String, String> request : requests.entrySet()) {
+            JsonNode body = json(request.getValue().formatted("YQ"));
+            DynamoDbRequestShapes.check(request.getKey(), body);
+            assertEquals(json(request.getValue().formatted("YQ==")), body, request.getKey());
+        }
+    }
+
+    @Test
+    void batchWriteItemAndPartiQLRequireThePadding() {
+        String length = "Base64 encoded length is expected a multiple of 4 bytes but found: 2";
+        String parameters = "\"Statement\":\"SELECT * FROM t WHERE pk = ?\",\"Parameters\":[{\"B\":\"YQ\"}]";
+        assertRejected("BatchWriteItem", "{\"RequestItems\":{\"t\":[{\"PutRequest\":{\"Item\":{\"a\":{\"B\":\"YQ\"}}}}]}}",
+                length);
+        assertRejected("BatchWriteItem", "{\"RequestItems\":{\"t\":[{\"DeleteRequest\":{\"Key\":{\"a\":{\"B\":\"YQ\"}}}}]}}",
+                length);
+        assertRejected("ExecuteStatement", "{" + parameters + "}", length);
+        assertRejected("BatchExecuteStatement", "{\"Statements\":[{" + parameters + "}]}", length);
+        assertRejected("ExecuteTransaction", "{\"TransactStatements\":[{" + parameters + "}]}", length);
+    }
+
+    @Test
+    void paddingThatDoesNotHelpNamesTheLength() {
+        for (String spelling : List.of("YR", "Y=", "!!", "YR=", "Y==", "YWJ", "YW!", "YWJjZ", "YWJjZB", "YWJjZGV",
+                "YQ===", "YQ==YQ")) {
+            assertRejected("PutItem", "{\"TableName\":\"t\",\"Item\":{\"a\":{\"B\":\"" + spelling + "\"}}}",
+                    "Base64 encoded length is expected a multiple of 4 bytes but found: " + spelling.length());
+        }
+    }
+
+    @Test
+    void aOneCharacterValueIsTooShortOnEveryCall() {
+        for (String spelling : List.of("Y", "A", "=")) {
+            assertRejected("PutItem", "{\"TableName\":\"t\",\"Item\":{\"a\":{\"B\":\"" + spelling + "\"}}}",
+                    "Buffer is too short for base64 encoding");
+            assertRejected("BatchWriteItem", "{\"RequestItems\":{\"t\":[{\"PutRequest\":{\"Item\":{\"a\":{\"B\":\""
+                    + spelling + "\"}}}}]}}", "Buffer is too short for base64 encoding");
+        }
+    }
+
+    @Test
+    void whenThePaddedReadFailsTooTheFirstRefusalIsNamed() {
+        String item = "{\"TableName\":\"t\",\"Item\":{%s}}";
+        String lengthOf2 = "Base64 encoded length is expected a multiple of 4 bytes but found: 2";
+        assertRejected("PutItem", item.formatted("\"a\":{\"B\":\"YQ\"},\"b\":{\"S\":5}"), lengthOf2);
+        assertRejected("PutItem", item.formatted("\"b\":{\"S\":5},\"a\":{\"B\":\"YQ\"}"),
+                "NUMBER_VALUE cannot be converted to String");
+        assertRejected("PutItem", item.formatted("\"a\":{\"B\":\"YQ\"},\"b\":{\"B\":\"AR==\"}"), lengthOf2);
+        assertRejected("PutItem", item.formatted("\"a\":{\"B\":\"YQ\"},\"b\":{\"B\":\"YR\"}"), lengthOf2);
+        assertRejected("PutItem", item.formatted("\"a\":{\"B\":\"YWI\"},\"b\":{\"B\":\"YQ\"},\"c\":{\"B\":\"AR==\"}"),
+                "Base64 encoded length is expected a multiple of 4 bytes but found: 3");
+        assertRejected("PutItem", item.formatted("\"a\":{\"B\":\"Y\"},\"b\":{\"B\":\"AR==\"}"),
+                "Buffer is too short for base64 encoding");
+        assertRejected("PutItem", item.formatted("\"a\":{\"B\":\"AR==\"},\"b\":{\"B\":\"Y\"}"), UNUSED_BITS);
+        assertRejected("BatchGetItem", "{\"RequestItems\":{\"t\":{\"Keys\":[{\"pk\":{\"B\":\"YQ\"}}],"
+                + "\"ConsistentRead\":\"x\"}}}", lengthOf2);
+        assertAccepted("PutItem", item.formatted("\"a\":{\"B\":\"YQ\"},\"n\":{\"N\":\"abc\"}"));
     }
 
     @Test
