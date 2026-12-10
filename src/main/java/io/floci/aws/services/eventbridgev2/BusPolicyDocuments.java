@@ -17,7 +17,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.TreeMap;
 
 final class BusPolicyDocuments {
@@ -25,12 +24,8 @@ final class BusPolicyDocuments {
             + "Use DeleteResourcePolicy to remove the resource policy.";
     private static final String INVALID = "The resource policy is invalid";
     private static final String ALLOW_WITH_NOT_PRINCIPAL = "Allow with NotPrincipal is not allowed.";
-    private static final Set<String> TOP_LEVEL = Set.of("Version", "Id", "Statement");
-    private static final Set<String> STATEMENT_KEYS = Set.of("Sid", "Effect", "Principal", "NotPrincipal", "Action",
-            "NotAction", "Resource", "NotResource", "Condition");
     private static final Map<String, String> NEGATED = Map.of("Principal", "NotPrincipal", "Action", "NotAction",
             "Resource", "NotResource");
-    private static final Set<String> VERSIONS = Set.of("2012-10-17", "2008-10-17");
 
     private BusPolicyDocuments() {
     }
@@ -44,12 +39,12 @@ final class BusPolicyDocuments {
             throw EventBridgeV2Service.invalidInput(EMPTY);
         }
         for (String key : root.propertyNames()) {
-            if (!TOP_LEVEL.contains(key)) {
+            if (!StoredPolicyForm.DOCUMENT_ELEMENTS.contains(key)) {
                 throw invalid();
             }
         }
         JsonNode version = root.get("Version");
-        if (version != null && !(version.isString() && VERSIONS.contains(version.stringValue()))) {
+        if (version != null && !(version.isString() && StoredPolicyForm.VERSIONS.contains(version.stringValue()))) {
             throw invalid();
         }
         JsonNode statements = root.get("Statement");
@@ -89,7 +84,7 @@ final class BusPolicyDocuments {
             throw invalid();
         }
         for (String key : statement.propertyNames()) {
-            if (!STATEMENT_KEYS.contains(key)) {
+            if (!StoredPolicyForm.STATEMENT_ELEMENTS.contains(key)) {
                 throw invalid();
             }
         }

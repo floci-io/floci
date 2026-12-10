@@ -51,10 +51,6 @@ final class DsqlClusterPolicies {
     static final String PUBLIC = "Aurora DSQL can't apply the policy because it grants public access. Modify the"
             + " policy to restrict access and try again.";
 
-    private static final Set<String> DOCUMENT_KEYS = Set.of("Version", "Id", "Statement");
-    private static final Set<String> STATEMENT_KEYS = Set.of(
-            "Sid", "Effect", "Principal", "NotPrincipal", "Action", "NotAction", "Resource", "NotResource", "Condition");
-    private static final Set<String> VERSIONS = Set.of("2008-10-17", "2012-10-17");
     private static final Pattern IAM_ARN = Pattern.compile("arn:[^:]+:iam::\\d{12}:(root|role/.+|user/.+)");
     /** A role session, which has no record to look up. */
     private static final Pattern SESSION_ARN = Pattern.compile("arn:[^:]+:sts::\\d{12}:assumed-role/.+");
@@ -81,11 +77,11 @@ final class DsqlClusterPolicies {
         } catch (JacksonException e) {
             throw refused(UNREADABLE);
         }
-        if (document == null || !document.isObject() || !DOCUMENT_KEYS.containsAll(fieldNames(document))) {
+        if (document == null || !document.isObject() || !StoredPolicyForm.DOCUMENT_ELEMENTS.containsAll(fieldNames(document))) {
             throw refused(INVALID);
         }
         JsonNode version = document.get("Version");
-        if (version != null && !(version.isString() && VERSIONS.contains(version.stringValue(null)))) {
+        if (version != null && !(version.isString() && StoredPolicyForm.VERSIONS.contains(version.stringValue(null)))) {
             throw refused(INVALID);
         }
         JsonNode id = document.has("Id") ? text(document.get("Id")) : null;
@@ -129,7 +125,7 @@ final class DsqlClusterPolicies {
 
     private static ObjectNode statement(ObjectMapper mapper, JsonNode statement, String partition,
                                         Predicate<String> principalExists) {
-        if (!statement.isObject() || !STATEMENT_KEYS.containsAll(fieldNames(statement))) {
+        if (!statement.isObject() || !StoredPolicyForm.STATEMENT_ELEMENTS.containsAll(fieldNames(statement))) {
             throw refused(INVALID);
         }
         String effect = StoredPolicyForm.effect(statement.path("Effect"), () -> refused(INVALID));
