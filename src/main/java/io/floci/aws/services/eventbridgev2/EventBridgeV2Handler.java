@@ -75,6 +75,10 @@ public class EventBridgeV2Handler {
             case "TagResource" -> handleTagResource(request, region);
             case "UntagResource" -> handleUntagResource(request, region);
             case "ListTagsForResource" -> handleListTagsForResource(request, region);
+            case "PutResourcePolicy" -> handlePutResourcePolicy(request, region);
+            case "GetResourcePolicy" -> handleGetResourcePolicy(request, region);
+            case "ListResourcePolicies" -> handleListResourcePolicies(request, region);
+            case "DeleteResourcePolicy" -> handleDeleteResourcePolicy(request, region);
             case "PutEvents" -> putEventsResponse(service.putEvents(request, region));
             case "PutRawEvents" -> putEventsResponse(service.putRawEvents(request, region));
             default -> throw new AwsException("UnsupportedOperation",
@@ -329,6 +333,43 @@ public class EventBridgeV2Handler {
         webhook.put("WebhookUrl", service.webhookUrl(source));
         webhook.put("SecretArn", source.getSecretArn());
         return details;
+    }
+
+    private Response handlePutResourcePolicy(JsonNode request, String region) {
+        EventBridgeV2Service.BusPolicy policy = service.putResourcePolicy(request, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("ResourceArn", policy.resourceArn());
+        response.put("PolicyName", policy.policyName());
+        response.put("RevisionId", policy.revisionId());
+        return Response.ok(response).build();
+    }
+
+    private Response handleGetResourcePolicy(JsonNode request, String region) {
+        EventBridgeV2Service.BusPolicy policy = service.getResourcePolicy(request, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("ResourceArn", policy.resourceArn());
+        response.put("PolicyDocument", policy.policyDocument());
+        response.put("PolicyName", policy.policyName());
+        response.put("RevisionId", policy.revisionId());
+        return Response.ok(response).build();
+    }
+
+    private Response handleListResourcePolicies(JsonNode request, String region) {
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode summaries = response.putArray("PolicySummaries");
+        for (EventBridgeV2Service.BusPolicy policy : service.listResourcePolicies(request, region)) {
+            summaries.addObject().put("PolicyName", policy.policyName()).put("RevisionId", policy.revisionId());
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response handleDeleteResourcePolicy(JsonNode request, String region) {
+        String removed = service.deleteResourcePolicy(request, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        if (removed != null) {
+            response.put("RevisionId", removed);
+        }
+        return Response.ok(response).build();
     }
 
     private Response handleTagResource(JsonNode request, String region) {

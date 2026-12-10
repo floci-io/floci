@@ -225,9 +225,9 @@ class EventBridgeV2IntegrationTest {
     @Test
     void sdkUnsupportedOperationFailsAsSuch() {
         try (EventBridgeV2Client client = client()) {
-            EventBridgeV2Exception e = assertThrows(EventBridgeV2Exception.class, () -> client.getResourcePolicy(
-                    request -> request.resourceArn("arn:aws:events:us-east-1:000000000000:subscriber/x/"
-                            + "abcdefghijklmnopqrstuvwxy")));
+            EventBridgeV2Exception e = assertThrows(EventBridgeV2Exception.class, () -> client.updateEventBus(
+                    request -> request.eventBusArn("arn:aws:events:us-east-1:000000000000:event-busv2/x/"
+                            + "abcdefghijklmnopqrstuvwxy").description("d")));
             assertEquals("UnsupportedOperation", e.awsErrorDetails().errorCode());
         }
     }

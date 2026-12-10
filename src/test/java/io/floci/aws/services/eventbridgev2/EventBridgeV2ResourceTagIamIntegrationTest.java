@@ -11,18 +11,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
-import software.amazon.awssdk.services.eventbridgev2.model.EventBridgeV2Exception;
 import software.amazon.awssdk.services.eventbridgev2.model.EventSourceConfiguration;
 import software.amazon.awssdk.services.eventbridgev2.model.WebhookAuthConfiguration;
 
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.Supplier;
 
+import static io.floci.aws.services.eventbridgev2.EventBridgeV2SdkFixture.assertDenied;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -101,10 +99,5 @@ class EventBridgeV2ResourceTagIamIntegrationTest {
         return EventSourceConfiguration.fromWebhookEventsConfiguration(webhook -> webhook.roleArn(ROLE)
                 .authConfiguration(WebhookAuthConfiguration.builder().staticTokenAuthConfiguration(
                         token -> token.tokenHttpHeader("X-Token").secretValue("s3cret-token")).build()));
-    }
-
-    private static void assertDenied(Supplier<?> call) {
-        EventBridgeV2Exception exception = assertThrows(EventBridgeV2Exception.class, call::get);
-        assertEquals("AccessDeniedException", exception.awsErrorDetails().errorCode());
     }
 }

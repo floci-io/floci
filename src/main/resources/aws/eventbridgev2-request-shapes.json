@@ -1,16 +1,20 @@
 {
   "_source": {
     "generator": "tools/aws/regen_eventbridgev2_shapes.py",
-    "botocore": "botocore 1.44.18 (local/aws/botocore)"
+    "botocore": "botocore 1.44.18 (installed package)"
   },
   "operations": {
     "CreateEventSource": "CreateEventSourceRequest",
     "DeleteEventSource": "DeleteEventSourceRequest",
+    "DeleteResourcePolicy": "DeleteResourcePolicyRequest",
     "DescribeEventSource": "DescribeEventSourceRequest",
+    "GetResourcePolicy": "GetResourcePolicyRequest",
     "ListEventSources": "ListEventSourcesRequest",
+    "ListResourcePolicies": "ListResourcePoliciesRequest",
     "ListTagsForResource": "ListTagsForResourceRequest",
     "PutEvents": "PutEventsRequest",
     "PutRawEvents": "PutRawEventsRequest",
+    "PutResourcePolicy": "PutResourcePolicyRequest",
     "RevokeResource": "RevokeResourceRequest",
     "RotateWebhookCredentials": "RotateWebhookCredentialsRequest",
     "TagResource": "TagResourceRequest",
@@ -114,6 +118,17 @@
         "EventSourceArn": "EventSourceArn"
       }
     },
+    "DeleteResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "PolicyName": "PolicyName",
+        "ExpectedRevisionId": "PolicyRevisionId",
+        "ResourceArn": "EventBusArn"
+      }
+    },
     "DescribeEventSourceRequest": {
       "type": "structure",
       "required": [
@@ -201,6 +216,16 @@
       "max": 256,
       "pattern": "(?!aws\\.)[A-Za-z0-9][\\.\\-_A-Za-z0-9]*"
     },
+    "GetResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "PolicyName": "PolicyName",
+        "ResourceArn": "EventBusArn"
+      }
+    },
     "IncludePayload": {
       "type": "string",
       "enum": [
@@ -221,6 +246,17 @@
         "NextToken": "NextToken",
         "NamePrefix": "EventSourceName",
         "EventBusArn": "EventBusArn"
+      }
+    },
+    "ListResourcePoliciesRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken",
+        "ResourceArn": "EventBusArn"
       }
     },
     "ListTagsForResourceRequest": {
@@ -286,6 +322,22 @@
       "min": 0,
       "max": 3753,
       "sensitive": true
+    },
+    "PolicyDocument": {
+      "type": "string",
+      "min": 1,
+      "max": 389120
+    },
+    "PolicyName": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[A-Za-z0-9_]+"
+    },
+    "PolicyRevisionId": {
+      "type": "string",
+      "min": 1,
+      "max": 256
     },
     "PutEventsRequest": {
       "type": "structure",
@@ -372,6 +424,19 @@
         "EventGroupId": "EventGroupId",
         "DeduplicationId": "EventDeduplicationId",
         "ContentType": "ContentType"
+      }
+    },
+    "PutResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn",
+        "PolicyDocument"
+      ],
+      "members": {
+        "PolicyDocument": "PolicyDocument",
+        "PolicyName": "PolicyName",
+        "ExpectedRevisionId": "PolicyRevisionId",
+        "ResourceArn": "EventBusArn"
       }
     },
     "RevocableResourceArn": {

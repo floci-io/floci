@@ -35,6 +35,10 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `TagResource` | Add tags to an event bus, a subscriber or an event source |
 | `UntagResource` | Remove tags from an event bus, a subscriber or an event source |
 | `ListTagsForResource` | List the tags of an event bus, a subscriber or an event source |
+| `PutResourcePolicy` | Attach the default resource policy to an event bus, in the form AWS keeps it |
+| `GetResourcePolicy` | Return an event bus's resource policy and its revision ID |
+| `ListResourcePolicies` | List the policy names and revision IDs attached to an event bus |
+| `DeleteResourcePolicy` | Remove an event bus's default resource policy |
 | `PutEvents` | Publish events in the EventBridge envelope to an event bus |
 | `PutRawEvents` | Publish events of your own shape, JSON or bytes, to an event bus |
 <!-- floci:actions:end -->
@@ -62,6 +66,27 @@ Every other EventBridge V2 operation answers `UnsupportedOperation`.
 - `StorageConfiguration.RetentionPeriodInDays` is stored and returned. No default retention period
   is applied when it is omitted, and `RetentionWindowStartTime` is not returned. Events are not
   retained, so they cannot be replayed.
+
+## Resource policies
+
+`PutResourcePolicy`, `GetResourcePolicy`, `ListResourcePolicies` and `DeleteResourcePolicy` work on an event bus.
+Only the `default` policy can be stored. The `AWS_RAM` policy cannot be changed, and a read of it finds nothing.
+Any other policy name fails with `InvalidInputException`.
+
+A put keeps the document in the form AWS writes. It is compact, with `Version` first, then `Id`, then `Statement`.
+`Statement` is always a list. `Effect` is `Allow` or `Deny`. A one-value list of actions, resources or principals
+becomes a string. Principal values are sorted and de-duplicated, and an account ID under `AWS` becomes its root ARN.
+Condition values are written as text. A document with an unknown key, an unknown condition operator or an
+invalid value fails with `InvalidInputException`, and so do `{}`, a statement without `Action` or `Resource`, and
+`Allow` with `NotPrincipal`. Floci does not yet refuse a policy that grants public access, a statement on another
+service's actions or another resource, or a principal that does not exist.
+
+Every put makes a new revision ID. `ExpectedRevisionId` that does not match the stored revision fails with
+`ConflictException`. `NO_POLICY` makes a put create-only, and a delete refuses it. Deleting the bus deletes its policy.
+Publishing to a bus of another account is not supported yet.
+
+Under IAM enforcement, the policy of a bus is evaluated with the identity policies on `events` requests that name
+the bus.
 
 ## Subscribers and filters
 

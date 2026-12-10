@@ -624,10 +624,11 @@ def test_eventbridgev2_shapes_keep_the_measured_orders_and_the_sensitive_mark():
     doc = json.loads(regen_eventbridgev2_shapes.OUTPUT.read_text(encoding="utf-8"))
     shapes = doc["shapes"]
 
-    assert sorted(doc["operations"]) == ["CreateEventSource", "DeleteEventSource", "DescribeEventSource",
-                                         "ListEventSources", "ListTagsForResource", "PutEvents",
-                                         "PutRawEvents", "RevokeResource", "RotateWebhookCredentials", "TagResource",
-                                         "UntagResource", "UpdateEventSource"]
+    assert sorted(doc["operations"]) == ["CreateEventSource", "DeleteEventSource", "DeleteResourcePolicy",
+                                         "DescribeEventSource", "GetResourcePolicy", "ListEventSources",
+                                         "ListResourcePolicies", "ListTagsForResource", "PutEvents", "PutRawEvents",
+                                         "PutResourcePolicy", "RevokeResource", "RotateWebhookCredentials",
+                                         "TagResource", "UntagResource", "UpdateEventSource"]
     assert shapes["WebhookSecretValue"] == {"type": "string", "min": 6, "max": 512, "sensitive": True}
     assert shapes["WebhookMetadataHttpHeaderList"]["max"] == 20
     assert shapes["TagMap"]["max"] == 200
