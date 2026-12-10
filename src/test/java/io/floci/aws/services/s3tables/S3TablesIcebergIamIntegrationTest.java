@@ -1,0 +1,152 @@
+package io.floci.aws.services.s3tables;
+
+import io.floci.aws.testing.SignedIamEnforcementProfile;
+import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.SignedRestRequests;
+import io.floci.aws.testutil.AwsRequestSigner;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
+import org.junit.jupiter.api.Test;
+
+import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
+
+import static io.floci.aws.testing.IamTestPolicies.allow;
+import static io.floci.aws.testing.SignedRestRequests.denied;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+
+/**
+ * A request to Amazon S3 Tables' Iceberg REST endpoint ({@code /iceberg}, signed for {@code s3tables}) is checked as
+ * the S3 Tables action AWS's S3 User Guide documents for its operation, on the table bucket its {@code {prefix}}
+ * names, GetConfig's {@code warehouse}, or the table its path names.
+ */
+@QuarkusTest
+@TestProfile(SignedIamEnforcementProfile.class)
+class S3TablesIcebergIamIntegrationTest {
+
+    private final AwsRequestSigner admin = AwsRequestSigner.signedAs("test", "test", "s3tables");
+
+    @TestHTTPResource("/")
+    URI endpoint;
+
+    @Test
+    void eachRouteIsCheckedAsTheS3TablesActionAwsDocumentsItAs() throws Exception {
+        String bucket = createBucket();
+        String prefix = "/iceberg/v1/" + encoded(bucket);
+        String table = prefix + "/namespaces/analytics/tables/events";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iceberg-")) {
+            AwsRequestSigner signer = user.signer("s3tables");
+            denied(send(signer, "GET", "/iceberg/v1/config?warehouse=" + encoded(bucket), null),
+                    "s3tables:GetTableBucket");
+            denied(send(signer, "GET", prefix + "/namespaces", null), "s3tables:ListNamespaces");
+            denied(send(signer, "POST", prefix + "/namespaces", "{\"namespace\":[\"analytics\"]}"),
+                    "s3tables:CreateNamespace");
+            denied(send(signer, "GET", prefix + "/namespaces/analytics", null), "s3tables:GetNamespace");
+            send(signer, "HEAD", prefix + "/namespaces/analytics", null).then().statusCode(403);
+            denied(send(signer, "DELETE", prefix + "/namespaces/analytics", null), "s3tables:DeleteNamespace");
+            denied(send(signer, "GET", prefix + "/namespaces/analytics/tables", null), "s3tables:ListTables");
+            denied(send(signer, "POST", prefix + "/namespaces/analytics/tables", "{\"name\":\"events\"}"),
+                    "s3tables:CreateTable");
+            denied(send(signer, "GET", table, null), "s3tables:GetTableMetadataLocation");
+            send(signer, "HEAD", table, null).then().statusCode(403);
+            denied(send(signer, "POST", table, "{\"requirements\":[],\"updates\":[]}"),
+                    "s3tables:UpdateTableMetadataLocation");
+            denied(send(signer, "DELETE", table, null), "s3tables:DeleteTable");
+        } finally {
+            send(admin, "DELETE", "/buckets/" + encoded(bucket), null).then().statusCode(204);
+        }
+    }
+
+    @Test
+    void aBucketScopedAllowOpensThatBucketsPrefixAndWarehouseOnly() throws Exception {
+        String allowed = createBucket();
+        String other = null;
+        try {
+            other = createBucket();
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iceberg-", "access",
+                    allow("[\"s3tables:GetTableBucket\",\"s3tables:ListNamespaces\",\"s3tables:GetNamespace\"]",
+                            allowed))) {
+                AwsRequestSigner signer = user.signer("s3tables");
+                notDenied(send(signer, "GET", "/iceberg/v1/config?warehouse=" + encoded(allowed), null));
+                denied(send(signer, "GET", "/iceberg/v1/config?warehouse=" + encoded(other), null),
+                        "s3tables:GetTableBucket");
+                notDenied(send(signer, "GET", "/iceberg/v1/" + encoded(allowed) + "/namespaces", null));
+                denied(send(signer, "GET", "/iceberg/v1/" + encoded(other) + "/namespaces", null),
+                        "s3tables:ListNamespaces");
+                notDenied(send(signer, "HEAD", "/iceberg/v1/" + encoded(allowed) + "/namespaces/analytics", null));
+                send(signer, "HEAD", "/iceberg/v1/" + encoded(other) + "/namespaces/analytics", null).then()
+                        .statusCode(403);
+                denied(send(signer, "DELETE", "/iceberg/v1/" + encoded(allowed) + "/namespaces/analytics", null),
+                        "s3tables:DeleteNamespace");
+            }
+        } finally {
+            send(admin, "DELETE", "/buckets/" + encoded(allowed), null).then().statusCode(204);
+            if (other != null) {
+                send(admin, "DELETE", "/buckets/" + encoded(other), null).then().statusCode(204);
+            }
+        }
+    }
+
+    @Test
+    void aTableScopedAllowOpensThatTableByItsPathOnly() throws Exception {
+        String bucket = createBucket();
+        String tables = "/iceberg/v1/" + encoded(bucket) + "/namespaces/analytics/tables/";
+        try {
+            String events = createTable(bucket, "analytics", "events");
+            createTable(bucket, "analytics", "orders");
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iceberg-", "access",
+                    allow("[\"s3tables:GetTableMetadataLocation\",\"s3tables:GetTableData\",\"s3tables:GetTable\"]",
+                            events))) {
+                AwsRequestSigner signer = user.signer("s3tables");
+                send(signer, "GET", tables + "events", null).then().statusCode(200);
+                denied(send(signer, "GET", tables + "orders", null), "s3tables:GetTableMetadataLocation");
+                send(signer, "HEAD", tables + "events", null).then().statusCode(204);
+                send(signer, "HEAD", tables + "orders", null).then().statusCode(403);
+                denied(send(signer, "DELETE", tables + "events", null), "s3tables:DeleteTable");
+            }
+        } finally {
+            // The setup may have stopped short of either table or the namespace, so only the bucket must go.
+            for (String name : new String[] {"events", "orders"}) {
+                send(admin, "DELETE", "/tables/" + encoded(bucket) + "/analytics/" + name, null);
+            }
+            send(admin, "DELETE", "/namespaces/" + encoded(bucket) + "/analytics", null);
+            send(admin, "DELETE", "/buckets/" + encoded(bucket), null).then().statusCode(204);
+        }
+    }
+
+    private static void notDenied(Response response) {
+        assertNotEquals(403, response.statusCode(), response.asString());
+        response.then().body(not(containsString("not authorized to perform")));
+    }
+
+    /** Creates a table through the Iceberg endpoint, so it holds metadata a load reads, and answers its ARN. */
+    private String createTable(String bucket, String namespace, String name) throws Exception {
+        send(admin, "PUT", "/namespaces/" + encoded(bucket), "{\"namespace\":[\"" + namespace + "\"]}");
+        send(admin, "POST", "/iceberg/v1/" + encoded(bucket) + "/namespaces/" + namespace + "/tables",
+                "{\"name\":\"" + name + "\",\"stage-create\":false,\"schema\":{\"type\":\"struct\",\"schema-id\":0,"
+                        + "\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"}]}}")
+                .then().statusCode(200);
+        return send(admin, "GET", "/get-table?tableBucketARN=" + encoded(bucket) + "&namespace=" + namespace
+                + "&name=" + name, null).then().statusCode(200).extract().path("tableARN");
+    }
+
+    private String createBucket() throws Exception {
+        String name = "iceberg-iam-" + UUID.randomUUID().toString().substring(0, 8);
+        return send(admin, "PUT", "/buckets", "{\"name\":\"" + name + "\"}").then().statusCode(200)
+                .extract().path("arn");
+    }
+
+    private static String encoded(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    private Response send(AwsRequestSigner signer, String method, String path, String body) throws Exception {
+        return SignedRestRequests.send(endpoint, signer, method, path, body, "application/json");
+    }
+}
