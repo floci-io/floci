@@ -454,7 +454,7 @@ NAMESPACES = ("access-analyzer", "account", "acm", "appconfig", "application-aut
               "sagemaker", "transcribe", "transfer", "ec2-instance-connect", "s3", "bedrock", "apigateway", "kms",
               "dynamodb", "iam", "rds-data", "batch", "appsync", "backup",
               "kafka", "airflow", "detective", "rum", "app-integrations", "connect", "bedrock-agentcore", "iot",
-              "aws-marketplace", "signin", "sso-oauth", "elasticbeanstalk")
+              "aws-marketplace", "signin", "sso-oauth", "elasticbeanstalk", "iotjobsdata")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # MEASURED: what AWS was measured to check where neither botocore nor the Service Reference says it.
@@ -840,6 +840,8 @@ NOT_COVERED: dict[str, str] = {
                   "answers instance/<name>_<id>, an id the service mints after the name; reading it needs that format "
                   "corrected",
     "execute-api": _REST,
+    "s3express": "not read: Floci serves no directory bucket, and a request signed for S3 Express One Zone is checked on "
+                 "S3's routes, as the `s3` action its route maps it to",
     "servicecatalog": "not read yet: CreatePortfolioShare, UpdatePortfolioShare and DeletePortfolioShare give in "
                       "AccountId the account a portfolio is shared with, which the rule reads as the portfolio's; a "
                       "portfolio or product imported from another account keeps its owner's account in its ARN while "
@@ -988,20 +990,32 @@ def action_mapping(documents: list[dict]) -> dict[str, dict[str, str]]:
 def checked_actions(documents: list[dict]) -> dict[str, dict]:
     """Each operation of each namespace, as `<namespace>:<Operation>`, with the action Floci checks it
     as, that action's resource types (null when the namespace has no action of that name) and the
-    operation's SDK clients."""
+    operation's SDK clients. An operation the reference authorizes as its own name under another namespace is that
+    namespace's (`authorized_actions`): the Jobs data plane's StartCommandExecution, listed under `iotjobsdata`, is
+    `iot:StartCommandExecution`, read from the `iot-jobs-data` client's requests. Listed under both, as OpenSearch
+    Service's `opensearch` operations are under `es`, it is one operation of both namespaces' clients."""
     mapped = action_mapping(documents)
+    actions = {document["Name"]: {action["Name"].lower(): action for action in document.get("Actions", [])}
+               for document in documents}
     found = {}
     for document in documents:
-        namespace = document["Name"]
-        actions = {action["Name"].lower(): action for action in document.get("Actions", [])}
+        listed_under = document["Name"]
         for operation in document.get("Operations", []):
             name = operation["Name"]
-            action_name = mapped.get(namespace, {}).get(name, f"{namespace}:{name}").split(":", 1)[1]
-            action = actions.get(action_name.lower())
+            namespace, action_name = mapped.get(listed_under, {}).get(name, f"{listed_under}:{name}").split(":", 1)
+            if namespace != listed_under and action_name != name:
+                raise ValueError(f"{listed_under}:{name} is authorized as {namespace}:{action_name}, another name in "
+                                 f"another namespace")
+            action = actions.get(namespace, {}).get(action_name.lower())
+            clients = sorted({sdk["Name"] for sdk in operation.get("SDK", []) if sdk.get("Package") == "Boto3"})
+            entry = found.get(f"{namespace}:{name}")
+            if entry is not None:
+                found[f"{namespace}:{name}"] = {**entry, "clients": sorted(set(entry["clients"]) | set(clients))}
+                continue
             found[f"{namespace}:{name}"] = {
                 "action": f"{namespace}:{action['Name']}" if action else f"{namespace}:{action_name}",
                 "types": None if action is None else [resource["Name"] for resource in action.get("Resources") or []],
-                "clients": sorted({sdk["Name"] for sdk in operation.get("SDK", []) if sdk.get("Package") == "Boto3"}),
+                "clients": clients,
             }
     return found
 

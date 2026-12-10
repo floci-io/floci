@@ -8,7 +8,8 @@ it. Two readings say which, and where:
   SDK clients it is read from): a key an action takes of its own namespace, not a tag's, is read from the one member
   of the action's request named as the key is after its namespace, letter case aside, at any depth
   (`eks:endpointPublicAccess`, CreateCluster's `resourcesVpcConfig.endpointPublicAccess`; `cloudformation:RoleArn`,
-  CreateStack's `RoleARN`). The member must carry a value or a list of values where the request reader reads it: in
+  CreateStack's `RoleARN`), and so is a key of another prefix the namespace's own reference defines, in a namespace
+  `DEFINED_KEY_NAMESPACES` grants (the IoT Jobs data plane's `iot:JobId`, DescribeJobExecution's `jobId`). The member must carry a value or a list of values where the request reader reads it: in
   the body, or at the top level of the query string; in a flat form only at the top level, a list there as its
   numbered values (`sts:TransitiveTagKeys`, AssumeRole's `TransitiveTagKeys.member.1` and on). In a namespace
   `PATH_KEY_NAMESPACES` grants, a key naming a path of members is read from the request's top level, step by step
@@ -262,9 +263,17 @@ HEADER_TYPES = {"string", "boolean", "integer", "long"}
 # carries its `policyArn`, which the Service Authorization Reference gives `eks:policyArn` as, in its path, and S3
 # Tables' table operations carry their `namespace` and `name`, which it gives `s3tables:namespace` and
 # `s3tables:tableName` as ("the namespaces created in the table bucket", "the name of the tables in the table bucket"),
-# in theirs (RenameTable's `/tables/{tableBucketARN}/{namespace}/{name}/rename`). Granted for each namespace whose path
-# members a key is read from; another's are not read.
-PATH_MEMBER_NAMESPACES = ("eks", "s3tables")
+# in theirs (RenameTable's `/tables/{tableBucketARN}/{namespace}/{name}/rename`), and the IoT Jobs data plane's
+# DescribeJobExecution and UpdateJobExecution carry their `jobId`, which its page gives `iot:JobId` as ("Filters access
+# by jobId for iotjobsdata:DescribeJobExecution and iotjobsdata:UpdateJobExecution APIs"), in theirs
+# (`/things/{thingName}/jobs/{jobId}`). Granted for each namespace whose path members a key is read from, by the
+# namespace of the action taking the key; another's are not read.
+PATH_MEMBER_NAMESPACES = ("eks", "iotjobsdata", "s3tables")
+# The namespaces whose actions' keys of another service's prefix the namespace's own reference defines are read by name
+# as its own keys are: the IoT Jobs data plane defines `iot:JobId` ("AWS IoT Jobs DataPlane defines the following
+# condition keys", `iot:JobId` alone), the `jobId` of its requests. Another namespace's keys of another prefix are not
+# read: a key another service defines is that service's to fill.
+DEFINED_KEY_NAMESPACES = ("iotjobsdata",)
 # The namespaces whose keys naming a path of request members (`PATH_KEY_RE`) are read: the members joined by `.`,
 # stepped through from the request's top level, letter case aside, and at most one variable after a `/` or a `:`,
 # which the request fills from each entry of the map the key names, its key, or each element of the list, its member
@@ -312,7 +321,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         name = f"{namespace}:{action['Name']}"
         keys = {key for key in read & _condition_keys(namespace, action, resource_keys)
                 if key not in vendored or key in own or key in service["stored"]}
-        candidates = set(named_candidates(namespace, action)) | parameter_candidates(namespace, action, resource_keys)
+        candidates = set(named_candidates(namespace, action, frozenset(types))) \
+            | parameter_candidates(namespace, action, resource_keys)
         for key in candidates:
             member = named_member(name, key, models or {})
             if member is not None and (not types.get(key.lower()) or not types[key.lower()] <= BOOLEAN_KEY_TYPES
@@ -362,16 +372,19 @@ def read_elsewhere() -> frozenset[tuple[str, str]]:
                      | {(action, key) for action, keys in dynamodb["actions"].items() for key in keys})
 
 
-def named_candidates(namespace: str, action: dict) -> list[str]:
-    """The keys an action takes that its request may name by their own names: its own keys of its namespace, not a
-    tag's, not one a vendored page gives (`SERVICES`), and not one whose name holds a slash
+def named_candidates(namespace: str, action: dict, defined: frozenset[str] = frozenset()) -> list[str]:
+    """The keys an action takes that its request may name by their own names: its own keys of its namespace, or, in a
+    namespace `DEFINED_KEY_NAMESPACES` grants, of another prefix its reference defines (`defined`, letter case aside),
+    not a tag's, not one a vendored page gives (`SERVICES`), and not one whose name holds a slash
     (`Request/WebFunctionAuthType`), as no member's does, but before the variable of a key naming a path of members in
     a namespace `PATH_KEY_NAMESPACES` grants (`codebuild:secondarySources/${sourceIdentifier}.location`)."""
     service = SERVICES.get(namespace, NO_SERVICE)
     read = set(service["request"]) | set(service["stored"])
     name = f"{namespace}:{action['Name']}"
     return sorted(key for key in action.get("ActionConditionKeys") or ()
-                  if key.startswith(f"{namespace}:") and not TAG_KEY_RE.search(key)
+                  if (key.startswith(f"{namespace}:")
+                      or namespace in DEFINED_KEY_NAMESPACES and key.lower() in defined)
+                  and not TAG_KEY_RE.search(key)
                   and ("/" not in key or namespace in PATH_KEY_NAMESPACES
                        and PATH_KEY_RE.fullmatch(key.split(":", 1)[1]))
                   and key not in read and (name, key) not in read_elsewhere())
@@ -382,10 +395,11 @@ def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, s
     any depth, named as the key is after its namespace, letter case aside, that the request carries as a value or a
     list of values where the reader reads it (`_named_readable`), in one protocol. None when no member is, or several
     are, as in the requests of an operation served without credentials, which no identity-based policy is checked on.
-    A member in the URI's path is read only for a namespace `PATH_MEMBER_NAMESPACES` grants. A key naming a path of
-    members, in a namespace `PATH_KEY_NAMESPACES` grants, is read from the member at that path (`path_member`)."""
+    A member in the URI's path is read only for an action of a namespace `PATH_MEMBER_NAMESPACES` grants. A key naming
+    a path of members, in a namespace `PATH_KEY_NAMESPACES` grants, is read from the member at that path
+    (`path_member`)."""
     namespace, local = key.split(":", 1)
-    path_labels = namespace in PATH_MEMBER_NAMESPACES
+    path_labels = action.split(":", 1)[0] in PATH_MEMBER_NAMESPACES
     pathed = namespace in PATH_KEY_NAMESPACES and ("." in local or "${" in local)
     found: dict[str, set[str]] = {}
     clients: dict[str, str] = {}
@@ -885,7 +899,10 @@ def operation_entries(actions: dict[str, list[str]], key_types: dict[str, list[s
         service = SERVICES.get(namespace, NO_SERVICE)
         for operation, action in sorted(operations.items()):
             entry = f"{namespace}:{operation}"
-            if not isinstance(action, str) or action == entry or not actions.get(action):
+            # The operation's own name under another namespace is that namespace's operation, its request the
+            # action's own (the Jobs data plane's StartCommandExecution is iot:StartCommandExecution).
+            if not isinstance(action, str) or action == entry or not actions.get(action) \
+                    or action.split(":", 1)[1] == operation:
                 continue
             keys = []
             for key in actions[action]:

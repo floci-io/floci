@@ -3,7 +3,7 @@ package io.floci.aws.services.securityadmin;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.SigV4CredentialScope;
+import io.floci.aws.core.common.SignedServiceRoute;
 import io.floci.aws.services.guardduty.GuardDutyService;
 import io.floci.aws.services.guardduty.model.AdminAccount;
 import io.floci.aws.services.macie2.MacieController;
@@ -103,10 +103,7 @@ public class SecurityAdminController {
 
     /** The service a request is signed for, from its Authorization header or, presigned, its X-Amz-Credential. */
     private static String signingService(HttpHeaders headers, UriInfo uriInfo) {
-        return SigV4CredentialScope.serviceName(headers.getHeaderString("Authorization"))
-                .or(() -> SigV4CredentialScope.serviceNameFromCredential(
-                        uriInfo.getQueryParameters().getFirst("X-Amz-Credential")))
-                .orElse("");
+        return SignedServiceRoute.signingService(headers, uriInfo).orElse("");
     }
 
     /** The region a request is signed for, read from the same place as {@link #signingService}. */

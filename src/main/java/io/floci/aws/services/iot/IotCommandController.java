@@ -5,7 +5,7 @@ import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.SigV4CredentialScope;
+import io.floci.aws.core.common.SignedServiceRoute;
 import io.floci.aws.services.iot.model.IotCommand;
 import io.floci.aws.services.iot.model.IotCommandExecution;
 import jakarta.inject.Inject;
@@ -37,7 +37,7 @@ import tools.jackson.databind.node.ObjectNode;
 @Consumes(MediaType.APPLICATION_JSON)
 public class IotCommandController {
 
-    private static final String JOBS_DATA_SCOPE = "iot-jobs-data";
+    static final String JOBS_DATA_SCOPE = "iot-jobs-data";
 
     private final IotCommandService commandService;
     private final RegionResolver regionResolver;
@@ -123,9 +123,7 @@ public class IotCommandController {
         // A presigned start has no Authorization header; the request context holds its Region.
         String region = regionResolver.getRegion();
         // Read from either place a signature can be, as the route filter reads it.
-        boolean start = SigV4CredentialScope.serviceName(headers.getHeaderString(HttpHeaders.AUTHORIZATION))
-                .or(() -> SigV4CredentialScope.serviceNameFromCredential(
-                        uriInfo.getQueryParameters().getFirst("X-Amz-Credential")))
+        boolean start = SignedServiceRoute.signingService(headers, uriInfo)
                 .filter(JOBS_DATA_SCOPE::equals)
                 .isPresent();
         if (start) {

@@ -493,9 +493,22 @@ Floci holds on a policy, a topic rule, an authorizer, a domain configuration, a 
 rule's payload sent wrapped under `topicRulePayload`, which Floci also takes, is checked as the body AWS's wire form
 sends.
 
-Not checked yet: the IoT Data and Jobs Data plane routes, which sign as `iotdata` and `iot-jobs-data` rather than
-their IAM namespaces, and the routes Floci serves under a method botocore does not model for them (`PUT
-/rules/{ruleName}`, `GET /attached-policies/{target}`, `GET /policy-targets/{policyName}`).
+The IoT Data plane signs as `iotdata` and the Jobs Data plane as `iot-jobs-data`, neither an IAM namespace, so each is
+checked under the namespace the Service Authorization Reference lists its actions in: the IoT Data plane's requests as
+`iot:` actions (`Publish` on its topic, a shadow on its thing), and the Jobs Data plane's as `iotjobsdata:` actions on
+the thing they name, with `DescribeJobExecution` and `UpdateJobExecution` checked with their path's `jobId` as
+`iot:JobId`. The Jobs Data plane's `StartCommandExecution` is checked as `iot:StartCommandExecution`, as AWS lists it,
+on the command and the thing its request names; signed for the control plane, the same `POST /command-executions` is
+`ListCommandExecutions`. The two planes also share `GET /things/{thingName}/jobs` and
+`GET /things/{thingName}/jobs/{jobId}`, and each answers only its own members: the Jobs Data plane's
+`GetPendingJobExecutions` lists every queued and in-progress execution and no finished one, and the control plane's
+`DescribeJobExecution` leaves out the job document the Jobs Data plane's carries. `StartNextPendingJobExecution` is
+checked whether its `$next` is sent as itself or as `%24next`.
+
+Not checked yet: `iot:StartCommandExecution`'s `iot:CommandExecutionParameterBoolean`, `...Number` and `...String`
+keys, whose parameter values AWS does not say which member of a request's `parameters` each reads, and the routes
+Floci serves under a method botocore does not model for them (`PUT /rules/{ruleName}`, `GET /attached-policies/{target}`,
+`GET /policy-targets/{policyName}`).
 
 ## Implementation Shape
 

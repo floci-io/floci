@@ -124,10 +124,23 @@ public class IamActionRegistry {
     /**
      * The operation, as {@code <namespace>:<Operation>}, of a request JAX-RS matched to a route whose method or
      * controller names the generated IAM operation it serves; null when neither does, or names another namespace.
+     * One authorized as its own name under another namespace is that namespace's ({@link #operationOf}).
      */
     public String matchedRouteOperation(String credentialScope, ResourceInfo resourceInfo) {
         IamOperation iamOperation = iamOperation(credentialScope, resourceInfo);
-        return iamOperation == null ? null : iamOperation.namespace() + ":" + iamOperation.operation();
+        return iamOperation == null ? null : operationOf(iamOperation.namespace(), iamOperation.operation(),
+                IamAuthorizedActions.actionFor(iamOperation.namespace(), iamOperation.operation()));
+    }
+
+    /**
+     * The operation, as {@code <namespace>:<Operation>}, a request of {@code operation} served under
+     * {@code namespace} and checked as {@code action} calls: under the action's namespace when the action is the
+     * operation's own name there, as the Jobs data plane's StartCommandExecution, served under {@code iotjobsdata},
+     * is {@code iot:StartCommandExecution}, whose request resources are iot's commands and things; under
+     * {@code namespace} otherwise.
+     */
+    public static String operationOf(String namespace, String operation, String action) {
+        return IamAuthorizedActions.authorizingNamespace(namespace, operation, action) + ":" + operation;
     }
 
     private static IamOperation iamOperation(String credentialScope, ResourceInfo resourceInfo) {
@@ -294,7 +307,7 @@ public class IamActionRegistry {
                         movedUnderPrefix(ctx), ctx.getHeaders(), routedLabels(ctx))
                 .filter(match -> action.equals(IamAuthorizedActions.actionFor(credentialScope, match.operation(),
                         method, match.model(), query)))
-                .map(match -> credentialScope + ":" + match.operation())
+                .map(match -> operationOf(credentialScope, match.operation(), action))
                 .orElse(action);
     }
 
@@ -343,10 +356,9 @@ public class IamActionRegistry {
                 || ctx.getUriInfo().getRequestUri() == null) {
             return RouteMembers.NONE;
         }
-        return IamRestRoutes.vendored().match(operation.substring(0, separator), ctx.getMethod().toUpperCase(),
+        return IamRestRoutes.vendored().matchOperation(operation, ctx.getMethod().toUpperCase(),
                         withoutInternalPrefix(ctx, routedPath(ctx)), ctx.getUriInfo().getQueryParameters(),
                         movedUnderPrefix(ctx), ctx.getHeaders(), routedLabels(ctx))
-                .filter(match -> match.operation().equals(operation.substring(separator + 1)))
                 .map(match -> new RouteMembers(match.located(), match.model(), match.apiVersion(), match.modelKey(),
                         match.documented(), match.companions()))
                 .orElse(RouteMembers.NONE);
@@ -359,7 +371,7 @@ public class IamActionRegistry {
      * so none of the resources in the request's path is needed.
      */
     private static boolean checkedAsAws(String credentialScope, String operation, String action) {
-        return RequestResources.reads(credentialScope + ":" + operation)
+        return RequestResources.reads(operationOf(credentialScope, operation, action))
                 || IamAuthorizedActions.actsOnNoResourceType(action);
     }
 

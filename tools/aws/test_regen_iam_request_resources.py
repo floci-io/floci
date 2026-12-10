@@ -2295,6 +2295,26 @@ def test_a_rest_models_operations_the_reference_lists_for_no_client_take_their_o
     assert "svc:Gone" not in found
 
 
+def test_an_operation_authorized_as_its_own_name_in_another_namespace_is_that_namespaces_on_its_types(isolated):
+    # The Jobs data plane's StartCommandExecution, listed under iotjobsdata, is iot:StartCommandExecution, which acts
+    # on iot's commands and things; the iot-jobs-data client sends it.
+    control = reference("iot", {"StartCommandExecution": ["command", "thing"]},
+                        {"command": "arn:${Partition}:iot:${Region}:${Account}:command/${CommandId}",
+                         "thing": "arn:${Partition}:iot:${Region}:${Account}:thing/${ThingName}"})
+    control["Operations"] = []
+    jobs = reference("iotjobsdata", {"DescribeJobExecution": ["thing"], "StartCommandExecution": []},
+                     {"thing": "arn:${Partition}:iot:${Region}:${Account}:thing/${ThingName}"})
+    jobs["Actions"] = [action for action in jobs["Actions"] if action["Name"] == "DescribeJobExecution"]
+    for operation in jobs["Operations"]:
+        operation["SDK"][0]["Name"] = "iot-jobs-data"
+    jobs["Operations"][1]["AuthorizedActions"] = [{"Service": "iot", "Name": "StartCommandExecution"}]
+    found = r.checked_actions([control, jobs])
+    assert found["iot:StartCommandExecution"] == {"action": "iot:StartCommandExecution", "types": ["command", "thing"],
+                                                  "clients": ["iot-jobs-data"]}
+    assert "iotjobsdata:StartCommandExecution" not in found
+    assert found["iotjobsdata:DescribeJobExecution"]["action"] == "iotjobsdata:DescribeJobExecution"
+
+
 def test_a_namespace_reads_the_operations_of_the_rest_models_floci_routes_under_it(isolated, tmp_path):
     rest_models(isolated, {"svc-v2": "svc"})
     write_models(tmp_path, {"svc": model({"GetThing": {"ThingName": "String"}, "ListThings": {}}),

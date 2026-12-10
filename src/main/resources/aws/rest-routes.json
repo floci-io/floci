@@ -3470,6 +3470,34 @@
         "ValidateSecurityProfileBehaviors": {"method": "POST", "requestUri": "/security-profile-behaviors/validate"}
       }
     },
+    "iot-data": {
+      "credentialScope": "iotdata",
+      "apiVersion": "2015-05-28",
+      "operations": {
+        "DeleteConnection": {"method": "DELETE", "requestUri": "/connections/{clientId}"},
+        "DeleteThingShadow": {"method": "DELETE", "requestUri": "/things/{thingName}/shadow"},
+        "GetConnection": {"method": "GET", "requestUri": "/connections/{clientId}"},
+        "GetRetainedMessage": {"method": "GET", "requestUri": "/retainedMessage/{topic}"},
+        "GetThingShadow": {"method": "GET", "requestUri": "/things/{thingName}/shadow"},
+        "ListNamedShadowsForThing": {"method": "GET", "requestUri": "/api/things/shadow/ListNamedShadowsForThing/{thingName}"},
+        "ListRetainedMessages": {"method": "GET", "requestUri": "/retainedMessage"},
+        "ListSubscriptions": {"method": "GET", "requestUri": "/connections/{clientId}/subscriptions"},
+        "Publish": {"method": "POST", "requestUri": "/topics/{topic}"},
+        "SendDirectMessage": {"method": "POST", "requestUri": "/connections/{clientId}/messages"},
+        "UpdateThingShadow": {"method": "POST", "requestUri": "/things/{thingName}/shadow"}
+      }
+    },
+    "iot-jobs-data": {
+      "credentialScope": "iot-jobs-data",
+      "apiVersion": "2017-09-29",
+      "operations": {
+        "DescribeJobExecution": {"method": "GET", "requestUri": "/things/{thingName}/jobs/{jobId}"},
+        "GetPendingJobExecutions": {"method": "GET", "requestUri": "/things/{thingName}/jobs"},
+        "StartCommandExecution": {"method": "POST", "requestUri": "/command-executions"},
+        "StartNextPendingJobExecution": {"method": "PUT", "requestUri": "/things/{thingName}/jobs/$next"},
+        "UpdateJobExecution": {"method": "POST", "requestUri": "/things/{thingName}/jobs/{jobId}"}
+      }
+    },
     "kafka": {
       "credentialScope": "kafka",
       "apiVersion": "2018-11-14",

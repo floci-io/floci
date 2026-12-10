@@ -85,6 +85,24 @@ class IamRestRoutesTest {
         assertEquals(Optional.empty(), own.operation("svc", "POST", "/tagging", null));
     }
 
+    /**
+     * A literal of a route matches a character outside RFC 3986's unreserved set percent-encoded too, as the Jobs data
+     * plane's {@code /jobs/$next} may be sent {@code /jobs/%24next}, which the router decodes to it.
+     */
+    @Test
+    void aLiteralMatchesItsReservedCharactersPercentEncoded() {
+        IamRestRoutes next = routes(ROUTES.replace("\"GetRoot\":",
+                "\"StartNext\": {\"method\": \"PUT\", \"requestUri\": \"/things/{ThingName}/jobs/$next\"}, "
+                        + "\"GetRoot\":"));
+        for (String path : List.of("/things/web/jobs/$next", "/things/web/jobs/%24next")) {
+            IamRestRoutes.Match match = next.match("svc", "PUT", path, null).orElseThrow();
+            assertEquals("StartNext", match.operation());
+            assertEquals(Map.of("ThingName", "web"), match.labels());
+        }
+        assertEquals(Optional.empty(), next.match("svc", "PUT", "/things/web/jobs/%2524next", null));
+        assertEquals(Optional.empty(), next.match("svc", "PUT", "/things/web/jobs/next", null));
+    }
+
     @Test
     void anAlternativeOfNoKnownMethodIsRejected() {
         String alternative = ROUTES.replace("\"requestUri\": \"/things/\"",

@@ -700,7 +700,6 @@ class IamEnforcementFilterTest {
         when(catalog.byResourceClass(S3Controller.class))
                 .thenReturn(Optional.of(descriptor("s3", ServiceProtocol.REST_XML,
                         Set.of("s3", "s3express"), S3Controller.class)));
-        when(catalog.canonicalCredentialScope("s3express")).thenReturn("s3");
         when(actionRegistry.resolveRoute("s3", containerRequest)).thenReturn("s3:CreateBucket");
         when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
 
@@ -1766,38 +1765,39 @@ class IamEnforcementFilterTest {
     }
 
     @Test
-    void aliasScopeIsEnforcedUnderItsCanonicalName() {
-        // S3 Express clients sign with the s3express scope. Everything keyed by scope — action
-        // rules, ARN building, condition keys — knows only "s3", so without normalisation the
-        // action resolves to null and the filter allows the request through unchecked.
+    void aSigningNameThatIsNoNamespaceIsEnforcedUnderItsNamespace() {
+        // The IoT data plane signs with iotdata, which is no IAM namespace: its actions are iot's. Everything keyed
+        // by scope (action rules, ARN building, condition keys) knows only "iot", so unmoved the action would resolve
+        // to null and the filter would allow the request through unchecked.
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
 
-        String auth = "AWS4-HMAC-SHA256 Credential=ASIASESSION/20260726/us-east-1/s3express/aws4_request, "
+        String auth = "AWS4-HMAC-SHA256 Credential=ASIASESSION/20260726/us-east-1/iotdata/aws4_request, "
                 + "SignedHeaders=host, Signature=abc";
         requestContext.setAccountId("222233334444");
         requestContext.setRegion("us-east-1");
 
-        when(catalog.canonicalCredentialScope("s3express")).thenReturn("s3");
+        when(catalog.canonicalCredentialScope("iotdata")).thenReturn("iot");
         when(accountResolver.extractAccessKeyId(auth)).thenReturn("ASIASESSION");
         when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
-        when(actionRegistry.resolve("s3", containerRequest)).thenReturn("s3:GetObject");
+        when(actionRegistry.resolve("iot", containerRequest)).thenReturn("iot:Publish");
         when(iamService.resolveCallerContext(eq("ASIASESSION"), any()))
                 .thenReturn(CallerContext.of(List.of("""
                         {"Version":"2012-10-17","Statement":[
-                          {"Effect":"Allow","Action":"s3:PutObject","Resource":"*"}
+                          {"Effect":"Allow","Action":"iot:Subscribe","Resource":"*"}
                         ]}""")));
-        when(arnBuilder.buildResources(eq("s3"), any(), eq(containerRequest), anyString(), anyString(), anyString()))
-                .thenReturn(List.of("arn:aws:s3:::bucket/key"));
+        when(arnBuilder.buildResources(eq("iot"), any(), eq(containerRequest), anyString(), anyString(), anyString()))
+                .thenReturn(List.of("arn:aws:iot:us-east-1:222233334444:topic/sensors"));
         when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.DENY);
 
         newFilter().filter(containerRequest);
 
-        // Everything keyed by scope must see the canonical name, not the alias.
-        verify(actionRegistry).resolve("s3", containerRequest);
-        verify(arnBuilder).buildResources(eq("s3"), any(), eq(containerRequest), anyString(), anyString(), anyString());
-        verify(conditionContextResolver).resolve("s3", "s3:GetObject", containerRequest);
-        // The policy above grants only s3:PutObject, so a GetObject signed as s3express is denied.
+        // Everything keyed by scope must see the namespace, not the signing name.
+        verify(actionRegistry).resolve("iot", containerRequest);
+        verify(arnBuilder).buildResources(eq("iot"), any(), eq(containerRequest), anyString(), anyString(),
+                anyString());
+        verify(conditionContextResolver).resolve("iot", "iot:Publish", containerRequest);
+        // The policy above grants only iot:Subscribe, so a Publish signed as iotdata is denied.
         verify(containerRequest).abortWith(any(Response.class));
     }
 

@@ -54,6 +54,7 @@ import io.floci.aws.services.fis.FisController;
 import io.floci.aws.services.glue.iceberg.GlueIcebergController;
 import io.floci.aws.services.glue.iceberg.S3TablesIcebergController;
 import io.floci.aws.services.guardduty.GuardDutyController;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.inspector2.Inspector2Controller;
 import io.floci.aws.services.iot.IotAuthorizerController;
 import io.floci.aws.services.iot.IotCommandController;
@@ -131,32 +132,11 @@ import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
 @ApplicationScoped
 public class ResolvedServiceCatalog implements StorageCatalog {
-
-    /**
-     * Signing scopes that share another service's IAM namespace. S3 Express One Zone clients sign
-     * directory-bucket requests as {@code s3express} while the actions, ARNs and condition keys
-     * remain {@code s3}; the IoT Jobs Data Plane signs as {@code iot-jobs-data} while its actions
-     * are {@code iot:} ({@code iot:DescribeJobExecution} and peers in the Service Authorization
-     * Reference); the Payment Cryptography data plane's model signs as
-     * {@code payment-cryptography}, the service the control plane signs for as well, while a
-     * client that signs under the data plane's own name {@code payment-cryptography-data} is
-     * served as that same namespace, whose actions are {@code payment-cryptography:}. Keep
-     * this minimal: every entry suppresses a distinct IAM namespace.
-     */
-    private static final Map<String, String> CREDENTIAL_SCOPE_ALIASES =
-            Map.of(
-                    "s3express", "s3",
-                    "iot-jobs-data", "iot",
-                    "monitoring", "cloudwatch",
-                    "awsssoportal", "sso",
-                    "eventsv2", "events",
-                    "payment-cryptography-data", "payment-cryptography");
 
     private final ServiceCatalog catalog;
 
@@ -780,7 +760,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         protocols(ServiceProtocol.REST_JSON),
                         // iot-jobs-data: the IoT Jobs Data Plane (GetPendingJobExecutions,
                         // DescribeJobExecution, StartNextPendingJobExecution, UpdateJobExecution)
-                        // signs under its own name while IotController serves its /things/*/jobs routes
+                        // signs under its own name while IotController serves its /things/*/jobs routes,
+                        // authorized under its own namespace, iotjobsdata
                         Set.of(), Set.of("iot", "execute-api", "iot-jobs-data"), Set.of(),
                         Set.of(IotController.class, IotDomainConfigurationController.class,
                                 IotAuthorizerController.class, IotFleetIndexingController.class,
@@ -950,20 +931,17 @@ public class ResolvedServiceCatalog implements StorageCatalog {
     }
 
     /**
-     * Canonical IAM namespace for a credential scope. A service may answer requests signed
-     * under more than one scope (S3 also accepts {@code s3express}), but IAM action rules,
-     * resource ARNs and condition keys are all keyed by the canonical one — an alias left
-     * unnormalised resolves to no action, which the enforcement filter treats as ALLOW.
-     *
-     * <p>Deliberately an explicit table rather than something derived from the descriptor:
-     * a descriptor's external key is a routing key, not an IAM namespace. SES routes under
-     * {@code email} and Bedrock Runtime under {@code bedrock-runtime}, while their IAM
-     * namespaces are {@code ses:} and {@code bedrock:} — deriving from the external key would
-     * rewrite valid scopes onto prefixes AWS never issues, and silently skip enforcement for
-     * those services. Add an entry here only when two scopes genuinely share one namespace.
+     * The IAM namespace a request signed or routed under {@code credentialScope} is authorized under. IAM action
+     * rules, resource ARNs and condition keys are all keyed by the namespace, and a scope that is none resolves to no
+     * action, which the enforcement filter treats as ALLOW. The IoT data plane signs {@code iotdata} and is authorized
+     * under {@code iot}, CloudWatch signs {@code monitoring}, and EventBridge V2's endpoint prefix, its catalog key, is
+     * {@code eventsv2}: each name a client signs or is routed under that is no namespace is moved to the one the
+     * Service Reference lists the client's operations under ({@link IamAuthorizedActions#namespaceOf}). A namespace is
+     * never moved, so S3's {@code s3express} stays a namespace of its own, and S3 checks a request signed for it as
+     * the route that serves it maps it.
      */
     public String canonicalCredentialScope(String credentialScope) {
-        return CREDENTIAL_SCOPE_ALIASES.getOrDefault(credentialScope, credentialScope);
+        return IamAuthorizedActions.namespaceOf(credentialScope);
     }
 
     public Optional<ServiceDescriptor> byResourceClass(Class<?> resourceClass) {
