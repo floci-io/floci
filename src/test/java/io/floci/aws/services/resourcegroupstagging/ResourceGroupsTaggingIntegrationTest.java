@@ -255,7 +255,7 @@ class ResourceGroupsTaggingIntegrationTest {
     /** AWS declares Key as required with a minimum length of 1, and answers a missing required parameter
      *  with InvalidParameterException rather than an empty page. */
     @Test
-    @Order(19)
+    @Order(14)
     void getTagValuesRejectsAMissingKey() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
@@ -269,7 +269,7 @@ class ResourceGroupsTaggingIntegrationTest {
     }
 
     @Test
-    @Order(19)
+    @Order(15)
     void getTagValuesRejectsAnEmptyKey() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
@@ -282,6 +282,39 @@ class ResourceGroupsTaggingIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    @Order(16)
+    void getTagValuesRejectsANullKey() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"Key": null}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    /** A tag really named "null" stays reachable, because only the JSON null stands for an unset member. */
+    @Test
+    @Order(17)
+    void getTagValuesAcceptsAKeyLiterallyNamedNull() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"Key": "null"}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("TagValues", notNullValue());
     }
 
     // ─── UntagResources ────────────────────────────────────────────────────────

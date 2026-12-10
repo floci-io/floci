@@ -111,7 +111,8 @@ public class ResourceGroupsTaggingJsonHandler {
     // ─── GetTagValues ──────────────────────────────────────────────────────────
 
     private Response handleGetTagValues(JsonNode request, String region) {
-        String key = JsonNodes.asText(request.path("Key"));
+        // An explicit JSON null is how the x-amz-json protocols send a member the caller left unset.
+        String key = JsonNodes.asText(request.path("Key"), null);
         String paginationToken = JsonNodes.asText(request.path("PaginationToken"), null);
         int maxResults = JsonNodes.asInt(request.path("MaxResults"), 0);
 
