@@ -139,6 +139,24 @@ class CloudControlIntegrationTest {
     }
 
     @Test
+    void failedCreateReportsTheProvisioningErrorByRequestToken() {
+        String contentType = "application/x-amz-json-1.0";
+        String desiredState = MAPPER.createObjectNode().put("LogGroupName", "cloudcontrol-missing-group").toString();
+        String create = MAPPER.createObjectNode().put("TypeName", "AWS::Logs::LogStream")
+                .put("DesiredState", desiredState).toString();
+        String token = given()
+                .config(config().encoderConfig(encoderConfig().encodeContentTypeAs(contentType, TEXT)))
+                .contentType(contentType).header("X-Amz-Target", "CloudApiService.CreateResource")
+                .body(create)
+                .when().post("/").then().statusCode(200).extract().path("ProgressEvent.RequestToken");
+
+        JsonNode progress = awaitCreateProgress(token, contentType, null);
+
+        assertEquals("FAILED", progress.path("OperationStatus").asString(), progress::toString);
+        assertThat(progress.path("StatusMessage").asString(), containsString("log group does not exist"));
+    }
+
+    @Test
     void cloudControlResourcesAndTokensAreIsolatedByAccount() {
         String ct = "application/x-amz-json-1.0";
         String tokenA = createVpcThroughCloudControl(ct, ACCOUNT_A_AUTH, "10.81.0.0/16");

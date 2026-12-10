@@ -24,6 +24,8 @@ Cloud Control.
 - **Asynchronous create/delete**: `CreateResource` returns an `IN_PROGRESS` `ProgressEvent`
   and a request token immediately; provisioning runs in the background. Poll
   `GetResourceRequestStatus` with the token until the status is `SUCCESS` or `FAILED`.
+  When the resource provisioner reports a failure, its reason is returned in
+  `ProgressEvent.StatusMessage`.
   `DeleteResource` is synchronous (deletes are fast enough not to need polling) but
   still returns a `ProgressEvent` for API-shape consistency.
 - **Create backpressure**: creates run on 4 workers with room for 64 more queued, both

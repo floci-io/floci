@@ -320,7 +320,9 @@ public class CloudControlService {
         Runnable task = () -> RequestScopes.runAs(accountId, region, () -> {
             try {
                 StackResource resource = provisioner.provisionStandalone(typeName, props, region, accountId);
-                if (resource == null || resource.getPhysicalId() == null) {
+                if (resource != null && "CREATE_FAILED".equals(resource.getStatus())) {
+                    recordCreateFailure(pending, resource.getStatusReason());
+                } else if (resource == null || resource.getPhysicalId() == null) {
                     recordCreateFailure(pending, "CreateResource is not supported for " + typeName + ".");
                 } else {
                     String identifier = identifierOf(typeName, resource.getPhysicalId(), props);

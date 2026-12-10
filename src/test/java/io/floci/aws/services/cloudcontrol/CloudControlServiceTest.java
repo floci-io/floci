@@ -17,6 +17,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -87,6 +89,31 @@ class CloudControlServiceTest {
         assertEquals("SUCCESS", deleted.operationStatus());
         verify(provisioner).deleteStandalone("AWS::EC2::VPC", "vpc-account-a", "us-east-1",
                 Map.of("VpcId", "vpc-account-a"));
+    }
+
+    @Test
+    void failedCreateWithAPhysicalIdDoesNotRecordACreatedResource() {
+        String type = "AWS::Logs::LogStream";
+        String account = "111111111111";
+        String region = "us-east-1";
+        StackResource partial = new StackResource();
+        partial.setPhysicalId("partial-stream");
+        partial.setStatus("CREATE_FAILED");
+        partial.setStatusReason("The log stream could not be configured.");
+        CfnResourceDispatcher provisioner = mock(CfnResourceDispatcher.class);
+        when(provisioner.provisionStandalone(eq(type), any(), eq(region), eq(account))).thenReturn(partial);
+        CloudControlService service = track(new CloudControlService(
+                mock(S3Service.class), mock(Ec2Service.class), mock(IamService.class), provisioner,
+                JacksonConfig.jsonMapper()));
+
+        CloudControlService.ProgressEvent pending = service.createResource(region, account, type, "{}");
+        CloudControlService.ProgressEvent result = awaitCreateResult(service, account, pending.requestToken());
+
+        assertEquals("FAILED", result.operationStatus());
+        assertEquals(partial.getStatusReason(), result.statusMessage());
+        AwsException missing = assertThrows(AwsException.class,
+                () -> service.getResource(region, account, type, partial.getPhysicalId()));
+        assertEquals("ResourceNotFoundException", missing.getErrorCode());
     }
 
     /**
@@ -386,14 +413,16 @@ class CloudControlServiceTest {
         }
     }
 
-    private static void awaitSuccess(CloudControlService service, String accountId, String requestToken)
-            throws InterruptedException {
-        CloudControlService.ProgressEvent status = service.requestStatus(accountId, requestToken);
-        for (int i = 0; i < 50 && !"SUCCESS".equals(status.operationStatus()); i++) {
-            Thread.sleep(10);
-            status = service.requestStatus(accountId, requestToken);
-        }
-        assertEquals("SUCCESS", status.operationStatus(),
-                requestToken + " ended " + status.operationStatus() + ": " + status.statusMessage());
+    private static void awaitSuccess(CloudControlService service, String accountId, String requestToken) {
+        CloudControlService.ProgressEvent status = awaitCreateResult(service, accountId, requestToken);
+        assertEquals("SUCCESS", status.operationStatus(), status::statusMessage);
+    }
+
+    private static CloudControlService.ProgressEvent awaitCreateResult(CloudControlService service, String accountId,
+                                                                      String requestToken) {
+        return await("Cloud Control create " + requestToken).atMost(Duration.ofSeconds(2))
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(10))
+                .until(() -> service.requestStatus(accountId, requestToken),
+                        event -> !"IN_PROGRESS".equals(event.operationStatus()));
     }
 }
