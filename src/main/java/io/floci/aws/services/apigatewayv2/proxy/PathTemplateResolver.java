@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigatewayv2.proxy;
 
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -58,6 +59,23 @@ public final class PathTemplateResolver {
             }
         }
         return out.toString();
+    }
+
+    /** Decodes a raw path value, keeping literal plus signs, or returns null for missing or malformed input. */
+    public static String decodePathValue(String rawValue) {
+        if (rawValue == null) {
+            return null;
+        }
+        try {
+            return URLDecoder.decode(rawValue.replace("+", "%2B"), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException expected) {
+            return null;
+        }
+    }
+
+    /** Checks that a raw capture belongs to the same parameter as the value from the decoded route. */
+    public static boolean pathValueDecodesTo(String rawValue, String value) {
+        return value != null && value.equals(decodePathValue(rawValue));
     }
 
     private static boolean isAsciiAlphanumeric(char c) {
