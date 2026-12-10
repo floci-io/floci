@@ -40,6 +40,8 @@ it. Two readings say which, and where:
     PutTargets request with the ARN of each target it adds as `events:TargetArn`; a pattern leaving a field out names
     nothing.
   - `sts`: an AssumeRole request is checked with the source identity it passes as `sts:SourceIdentity`.
+  - `s3tables`: a table operation's request is checked with the name of the table it names as `s3tables:tableName`,
+    read from its path where it carries it there (`PATH_MEMBER_NAMESPACES`).
 
 The table comes from two sources:
 
@@ -102,6 +104,7 @@ import fetch_eks_conditions
 import fetch_eventbridge_conditions
 import fetch_lambda_conditions
 import fetch_route53_conditions
+import fetch_s3tables_conditions
 import fetch_sts_source_identity
 from regen_dynamodb_condition_keys import member_paths
 from regen_iam_no_auth_operations import served_unsigned
@@ -139,7 +142,10 @@ FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
 # `authType`, the second from the stored endpoint. And granted for STS: the IAM user guide's page on source identity says "to pass source identity while
 # assuming a role, use the -–source-identity AWS CLI option or the SourceIdentity AWS API parameter", and "when an
 # identity sets a source identity, the sts:SourceIdentity key is present in the request";
-# tools/aws/fetch_sts_source_identity.py vendors that page and `vendored_service` reads it. Each file is written by its
+# tools/aws/fetch_sts_source_identity.py vendors that page and `vendored_service` reads it. And granted for S3 Tables:
+# the Service Authorization Reference's table of the keys S3 Tables defines gives `s3tables:tableName` as "the name of
+# the tables in the table bucket", which botocore's table operations name as their `name` ("The name of the table.");
+# tools/aws/fetch_s3tables_conditions.py vendors that page and `vendored_service` reads it. Each file is written by its
 # own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, dict] = {
     "eks": {"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
@@ -152,6 +158,8 @@ CONDITION_SOURCES: dict[str, dict] = {
                 "fetcher": fetch_route53_conditions},
     "sts": {"model": "sts", "source": REPO_ROOT / "tools/aws/sources/sts-source-identity.json",
             "fetcher": fetch_sts_source_identity},
+    "s3tables": {"model": "s3tables", "source": REPO_ROOT / "tools/aws/sources/s3tables-condition-keys.json",
+                 "fetcher": fetch_s3tables_conditions},
 }
 
 # PARAMETER_SOURCES: the namespaces with an operation botocore does not model, with the vendored source of the
@@ -217,9 +225,12 @@ DYNAMODB_CONDITION_KEYS = REPO_ROOT / "src/main/resources/aws/dynamodb-condition
 OUTSIDE_THE_BODY = {"header", "headers"}
 # The namespaces whose requests' members in the URI's path, at its top level, are read where a key names them, from the
 # label of the route the request matches (`carried_member` spells one `/` and its label): EKS's DisassociateAccessPolicy
-# carries its `policyArn`, which the Service Authorization Reference gives `eks:policyArn` as, in its path. Granted for
-# each namespace whose path members a key is read from; another's are not read.
-PATH_MEMBER_NAMESPACES = ("eks",)
+# carries its `policyArn`, which the Service Authorization Reference gives `eks:policyArn` as, in its path, and S3
+# Tables' table operations carry their `namespace` and `name`, which it gives `s3tables:namespace` and
+# `s3tables:tableName` as ("the namespaces created in the table bucket", "the name of the tables in the table bucket"),
+# in theirs (RenameTable's `/tables/{tableBucketARN}/{namespace}/{name}/rename`). Granted for each namespace whose path
+# members a key is read from; another's are not read.
+PATH_MEMBER_NAMESPACES = ("eks", "s3tables")
 # The namespaces whose keys naming a path of request members (`PATH_KEY_RE`) are read: the members joined by `.`,
 # stepped through from the request's top level, letter case aside, and at most one variable after a `/` or a `:`,
 # which the request fills from each entry of the map the key names, its key, or each element of the list, its member
@@ -568,6 +579,12 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]]):
                 continue
             name, _, document = service["request"][key].partition("#")
             operation = model["operations"].get(action.split(":", 1)[1])
+            if operation is None and key in service.get("vendored", ()) and key not in service.get("operations", {}):
+                # A permission of no request of its own taking a key a vendored page names the member of for every
+                # action taking it (S3 Tables' GetTableData) carries no member; an operation a page names for its key,
+                # and one taking a key read otherwise, has to be botocore's. A botocore operation gone is still seen:
+                # the members it carried leave the table, which request-condition-keys-check compares.
+                continue
             if operation is None or "input" not in operation:
                 raise ValueError(f"{action} takes {key} but botocore has no request for it")
             # A vendored page gives a member by its path, or by its name, letter case aside, wherever it is.

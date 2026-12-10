@@ -26,9 +26,10 @@ import static org.hamcrest.Matchers.startsWith;
 
 /**
  * Under IAM enforcement, each route of the Glue Iceberg REST endpoint is checked as the Glue operation AWS's Glue
- * Developer Guide documents it as, on the account's Data Catalog, the one resource the request-resource table reads
- * for a request that carries no Glue member, as an Iceberg request does not; a token Floci minted for its query engine
- * is answered as the account and Region it was minted for.
+ * Developer Guide documents it as, on the account's Data Catalog and on the database and table the request names in
+ * its path or a create's body, the members of that operation Apache Iceberg's Glue catalog gives them to, and on no
+ * Glue member a caller adds to an Iceberg body; a token Floci minted for its query engine is answered as the account
+ * and Region it was minted for.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -60,6 +61,13 @@ class GlueIcebergIamIntegrationTest {
                         + "\"Resource\":\"" + catalog + "\"}"))) {
             send(user.signer("glue"), "GET", "/iceberg/v1/config", null).then().statusCode(200);
             refused(send(user.signer("glue"), "GET", "/iceberg/v1/catalogs/:/namespaces", null), "glue:GetDatabase");
+        }
+        // A table's route is checked on the table its path names, as Glue's GetTable request names it.
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "glue-iceberg-", "glue",
+                policy(allow("glue:*", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"glue:GetTable\","
+                        + "\"Resource\":\"arn:aws:glue:us-east-1:000000000000:table/refused/t\"}"))) {
+            refused(send(user.signer("glue"), "GET", "/iceberg/v1/catalogs/:/namespaces/refused/tables/t", null),
+                    "glue:GetTable");
         }
         send(AwsRequestSigner.signedAs("test", "test", "glue"), "GET", "/iceberg/v1/config", null).then()
                 .statusCode(200).body("overrides.prefix", equalTo("catalogs/:"));
@@ -108,7 +116,8 @@ class GlueIcebergIamIntegrationTest {
     /**
      * A Glue member an Iceberg request's body carries is not read: the request is Apache Iceberg's, so a caller added
      * it. It gives no condition key a value, as a tag the namespace never gets would, and names no resource, as a
-     * database other than the one the request creates would.
+     * database other than the one the request creates would; the namespace the body names is the database it is
+     * checked on.
      */
     @Test
     void aGlueMemberAnIcebergBodyCarriesIsNotRead() throws Exception {
@@ -125,6 +134,12 @@ class GlueIcebergIamIntegrationTest {
                         + "\"Resource\":\"arn:aws:glue:us-east-1:000000000000:database/decoy\"}"))) {
             send(user.signer("glue"), "POST", "/iceberg/v1/catalogs/:/namespaces",
                     "{\"namespace\":[\"named\"],\"DatabaseInput\":{\"Name\":\"decoy\"}}").then().statusCode(200);
+        }
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "glue-iceberg-", "glue",
+                policy(allow("glue:*", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"glue:CreateDatabase\","
+                        + "\"Resource\":\"arn:aws:glue:us-east-1:000000000000:database/denied\"}"))) {
+            refused(send(user.signer("glue"), "POST", "/iceberg/v1/catalogs/:/namespaces",
+                    "{\"namespace\":[\"denied\"]}"), "glue:CreateDatabase");
         }
         send(AwsRequestSigner.signedAs("test", "test", "glue"), "DELETE", "/iceberg/v1/catalogs/:/namespaces/named",
                 null).then().statusCode(204);

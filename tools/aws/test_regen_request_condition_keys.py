@@ -515,6 +515,52 @@ def test_the_vendored_table_reads_eks_access_entries_and_policies():
     assert "eks:UpdateAccessEntry" not in document["actions"]
 
 
+S3TABLES = {"metadata": {"protocol": "rest-json"}, "operations": {
+    "RenameTable": {"input": {"shape": "Rename"}}, "GetTable": {"input": {"shape": "Get"}}}, "shapes": {
+    "Rename": {"type": "structure", "members": {
+        "namespace": {"shape": "String", "location": "uri", "locationName": "namespace"},
+        "name": {"shape": "String", "location": "uri", "locationName": "name"},
+        "newName": {"shape": "String"}}},
+    "Get": {"type": "structure", "members": {
+        "name": {"shape": "String", "location": "querystring", "locationName": "name"}}},
+    "String": {"type": "string"}}}
+
+
+def test_a_vendored_key_of_a_namespace_granted_path_members_is_read_from_the_label_or_query_carrying_it():
+    # The Service Authorization Reference gives s3tables:tableName as the name of the tables, which RenameTable
+    # carries in its path and GetTable in its query; GetTableData, a permission of no request of its own, which the
+    # reference lists the key on, carries none.
+    actions = {"s3tables:RenameTable": ["s3tables:tableName"], "s3tables:GetTable": ["s3tables:tableName"],
+               "s3tables:GetTableData": ["s3tables:tableName"]}
+    assert request_members("s3tables", S3TABLES, actions) == {
+        "s3tables:RenameTable": {"s3tables:tableName": ["/name"]},
+        "s3tables:GetTable": {"s3tables:tableName": ["?name"]}}
+
+
+@pytest.mark.parametrize("changed", [
+    # An operation a vendored page names for the key.
+    {"operations": {"s3tables:tableName": frozenset({"GetTableData"})}},
+    # A key read otherwise than from a vendored page.
+    {"vendored": frozenset()},
+])
+def test_an_operation_taking_a_key_has_to_be_botocore_s_unless_a_page_names_its_member_for_every_one(monkeypatch,
+                                                                                                    changed):
+    import regen_request_condition_keys as r
+    monkeypatch.setitem(r.SERVICES, "s3tables", {**r.SERVICES["s3tables"], **changed})
+    with pytest.raises(ValueError, match="botocore has no request for it"):
+        request_members("s3tables", S3TABLES, {"s3tables:GetTableData": ["s3tables:tableName"]})
+
+
+def test_the_vendored_table_reads_s3tables_namespaces_and_table_names():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["s3tables:RenameTable"] == {"s3tables:namespace": ["/namespace"],
+                                                          "s3tables:tableName": ["/name"]}
+    assert document["members"]["s3tables:GetTable"] == {"s3tables:namespace": ["?namespace"],
+                                                       "s3tables:tableName": ["?name"]}
+    assert document["members"]["s3tables:CreateTable"]["s3tables:namespace"] == ["/namespace"]
+    assert "s3tables:GetTableData" not in document["members"]
+
+
 ROUTE53 = {"metadata": {"protocol": "rest-xml"}, "operations": {
     "AssociateVPCWithHostedZone": {"input": {"shape": "Associate"}},
     "ListHostedZonesByVPC": {"input": {"shape": "ByVpc"}}}, "shapes": {

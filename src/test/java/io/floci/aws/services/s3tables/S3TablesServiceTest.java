@@ -101,6 +101,25 @@ class S3TablesServiceTest {
         assertEquals(Map.of(), service.storedTags("arn:aws:s3:::" + BUCKET));
     }
 
+    /**
+     * The policies IAM evaluates a resource under: the bucket's on the bucket, the bucket's and the table's on a table
+     * of it, and the bucket's alone on a table of it not stored yet, as a create's table is; none outside a bucket.
+     */
+    @Test
+    void storedPoliciesReadsTheBucketsOnEveryTableOfIt() {
+        TableBucket bucket = service.createTableBucket(BUCKET, null, null, Map.of(), REGION);
+        service.createNamespace(bucket.getArn(), List.of("analytics"), REGION);
+        S3Table table = service.createTable(bucket.getArn(), "analytics", "events", "ICEBERG", null, null, null,
+                Map.of(), REGION);
+        service.putTableBucketPolicy(bucket.getArn(), "bucket-policy", REGION);
+        service.putTablePolicy(bucket.getArn(), "analytics", "events", "table-policy", REGION);
+
+        assertEquals(List.of("bucket-policy"), service.storedPolicies(bucket.getArn()));
+        assertEquals(List.of("bucket-policy", "table-policy"), service.storedPolicies(table.getArn()));
+        assertEquals(List.of("bucket-policy"), service.storedPolicies(bucket.getArn() + "/table/*"));
+        assertEquals(List.of(), service.storedPolicies(bucket.getArn().replace(REGION, "eu-west-1") + "/table/*"));
+    }
+
     /** A bucket stored before storage was account-aware is read in place for the default account, never migrated. */
     @Test
     void storedTagsReadsAPreMultiAccountBucketOfTheDefaultAccountInPlace() {

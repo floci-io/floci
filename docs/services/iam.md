@@ -2989,15 +2989,20 @@ OpenSearch Service's `ListDomainNames`, `ListVersions` and VPC endpoint operatio
 versions, Access Analyzer's `ListAnalyzers` and `ValidatePolicy`, and GuardDuty's operations of no
 resource type are checked by their routes, and so are OpenSearch Service's domain operations, Access
 Analyzer's analyzer operations, Security Hub's hub operations and GuardDuty's detector operations, the
-table of request resources reading the resource they name. AWS Glue's Iceberg REST endpoint, which no botocore
-model describes, is routed by the routes AWS's Glue Developer Guide documents for it: each row of its page is the
-Glue operation its IAM action and CloudTrail event name, on the method and path of the Apache Iceberg REST catalog
-operation the row links, so `CreateTable` is `glue:CreateTable` on `POST
-/iceberg/v1/catalogs/{catalog}/namespaces/{namespace}/tables`, the page's own `GET` aside. A regeneration carries
-these routes over, `tools/aws/regen_rest_routes.py --fetch-documented` reads them again and `--verify` checks them
-against the page. A request these routes take is Apache Iceberg's and carries none of the Glue operation's members,
-so nothing reads one from it, not the table of request resources, a condition key or a create's tags: each route is
-checked on the account's catalog, and a Glue member a caller adds to an Iceberg body names nothing. Every route Floci serves of AWS Lake
+table of request resources reading the resource they name. AWS Glue's and Amazon S3 Tables' Iceberg REST endpoints,
+which no botocore model describes, are routed by the routes AWS documents for them, Glue's in its Developer Guide and
+S3 Tables' in the S3 User Guide's table of operations: each row of the page is the operation its IAM action names, on
+the method and path of the Apache Iceberg REST catalog operation the row links, so Glue's `CreateTable` is
+`glue:CreateTable` on `POST /iceberg/v1/catalogs/{catalog}/namespaces/{namespace}/tables`, the Glue page's own `GET`
+aside. An S3 Tables row naming more than one action is checked as its first, and each of its requests needs the
+others too, so `loadTable` also needs `s3tables:GetTableData`. A regeneration carries these routes over,
+`tools/aws/regen_rest_routes.py --fetch-documented` reads them again and `--verify` checks them against the pages. A
+request these routes take is Apache Iceberg's, so a route reads an operation's member only where a vendored source
+locates it: S3 Tables' where AWS's emulator evaluation suite sends one value both in an Iceberg path, query or body
+and as that member, and a rename's `source` as Apache Iceberg's handlers and AWS's S3 Tables catalog read it; Glue's
+where Apache Iceberg's Glue catalog puts the namespace and the table it reads from the path or a create's body. The
+table of request resources and the `s3tables:namespace` and `s3tables:tableName` condition keys read what a route
+locates, and a member a caller adds to an Iceberg body names nothing. Every route Floci serves of AWS Lake
 Formation and Amazon Inspector is one AWS authorizes on no resource type, as is every one of Amazon Macie's but
 `CreateMember`, so those are checked by their routes alone. `CreateMember`, on `POST /members`, is checked on the
 account's members, `member/*`, as nothing botocore or the Service Reference says names the member it makes by its
@@ -4770,7 +4775,7 @@ floci populates:
   `tools/aws/sources/ec2-instance-connect-tunnel-parameters.json`, written by `tools/aws/fetch_eic_tunnel_parameters.py`,
   gives the parameters the AWS CLI puts in the URL and the keys the
   [EC2 user guide](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/permissions-for-ec2-instance-connect-endpoint.html)
-  gives of the TCP connection the action establishes. With the vendored pages the bullets below name, 710 keys of 373
+  gives of the TCP connection the action establishes. With the vendored pages the bullets below name, 755 keys of 403
   actions over 52 namespaces are read from their requests. The actions and request members come from
   `request-condition-keys.json`, which `tools/aws/regen_request_condition_keys.py` generates from the Service
   Reference, pinned botocore and those vendored sources. Regenerate with `make request-condition-keys-sync`.
@@ -4858,7 +4863,8 @@ floci populates:
   username". It is read where the Service Reference lists the key on the action itself. `eks:accessScope` is not
   read: the page names the `accessScope` structure, not which of its values the key holds.
   `DisassociateAccessPolicy` carries its `policyArn` in its path, and `eks:policyArn` is read from that label: the
-  generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`, EKS alone).
+  generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`, EKS and S3
+  Tables).
 - `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
   access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
   on every operation acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,
@@ -4871,6 +4877,17 @@ floci populates:
   `principalArn` ("The ARN of the IAM principal for the access entry.") are vendored in
   `tools/aws/sources/eks-access-entry-principals.json` by `tools/aws/fetch_eks_access_entry_principals.py`; the
   request-resource table gives the access entry these keys as its `resourceKeys`.
+- `s3tables:namespace` and `s3tables:tableName`: the namespace and the table's name an S3 Tables request names, in
+  the labels of its path (`DeleteTable`, `GetTableMetadataLocation`, `RenameTable` and the other table operations) or
+  its query (`GetTable`, `ListTables`, `ListTableMigrations`), and on S3 Tables' Iceberg REST endpoint where its
+  route locates the member (see above). `s3tables:namespace` is read as the member named as the key is; no member is
+  named `tableName`, so a vendored source, `tools/aws/sources/s3tables-condition-keys.json`, written by
+  `tools/aws/fetch_s3tables_conditions.py` from the [Service Authorization
+  Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3tables.html), gives it:
+  "the name of the tables in the table bucket", botocore's `name` ("The name of the table."). A request naming its
+  table by its ARN gives neither key from the other members it sends: a `GetTable` with a `tableArn` is checked on
+  that table, as the table of request resources reads it, whatever `namespace` and `name` it adds, so it carries
+  neither.
 - `sts:RoleSessionName` and `sts:ExternalId`: the `RoleSessionName` and `ExternalId` an `AssumeRole` request
   passes, as given, for the caller's identity-based policies, permissions boundary, session policy and SCPs, as
   the role's trust policy reads them (see [STS](sts.md)); `sts:ExternalId` is absent when the request passes none.

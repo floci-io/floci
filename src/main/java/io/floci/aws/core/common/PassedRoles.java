@@ -162,6 +162,8 @@ final class PassedRoles {
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     /** Reads the CBOR bodies the RPC v2 path carries, which name the role in the same member JSON does. */
     private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
+    /** The body a request sends, kept by {@link #sentJsonBody}. */
+    private static final String SENT_JSON_BODY = "floci.sentJsonBody";
     /** The fields of an OpenAPI Path Item that hold its Operation objects, one for each HTTP method. */
     private static final Set<String> OPENAPI_OPERATIONS =
             Set.of("get", "put", "post", "delete", "options", "head", "patch", "trace");
@@ -1027,7 +1029,31 @@ final class PassedRoles {
         if (ctx.getProperty(IamConditionContextResolver.BUFFERED_JSON_BODY) instanceof JsonNode cached) {
             return cached;
         }
-        byte[] body = IamConditionContextResolver.bufferEntity(ctx);
+        JsonNode node = parsed(ctx, IamConditionContextResolver.bufferEntity(ctx));
+        if (node != null) {
+            ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
+        }
+        return node;
+    }
+
+    /**
+     * The JSON or CBOR body the request sends, read once, whatever its members are read as: a request a route a page
+     * documents takes reads as naming none ({@link IamConditionContextResolver#readNoMembers}), yet its route may
+     * locate one at a position of its body.
+     */
+    static JsonNode sentJsonBody(ContainerRequestContext ctx) {
+        if (ctx.getProperty(SENT_JSON_BODY) instanceof JsonNode cached) {
+            return cached;
+        }
+        JsonNode node = parsed(ctx, IamConditionContextResolver.sentEntity(ctx));
+        if (node != null) {
+            ctx.setProperty(SENT_JSON_BODY, node);
+        }
+        return node;
+    }
+
+    /** A JSON or CBOR body, decompressed first where gzip-encoded; none for an empty one or one that is neither. */
+    private static JsonNode parsed(ContainerRequestContext ctx, byte[] body) {
         if (body == null || body.length == 0) {
             return null;
         }
@@ -1037,9 +1063,7 @@ final class PassedRoles {
                 body = AwsJsonCborController.decodeBody(body);
             }
             MediaType mediaType = ResteasyRequests.mediaType(ctx);
-            JsonNode node = (ResteasyRequests.isCbor(mediaType) ? CBOR_MAPPER : MAPPER).readTree(body);
-            ctx.setProperty(IamConditionContextResolver.BUFFERED_JSON_BODY, node);
-            return node;
+            return (ResteasyRequests.isCbor(mediaType) ? CBOR_MAPPER : MAPPER).readTree(body);
         } catch (JacksonException | AwsException e) {
             // The operation refuses a body it cannot decompress or parse itself; nothing here names a role.
             LOG.debugv(e, "Request body cannot be read, so it passes no role");

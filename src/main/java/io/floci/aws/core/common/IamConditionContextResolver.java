@@ -638,7 +638,9 @@ public class IamConditionContextResolver {
      * the URI's path ({@code /label}, EKS's DisassociateAccessPolicy {@code policyArn}) from the label of the route
      * the request matches ({@link IamActionRegistry#pathLabels}), decoded. A key holding a variable is read from a JSON
      * or CBOR body alone, under the name each entry or element its member steps through fills it with
-     * ({@link #filledValues}).
+     * ({@link #filledValues}). A request a documented route takes ({@link #readNoMembers}) gives a member only where
+     * its route locates it, so S3 Tables' Iceberg routes give {@code s3tables:namespace} the path's
+     * {@code {namespace}}, never a query parameter the caller adds.
      */
     private Map<String, List<String>> requestMemberConditions(String credentialScope, String action,
                                                               ContainerRequestContext ctx) {
@@ -678,13 +680,29 @@ public class IamConditionContextResolver {
             return null;
         }
         MultivaluedMap<String, String> query = ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters();
-        Map<String, String> labels = keys.stream().flatMap(key -> RequestConditionKeys.members(action, key).stream())
+        Map<String, String> routed = carriesNoMembers(ctx) ? RequestResources.routeLocatedValues(action, ctx,
+                IamActionRegistry.pathLabels(credentialScope, ctx)) : null;
+        Map<String, String> labels = routed == null && keys.stream()
+                .flatMap(key -> RequestConditionKeys.members(action, key).stream())
                 .anyMatch(member -> member.startsWith("/")) ? IamActionRegistry.pathLabels(credentialScope, ctx)
                 : Map.of();
-        Function<String, List<String>> values = member -> member.startsWith("?")
-                ? (query == null ? List.of() : query.getOrDefault(member.substring(1), List.of()))
-                : member.startsWith("/") ? Optional.ofNullable(labels.get(member.substring(1))).map(List::of)
-                .orElse(List.of()) : body.apply(member);
+        // A member naming none of the resources the request is checked on gives no key a value (a GetTable's name
+        // beside the tableArn it is checked on).
+        Set<String> unselected = RequestResources.unselected(action, ctx,
+                () -> IamActionRegistry.pathLabels(credentialScope, ctx));
+        Function<String, List<String>> values = member -> {
+            String name = member.startsWith("?") || member.startsWith("/") ? member.substring(1) : member;
+            if (unselected.contains(name)) {
+                return List.of();
+            }
+            if (routed != null) {
+                String value = routed.get(name);
+                return value == null ? List.of() : List.of(value);
+            }
+            return member.startsWith("?") ? (query == null ? List.of() : query.getOrDefault(name, List.of()))
+                    : member.startsWith("/") ? Optional.ofNullable(labels.get(name)).map(List::of).orElse(List.of())
+                    : body.apply(member);
+        };
         return requestConditions(action, member -> formattedValues(member, values), filled,
                 requestConditionSpelling(namespace));
     }
@@ -1705,9 +1723,14 @@ public class IamConditionContextResolver {
      * carries no members, whose entity is left to its handler.
      */
     static byte[] bufferEntity(ContainerRequestContext ctx) {
-        if (carriesNoMembers(ctx)) {
-            return null;
-        }
+        return carriesNoMembers(ctx) ? null : sentEntity(ctx);
+    }
+
+    /**
+     * Reads the entity fully and puts an equivalent stream back for downstream readers, whatever the request's members
+     * are read as: a route a page documents may locate a member at a position of its body ({@code body.<path>}).
+     */
+    static byte[] sentEntity(ContainerRequestContext ctx) {
         InputStream in = ctx.getEntityStream();
         if (in == null) {
             return null;

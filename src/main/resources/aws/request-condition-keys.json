@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_request_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "botocore": "botocore 1.44.18 (installed package)",
+    "botocore": "botocore 1.44.18 (local/aws/botocore)",
     "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
@@ -1126,19 +1126,90 @@
     "s3:CreateBucket": [
       "s3:locationconstraint"
     ],
+    "s3tables:CompleteTableMigration": [
+      "s3tables:tableName"
+    ],
     "s3tables:CreateTable": [
       "s3tables:KMSKeyArn",
-      "s3tables:SSEAlgorithm"
+      "s3tables:SSEAlgorithm",
+      "s3tables:namespace"
     ],
     "s3tables:CreateTableBucket": [
       "s3tables:KMSKeyArn",
       "s3tables:SSEAlgorithm"
     ],
-    "s3tables:GetTable": [
+    "s3tables:DeleteNamespace": [
       "s3tables:namespace"
     ],
-    "s3tables:ListTableMigrations": [
+    "s3tables:DeleteTable": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:DeleteTablePolicy": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:DeleteTableReplication": [
+      "s3tables:tableName"
+    ],
+    "s3tables:DisassociateTableReplication": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetChannel": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetNamespace": [
       "s3tables:namespace"
+    ],
+    "s3tables:GetTable": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableData": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableEncryption": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableMaintenanceConfiguration": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableMaintenanceJobStatus": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableMetadataLocation": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableMigration": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTablePolicy": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableRecordExpirationConfiguration": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableRecordExpirationJobStatus": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableReplication": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableReplicationStatus": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableStorageClass": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:ListTableMigrations": [
+      "s3tables:namespace",
+      "s3tables:tableName"
     ],
     "s3tables:ListTables": [
       "s3tables:namespace"
@@ -1150,8 +1221,42 @@
     "s3tables:PutTableBucketStorageClass": [
       "s3tables:StorageClass"
     ],
+    "s3tables:PutTableData": [
+      "s3tables:tableName"
+    ],
+    "s3tables:PutTableMaintenanceConfiguration": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:PutTablePolicy": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:PutTableRecordExpirationConfiguration": [
+      "s3tables:tableName"
+    ],
+    "s3tables:PutTableReplication": [
+      "s3tables:tableName"
+    ],
+    "s3tables:PutTableStorageClass": [
+      "s3tables:tableName"
+    ],
+    "s3tables:RenameTable": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
     "s3tables:StartTableMigration": [
       "s3tables:namespace"
+    ],
+    "s3tables:SyncTableMigration": [
+      "s3tables:tableName"
+    ],
+    "s3tables:UpdateTableMetadataLocation": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:UpdateTableMigration": [
+      "s3tables:tableName"
     ],
     "s3vectors:CreateIndex": [
       "s3vectors:kmsKeyArn",
@@ -2203,6 +2308,9 @@
       "String"
     ],
     "s3tables:namespace": [
+      "String"
+    ],
+    "s3tables:tableName": [
       "String"
     ],
     "s3vectors:kmsKeyArn": [
@@ -4614,6 +4722,9 @@
       ],
       "s3tables:SSEAlgorithm": [
         "encryptionConfiguration.sseAlgorithm"
+      ],
+      "s3tables:namespace": [
+        "/namespace"
       ]
     },
     "s3tables:CreateTableBucket": {
@@ -4624,14 +4735,94 @@
         "encryptionConfiguration.sseAlgorithm"
       ]
     },
+    "s3tables:DeleteNamespace": {
+      "s3tables:namespace": [
+        "/namespace"
+      ]
+    },
+    "s3tables:DeleteTable": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:DeleteTablePolicy": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:GetNamespace": {
+      "s3tables:namespace": [
+        "/namespace"
+      ]
+    },
     "s3tables:GetTable": {
       "s3tables:namespace": [
         "?namespace"
+      ],
+      "s3tables:tableName": [
+        "?name"
+      ]
+    },
+    "s3tables:GetTableEncryption": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:GetTableMaintenanceConfiguration": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:GetTableMaintenanceJobStatus": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:GetTableMetadataLocation": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:GetTablePolicy": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:GetTableStorageClass": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
       ]
     },
     "s3tables:ListTableMigrations": {
       "s3tables:namespace": [
         "?namespace"
+      ],
+      "s3tables:tableName": [
+        "?name"
       ]
     },
     "s3tables:ListTables": {
@@ -4652,9 +4843,41 @@
         "storageClassConfiguration.storageClass"
       ]
     },
+    "s3tables:PutTableMaintenanceConfiguration": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:PutTablePolicy": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:RenameTable": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
     "s3tables:StartTableMigration": {
       "s3tables:namespace": [
         "destinationTable.namespace"
+      ]
+    },
+    "s3tables:UpdateTableMetadataLocation": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
       ]
     },
     "s3vectors:CreateIndex": {
@@ -6310,6 +6533,7 @@
       "LocationConstraint": "BucketLocationConstraint"
     },
     "s3tables:CreateTable": {
+      "/namespace": "NamespaceName",
       "encryptionConfiguration.kmsKeyArn": "EncryptionConfigurationKmsKeyArnString",
       "encryptionConfiguration.sseAlgorithm": "SSEAlgorithm"
     },
@@ -6317,10 +6541,50 @@
       "encryptionConfiguration.kmsKeyArn": "EncryptionConfigurationKmsKeyArnString",
       "encryptionConfiguration.sseAlgorithm": "SSEAlgorithm"
     },
+    "s3tables:DeleteNamespace": {
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:DeleteTable": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:DeleteTablePolicy": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:GetNamespace": {
+      "/namespace": "NamespaceName"
+    },
     "s3tables:GetTable": {
+      "?name": "TableName",
       "?namespace": "NamespaceName"
     },
+    "s3tables:GetTableEncryption": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:GetTableMaintenanceConfiguration": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:GetTableMaintenanceJobStatus": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:GetTableMetadataLocation": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:GetTablePolicy": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:GetTableStorageClass": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
     "s3tables:ListTableMigrations": {
+      "?name": "TableName",
       "?namespace": "NamespaceName"
     },
     "s3tables:ListTables": {
@@ -6333,8 +6597,24 @@
     "s3tables:PutTableBucketStorageClass": {
       "storageClassConfiguration.storageClass": "StorageClass"
     },
+    "s3tables:PutTableMaintenanceConfiguration": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:PutTablePolicy": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:RenameTable": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
     "s3tables:StartTableMigration": {
       "destinationTable.namespace": "NamespaceName"
+    },
+    "s3tables:UpdateTableMetadataLocation": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
     },
     "s3vectors:CreateIndex": {
       "encryptionConfiguration.kmsKeyArn": "KmsKeyArn",
@@ -7713,6 +7993,7 @@
       "LocationConstraint": "string"
     },
     "s3tables:CreateTable": {
+      "/namespace": "string",
       "encryptionConfiguration.kmsKeyArn": "string",
       "encryptionConfiguration.sseAlgorithm": "string"
     },
@@ -7720,10 +8001,50 @@
       "encryptionConfiguration.kmsKeyArn": "string",
       "encryptionConfiguration.sseAlgorithm": "string"
     },
+    "s3tables:DeleteNamespace": {
+      "/namespace": "string"
+    },
+    "s3tables:DeleteTable": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:DeleteTablePolicy": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:GetNamespace": {
+      "/namespace": "string"
+    },
     "s3tables:GetTable": {
+      "?name": "string",
       "?namespace": "string"
     },
+    "s3tables:GetTableEncryption": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:GetTableMaintenanceConfiguration": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:GetTableMaintenanceJobStatus": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:GetTableMetadataLocation": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:GetTablePolicy": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:GetTableStorageClass": {
+      "/name": "string",
+      "/namespace": "string"
+    },
     "s3tables:ListTableMigrations": {
+      "?name": "string",
       "?namespace": "string"
     },
     "s3tables:ListTables": {
@@ -7736,8 +8057,24 @@
     "s3tables:PutTableBucketStorageClass": {
       "storageClassConfiguration.storageClass": "string"
     },
+    "s3tables:PutTableMaintenanceConfiguration": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:PutTablePolicy": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:RenameTable": {
+      "/name": "string",
+      "/namespace": "string"
+    },
     "s3tables:StartTableMigration": {
       "destinationTable.namespace": "string"
+    },
+    "s3tables:UpdateTableMetadataLocation": {
+      "/name": "string",
+      "/namespace": "string"
     },
     "s3vectors:CreateIndex": {
       "encryptionConfiguration.kmsKeyArn": "string",
@@ -8317,12 +8654,26 @@
     "s3:CreateBucket": "rest-xml",
     "s3tables:CreateTable": "rest-json",
     "s3tables:CreateTableBucket": "rest-json",
+    "s3tables:DeleteNamespace": "rest-json",
+    "s3tables:DeleteTable": "rest-json",
+    "s3tables:DeleteTablePolicy": "rest-json",
+    "s3tables:GetNamespace": "rest-json",
     "s3tables:GetTable": "rest-json",
+    "s3tables:GetTableEncryption": "rest-json",
+    "s3tables:GetTableMaintenanceConfiguration": "rest-json",
+    "s3tables:GetTableMaintenanceJobStatus": "rest-json",
+    "s3tables:GetTableMetadataLocation": "rest-json",
+    "s3tables:GetTablePolicy": "rest-json",
+    "s3tables:GetTableStorageClass": "rest-json",
     "s3tables:ListTableMigrations": "rest-json",
     "s3tables:ListTables": "rest-json",
     "s3tables:PutTableBucketEncryption": "rest-json",
     "s3tables:PutTableBucketStorageClass": "rest-json",
+    "s3tables:PutTableMaintenanceConfiguration": "rest-json",
+    "s3tables:PutTablePolicy": "rest-json",
+    "s3tables:RenameTable": "rest-json",
     "s3tables:StartTableMigration": "rest-json",
+    "s3tables:UpdateTableMetadataLocation": "rest-json",
     "s3vectors:CreateIndex": "rest-json",
     "s3vectors:CreateVectorBucket": "rest-json",
     "sagemaker:CreateCluster": "json",
