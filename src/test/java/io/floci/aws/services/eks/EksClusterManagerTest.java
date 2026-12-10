@@ -4001,6 +4001,18 @@ class EksClusterManagerTest {
                     ? autoMode.builtInPools(cluster) : customPool(pools)));
         }
 
+        @Test
+        void autoModeWorkerImageOnlyReturnsArchitecturesWithARegisteringKubelet() {
+            Cluster cluster = autoModeCluster(true);
+            EksClusterManager mixed = autoModeManager("src/test/resources/eks/auto-mode-x86-kubelet-catalog.yaml");
+
+            assertEquals(Optional.of("ami-eks-worker-x86-64"),
+                    mixed.autoModeWorkerImage(cluster, "amd64").map(image -> image.imageId));
+            assertTrue(mixed.autoModeWorkerImage(cluster, "arm64").isEmpty());
+            assertTrue(mixed.autoModeWorkerImage(cluster, "unknown").isEmpty());
+            assertTrue(autoModeManager(null).autoModeWorkerImage(cluster, "amd64").isEmpty());
+        }
+
         /**
          * Auto Mode's pass moves the taint as the cluster's NodePools change, and writes the node only when its taint
          * should change: an amd64 pool with a self-registering x86_64 image taints the untainted node, a pool then

@@ -44,10 +44,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -73,7 +75,7 @@ class EksAutoModeComputeTest {
               "subnetSelectorTerms": [{"id": "subnet-a"}, {"id": "subnet-b"}],
               "securityGroupSelectorTerms": [{"id": "sg-cluster"}]}}]}""";
 
-    private final Ec2ImageCatalog imageCatalog = new Ec2ImageCatalog();
+    private final Ec2ImageCatalog imageCatalog = spy(new Ec2ImageCatalog());
     private final EksClusterManager clusterManager = mock(EksClusterManager.class);
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final IamService iam = mock(IamService.class);
@@ -100,6 +102,13 @@ class EksAutoModeComputeTest {
                     .orElseThrow().kubeletRegistersNode = true;
         }
         when(clusterManager.imageCatalog()).thenReturn(imageCatalog);
+        when(clusterManager.autoModeWorkerImage(any(Cluster.class), anyString())).thenAnswer(inv -> {
+            Cluster cluster = inv.getArgument(0);
+            String architecture = inv.getArgument(1);
+            String amiType = "arm64".equals(architecture) ? "AL2023_ARM_64_STANDARD" : "AL2023_x86_64_STANDARD";
+            return EksAmiReleaseVersions.recommendedImage(imageCatalog, cluster.getVersion(), amiType)
+                    .filter(image -> Boolean.TRUE.equals(image.kubeletRegistersNode));
+        });
         when(ec2.describeInstances(eq(REGION), anyList(), any())).thenReturn(List.of());
         when(eksService.runningClusters()).thenReturn(List.of(new AccountAwareStorageBackend.AccountEntry<>(
                 "000000000000", "prod", cluster("prod"))));
@@ -136,7 +145,7 @@ class EksAutoModeComputeTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<EksAutoModeNodes.NodePool>> pools = ArgumentCaptor.forClass(List.class);
-        verify(clusterManager, times(2)).applyControlPlaneTaint(eq(cluster), eq("k3s-1"), pools.capture(), any());
+        verify(clusterManager, times(2)).applyControlPlaneTaint(eq(cluster), eq("k3s-1"), pools.capture(), any(), any());
         assertEquals(List.of(List.of("amd64"), List.of("amd64", "arm64")), pools.getAllValues().stream()
                 .map(read -> read.getFirst().requirements().getFirst().values()).toList());
     }
@@ -269,19 +278,48 @@ class EksAutoModeComputeTest {
         EksAmiReleaseVersions.recommendedImage(imageCatalog, EksService.DEFAULT_K8S_VERSION,
                 "AL2023_x86_64_STANDARD").orElseThrow().kubeletRegistersNode = false;
         CatalogInstanceType x86 = instanceTypes.instanceTypes().getFirst();
+        CatalogInstanceType otherX86 = new CatalogInstanceType();
+        otherX86.instanceType = "c7a.xlarge";
+        otherX86.vcpu = 4;
+        otherX86.memoryMib = 8192;
+        otherX86.supportedArchitectures = List.of("x86_64");
         CatalogInstanceType arm = new CatalogInstanceType();
         arm.instanceType = "c7g.large";
         arm.vcpu = 2;
         arm.memoryMib = 4096;
         arm.supportedArchitectures = List.of("arm64");
-        when(instanceTypes.instanceTypes()).thenReturn(List.of(x86, arm));
+        when(instanceTypes.instanceTypes()).thenReturn(List.of(x86, otherX86, arm));
         lists.put("nodepools", POOLS.replace("[\"amd64\"]", "[\"amd64\", \"arm64\"]"));
+        clearInvocations(imageCatalog);
 
         compute.reconcile(cluster("prod"), REGION);
 
         String userData = verifyInstanceLaunched();
         assertTrue(userData.contains("kubernetes.io/arch=arm64"), userData);
         assertTrue(userData.contains("node.kubernetes.io/instance-type=c7g.large"), userData);
+        String recommended = "/aws/service/eks/optimized-ami/" + EksService.DEFAULT_K8S_VERSION
+                + "/amazon-linux-2023/";
+        verify(imageCatalog).findByPublicParameterName(recommended + "x86_64/standard/recommended/image_id");
+        verify(imageCatalog).findByPublicParameterName(recommended + "arm64/standard/recommended/image_id");
+    }
+
+    @Test
+    void aLaterPassSeesAnImageThatCanNowRegisterWorkers() {
+        Ec2ImageCatalog.CatalogImage image = EksAmiReleaseVersions.recommendedImage(imageCatalog,
+                EksService.DEFAULT_K8S_VERSION, "AL2023_x86_64_STANDARD").orElseThrow();
+        image.kubeletRegistersNode = false;
+        clearInvocations(imageCatalog);
+        Cluster cluster = cluster("prod");
+
+        compute.reconcile(cluster, REGION);
+        verifyNoInstanceLaunched();
+
+        image.kubeletRegistersNode = true;
+        compute.reconcile(cluster, REGION);
+
+        verifyInstanceLaunched();
+        verify(imageCatalog, times(2)).findByPublicParameterName("/aws/service/eks/optimized-ami/"
+                + EksService.DEFAULT_K8S_VERSION + "/amazon-linux-2023/x86_64/standard/recommended/image_id");
     }
 
     @Test
