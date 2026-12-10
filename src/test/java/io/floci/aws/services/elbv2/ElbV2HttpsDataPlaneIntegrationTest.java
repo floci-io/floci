@@ -98,6 +98,7 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     private static final String SHARED_CERTIFICATE_HOST = "shared.elb.localhost.localstack.cloud";
     private static final int HTTPS_PORT = 7794;
     private static final int HTTP_PORT = 7795;
+    private static final String ACCOUNT = "000000000000";
 
     private static String firstLbArn;
     private static String firstTargetGroupArn;
@@ -1519,8 +1520,8 @@ class ElbV2HttpsDataPlaneIntegrationTest {
         String httpsListener = null;
         Certificate certificate = null;
         try {
-            network = createNetworkLoadBalancer("tls-before-https-nlb");
-            targetGroup = createTcpTargetGroup("tls-before-https-tg");
+            network = AlbFixtures.createLoadBalancer(ACCOUNT, "tls-before-https-nlb", "network");
+            targetGroup = AlbFixtures.createTargetGroup(ACCOUNT, "tls-before-https-tg", "TCP", "ip", 443);
             application = createLoadBalancer("tls-before-https-alb");
             certificate = requestCertificate(application.dnsName());
             tlsListener = createNetworkListener(network, "TLS", HTTPS_PORT, certificate.getArn(), targetGroup);
@@ -1532,7 +1533,7 @@ class ElbV2HttpsDataPlaneIntegrationTest {
             assertEquals("alb", served.body());
             assertPeerCertificate(served.session(), certificate, application.dnsName());
 
-            laterNetwork = createNetworkLoadBalancer("https-before-tls-nlb");
+            laterNetwork = AlbFixtures.createLoadBalancer(ACCOUNT, "https-before-tls-nlb", "network");
             laterTlsListener = createNetworkListener(laterNetwork, "TLS", HTTPS_PORT, certificate.getArn(),
                     targetGroup);
             assertEquals("alb", awaitHttps(application.dnsName(), certificate).body());
@@ -1563,8 +1564,8 @@ class ElbV2HttpsDataPlaneIntegrationTest {
         String httpsListener = null;
         Certificate certificate = null;
         try {
-            network = createNetworkLoadBalancer("tcp-to-tls-nlb");
-            targetGroup = createTcpTargetGroup("tcp-to-tls-tg");
+            network = AlbFixtures.createLoadBalancer(ACCOUNT, "tcp-to-tls-nlb", "network");
+            targetGroup = AlbFixtures.createTargetGroup(ACCOUNT, "tcp-to-tls-tg", "TCP", "ip", 443);
             application = createLoadBalancer("tcp-to-tls-alb");
             certificate = requestCertificate(application.dnsName());
             networkListener = createNetworkListener(network, "TCP", HTTPS_PORT, null, targetGroup);
@@ -1598,44 +1599,11 @@ class ElbV2HttpsDataPlaneIntegrationTest {
         awaitListenerPortClosed();
     }
 
-    private static String createNetworkLoadBalancer(String name) {
-        return given().header("Authorization", AUTH)
-                .formParam("Action", "CreateLoadBalancer")
-                .formParam("Name", name)
-                .formParam("Type", "network")
-                .formParam("Subnets.member.1", Ec2Service.defaultSubnetId(REGION, "a", "000000000000"))
-                .formParam("Subnets.member.2", Ec2Service.defaultSubnetId(REGION, "b", "000000000000"))
-            .when().post("/").then().statusCode(200).extract()
-                .path("CreateLoadBalancerResponse.CreateLoadBalancerResult.LoadBalancers.member.LoadBalancerArn");
-    }
-
-    private static String createTcpTargetGroup(String name) {
-        return given().header("Authorization", AUTH)
-                .formParam("Action", "CreateTargetGroup")
-                .formParam("Name", name)
-                .formParam("Protocol", "TCP")
-                .formParam("Port", "443")
-                .formParam("TargetType", "ip")
-                .formParam("VpcId", Ec2Service.defaultVpcId(REGION, "000000000000"))
-            .when().post("/").then().statusCode(200).extract()
-                .path("CreateTargetGroupResponse.CreateTargetGroupResult.TargetGroups.member.TargetGroupArn");
-    }
-
     private static String createNetworkListener(String lbArn, String protocol, int port, String certificateArn,
                                                 String targetGroupArn) {
-        RequestSpecification request = given().header("Authorization", AUTH)
-                .formParam("Action", "CreateListener")
-                .formParam("LoadBalancerArn", lbArn)
-                .formParam("Protocol", protocol)
-                .formParam("Port", String.valueOf(port))
-                .formParam("DefaultActions.member.1.Type", "forward")
-                .formParam("DefaultActions.member.1.TargetGroupArn", targetGroupArn);
-        if (certificateArn != null) {
-            request.formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
-                    .formParam("Certificates.member.1.CertificateArn", certificateArn);
-        }
-        return request.when().post("/").then().statusCode(200).extract()
-                .path("CreateListenerResponse.CreateListenerResult.Listeners.member.ListenerArn");
+        return createListener(lbArn, protocol, port, certificateArn, Map.of(
+                "Type", "forward",
+                "TargetGroupArn", targetGroupArn));
     }
 
     @Test
@@ -1707,16 +1675,23 @@ class ElbV2HttpsDataPlaneIntegrationTest {
 
     private static String createFixedResponseListener(
             String lbArn, String protocol, int port, String certificateArn, String body) {
+        return createListener(lbArn, protocol, port, certificateArn, Map.of(
+                "Type", "fixed-response",
+                "FixedResponseConfig.StatusCode", "200",
+                "FixedResponseConfig.ContentType", "text/plain",
+                "FixedResponseConfig.MessageBody", body));
+    }
+
+    /** A listener whose one default action has {@code defaultAction}'s fields, each under DefaultActions.member.1. */
+    private static String createListener(String lbArn, String protocol, int port, String certificateArn,
+                                         Map<String, String> defaultAction) {
         RequestSpecification request = given()
                 .formParam("Action", "CreateListener")
                 .formParam("LoadBalancerArn", lbArn)
                 .formParam("Protocol", protocol)
                 .formParam("Port", String.valueOf(port))
-                .formParam("DefaultActions.member.1.Type", "fixed-response")
-                .formParam("DefaultActions.member.1.FixedResponseConfig.StatusCode", "200")
-                .formParam("DefaultActions.member.1.FixedResponseConfig.ContentType", "text/plain")
-                .formParam("DefaultActions.member.1.FixedResponseConfig.MessageBody", body)
                 .header("Authorization", AUTH);
+        defaultAction.forEach((field, value) -> request.formParam("DefaultActions.member.1." + field, value));
         if (certificateArn != null) {
             request.formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
                     .formParam("Certificates.member.1.CertificateArn", certificateArn);
