@@ -2721,6 +2721,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                         (String) entry.get("Detail"),
                         busArn
                 );
+                if (entry.get("Time") instanceof Instant time) {
+                    ae.setEnvelopeTime(time);
+                }
                 stored.add(ae);
                 putInAccount(archivedEventStore, accountId, evKey, stored);
                 archive.setEventCount(archive.getEventCount() + 1);

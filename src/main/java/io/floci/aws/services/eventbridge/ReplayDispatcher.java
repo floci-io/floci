@@ -84,6 +84,9 @@ public class ReplayDispatcher {
                             entry.put("DetailType", event.getDetailType());
                             entry.put("Detail", event.getDetail() != null ? event.getDetail() : "{}");
                             entry.put("EventBusName", destBusName);
+                            // A replayed event keeps the time it was archived with, so rules on time match as before.
+                            entry.put("Time", event.getEnvelopeTime() != null
+                                    ? event.getEnvelopeTime() : event.getEventTime());
                             eventSender.accept(List.of(entry));
                             progressUpdater.accept(event.getEventTime());
                         }
