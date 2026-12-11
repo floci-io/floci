@@ -168,4 +168,25 @@ class ApiGatewayStageMethodSettingsIntegrationTest {
         assertEquals(true, petsGet.path("metricsEnabled").asBoolean());
         assertEquals(42, petsGet.path("throttlingBurstLimit").asInt());
     }
+
+    @Test
+    @Order(5)
+    void updateStage_enablingCachingWithoutATtl_readsBackTheDefaultTtl() throws Exception {
+        given()
+                .contentType(ContentType.JSON)
+                .body("{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/pets/POST/caching/enabled\","
+                        + "\"value\":\"true\"}]}")
+                .when().patch("/restapis/" + apiId + "/stages/" + STAGE_NAME)
+                .then().statusCode(200);
+
+        String response = given()
+                .when().get("/restapis/" + apiId + "/stages/" + STAGE_NAME)
+                .then().statusCode(200)
+                .extract().asString();
+
+        // AWS reads back 300, its default TTL, for a method setting no TTL was set on (measured).
+        JsonNode petsPost = MAPPER.readTree(response).path("methodSettings").path("pets/POST");
+        assertEquals(true, petsPost.path("cachingEnabled").asBoolean(), response);
+        assertEquals(300, petsPost.path("cacheTtlInSeconds").asInt(), response);
+    }
 }

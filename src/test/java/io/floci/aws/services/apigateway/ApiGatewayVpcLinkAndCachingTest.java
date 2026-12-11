@@ -295,6 +295,19 @@ class ApiGatewayVpcLinkAndCachingTest {
     }
 
     @Test
+    void aTtlOfZeroTurnsTheMethodsCachingOff() {
+        backendHits.set(0);
+        // The caching guide: "TTL=0 means caching is disabled."
+        String apiId = createApi("cache-ttl-zero", "", ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 0);
+
+        given().when().get("/execute-api/" + apiId + "/test/widget").then().statusCode(200);
+        given().when().get("/execute-api/" + apiId + "/test/widget").then().statusCode(200);
+
+        assertEquals(2, backendHits.get(), "with a TTL of 0 every request reaches the backend");
+    }
+
+    @Test
     void cacheKeyParametersSeparateEntries() {
         backendHits.set(0);
         String apiId = createApi("cache-keys",
