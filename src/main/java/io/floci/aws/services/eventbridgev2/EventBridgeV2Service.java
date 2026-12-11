@@ -256,7 +256,8 @@ public class EventBridgeV2Service implements Resettable {
                 name -> buses.get(storageKey(region, name)));
         String description = text(request, "Description");
         JsonNode encryption = request.get("EncryptionConfiguration");
-        String kmsKeyIdentifier = encryption == null ? null : text(encryption, "KmsKeyIdentifier");
+        String kmsKeyIdentifier = encryption == null || encryption.isNull() ? null
+                : Objects.requireNonNullElse(text(encryption, "KmsKeyIdentifier"), "");
         JsonNode storage = request.get("StorageConfiguration");
         JsonNode retention = storage == null ? null : storage.get("RetentionPeriodInDays");
         eventSources.requireBusKey(kmsKeyIdentifier, region);

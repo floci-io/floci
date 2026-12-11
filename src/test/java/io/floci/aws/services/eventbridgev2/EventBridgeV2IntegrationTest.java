@@ -476,10 +476,13 @@ class EventBridgeV2IntegrationTest {
             assertEquals("", removed.encryptionConfiguration().kmsKeyIdentifier());
             assertNull(client.describeEventBus(request -> request.eventBusArn(arn)).encryptionConfiguration());
 
+            client.updateEventBus(request -> request.eventBusArn(arn)
+                    .encryptionConfiguration(encryption -> encryption.kmsKeyIdentifier(key)));
             UpdateEventBusResponse empty = client.updateEventBus(request -> request.eventBusArn(arn)
                     .encryptionConfiguration(encryption -> { }));
             assertNotNull(empty.encryptionConfiguration());
             assertNull(empty.encryptionConfiguration().kmsKeyIdentifier());
+            assertNull(client.describeEventBus(request -> request.eventBusArn(arn)).encryptionConfiguration());
         }
     }
 

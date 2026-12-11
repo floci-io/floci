@@ -66,9 +66,11 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
   `RetentionWindowStartTime` is the time the bus was created. Events are not retained, so they cannot
   be replayed.
 - `UpdateEventBus` applies at once and changes only the settings the request gives. An empty
-  `Description` clears the description, and an empty `KmsKeyIdentifier` removes the key.
-  `LastModifiedTime` moves only when a value changes. AWS refuses to update a bus that is being deleted
-  with `InvalidStateException`. Floci deletes a bus at once, so it never answers that.
+  `Description` clears the description. An empty `EncryptionConfiguration`, or an empty
+  `KmsKeyIdentifier`, removes the key. `LastModifiedTime` moves only when a value changes.
+  AWS moves a bus to `UPDATING` while it changes the key. Floci changes the key at once, so the bus stays
+  `ACTIVE`. AWS refuses to update a bus that is being deleted with `InvalidStateException`. Floci deletes
+  a bus at once, so it never answers that.
 
 ## Resource policies
 

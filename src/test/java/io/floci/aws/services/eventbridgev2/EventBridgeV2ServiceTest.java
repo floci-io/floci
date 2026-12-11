@@ -367,6 +367,21 @@ class EventBridgeV2ServiceTest {
     }
 
     @Test
+    void updateEventBus_emptyEncryptionConfiguration_removesTheKey() {
+        ManualClock clock = new ManualClock(NOW);
+        service = serviceWith(clock);
+        String arn = service.createEventBus(json("{\"Name\":\"orders\","
+                + "\"EncryptionConfiguration\":{\"KmsKeyIdentifier\":\"alias/orders\"}}"), REGION).getArn();
+        clock.advance(Duration.ofMinutes(1));
+
+        EventBusV2 updated = service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\","
+                + "\"EncryptionConfiguration\":{}}"), REGION);
+
+        assertNull(updated.getKmsKeyIdentifier());
+        assertEquals(NOW.plus(Duration.ofMinutes(1)), updated.getLastModifiedTime());
+    }
+
+    @Test
     void listEventBusesPagesTheRegionsBusesInNameOrder() {
         for (String name : List.of("orders-b", "billing", "orders-a", "orders-c")) {
             bus(name);
