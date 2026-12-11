@@ -17,6 +17,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -257,6 +258,14 @@ public final class CfnStackWaits {
     private static String text(Node event, String name) {
         Node child = event.getNode(name);
         return child == null ? "" : child.value();
+    }
+
+    /** Deletes an authenticated stack by name, waits for the name to disappear, and checks the retained stack by ID. */
+    public static void deleteStackAndVerifyStatus(String stackName, String stackId, String authorization) {
+        deleteStack(stackName, authorization);
+        XmlPath retained = CfnRequests.describe(stackId, authorization);
+        assertThat(retained.getString("DescribeStacksResponse.DescribeStacksResult.Stacks.member.StackStatus"),
+                equalTo("DELETE_COMPLETE"));
     }
 
     public static void deleteStack(String stackName) {
