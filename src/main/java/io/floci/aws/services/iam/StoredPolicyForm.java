@@ -15,15 +15,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /** The form AWS keeps a resource policy in. Each service passes in its own checks and refusals. */
 public final class StoredPolicyForm {
-    private static final String DEFAULT_VERSION = "2008-10-17";
-    private static final List<String> STATEMENT_ELEMENTS = List.of("Sid", "Effect", "Principal", "NotPrincipal",
+    public static final List<String> DOCUMENT_ELEMENTS = List.of("Version", "Id", "Statement");
+    public static final List<String> STATEMENT_ELEMENTS = List.of("Sid", "Effect", "Principal", "NotPrincipal",
             "Action", "NotAction", "Resource", "NotResource", "Condition");
+    public static final Set<String> VERSIONS = Set.of("2012-10-17", "2008-10-17");
+    private static final String DEFAULT_VERSION = "2008-10-17";
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
 
     private StoredPolicyForm() {
