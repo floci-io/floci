@@ -330,6 +330,32 @@ def test_the_regional_saml_sign_in_urls_are_the_form_without_the_provider_id(tmp
                                "https:// region-code .signin.aws.amazon.com/saml/acs/ IdP-ID", sentence, page)
 
 
+@pytest.mark.parametrize(("partition", "domain", "qualifier"), [
+    ("aws", "aws.amazon.com", "optional"),
+    ("aws-eusc", "amazonaws-eusc.eu", "required"),
+])
+def test_regional_saml_urls_accept_native_markdown(tmp_path, partition, domain, qualifier):
+    _, _, guides, _ = write_sources(tmp_path)
+    acs_page, _ = r.SAML_REGIONAL_ACS_SENTENCES[partition]
+    acs_example = '"saml:aud": "https://{{region-code}}.signin.DOMAIN/saml/acs/{{SAMLSP4SHN3UIS2D558H46}}"'
+    (guides / acs_page).write_text(acs_example.replace("DOMAIN", domain))
+    sign_in_page, _ = r.SAML_REGIONAL_SIGN_IN_SENTENCES[partition]
+    (guides / sign_in_page).write_text(
+        f"The following example shows the sign-in URL format with the {qualifier}\n"
+        "`region-code`.\n\n`https://{{region-code}}.signin." + domain + "/saml`\n")
+
+    assert r.parse_saml_regional_acs_urls(guides)[partition] == f"https://{{region}}.signin.{domain}/saml/acs/{{id}}"
+    assert r.parse_saml_regional_sign_in_urls(guides)[partition] == f"https://{{region}}.signin.{domain}/saml"
+
+
+@pytest.mark.parametrize("placeholder", ["{{region-code}", "{region-code}}"])
+def test_regional_saml_acs_rejects_unbalanced_replaceable_placeholders(placeholder):
+    page, pattern = r.SAML_REGIONAL_ACS_SENTENCES["aws"]
+    document = GUIDE_COMMERCIAL_SAML.replace("region-code", placeholder)
+    with pytest.raises(ValueError, match="expected one value"):
+        r.parse_guide_sentence(document, pattern, page)
+
+
 def test_the_china_cloudfront_suffix_parses_from_the_markdown_escaped_form():
     page, sentence = r.CLOUDFRONT_SUFFIX_SENTENCES["aws-cn"]
     markdown = GUIDE_CHINA_CLOUDFRONT.replace("*.cloudfront.cn", "\\*.cloudfront.cn")
