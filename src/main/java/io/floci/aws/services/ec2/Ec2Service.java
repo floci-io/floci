@@ -325,6 +325,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final Ec2ImageCatalog imageCatalog;
     private final Ec2InstanceTypeCatalog instanceTypeCatalog;
     private final Ec2GpuResolver gpuResolver;
+    private final Ec2GpuDeviceHolds gpuDeviceHolds;
 
     // region::id → resource (persisted via StorageFactory so state survives a restart in
     // persistent/hybrid/wal modes; see #1297 — CloudFormation persists stacks/exports that
@@ -1326,6 +1327,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         this.keyPairs = keyPairs;
         this.addresses = addresses;
         this.instances = instances;
+        this.gpuDeviceHolds = new Ec2GpuDeviceHolds(instances, config.defaultAccountId(), containerManager,
+                instanceTypeCatalog);
         this.volumes = volumes;
         this.registeredImages = registeredImages;
         this.snapshots = snapshots;
@@ -1981,6 +1984,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             capacityGroupInstanceIds.clear();
         }
         seededAccountRegions.clear();
+        gpuDeviceHolds.forgetAll();
         if (instanceRoutes != null) {
             instanceRoutes.clear();
         }
@@ -5422,6 +5426,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         validateArchitectureCompatibility(region, imageId, effectiveInstanceType);
         requireGpuCapacity(effectiveInstanceType);
+        if (gpuResolver.choosesDevices(effectiveInstanceType)) {
+            // Asks the daemon what only it knows, here because nothing below may wait on Docker
+            // once the launch locks are taken.
+            gpuDeviceHolds.settle();
+        }
         int count = Math.min(maxCount, Math.max(minCount, 1));
         if (privateIpAddress != null) {
             privateIpAddress = validateRequestedPrivateIp(privateIpAddress, subnet, suppliedEni, maxCount);
@@ -5520,6 +5529,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 synchronized (privateIpAllocationLock) {
                     int admitted = !config.services().ec2().enforceVcpuQuotas() || spot || "host".equals(tenancy)
                             ? count : admittedInstanceCount(region, effectiveInstanceType, minCount, capacityMaxCount);
+                    // Chosen under this lock, which every launch holds until its instances are stored,
+                    // so two launches cannot both take the same free device.
+                    List<List<String>> gpuDevices = gpuResolver.reserve(effectiveInstanceType,
+                            Math.min(Math.max(minCount, 1), admitted), admitted, gpuDeviceHolds::held);
+                    admitted = gpuDevices.size();
                     synchronized (hostLock) {
                         if (hostId != null) {
                             // Re-checked under hostLock: a ReleaseHosts or ModifyHosts may have landed
@@ -5568,6 +5582,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             inst.setLaunchTime(clock.instant());
                             inst.setAmiLaunchIndex(i);
                             inst.setClientToken(clientToken);
+                            if (!gpuDevices.get(i).isEmpty()) {
+                                inst.setGpuDevices(new ArrayList<>(gpuDevices.get(i)));
+                            }
                             inst.setRegion(region);
                             inst.setUserData(userData);
                             inst.setEncodedUserData(encodedUserData);
@@ -5661,6 +5678,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             }
 
                             storeInstance(region, inst);
+                            if (inst.getGpuDevices() != null) {
+                                gpuDeviceHolds.add(key(region, instanceId));
+                            }
                             launched.add(inst);
                             reservation.getInstances().add(inst);
                         }
@@ -7150,6 +7170,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     || !"terminated".equals(inst.getState().getName())
                     || inst.getTerminatedAt() <= 0
                     || inst.getTerminatedAt() >= cutoff) {
+                continue;
+            }
+            // The record is all that says its devices are taken, so it stays until the container
+            // that has them is gone.
+            if (gpuDeviceHolds.keepsRecord(inst)) {
                 continue;
             }
             // A record that cannot be removed must not keep the others from expiring, so every
