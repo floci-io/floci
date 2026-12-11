@@ -46,6 +46,13 @@ existing application storage and region visibility.
 
 `GetDeploymentGroup` and `BatchGetDeploymentGroups` include the application’s compute platform in each group’s `computePlatform` field.
 
+CloudFormation provisions `AWS::CodeDeploy::DeploymentGroup` through
+`CreateDeploymentGroup`. `Ref` returns the group name. A change to
+`ApplicationName` or `DeploymentGroupName` replaces the group; any other change
+rewrites the group's configuration and tags in place, and a property the
+template drops is cleared. `Deployment` and `Ec2DeploymentOptions` are accepted
+and ignored: the stack does not run a first deployment.
+
 ### Deployment Configs
 
 | Operation | Notes |

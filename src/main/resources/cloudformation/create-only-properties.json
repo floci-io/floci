@@ -258,6 +258,10 @@
     "ZonalConfig",
     "TrafficRoutingConfig"
   ],
+  "AWS::CodeDeploy::DeploymentGroup": [
+    "DeploymentGroupName",
+    "ApplicationName"
+  ],
   "AWS::CodePipeline::CustomActionType": [
     "Category",
     "ConfigurationProperties",

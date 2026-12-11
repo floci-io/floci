@@ -520,6 +520,36 @@ public class CodeDeployService {
         return group;
     }
 
+    /**
+     * Sets a deployment group's whole configuration, the way CloudFormation's update handler writes
+     * it: every optional setting {@code fields} leaves out is cleared, and an omitted deployment
+     * configuration goes back to the default. The group keeps its id, name and compute platform.
+     */
+    public DeploymentGroup replaceDeploymentGroupSettings(String region, String appName, String groupName,
+                                                          String deploymentConfigName, String serviceRoleArn,
+                                                          Map<String, Object> fields) {
+        DeploymentGroup group = getDeploymentGroup(region, appName, groupName);
+        group.setDeploymentConfigName(deploymentConfigName != null ? deploymentConfigName : "CodeDeployDefault.OneAtATime");
+        group.setServiceRoleArn(serviceRoleArn);
+        group.setEc2TagFilters(null);
+        group.setOnPremisesInstanceTagFilters(null);
+        group.setAutoScalingGroups(null);
+        group.setDeploymentStyle(null);
+        group.setBlueGreenDeploymentConfiguration(null);
+        group.setLoadBalancerInfo(null);
+        group.setEc2TagSet(null);
+        group.setOnPremisesTagSet(null);
+        group.setAlarmConfiguration(null);
+        group.setAutoRollbackConfiguration(null);
+        group.setTriggerConfigurations(null);
+        group.setEcsServices(null);
+        group.setOutdatedInstancesStrategy(null);
+        group.setTerminationHookEnabled(null);
+        applyGroupFields(group, fields);
+        persistRegion(deploymentGroups, region);
+        return group;
+    }
+
     public void deleteDeploymentGroup(String region, String appName, String groupName) {
         getApplication(region, appName);
         Map<String, Map<String, DeploymentGroup>> appGroups = deploymentGroupsFor(region);
