@@ -42,6 +42,15 @@ def retained_fixture_policy(monkeypatch):
     monkeypatch.setattr(m, "RETAINED", ("AWSLambdaFullAccess",))
 
 
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    # A regeneration reads the reference page of every policy new to the catalog; keep that local.
+    def offline(request, timeout):
+        raise urllib.error.URLError("network disabled in tests")
+
+    monkeypatch.setattr(m.urllib.request, "urlopen", offline)
+
+
 @pytest.fixture
 def dataset(tmp_path: Path) -> Path:
     return write_dataset(tmp_path / "iam-dataset", [
