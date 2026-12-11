@@ -82,6 +82,17 @@ public final class ProtocolErrorResponses {
                 .entity(Map.of(errorWrapperMember, error)).build();
     }
 
+    /**
+     * A REST-JSON error AWS's front end answers before any service sees the request, naming it in the
+     * {@code x-amzn-ErrorType} header alone, as the {@code Missing Authentication Token} an unsigned request gets:
+     * the body carries its {@code message} and no {@code __type}.
+     */
+    public static Response restJson(String errorType, String message, int status) {
+        return Response.status(status).type(MediaType.APPLICATION_JSON)
+                .header("x-amzn-ErrorType", errorType)
+                .entity(Map.of("message", message)).build();
+    }
+
     /** A JSON error in the shape {@link AwsExceptionMapper} gives every other JSON failure. */
     public static Response json(String code, String message, int status) {
         return Response.status(status).type(MediaType.APPLICATION_JSON)

@@ -2,9 +2,13 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.apigateway.ApiGatewayController;
+import io.floci.aws.services.apigateway.ApiGatewayExecuteController;
+import io.floci.aws.services.bedrockruntime.BedrockRuntimeController;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudwatch.metrics.PromQlController;
+import io.floci.aws.services.glue.iceberg.GlueIcebergController;
 import io.floci.aws.services.iam.IamActionRegistry;
+import io.floci.aws.services.iam.IamActionRegistry.ModelOperation;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.DecisionRecord;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Outcome;
@@ -19,11 +23,14 @@ import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.lambda.LambdaController;
+import io.floci.aws.services.route53.Route53Controller;
 import io.floci.aws.services.s3.S3Controller;
 import io.floci.aws.services.s3.S3ScratchSpace;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.S3TablesController;
 import io.floci.aws.services.scheduler.SchedulerController;
+import io.floci.aws.services.ssooidc.SsoOidcController;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -1036,7 +1043,7 @@ class IamEnforcementFilterTest {
 
     @Test
     void aRestRouteNoRuleMapsIsLeftToItsHandlerWhateverTheKey() {
-        // As for an unsigned REST request: the filter cannot tell it from the API Gateway execute
+        // As for an unsigned REST request: no route of a botocore model takes the API Gateway execute
         // path, function URLs and the other paths it sees that are unsigned by design.
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
         String auth = "AWS4-HMAC-SHA256 Credential=AKIADOESNOTEXIST0000/20260629/us-east-1/execute-api/aws4_request, "
@@ -1238,6 +1245,168 @@ class IamEnforcementFilterTest {
         newFilter(resourceInfo(S3Controller.class)).filter(containerRequest);
 
         verify(containerRequest, never()).abortWith(any());
+    }
+
+    @Test
+    void anUnsignedRequestOnARestJsonRouteIsRefusedAsAwsRefusesIt() {
+        // Captured against Lambda's GetCodeSigningConfig and API Gateway's GetRestApi.
+        ContainerRequestContext containerRequest = restRequest(null, "lambda", ServiceProtocol.REST_JSON,
+                LambdaController.class, "lambda:GetCodeSigningConfig");
+
+        newFilter(resourceInfo(LambdaController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> response = ArgumentCaptor.captor();
+        verify(containerRequest).abortWith(response.capture());
+        assertEquals(403, response.getValue().getStatus());
+        assertEquals("MissingAuthenticationTokenException", response.getValue().getHeaderString("x-amzn-ErrorType"));
+        assertEquals(Map.of("message", "Missing Authentication Token"), response.getValue().getEntity());
+    }
+
+    @Test
+    void anUnsignedRequestOnARestXmlRouteIsRefusedInItsErrorResponse() {
+        // Captured against Route 53's GetHostedZone.
+        ContainerRequestContext containerRequest = restRequest(null, "route53", ServiceProtocol.REST_XML,
+                Route53Controller.class, "route53:GetHostedZone");
+
+        newFilter(resourceInfo(Route53Controller.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> response = ArgumentCaptor.captor();
+        verify(containerRequest).abortWith(response.capture());
+        assertEquals(403, response.getValue().getStatus());
+        String body = entityString(response.getValue());
+        assertTrue(body.contains("<ErrorResponse><Error><Type>Sender</Type><Code>MissingAuthenticationToken</Code>"
+                + "<Message>Request is missing Authentication Token</Message></Error>"), body);
+    }
+
+    @Test
+    void anUnsignedRequestOnAnOperationAwsServesWithoutCredentialsIsLeftAlone() {
+        ContainerRequestContext containerRequest = restRequest(null, "sso-oauth", ServiceProtocol.REST_JSON,
+                SsoOidcController.class, "sso-oauth:CreateToken");
+        when(actionRegistry.routeModelOperation("sso-oauth", containerRequest))
+                .thenReturn(Optional.of(new ModelOperation("sso-oidc", "CreateToken")));
+
+        newFilter(resourceInfo(SsoOidcController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+    }
+
+    @Test
+    void anUnsignedRequestOnAnotherOperationOfTheSameClientIsRefused() {
+        ContainerRequestContext containerRequest = restRequest(null, "sso-oauth", ServiceProtocol.REST_JSON,
+                SsoOidcController.class, "sso-oauth:CreateTokenWithIAM");
+        when(actionRegistry.routeModelOperation("sso-oauth", containerRequest))
+                .thenReturn(Optional.of(new ModelOperation("sso-oidc", "CreateTokenWithIAM")));
+
+        newFilter(resourceInfo(SsoOidcController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> response = ArgumentCaptor.captor();
+        verify(containerRequest).abortWith(response.capture());
+        assertEquals(403, response.getValue().getStatus());
+    }
+
+    @Test
+    void anUnsignedRequestOnAnS3RouteIsLeftToS3() {
+        // S3 decides an anonymous request itself, from the bucket policy and ACLs.
+        ContainerRequestContext containerRequest = restRequest(null, "s3", ServiceProtocol.REST_XML,
+                S3Controller.class, "s3:GetObject");
+
+        newFilter(resourceInfo(S3Controller.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+    }
+
+    @Test
+    void anUnsignedRequestNoRouteOfAModelTakesIsLeftAlone() {
+        // The API Gateway execute path, like function URLs and CloudFront serving, is no service's route.
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        stubNoQueryParameters(containerRequest);
+        when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
+
+        newFilter(resourceInfo(ApiGatewayExecuteController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+    }
+
+    @Test
+    void aBearerTokenOnARestRouteOfASigV4OperationIsRefusedAsAnIncompleteSignature() {
+        ContainerRequestContext containerRequest = restRequest("Bearer not-an-aws-credential", "lambda",
+                ServiceProtocol.REST_JSON, LambdaController.class, "lambda:GetFunction");
+
+        newFilter(resourceInfo(LambdaController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> response = ArgumentCaptor.captor();
+        verify(containerRequest).abortWith(response.capture());
+        assertEquals(400, response.getValue().getStatus());
+        assertTrue(entityString(response.getValue()).contains("\"__type\":\"IncompleteSignatureException\""),
+                entityString(response.getValue()));
+    }
+
+    @Test
+    void aBearerTokenOnAnOperationThatTakesOneIsLeftAlone() {
+        // A Bedrock API key is sent as a bearer token.
+        ContainerRequestContext containerRequest = restRequest("Bearer bedrock-api-key", "bedrock",
+                ServiceProtocol.REST_JSON, BedrockRuntimeController.class, "bedrock:InvokeModel");
+        when(actionRegistry.routeModelOperation("bedrock", containerRequest))
+                .thenReturn(Optional.of(new ModelOperation("bedrock-runtime", "InvokeModel")));
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+    }
+
+    @Test
+    void anotherSchemeOnAnOperationThatTakesABearerTokenIsRefused() {
+        ContainerRequestContext containerRequest = restRequest("Basic dXNlcjpwYXNz", "bedrock",
+                ServiceProtocol.REST_JSON, BedrockRuntimeController.class, "bedrock:InvokeModel");
+        when(actionRegistry.routeModelOperation("bedrock", containerRequest))
+                .thenReturn(Optional.of(new ModelOperation("bedrock-runtime", "InvokeModel")));
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        verify(containerRequest).abortWith(any());
+    }
+
+    @Test
+    void aTokenAFilterResolvedToItsAccountIsLeftAlone() {
+        // As GlueIcebergRouteFilter resolves a token Floci minted for its own query engine.
+        ContainerRequestContext containerRequest = restRequest("Bearer minted-token", "glue",
+                ServiceProtocol.REST_JSON, GlueIcebergController.class, "glue:GetCatalog");
+        when(containerRequest.getProperty(AccountContextFilter.PINNED_ACCOUNT_PROPERTY)).thenReturn("111122223333");
+
+        newFilter(resourceInfo(GlueIcebergController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+    }
+
+    @Test
+    void anEmptyHeaderOnARestXmlRouteIsRefusedInItsErrorResponse() {
+        ContainerRequestContext containerRequest = restRequest("", "route53", ServiceProtocol.REST_XML,
+                Route53Controller.class, "route53:GetHostedZone");
+
+        newFilter(resourceInfo(Route53Controller.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> response = ArgumentCaptor.captor();
+        verify(containerRequest).abortWith(response.capture());
+        assertEquals(400, response.getValue().getStatus());
+        String body = entityString(response.getValue());
+        assertTrue(body.contains("<Code>IncompleteSignature</Code>"), body);
+    }
+
+    /**
+     * A REST request carrying {@code authorization} (none when null) that the controller of the service the scope
+     * names serves, on a route mapping {@code action}.
+     */
+    private ContainerRequestContext restRequest(String authorization, String scope, ServiceProtocol protocol,
+                                                Class<?> controller, String action) {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        stubNoQueryParameters(containerRequest);
+        when(containerRequest.getHeaderString("Authorization")).thenReturn(authorization);
+        when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
+        ServiceDescriptor descriptor = descriptor(scope, protocol, Set.of(scope), controller);
+        when(catalog.byResourceClass(controller)).thenReturn(Optional.of(descriptor));
+        when(catalog.byCredentialScope(scope)).thenReturn(Optional.of(descriptor));
+        when(actionRegistry.resolveRoute(scope, containerRequest)).thenReturn(action);
+        return containerRequest;
     }
 
     @Test
