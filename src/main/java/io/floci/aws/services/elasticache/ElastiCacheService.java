@@ -8,6 +8,7 @@ import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -21,6 +22,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elasticache.ElastiCacheTagResourceArn.TagResourceRef;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerHandle;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
+import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
 import io.floci.aws.services.elasticache.container.ValkeyClusterFormation;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
@@ -82,7 +84,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount
  * Creates Valkey containers and auth proxies on group creation.
  */
 @ApplicationScoped
-public class ElastiCacheService implements ResourceProvider {
+public class ElastiCacheService implements ResourceProvider, Resettable {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheService.class);
 
@@ -106,6 +108,7 @@ public class ElastiCacheService implements ResourceProvider {
     /** RDB archives, base64 encoded, keyed like the snapshot records they belong to. */
     private final AccountAwareStorageBackend<String> snapshotArchives;
     private final ElastiCacheContainerManager containerManager;
+    private final ElastiCacheMemcachedContainerManager memcachedContainerManager;
     private final ElastiCacheProxyManager proxyManager;
     private final ValkeyClusterFormation clusterFormation;
     private final EmulatorConfig config;
@@ -171,6 +174,7 @@ public class ElastiCacheService implements ResourceProvider {
 
     @Inject
     public ElastiCacheService(ElastiCacheContainerManager containerManager,
+                              ElastiCacheMemcachedContainerManager memcachedContainerManager,
                               ElastiCacheProxyManager proxyManager,
                               ValkeyClusterFormation clusterFormation,
                               StorageFactory storageFactory,
@@ -186,6 +190,7 @@ public class ElastiCacheService implements ResourceProvider {
         this.logsService = logsService;
         this.provisioningIds = provisioningIds;
         this.containerManager = containerManager;
+        this.memcachedContainerManager = memcachedContainerManager;
         this.proxyManager = proxyManager;
         this.clusterFormation = clusterFormation;
         this.config = config;
@@ -807,6 +812,20 @@ public class ElastiCacheService implements ResourceProvider {
         for (int port : proxyPorts) {
             releaseProxyPort(port);
         }
+    }
+
+    @Override
+    public void beforeReset() {
+        proxyManager.stopAllForReset();
+        containerManager.stopAllForReset();
+        memcachedContainerManager.stopAllForReset();
+    }
+
+    @Override
+    public void clear() {
+        usedPorts.clear();
+        recordsHoldingTheirPort.clear();
+        securedClusterReplication.clear();
     }
 
     /**

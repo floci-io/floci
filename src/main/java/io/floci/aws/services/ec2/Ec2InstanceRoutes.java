@@ -340,8 +340,9 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     private VpcRoutes.Entry unsupportedUnderEnforcement(Instance instance, VpcRoutes.Entry entry) {
         if (warnedUnderEnforcement.add(instance.getInstanceId() + " " + entry.destinationCidrBlock() + " "
                 + entry.gatewayIp())) {
-            LOG.warnv("The route {0} of EC2 instance {1} to a VPC peering connection (router {2}) is a blackhole: "
-                    + "peering doesn't route to instances under security group enforcement yet",
+            LOG.warnv("The route {0} of EC2 instance {1} to a VPC peering connection or a transit gateway (router "
+                    + "{2}) is a blackhole: their routers don't route to instances under security group enforcement "
+                    + "yet",
                     entry.destinationCidrBlock(), instance.getInstanceId(), entry.gatewayIp());
         }
         return new VpcRoutes.Entry(entry.destinationCidrBlock(), null, null);

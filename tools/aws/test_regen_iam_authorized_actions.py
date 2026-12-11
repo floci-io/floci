@@ -62,6 +62,18 @@ DSQL_CONNECT = {"Name": "dsql", "Operations": [],
                               {"Name": "Stream", "ARNFormats": ["arn:${Partition}:dsql:${Region}:${Account}:cluster/"
                                                                "${ClusterId}/stream/${StreamId}"]}]}
 
+
+def bearer(namespace: str) -> dict:
+    """A namespace's CallWithBearerToken, with no resource type and its BearerTokenType condition key, as the
+    reference lists the action controlling the use of an API key."""
+    return {"Name": namespace, "Operations": [],
+            "Actions": [{"Name": "CallWithBearerToken", "ActionConditionKeys": [f"{namespace}:BearerTokenType"]}]}
+
+
+# Amazon Bedrock's and Bedrock Mantle's CallWithBearerToken, which a call made with an API key is checked for.
+BEDROCK_BEARER = bearer("bedrock")
+MANTLE_BEARER = bearer("bedrock-mantle")
+
 ANCHOR_SERVICES = [
     service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
                     "DeleteMessageBatch": ["sqs:DeleteMessage"],
@@ -77,6 +89,8 @@ ANCHOR_SERVICES = [
     MDB_CONNECT,
     RDS_CONNECT,
     DSQL_CONNECT,
+    BEDROCK_BEARER,
+    MANTLE_BEARER,
 ]
 
 
@@ -1643,3 +1657,79 @@ def test_a_malformed_token_connection_is_rejected(tokens):
     document = anchored()
     document["authTokens"] = tokens
     assert any(problem.startswith("authTokens") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# bearer_tokens: what a call made with a bearer token is checked for
+# --------------------------------------------------------------------------- #
+BEARER_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-permissions.html"
+
+
+def bearer_page(pairs: list[tuple[str, str]], values: list[tuple[str, str]] | None = None) -> dict:
+    """The guide's page pairing each action with its condition key, and giving the key's value for each kind of key."""
+    return {"page": BEARER_PAGE, "sentence": "Use ... with ...",
+            "pairs": [{"action": action, "conditionKey": key} for action, key in pairs],
+            "values": [{"sentence": f"{value} - Specifies {term} Amazon Bedrock API keys in the condition.",
+                        "value": value, "term": term}
+                       for value, term in values or [("SHORT_TERM", "short-term"), ("LONG_TERM", "long-term")]]}
+
+
+BEARER_PERMISSIONS = {"bearerTokens": [bearer_page([
+    ("bedrock:CallWithBearerToken", "bedrock:bearerTokenType"),
+    ("bedrock-mantle:CallWithBearerToken", "bedrock-mantle:bearerTokenType")])]}
+
+
+def test_a_bearer_token_call_needs_the_action_the_guide_pairs_with_its_key_as_the_reference_spells_them():
+    expected = {namespace: {"action": f"{namespace}:CallWithBearerToken",
+                            "conditionKey": f"{namespace}:BearerTokenType",
+                            "longTerm": "LONG_TERM", "shortTerm": "SHORT_TERM"}
+                for namespace in ("bedrock", "bedrock-mantle")}
+    assert r.bearer_tokens([BEDROCK_BEARER, MANTLE_BEARER], BEARER_PERMISSIONS) == expected
+    assert list(r.bearer_tokens([MANTLE_BEARER, BEDROCK_BEARER], BEARER_PERMISSIONS)) == ["bedrock", "bedrock-mantle"]
+    lower = {"bearerTokens": [bearer_page([("bedrock:callwithbearertoken", "bedrock:bearertokentype")])]}
+    assert r.bearer_tokens([BEDROCK_BEARER], lower) == {"bedrock": expected["bedrock"]}
+    assert r.bearer_tokens([BEDROCK_BEARER], None) == {}
+
+
+@pytest.mark.parametrize(("pages", "documents", "message"), [
+    ([bearer_page([("bedrock:CallWithBearerToken", "bedrock:bearerTokenType")])], [MANTLE_BEARER],
+     "gives no document for bedrock"),
+    ([bearer_page([("bedrock:CallWithApiKey", "bedrock:bearerTokenType")])], [BEDROCK_BEARER],
+     "api-keys-permissions.html names bedrock:CallWithApiKey, which the reference does not list"),
+    ([bearer_page([("bedrock:CallWithBearerToken", "bedrock:apiKeyType")])], [BEDROCK_BEARER],
+     "does not list among its condition keys"),
+    ([bearer_page([("bedrock:CallWithBearerToken", "bedrock:bearerTokenType")])] * 2, [BEDROCK_BEARER], "twice"),
+    ([bearer_page([("bedrock:CallWithBearerToken", "bedrock:bearerTokenType")],
+                  [("SHORT_TERM", "short-term"), ("TEMPORARY", "short-term")])], [BEDROCK_BEARER],
+     "not for short-term and long-term keys"),
+])
+def test_bearer_token_permissions_that_no_longer_say_one_thing_fail_the_generation(pages, documents, message):
+    with pytest.raises(ValueError, match=message):
+        r.bearer_tokens(documents, {"bearerTokens": pages})
+
+
+@pytest.mark.parametrize("tokens", [
+    None,
+    {},
+    {"bedrock-mantle": {"action": "bedrock-mantle:CallWithBearerToken", "conditionKey": "bedrock-mantle:BearerTokenType",
+                        "longTerm": "LONG_TERM", "shortTerm": "SHORT_TERM"},
+     "bedrock": {"action": "bedrock:CallWithBearerToken", "conditionKey": "bedrock:BearerTokenType",
+                 "longTerm": "LONG_TERM", "shortTerm": "SHORT_TERM"}},
+    {"bedrock": {"action": "bedrock-mantle:CallWithBearerToken", "conditionKey": "bedrock:BearerTokenType",
+                 "longTerm": "LONG_TERM", "shortTerm": "SHORT_TERM"}},
+    {"bedrock": {"action": "bedrock:CallWithBearerToken", "conditionKey": "aws:BearerTokenType",
+                 "longTerm": "LONG_TERM", "shortTerm": "SHORT_TERM"}},
+    {"bedrock": {"action": "bedrock:CallWithBearerToken", "conditionKey": "bedrock:BearerTokenType",
+                 "longTerm": "LONG_TERM", "shortTerm": "LONG_TERM"}},
+    {"bedrock": {"action": "bedrock:CallWithBearerToken", "conditionKey": "bedrock:BearerTokenType",
+                 "longTerm": "long_term", "shortTerm": "SHORT_TERM"}},
+    {"bedrock": {"action": "bedrock:CallWithBearerToken", "conditionKey": "bedrock:BearerTokenType",
+                 "shortTerm": "SHORT_TERM"}},
+    {"bedrock": {"action": "bedrock:CallWithBearerToken", "conditionKey": "bedrock:BearerTokenType",
+                 "longTerm": "LONG_TERM", "shortTerm": "SHORT_TERM", "values": []}},
+    {"bedrock": "bedrock:CallWithBearerToken"},
+])
+def test_a_malformed_bearer_token_section_is_rejected(tokens):
+    document = anchored()
+    document["bearerTokens"] = tokens
+    assert any(problem.startswith("bearerTokens") for problem in r.validate(document, []))

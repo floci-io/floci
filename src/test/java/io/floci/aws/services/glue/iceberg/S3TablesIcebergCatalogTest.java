@@ -14,9 +14,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
-
+import static io.floci.aws.services.glue.iceberg.S3TablesIcebergCatalog.arnPrefix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -49,14 +47,12 @@ class S3TablesIcebergCatalogTest {
         catalog = new S3TablesIcebergCatalog(glueCatalog, s3Tables, regionResolver, mapper);
     }
 
-    private static String encoded(String value) {
-        return URLEncoder.encode(value, StandardCharsets.UTF_8);
-    }
-
     @Test
     void aPrefixIsTheUrlEncodedArnOfATableBucket() {
-        AwsArnUtils.Arn arn = S3TablesIcebergCatalog.prefixArn(encoded(BUCKET));
+        String prefix = arnPrefix(BUCKET);
+        assertEquals("arn%3Aaws%3As3tables%3Aus-west-2%3A000000000000%3Abucket%2Flake", prefix);
 
+        AwsArnUtils.Arn arn = S3TablesIcebergCatalog.prefixArn(prefix);
         assertEquals(BUCKET, arn.toString());
         assertEquals("us-west-2", arn.region());
         assertEquals("000000000000", arn.accountId());
@@ -64,8 +60,8 @@ class S3TablesIcebergCatalogTest {
 
     @Test
     void aPrefixThatIsNoTableBucketArnIsABadRequest() {
-        for (String prefix : new String[] {"lake", encoded(BUCKET + "/table/1234"), encoded(BUCKET.replace(
-                "s3tables", "s3")), encoded("arn:aws:s3tables::000000000000:bucket/lake"), "arn%3Aaws%3A%zz"}) {
+        for (String prefix : new String[] {"lake", arnPrefix(BUCKET + "/table/1234"), arnPrefix(BUCKET.replace(
+                "s3tables", "s3")), arnPrefix("arn:aws:s3tables::000000000000:bucket/lake"), "arn%3Aaws%3A%zz"}) {
             IcebergRestException refused = assertThrows(IcebergRestException.class,
                     () -> S3TablesIcebergCatalog.prefixArn(prefix), prefix);
             assertEquals(400, refused.code(), prefix);
@@ -75,7 +71,7 @@ class S3TablesIcebergCatalogTest {
 
     @Test
     void theStoreIsTheBucketInTheRegionTheRequestIsSignedFor() {
-        catalog.listNamespaces(encoded(BUCKET), null);
+        catalog.listNamespaces(arnPrefix(BUCKET), null);
 
         verify(s3Tables).getTableBucket(BUCKET, "us-west-2");
         verify(glueCatalog).listNamespaces(any(S3TablesIcebergStore.class),
@@ -86,7 +82,7 @@ class S3TablesIcebergCatalogTest {
     void aBucketArnOfAnotherRegionIsLookedUpInTheSignedOne() {
         when(regionResolver.getRegion()).thenReturn("us-east-1");
 
-        catalog.listNamespaces(encoded(BUCKET), null);
+        catalog.listNamespaces(arnPrefix(BUCKET), null);
 
         verify(s3Tables).getTableBucket(BUCKET, "us-east-1");
         verify(s3Tables, never()).getTableBucket(BUCKET, "us-west-2");
@@ -98,7 +94,7 @@ class S3TablesIcebergCatalogTest {
                 .thenThrow(new AwsException("NotFoundException", "The table bucket does not exist.", 404));
 
         IcebergRestException missing = assertThrows(IcebergRestException.class,
-                () -> catalog.listNamespaces(encoded(BUCKET), null));
+                () -> catalog.listNamespaces(arnPrefix(BUCKET), null));
 
         assertEquals(404, missing.code());
         assertEquals("NoSuchWarehouseException", missing.type());
@@ -109,7 +105,7 @@ class S3TablesIcebergCatalogTest {
     void theConfigOfAWarehouseOverridesThePrefixWithItsEncodedArn() {
         ObjectNode config = catalog.config(BUCKET);
 
-        assertEquals(encoded(BUCKET), JsonNodes.asText(config.path("overrides").path("prefix")));
+        assertEquals(arnPrefix(BUCKET), JsonNodes.asText(config.path("overrides").path("prefix")));
         assertEquals("GET /v1/{prefix}/namespaces", JsonNodes.asText(config.path("endpoints").get(0)));
         config.path("endpoints").forEach(endpoint -> assertFalse(JsonNodes.asText(endpoint).contains("rename"),
                 JsonNodes.asText(endpoint)));
@@ -120,7 +116,7 @@ class S3TablesIcebergCatalogTest {
     @Test
     void aStagedCreateIsRefusedBeforeTheStoreCreatesAnything() {
         IcebergRestException refused = assertThrows(IcebergRestException.class,
-                () -> catalog.createTable(encoded(BUCKET), "sales",
+                () -> catalog.createTable(arnPrefix(BUCKET), "sales",
                         mapper.readTree("{\"name\":\"orders\",\"stage-create\":true}")));
 
         assertEquals(400, refused.code());
@@ -134,7 +130,7 @@ class S3TablesIcebergCatalogTest {
         for (String value : new String[] {"{}", "\"false\"", "0", "[]"}) {
             String request = "{\"name\":\"orders\",\"stage-create\":" + value + "}";
             IcebergRestException refused = assertThrows(IcebergRestException.class,
-                    () -> catalog.createTable(encoded(BUCKET), "sales", mapper.readTree(request)), request);
+                    () -> catalog.createTable(arnPrefix(BUCKET), "sales", mapper.readTree(request)), request);
 
             assertEquals(400, refused.code(), request);
             assertEquals("BadRequestException", refused.type(), request);
@@ -147,7 +143,7 @@ class S3TablesIcebergCatalogTest {
     void aCommitIsOneThatCreatesNoTable() {
         JsonNode request = mapper.readTree("{\"requirements\":[{\"type\":\"assert-create\"}],\"updates\":[]}");
 
-        catalog.commitTable(encoded(BUCKET), "sales", "orders", request);
+        catalog.commitTable(arnPrefix(BUCKET), "sales", "orders", request);
 
         verify(glueCatalog).commitTable(any(S3TablesIcebergStore.class),
                 eq(S3TablesIcebergCatalog.SINGLE_LEVEL_NAMESPACES), eq(S3TablesIcebergCatalog.NO_STAGED_CREATE),
@@ -158,7 +154,7 @@ class S3TablesIcebergCatalogTest {
     void aCreateWithoutStageCreateIsRefusedAsARequiredField() {
         for (String request : new String[] {"{\"name\":\"orders\"}", "{\"name\":\"orders\",\"stage-create\":null}"}) {
             IcebergRestException refused = assertThrows(IcebergRestException.class,
-                    () -> catalog.createTable(encoded(BUCKET), "sales", mapper.readTree(request)), request);
+                    () -> catalog.createTable(arnPrefix(BUCKET), "sales", mapper.readTree(request)), request);
 
             assertEquals(400, refused.code(), request);
             assertEquals("required_field_is_null", refused.type(), request);
@@ -183,10 +179,10 @@ class S3TablesIcebergCatalogTest {
                 .dropTable(any(IcebergCatalogStore.class), anyString(), anyString(), anyString());
 
         for (Runnable operation : new Runnable[] {
-                () -> catalog.loadTable(encoded(BUCKET), "sales", "orders", null),
-                () -> catalog.tableExists(encoded(BUCKET), "sales", "orders"),
-                () -> catalog.commitTable(encoded(BUCKET), "sales", "orders", mapper.createObjectNode()),
-                () -> catalog.dropTable(encoded(BUCKET), "sales", "orders", "true")}) {
+                () -> catalog.loadTable(arnPrefix(BUCKET), "sales", "orders", null),
+                () -> catalog.tableExists(arnPrefix(BUCKET), "sales", "orders"),
+                () -> catalog.commitTable(arnPrefix(BUCKET), "sales", "orders", mapper.createObjectNode()),
+                () -> catalog.dropTable(arnPrefix(BUCKET), "sales", "orders", "true")}) {
             IcebergRestException missing = assertThrows(IcebergRestException.class, operation::run);
 
             assertEquals(404, missing.code());
@@ -204,7 +200,7 @@ class S3TablesIcebergCatalogTest {
                 .thenThrow(IcebergRestException.noSuchTable("sales", "bare"));
 
         IcebergRestException refused = assertThrows(IcebergRestException.class,
-                () -> catalog.loadTable(encoded(BUCKET), "sales", "bare", null));
+                () -> catalog.loadTable(arnPrefix(BUCKET), "sales", "bare", null));
 
         assertEquals(400, refused.code());
         assertEquals("invalid_metadata_location", refused.type());
@@ -221,7 +217,7 @@ class S3TablesIcebergCatalogTest {
                 .thenThrow(IcebergRestException.noSuchTable("sales", "created"));
 
         IcebergRestException missing = assertThrows(IcebergRestException.class,
-                () -> catalog.loadTable(encoded(BUCKET), "sales", "created", null));
+                () -> catalog.loadTable(arnPrefix(BUCKET), "sales", "created", null));
 
         assertEquals("no_such_table", missing.type());
     }
@@ -232,7 +228,7 @@ class S3TablesIcebergCatalogTest {
                 .thenThrow(IcebergRestException.noSuchNamespace("sales"));
 
         IcebergRestException missing = assertThrows(IcebergRestException.class,
-                () -> catalog.loadTable(encoded(BUCKET), "sales", "orders", null));
+                () -> catalog.loadTable(arnPrefix(BUCKET), "sales", "orders", null));
 
         assertEquals("NoSuchNamespaceException", missing.type());
     }
@@ -241,12 +237,12 @@ class S3TablesIcebergCatalogTest {
     void onlyAPurgeDropsATable() {
         for (String purge : new String[] {null, "false"}) {
             IcebergRestException refused = assertThrows(IcebergRestException.class,
-                    () -> catalog.dropTable(encoded(BUCKET), "sales", "orders", purge), String.valueOf(purge));
+                    () -> catalog.dropTable(arnPrefix(BUCKET), "sales", "orders", purge), String.valueOf(purge));
             assertEquals(400, refused.code());
         }
         verify(glueCatalog, never()).dropTable(any(IcebergCatalogStore.class), anyString(), anyString(), anyString());
 
-        catalog.dropTable(encoded(BUCKET), "sales", "orders", "true");
+        catalog.dropTable(arnPrefix(BUCKET), "sales", "orders", "true");
 
         verify(glueCatalog).dropTable(any(S3TablesIcebergStore.class),
                 eq(S3TablesIcebergCatalog.SINGLE_LEVEL_NAMESPACES), eq("sales"), eq("orders"));

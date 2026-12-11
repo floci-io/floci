@@ -60,6 +60,7 @@ public class EventBridgeV2Handler {
             case "DescribeEventBus" -> handleDescribeEventBus(request, region);
             case "DeleteEventBus" -> handleDeleteEventBus(request, region);
             case "ListEventBuses" -> handleListEventBuses(request, region);
+            case "UpdateEventBus" -> handleUpdateEventBus(request, region);
             case "CreateSubscriber" -> handleCreateSubscriber(request, region);
             case "DescribeSubscriber" -> handleDescribeSubscriber(request, region);
             case "ListSubscribers" -> handleListSubscribers(request, region);
@@ -108,12 +109,40 @@ public class EventBridgeV2Handler {
         if (bus.getKmsKeyIdentifier() != null) {
             response.putObject("EncryptionConfiguration").put("KmsKeyIdentifier", bus.getKmsKeyIdentifier());
         }
-        if (bus.getRetentionPeriodInDays() != null) {
-            response.putObject("StorageConfiguration").put("RetentionPeriodInDays", bus.getRetentionPeriodInDays());
-        }
+        putStorageConfiguration(response, bus);
         response.put("State", bus.getState());
         response.put("CreationTime", epochSeconds(bus.getCreationTime()));
         return response;
+    }
+
+    private void putStorageConfiguration(ObjectNode response, EventBusV2 bus) {
+        ObjectNode storage = response.putObject("StorageConfiguration");
+        storage.put("RetentionPeriodInDays",
+                bus.getRetentionPeriodInDays() == null ? 1 : bus.getRetentionPeriodInDays());
+        storage.put("RetentionWindowStartTime", epochSeconds(bus.getCreationTime()));
+    }
+
+    private Response handleUpdateEventBus(JsonNode request, String region) {
+        EventBusV2 bus = service.updateEventBus(request, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("EventBusArn", bus.getArn());
+        response.put("Name", bus.getName());
+        if (bus.getDescription() != null && !bus.getDescription().isEmpty()) {
+            response.put("Description", bus.getDescription());
+        }
+        JsonNode encryption = request.get("EncryptionConfiguration");
+        if (encryption != null && !encryption.isNull()) {
+            ObjectNode echoed = response.putObject("EncryptionConfiguration");
+            if (encryption.hasNonNull("KmsKeyIdentifier")) {
+                echoed.set("KmsKeyIdentifier", encryption.get("KmsKeyIdentifier"));
+            }
+        } else if (bus.getKmsKeyIdentifier() != null && !bus.getKmsKeyIdentifier().isEmpty()) {
+            response.putObject("EncryptionConfiguration").put("KmsKeyIdentifier", bus.getKmsKeyIdentifier());
+        }
+        putStorageConfiguration(response, bus);
+        response.put("State", bus.getState());
+        response.put("LastModifiedTime", epochSeconds(bus.getLastModifiedTime()));
+        return Response.ok(response).build();
     }
 
     private Response handleDeleteEventBus(JsonNode request, String region) {

@@ -2197,8 +2197,10 @@ request, resolved from the access key in the credential, so those bind to that u
 | ResetServiceSpecificCredential | Replaces the secret half of a credential and returns the new one. |
 | DeleteServiceSpecificCredential | Deletes one of a user's service-specific credentials. |
 
-These are what AWS calls Git credentials when they are used with CodeCommit. A service that does not
-support them is `NoSuchEntity` with status 404 and the message "No such service `<name>` is
+These are what AWS calls Git credentials when they are used with CodeCommit. A credential for
+`bedrock.amazonaws.com` is a long-term Amazon Bedrock API key: with enforcement on, its secret
+authenticates calls to Bedrock as its user (see [Amazon Bedrock API keys](#amazon-bedrock-api-keys)).
+A service that does not support them is `NoSuchEntity` with status 404 and the message "No such service `<name>` is
 supported for Service Specific Credentials".
 
 A request wrong in both halves answers for the user. Recordings validated against AWS answer a
@@ -3163,8 +3165,10 @@ filter does not read, so S3 checks each key itself. S3 runs only what botocore r
 the one checked: `SelectObjectContent` is `POST ?select&select-type=2` and reads the current version, and a tagging
 ARN is decoded once, as the Go SDK encodes it. An S3 Control route Floci does not serve reaches no handler. A request two operations' routes take
 alike, none outranking the other, as one naming two of S3's sub-resources, runs as whichever its handler picks, so
-it is refused. A route
-matching nothing is not checked, as an unsigned REST request is not; the other REST services' routes
+it is refused. A `HEAD` that Floci serves with the handler of a `GET`, as it serves every `HEAD` no handler of its
+own takes, is matched as that `GET`, since that operation is the one that runs: Lambda's `GetFunction` route takes
+a `HEAD` of a function. A route
+matching nothing is not checked, and an unsigned request on one is not refused; the other REST services' routes
 are not vendored yet.
 
 An S3 `CreateBucket` is checked as `s3:CreateBucket`, and also needs one action for each header
@@ -4023,10 +4027,11 @@ These identities always bypass enforcement (backward-compatible defaults):
 | Access key `test` (the default dev credential) | Always allowed — no policy lookup |
 | Access key that exists nowhere | **Rejected** with `403`, `sts:GetCallerIdentity` included: `InvalidAccessKeyId` for S3, `InvalidClientTokenId` for Query services, `UnrecognizedClientException` for JSON services. A presigned POST, whose credential is in the form body, is left to S3's own presigned-POST check |
 | Inactive access key | **Rejected** the same way, until the key is activated again |
+| Bearer token on a Bedrock or Bedrock Runtime route that is no usable Amazon Bedrock API key | **Rejected** with `403 UnrecognizedClientException` (see [Amazon Bedrock API keys](#amazon-bedrock-api-keys)) |
 | Expired session credentials | **Rejected** with `403 ExpiredTokenException`, or `400 ExpiredToken` for S3, rather than as a key that exists nowhere, for as long as Floci still holds the session |
-| `Authorization` header with no readable credential: no access key (a Bearer token, SigV2, a credential without the SigV4 scheme or without its key), or a scope missing a part such as its `aws4_request` terminator, or an empty header. An empty header next to a presigned URL's `X-Amz-Credential` defers to that credential | **Rejected** with `400`: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. A REST request is rejected only when the header claims SigV4; otherwise it is treated as unsigned (see [Unsigned requests](#unsigned-requests)) |
+| `Authorization` header with no readable credential: no access key (a Bearer token, SigV2, a credential without the SigV4 scheme or without its key), or a scope missing a part such as its `aws4_request` terminator, or an empty header. An empty header next to a presigned URL's `X-Amz-Credential` defers to that credential | **Rejected** with `400`: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. A REST request is rejected when the header claims SigV4, and otherwise where an unsigned one is (see [Unsigned requests](#unsigned-requests)) |
 | Credential the filter cannot map to policies, such as a session carrying no role ARN | Allowed: it is a real credential, so rejecting it would refuse an authenticated caller |
-| No `Authorization` header | **Rejected** for a JSON, CBOR or Query management call, unless AWS serves the operation without credentials. Allowed for a REST request such as a health check (see [Unsigned requests](#unsigned-requests)) |
+| No `Authorization` header | **Rejected** for a JSON, CBOR or Query management call, and for a REST request on a route of a service's model, unless AWS serves the operation without credentials. Allowed for S3, and for a REST request no model's route takes, such as a health check (see [Unsigned requests](#unsigned-requests)) |
 | Unresolvable IAM action for the request | Allowed — unknown mappings are permissive |
 
 **CloudWatch Logs streams.** `logs:CreateLogStream`, `logs:DeleteLogStream`, `logs:PutLogEvents` and
@@ -5075,25 +5080,101 @@ user-pool and identity flows and the two web-identity and SAML `AssumeRole` call
 matched by its `X-Amz-Target`, so Cognito's `GetUser` is unsigned and IAM's is not; an RPC v2 CBOR call by
 the target its `/service/<name>/operation/<op>` path names, the service's shape name being its target
 prefix; and a Query operation by its `Action`, a name no other Query service signs an operation under. A Cognito `Admin*`
-operation is not in that set and does require a signature. The SSO portal, SSO OIDC and sign-in
-operations the models also mark are REST, which this check leaves alone anyway.
+operation is not in that set and does require a signature. A REST operation is matched by the botocore
+client whose route the request takes: the SSO portal's `ListAccounts`, SSO OIDC's `CreateToken` and
+`RegisterClient`, and Sign-In's `CreateOAuth2Token` are unsigned, while SSO OIDC's `CreateTokenWithIAM` is
+signed.
 
 The refusal arrives in the encoding the request used: XML for Query, CBOR for a CBOR request, JSON
 otherwise.
 
-**REST requests are not checked.** The same filter sees the API Gateway execute path, Lambda
-function URLs, CloudFront serving, the Cognito OIDC endpoints and Floci's own health endpoint, all
-of which are unsigned by design, and a REST request does not say which service will serve it. An
-unsigned REST call therefore still reaches the service, including an unsigned S3 call.
+**A REST request is refused on a service's route.** An unsigned REST request whose route is an
+operation of a service's botocore model, as `src/main/resources/aws/rest-routes.json` vendors the routes,
+is refused unless AWS serves that operation without credentials. AWS refuses it before the service
+looks at the request, so a resource that does not exist is refused the same way, and the answer has
+the shape captured against AWS:
+
+- a REST-JSON service, as Lambda's and API Gateway's management APIs answered:
+  `403` with `{"message":"Missing Authentication Token"}` and
+  `x-amzn-ErrorType: MissingAuthenticationTokenException`;
+- a REST-XML service, as Route 53 answered: `403` with an `ErrorResponse` whose `Sender` error is
+  `MissingAuthenticationToken`, "Request is missing Authentication Token";
+- S3 Control, as it answers a caller the account it names does not authorize: `403` with its own
+  `ErrorResponse` whose error is `AccessDenied`, "Access Denied".
+
+The same filter sees the API Gateway execute path, Lambda function URLs, CloudFront serving, the Cognito
+OIDC endpoints and Floci's own health endpoint, all of which are unsigned by design. No route of a model
+takes any of them, so they still reach the service. These REST requests are not refused either:
+
+- An unsigned S3 call reaches S3, which decides an anonymous request from the bucket policy, the ACLs
+  and Block Public Access under `floci.services.s3.enforce-auth`. S3 Control's routes are signed for S3
+  too, but are refused as above.
+- A route several services share, which only the signing scope tells apart, names no service when
+  unsigned. GuardDuty, Macie and Security Hub all route `/admin`.
+- A token Floci mints for its own Athena query engine is resolved to its account on the Glue Iceberg REST
+  endpoint before this check runs, so the engine's requests pass.
+- A bearer token invoking an AgentCore runtime or harness configured with a `customJWTAuthorizer` is
+  left to that target, as the account and in the Region its ARN names: "An AgentCore Runtime can support
+  either IAM SigV4 or JWT Bearer Token based inbound auth, but not both simultaneously". For a runtime,
+  the authorizer is the one of the version the invocation's `qualifier` endpoint serves, the newest for
+  `DEFAULT`. Floci does not validate the token against the authorizer's discovery URL. A bearer token on a
+  target that takes SigV4 is refused as below.
 
 **A header with no readable credential does not get around this.** An `Authorization` header that
 names no access key (a Bearer token, SigV2, a credential without the SigV4 scheme or without its
 key), or whose SigV4 scope is missing a part, is refused on the same management calls with
 `400 IncompleteSignature`, the error AWS gives a header it cannot read. A REST request carrying one
-is refused only when the header claims SigV4 and the route maps to an IAM action. Otherwise it is
-treated as unsigned, because AppSync, CodeArtifact's package endpoints, Identity Store's SCIM
-endpoint and API Gateway's authorizers take Bearer and Basic tokens of their own. An empty header
-is refused the same way, unless a presigned URL's `X-Amz-Credential` is there to read instead.
+is refused when the header claims SigV4 and the route maps to an IAM action, and otherwise on the
+routes an unsigned request is refused on. Route 53 and CloudFront refuse it in their `ErrorResponse`,
+S3 Control with S3's `AuthorizationHeaderMalformed` in its own, and the other services' REST routes in
+JSON, whatever the body's media type.
+A `Bearer` token is not refused this way on an operation AWS also serves to one: the generated list's
+`bearer` section holds those, the operations whose model names Smithy's `httpBearerAuth`, as Bedrock and
+its runtime do for an Amazon Bedrock API key. On Bedrock's and Bedrock Runtime's routes the token is
+read as the key it is, and refused when it is none (see [Amazon Bedrock API keys](#amazon-bedrock-api-keys)).
+AppSync, CodeArtifact's package endpoints, Identity Store's SCIM endpoint and API Gateway's authorizers
+take Bearer and Basic tokens of their own on paths no model's route takes, so those are left alone too.
+An empty header is refused the same way, unless a presigned URL's `X-Amz-Credential` is there to read
+instead.
+
+## Amazon Bedrock API keys
+
+With enforcement on, a call to Bedrock or Bedrock Runtime may authenticate with an Amazon Bedrock API key
+sent as `Authorization: Bearer <key>`, on the operations the generated `bearer` section lists. The
+Amazon Bedrock guide gives two kinds, and Floci reads both:
+
+- **A short-term key** (`bedrock-api-key-...`) is a presigned `CallWithBearerToken` request for the
+  `bedrock` service, built by AWS's token generators. Floci verifies its signature with the secret of
+  the access key it names, in whichever account holds it, its expiry (at most 12 hours), its signing
+  time (no later than 15 minutes from now, as for any SigV4 request) and its credential scope. The key
+  then acts as that access key, a session's included, and the call is served in the Region its
+  credential scope names: "You can use a short-term API key only in the AWS Region where you generated
+  it."
+- **A long-term key** is the secret of a service-specific credential for `bedrock.amazonaws.com`
+  (`CreateServiceSpecificCredential`). It acts as the IAM user the credential belongs to, while the
+  credential is `Active` and has not expired. The key names no Region, so the call is served in the one
+  its endpoint's host names (`bedrock-runtime.us-west-2.amazonaws.com`, or
+  `bedrock-runtime.us-west-2.localhost.floci.io`), and in the default Region for a host naming none, as
+  `localhost` does.
+
+Either kind is verified whether or not `FLOCI_AUTH_VALIDATE_SIGNATURES` is on, as an EKS token or an RDS
+authentication token is: the key is the credential, with no signature around it to check instead.
+
+A call made with a key needs `bedrock:CallWithBearerToken`, "Controls the use of an API key through the
+Amazon Bedrock endpoint", besides the operation's own action. It is checked on `*`, with
+`bedrock:BearerTokenType` set to `SHORT_TERM` or `LONG_TERM` for the kind of key, so a policy can allow
+one kind and not the other. Both the action and its condition key come from the generated
+`bearerTokens` section of `src/main/resources/aws/iam-authorized-actions.json`, which
+`tools/aws/regen_iam_authorized_actions.py` checks against the Service Authorization Reference and
+fills from the guide's sentences vendored in `tools/aws/sources/iam-bearer-token-permissions.json`
+(`tools/aws/fetch_iam_bearer_token_permissions.py`).
+
+A bearer token on those routes that is no usable key (an altered, expired or future-dated short-term
+key, the secret of an inactive, expired or deleted credential, or anything else) is refused with
+`403 UnrecognizedClientException`, as AWS refuses one. A long-term key's
+`ServiceSpecificCredentialId` is listed by IAM, so it stands for nothing on its own: a SigV4 signature
+naming it is refused the same way, as a key IAM does not hold. A long-term key for another service, such
+as CloudWatch Logs, is not read as a bearer token, and its id stands for no caller.
 
 ## Bypass rules
 
@@ -5102,14 +5183,14 @@ the emulator cannot reason about:
 
 | Case | Behaviour |
 | --- | --- |
-| Unresolvable action | Allowed. An action the registry cannot resolve is not evaluated. The credential is still checked on an RPC call, as in the rows below. A REST request is left alone, as an unsigned one is: the filter cannot tell it from the API Gateway execute path, Lambda function URLs and the other paths it sees that are unsigned by design. |
+| Unresolvable action | Allowed. An action the registry cannot resolve is not evaluated. The credential is still checked on an RPC call, as in the rows below. A REST request is left alone: a path no model's route takes, such as the API Gateway execute path or a Lambda function URL, is unsigned by design. |
 | No `Authorization` header, RPC protocol | **Rejected** with `403 MissingAuthenticationToken`, unless the operation is one AWS itself serves without credentials. |
-| No `Authorization` header, REST protocol | Allowed. This filter also sees the API Gateway execute path, Lambda function URLs, CloudFront serving and the Cognito OIDC endpoints, which are unsigned by design. |
+| No `Authorization` header, REST protocol | **Rejected** with `403 MissingAuthenticationToken` on a route of a service's model, unless the operation is one AWS itself serves without credentials. Allowed for S3, which decides an anonymous request itself, and on the API Gateway execute path, Lambda function URLs, CloudFront serving and the Cognito OIDC endpoints, which are unsigned by design. |
 | `sts:GetCallerIdentity` | No policy is evaluated: AWS returns caller identity even when a policy denies it. The credential is still checked: a key that exists nowhere or is inactive, an expired session, or a header with no readable credential is refused as below. |
 | Access key that exists nowhere | **Rejected** with `403`, in each protocol's own vocabulary: `InvalidAccessKeyId` for S3, `InvalidClientTokenId` for Query services, `UnrecognizedClientException` for JSON services. Allowing it would let any string authorize the request. A presigned POST is the exception: its credential is in the form body, so a key that exists nowhere, or a credential that cannot be read, is left to S3's own presigned-POST check, and uploads as an unsigned request would when that check is off. An inactive key or an expired session is refused there as everywhere else. |
 | Inactive access key | **Rejected** the same way: a deactivated key can no longer be used by API calls until it is activated again. |
 | Expired session credentials | **Rejected** with `403 ExpiredTokenException`, or `400 ExpiredToken` for S3. Once Floci has removed an expired session it no longer knows the key, and answers as for one that exists nowhere. |
-| `Authorization` header with no readable credential | **Rejected** with `400`, in each protocol's own vocabulary: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. Without a key or a scope there is nothing to check, so allowing it would skip enforcement altogether. As with no header, an operation AWS serves without credentials is left alone, and a REST request is rejected only when the header claims SigV4. |
+| `Authorization` header with no readable credential | **Rejected** with `400`, in each protocol's own vocabulary: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. Without a key or a scope there is nothing to check, so allowing it would skip enforcement altogether. As with no header, an operation AWS serves without credentials is left alone. A REST request is rejected when the header claims SigV4, and otherwise where an unsigned one is, a `Bearer` token on an operation that takes one left alone. |
 | Known credential with no mappable caller context | Allowed. A stored session carrying no role ARN is a real credential, so it is not treated as unauthenticated. |
 | Bare account-id key with no SCP ceiling | Allowed. With no organization or SCP enforcement off, the account root keeps the historical bypass. |
 | Bare account-id key **with** an SCP ceiling | Enforced as the account root, bounded by the SCP chain. |

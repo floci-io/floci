@@ -46,6 +46,7 @@ public class Instance {
     private Instant launchTime;
     private int amiLaunchIndex;
     private String clientToken;
+    private List<String> runInstancesRequest;
     private String monitoring = "disabled";
     private boolean sourceDestCheck = true;
     private boolean ebsOptimized = false;
@@ -221,6 +222,10 @@ public class Instance {
 
     public String getClientToken() { return clientToken; }
     public void setClientToken(String clientToken) { this.clientToken = clientToken; }
+
+    /** The parameters of the RunInstances call that launched the instance, which a retry with its token must repeat. */
+    public List<String> getRunInstancesRequest() { return runInstancesRequest; }
+    public void setRunInstancesRequest(List<String> runInstancesRequest) { this.runInstancesRequest = runInstancesRequest; }
 
     public String getMonitoring() { return monitoring; }
     public void setMonitoring(String monitoring) { this.monitoring = monitoring; }

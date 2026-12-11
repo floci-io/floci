@@ -2,6 +2,7 @@ package io.floci.aws.testing;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ec2.Ec2BlockPublicAccessService;
 import io.floci.aws.services.ec2.Ec2EbsEncryptionService;
 import io.floci.aws.services.ec2.Ec2IpamService;
@@ -48,5 +49,13 @@ public final class Ec2QueryHandlerFixtures {
         String body = String.valueOf(response.getEntity());
         assertEquals(200, response.getStatus(), action + ": " + body);
         return body;
+    }
+
+    /** Asserts that {@code response} is a 400 error with {@code code} and {@code message}. */
+    public static void assertError(Response response, String code, String message) {
+        String body = String.valueOf(response.getEntity());
+        assertEquals(400, response.getStatus(), body);
+        assertEquals(code, XmlParser.extractFirst(body, "Code", null), body);
+        assertEquals(message, XmlParser.extractFirst(body, "Message", null), body);
     }
 }

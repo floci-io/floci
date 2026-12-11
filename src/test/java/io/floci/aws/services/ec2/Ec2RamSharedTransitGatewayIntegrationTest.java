@@ -165,6 +165,10 @@ class Ec2RamSharedTransitGatewayIntegrationTest {
                             .transitGatewayRouteTableId(defaultTable)).transitGatewayRouteTablePropagations().stream()
                     .map(propagation -> propagation.transitGatewayAttachmentId()).toList());
 
+            assertEquals(List.of(new TransitGatewayRouters.Propagation(defaultTable, attachmentId)),
+                    ec2Service.transitGatewayTopology(REGION, gateway.transitGatewayId()).orElseThrow()
+                            .propagations());
+
             ownerEc2.disableTransitGatewayRouteTablePropagation(request -> request
                     .transitGatewayRouteTableId(defaultTable).transitGatewayAttachmentId(attachmentId));
             ownerEc2.disassociateTransitGatewayRouteTable(request -> request
@@ -177,6 +181,8 @@ class Ec2RamSharedTransitGatewayIntegrationTest {
                     .transitGatewayRouteTableId(defaultTable)).associations());
             assertEquals(List.of(), ownerEc2.getTransitGatewayRouteTablePropagations(request -> request
                     .transitGatewayRouteTableId(defaultTable)).transitGatewayRouteTablePropagations());
+            assertEquals(List.of(), ec2Service.transitGatewayTopology(REGION, gateway.transitGatewayId())
+                    .orElseThrow().propagations());
 
             // Enabled again by the owner, the propagation is stored in the consumer's account again, as its automatic
             // one was: what the service holds in that account, read in it, shows it.

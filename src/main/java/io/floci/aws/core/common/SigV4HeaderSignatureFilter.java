@@ -112,7 +112,12 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
 
     private static final Logger LOG = Logger.getLogger(SigV4HeaderSignatureFilter.class);
 
-    private static final Duration MAX_CLOCK_SKEW = Duration.ofMinutes(15);
+    /**
+     * How far a signing time may be from Floci's clock: a later one is refused as "Signature not yet current", and a
+     * header-signed request's earlier one as "Signature expired", the messages the IAM User Guide's "Troubleshoot
+     * SigV4" gives.
+     */
+    public static final Duration MAX_CLOCK_SKEW = Duration.ofMinutes(15);
     private static final long MAX_EXPIRY_SECONDS = 604800;
     private static final DateTimeFormatter AMZ_DATE =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);

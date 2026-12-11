@@ -124,9 +124,4 @@ public class VpcPeeringRouters extends VpcRouters {
                 + "}\n"
                 + "EOF\n";
     }
-
-    private Cidr4 cidr(Side side) {
-        return networks.effectiveVpcCidr(side.accountId(), side.region(), side.vpcId())
-                .flatMap(Cidr4::parse).orElseThrow();
-    }
 }

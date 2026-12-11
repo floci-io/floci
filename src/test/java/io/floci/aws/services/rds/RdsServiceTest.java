@@ -84,6 +84,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 
@@ -142,6 +143,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -386,6 +388,34 @@ class RdsServiceTest {
         } finally {
             rdsService.shutdownInstanceStarts();
         }
+    }
+
+    @Test
+    void resetStopsProxiesBeforeContainers() {
+        io.floci.core.storage.StorageFactory storage = mock();
+        EmulatorInfoController controller = resetController(storage, mock(), List.of(rdsService));
+
+        controller.reset();
+
+        InOrder teardown = inOrder(proxyManager, containerManager, storage);
+        teardown.verify(proxyManager).stopAllForReset();
+        teardown.verify(containerManager).stopAllForReset();
+        teardown.verify(storage).clearAll();
+    }
+
+    @Test
+    void failedRuntimeTeardownLeavesStorageForARetry() {
+        io.floci.core.storage.StorageFactory storage = mock();
+        EmulatorInfoController controller = resetController(storage, mock(), List.of(rdsService));
+        IllegalStateException failure = new IllegalStateException("Docker unavailable");
+        doThrow(failure).doNothing().when(containerManager).stopAllForReset();
+
+        assertSame(failure, assertThrows(IllegalStateException.class, controller::reset));
+        verify(storage, never()).clearAll();
+
+        controller.reset();
+        verify(storage).clearAll();
+        verify(containerManager, times(2)).stopAllForReset();
     }
 
     private EmulatorInfoController resetController(io.floci.core.storage.StorageFactory storage, ContainerTeardown otherContainers,

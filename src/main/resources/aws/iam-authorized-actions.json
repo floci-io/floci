@@ -2605,6 +2605,20 @@
       "roles": {}
     }
   },
+  "bearerTokens": {
+    "bedrock": {
+      "action": "bedrock:CallWithBearerToken",
+      "conditionKey": "bedrock:BearerTokenType",
+      "longTerm": "LONG_TERM",
+      "shortTerm": "SHORT_TERM"
+    },
+    "bedrock-mantle": {
+      "action": "bedrock-mantle:CallWithBearerToken",
+      "conditionKey": "bedrock-mantle:BearerTokenType",
+      "longTerm": "LONG_TERM",
+      "shortTerm": "SHORT_TERM"
+    }
+  },
   "scopeNamespaces": {
     "IoTSecuredTunneling": "iot",
     "a2i-runtime.sagemaker": "sagemaker",

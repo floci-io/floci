@@ -143,6 +143,12 @@ Region it routes to as well, as the Bedrock guide says. They are not checked on 
 `marketplace/model-endpoint/all-access`, which a request naming a model or a profile does not
 use, so a grant of the model and the project covers them.
 
+A Bedrock or Bedrock Runtime call may also authenticate with an Amazon Bedrock API key, short-term
+or long-term, sent as `Authorization: Bearer <key>`. Under enforcement the key acts as the principal
+behind it and the call also needs `bedrock:CallWithBearerToken`, with `bedrock:BearerTokenType`
+giving the kind of key. A token that is no usable key is refused with
+`403 UnrecognizedClientException` (see [IAM](iam.md#amazon-bedrock-api-keys)).
+
 Guardrails are listed by the Resource Groups Tagging API (resource type `bedrock:guardrail`)
 and Resource Explorer with their own tags, and `TagResources` / `UntagResources` there change
 those tags, as `TagResource` and `UntagResource` do.

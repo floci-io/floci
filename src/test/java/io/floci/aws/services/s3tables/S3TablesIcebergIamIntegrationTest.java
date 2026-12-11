@@ -15,6 +15,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
+import static io.floci.aws.services.glue.iceberg.S3TablesIcebergCatalog.arnPrefix;
 import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
 import static org.hamcrest.Matchers.containsString;
@@ -38,7 +39,7 @@ class S3TablesIcebergIamIntegrationTest {
     @Test
     void eachRouteIsCheckedAsTheS3TablesActionAwsDocumentsItAs() throws Exception {
         String bucket = createBucket();
-        String prefix = "/iceberg/v1/" + encoded(bucket);
+        String prefix = "/iceberg/v1/" + arnPrefix(bucket);
         String table = prefix + "/namespaces/analytics/tables/events";
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iceberg-")) {
             AwsRequestSigner signer = user.signer("s3tables");
@@ -76,13 +77,13 @@ class S3TablesIcebergIamIntegrationTest {
                 notDenied(send(signer, "GET", "/iceberg/v1/config?warehouse=" + encoded(allowed), null));
                 denied(send(signer, "GET", "/iceberg/v1/config?warehouse=" + encoded(other), null),
                         "s3tables:GetTableBucket");
-                notDenied(send(signer, "GET", "/iceberg/v1/" + encoded(allowed) + "/namespaces", null));
-                denied(send(signer, "GET", "/iceberg/v1/" + encoded(other) + "/namespaces", null),
+                notDenied(send(signer, "GET", "/iceberg/v1/" + arnPrefix(allowed) + "/namespaces", null));
+                denied(send(signer, "GET", "/iceberg/v1/" + arnPrefix(other) + "/namespaces", null),
                         "s3tables:ListNamespaces");
-                notDenied(send(signer, "HEAD", "/iceberg/v1/" + encoded(allowed) + "/namespaces/analytics", null));
-                send(signer, "HEAD", "/iceberg/v1/" + encoded(other) + "/namespaces/analytics", null).then()
+                notDenied(send(signer, "HEAD", "/iceberg/v1/" + arnPrefix(allowed) + "/namespaces/analytics", null));
+                send(signer, "HEAD", "/iceberg/v1/" + arnPrefix(other) + "/namespaces/analytics", null).then()
                         .statusCode(403);
-                denied(send(signer, "DELETE", "/iceberg/v1/" + encoded(allowed) + "/namespaces/analytics", null),
+                denied(send(signer, "DELETE", "/iceberg/v1/" + arnPrefix(allowed) + "/namespaces/analytics", null),
                         "s3tables:DeleteNamespace");
             }
         } finally {
@@ -96,7 +97,7 @@ class S3TablesIcebergIamIntegrationTest {
     @Test
     void aTableScopedAllowOpensThatTableByItsPathOnly() throws Exception {
         String bucket = createBucket();
-        String tables = "/iceberg/v1/" + encoded(bucket) + "/namespaces/analytics/tables/";
+        String tables = "/iceberg/v1/" + arnPrefix(bucket) + "/namespaces/analytics/tables/";
         try {
             String events = createTable(bucket, "analytics", "events");
             createTable(bucket, "analytics", "orders");
@@ -128,7 +129,7 @@ class S3TablesIcebergIamIntegrationTest {
     /** Creates a table through the Iceberg endpoint, so it holds metadata a load reads, and answers its ARN. */
     private String createTable(String bucket, String namespace, String name) throws Exception {
         send(admin, "PUT", "/namespaces/" + encoded(bucket), "{\"namespace\":[\"" + namespace + "\"]}");
-        send(admin, "POST", "/iceberg/v1/" + encoded(bucket) + "/namespaces/" + namespace + "/tables",
+        send(admin, "POST", "/iceberg/v1/" + arnPrefix(bucket) + "/namespaces/" + namespace + "/tables",
                 "{\"name\":\"" + name + "\",\"stage-create\":false,\"schema\":{\"type\":\"struct\",\"schema-id\":0,"
                         + "\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,\"type\":\"long\"}]}}")
                 .then().statusCode(200);

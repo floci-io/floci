@@ -51,12 +51,14 @@ class EventBridgeV2ResourceTagIamIntegrationTest {
             try (EventBridgeV2Client limited = AwsTestClients.create(EventBridgeV2Client.builder(),
                     credentials.accessKeyId(), credentials.secretAccessKey(), Region.US_EAST_1)) {
                 assertDenied(() -> limited.describeEventBus(r -> r.eventBusArn(taggedBus)));
+                assertDenied(() -> limited.updateEventBus(r -> r.eventBusArn(taggedBus).description("x")));
                 assertDenied(() -> limited.describeEventSource(r -> r.eventSourceArn(taggedSource)));
                 assertDenied(() -> limited.describeSubscriber(r -> r.subscriberArn(taggedSubscriber)));
                 assertDenied(() -> limited.createEventSource(r -> r.name("new-" + suffix).eventBusArn(taggedBus)
                         .configuration(webhook())));
 
                 assertEquals(plainBus, limited.describeEventBus(r -> r.eventBusArn(plainBus)).eventBusArn());
+                assertEquals("x", limited.updateEventBus(r -> r.eventBusArn(plainBus).description("x")).description());
                 assertNotNull(limited.describeEventSource(r -> r.eventSourceArn(plainSource)).eventSourceArn());
                 assertEquals(taggedSource, limited.revokeResource(r -> r.arn(taggedSource)).arn());
             }

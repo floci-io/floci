@@ -106,6 +106,28 @@ class ElastiCacheTlsProxyTest {
     }
 
     @Test
+    void resetClosesEstablishedClientAndBackendSockets() throws Exception {
+        FlociCertificateAuthority authority = FlociCertificateAuthority.loadOrCreate(directory);
+        try (ServerSocket backend = new ServerSocket(0)) {
+            ElastiCacheAuthProxy proxy = proxy(authority, backend.getLocalPort());
+            proxy.start(0);
+            try (Socket client = tlsClient(authority, proxy.localPort(), "localhost")) {
+                backend.setSoTimeout(5000);
+                client.setSoTimeout(5000);
+                assertEquals("+OK", send(client, reader(client), AUTH));
+                try (Socket server = backend.accept()) {
+                    server.setSoTimeout(5000);
+                    proxy.stopForReset();
+                    assertEquals(-1, client.getInputStream().read());
+                    assertEquals(-1, server.getInputStream().read());
+                }
+            } finally {
+                proxy.stop();
+            }
+        }
+    }
+
+    @Test
     void encryptedEndpointRejectsPlaintextBeforeBackendAccess() throws Exception {
         FlociCertificateAuthority authority = FlociCertificateAuthority.loadOrCreate(directory);
         try (ServerSocketChannel backend = idleBackend()) {
