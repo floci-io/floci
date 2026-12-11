@@ -660,6 +660,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      */
     private static final Pattern REQUEST_PARAMETER_NAME = Pattern.compile("^[a-zA-Z0-9:._$-]+$");
 
+    private static final String INVALID_CACHE_KEY_PARAMETER = "Invalid cache key parameter specified";
+    private static final String REQUEST_PARAMETERS_PATH = "/requestParameters/";
+    private static final String CACHE_KEY_PARAMETERS_PATH = "/cacheKeyParameters/";
+
     private static final String PARAMETER_NAME_ERROR = invalidMappingExpression(
             "Parameter name should match the following regular expression: ^[a-zA-Z0-9:._$-]+$");
 
@@ -686,9 +690,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     /**
      * Returns why an integration of {@code method} may not map {@code requestParameters} or key its
      * cache on {@code cacheKeyParameters}, or null when it may, as AWS's PutIntegration,
-     * UpdateIntegration and import answer, measured. Floci checks it on PutIntegration and the import;
-     * its UpdateIntegration refuses the {@code /requestParameters} and {@code /cacheKeyParameters}
-     * patch paths as unsupported, so nothing reaches it from there yet. A method request source must name a parameter
+     * UpdateIntegration and import answer, measured. UpdateIntegration checks the mappings and keys its
+     * patch leaves. A method request source must name a parameter
      * the method declares, with its case, in its single- or multi-value form, so the greedy template
      * spelling {@code method.request.path.proxy+} of the declared {@code method.request.path.proxy} is
      * refused too. The body and a JSONPath into it (AWS stores whatever follows
@@ -711,7 +714,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             for (Object key : cacheKeyParameters) {
                 if (!declared.contains(String.valueOf(key))
                         && (requestParameters == null || !requestParameters.containsKey(key))) {
-                    return "Invalid cache key parameter specified";
+                    return INVALID_CACHE_KEY_PARAMETER;
                 }
             }
         }
@@ -4613,13 +4616,28 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             String nextConnectionId = integration.getConnectionId();
             boolean connectionPatched = false;
             boolean connectionIdPatched = false;
+            Map<String, String> nextParameters = new LinkedHashMap<>(integration.getRequestParameters());
+            List<String> nextCacheKeys = new ArrayList<>(integration.getCacheKeyParameters());
+            boolean mappingsPatched = false;
             for (Map<String, String> op : patchOperations) {
                 String opType = op.get("op");
+                String path = op.get("path");
+                String value = op.get("value");
+                if (path != null && path.startsWith(REQUEST_PARAMETERS_PATH)) {
+                    patchRequestParameter(nextParameters, nextCacheKeys, opType,
+                            unescapeJsonPointer(path.substring(REQUEST_PARAMETERS_PATH.length())), value);
+                    mappingsPatched = true;
+                    continue;
+                }
+                if (path != null && path.startsWith(CACHE_KEY_PARAMETERS_PATH)) {
+                    patchCacheKeyParameter(nextCacheKeys, opType,
+                            unescapeJsonPointer(path.substring(CACHE_KEY_PARAMETERS_PATH.length())));
+                    mappingsPatched = true;
+                    continue;
+                }
                 if (!"add".equals(opType) && !"replace".equals(opType)) {
                     throw new AwsException("BadRequestException", "Invalid operation", 400);
                 }
-                String path = op.get("path");
-                String value = op.get("value");
                 if (path == null || value == null) {
                     throw new AwsException("BadRequestException", "Path and value must be non-null", 400);
                 }
@@ -4656,6 +4674,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                         throw new AwsException("BadRequestException", "Unsupported path: " + path, 400);
                 }
             }
+            // AWS checks every mapping an update leaves, so one whose method parameter UpdateMethod has
+            // since removed fails any later update until it is fixed or removed (measured).
+            String sourceError = integrationSourceError(getMethod(region, apiId, resourceId, httpMethod),
+                    nextParameters, nextCacheKeys);
+            if (sourceError != null) {
+                throw new AwsException("BadRequestException", sourceError, 400);
+            }
             validateTransferMode(nextTransferMode, nextType);
             if (connectionPatched) {
                 if ("VPC_LINK".equals(nextConnectionType)) {
@@ -4680,6 +4705,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             for (Map<String, String> op : patchOperations) {
                 String path = op.get("path");
                 String value = op.get("value");
+                if (path.startsWith(REQUEST_PARAMETERS_PATH) || path.startsWith(CACHE_KEY_PARAMETERS_PATH)) {
+                    continue;
+                }
                 switch (path) {
                     case "/type":
                         integration.setType(value);
@@ -4710,9 +4738,64 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 integration.setConnectionType(nextConnectionType);
                 integration.setConnectionId(nextConnectionId);
             }
+            if (mappingsPatched) {
+                integration.setRequestParameters(nextParameters);
+                integration.setCacheKeyParameters(nextCacheKeys);
+            }
         }
         resourceStore.put(resourceKey(region, apiId, resourceId), getResource(region, apiId, resourceId));
         return integration;
+    }
+
+    /**
+     * Applies an UpdateIntegration operation to one of the integration's request parameter mappings, as
+     * AWS answers it (measured, us-east-1, 2026-12-11): {@code add} sets the mapping whether or not it
+     * exists, while {@code replace} and {@code remove} need one to exist. Removing a mapping also drops a cache
+     * key that names it, as AWS does.
+     */
+    private static void patchRequestParameter(Map<String, String> parameters, List<String> cacheKeys, String op,
+                                              String name, String value) {
+        switch (Objects.requireNonNullElse(op, "")) {
+            case "add", "replace" -> {
+                if ("replace".equals(op) && !parameters.containsKey(name)) {
+                    throw parameterNotFound();
+                }
+                if (value == null) {
+                    throw new AwsException("BadRequestException",
+                            invalidMappingExpression("Mapping expression missing source or destination"), 400);
+                }
+                parameters.put(name, value);
+            }
+            case "remove" -> {
+                if (parameters.remove(name) == null) {
+                    throw parameterNotFound();
+                }
+                cacheKeys.removeIf(name::equals);
+            }
+            default -> throw new AwsException("BadRequestException", "Invalid operation", 400);
+        }
+    }
+
+    /**
+     * Applies an UpdateIntegration operation to the integration's cache key parameters, as AWS answers it
+     * (measured): {@code add} appends the key whatever value comes with it, even one already listed,
+     * {@code remove} drops one listing of a key that is there, and {@code replace} is refused.
+     */
+    private static void patchCacheKeyParameter(List<String> cacheKeys, String op, String name) {
+        switch (Objects.requireNonNullElse(op, "")) {
+            case "add" -> cacheKeys.add(name);
+            case "remove" -> {
+                if (!cacheKeys.remove(name)) {
+                    throw parameterNotFound();
+                }
+            }
+            case "replace" -> throw new AwsException("BadRequestException", INVALID_CACHE_KEY_PARAMETER, 400);
+            default -> throw new AwsException("BadRequestException", "Invalid operation", 400);
+        }
+    }
+
+    private static AwsException parameterNotFound() {
+        return new AwsException("NotFoundException", "Invalid parameter name specified", 404);
     }
 
     private int parseIntegrationTimeout(Object value) {

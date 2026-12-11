@@ -13,10 +13,13 @@ import software.amazon.awssdk.services.apigateway.model.BadRequestException;
 import software.amazon.awssdk.services.apigateway.model.GetIntegrationResponse;
 import software.amazon.awssdk.services.apigateway.model.GetMethodResponse;
 import software.amazon.awssdk.services.apigateway.model.IntegrationType;
+import software.amazon.awssdk.services.apigateway.model.NotFoundException;
 import software.amazon.awssdk.services.apigateway.model.Op;
+import software.amazon.awssdk.services.apigateway.model.PatchOperation;
 import software.amazon.awssdk.services.apigateway.model.PutMode;
 import software.amazon.awssdk.services.apigateway.model.PutRestApiResponse;
 import software.amazon.awssdk.services.apigateway.model.Resource;
+import software.amazon.awssdk.services.apigateway.model.UpdateIntegrationResponse;
 
 import java.util.List;
 import java.util.Map;
@@ -28,11 +31,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * An integration maps only method request parameters its method declares, and keys its cache only
- * on them or on the integration request parameters it maps. PutIntegration and an import refuse an
- * undeclared source, compared with its case, and an unparseable one, with the messages measured
- * against real AWS; the body, context and stage variables and a static value need no declaration.
- * An imported method may map what the import declares on it: its path's variables and the path's own
- * parameters. An import ignores an integration of an unknown type, with its warning, whatever it maps.
+ * on them or on the integration request parameters it maps. PutIntegration, an import and an
+ * UpdateIntegration patch refuse an undeclared source, compared with its case, and an unparseable
+ * one, with the messages measured against real AWS; the body, context and stage variables and a
+ * static value need no declaration. An imported method may map what the import declares on it: its
+ * path's variables and the path's own parameters. An import ignores an integration of an unknown
+ * type, with its warning, whatever it maps.
  */
 @QuarkusTest
 class ApiGatewayIntegrationMappingSourceIntegrationTest {
@@ -226,8 +230,115 @@ class ApiGatewayIntegrationMappingSourceIntegrationTest {
                 .methodIntegration());
     }
 
+    @Test
+    void updateIntegrationPatchesTheMappingsAndCacheKeys() {
+        putIntegration(Map.of("integration.request.path.id", "method.request.path.id"),
+                List.of("method.request.path.id"));
+
+        UpdateIntegrationResponse updated = updateIntegration(
+                patch(Op.ADD, "/requestParameters/integration.request.header.x", "method.request.header.X-Trace"),
+                patch(Op.REPLACE, "/requestParameters/integration.request.path.id", "'fixed'"),
+                patch(Op.ADD, "/cacheKeyParameters/method.request.querystring.q", ""),
+                // AWS lists a key added twice twice, and a remove drops one listing.
+                patch(Op.ADD, "/cacheKeyParameters/method.request.path.id", null),
+                patch(Op.REMOVE, "/cacheKeyParameters/method.request.path.id", null));
+
+        Map<String, String> sources = Map.of("integration.request.path.id", "'fixed'",
+                "integration.request.header.x", "method.request.header.X-Trace");
+        List<String> keys = List.of("method.request.querystring.q", "method.request.path.id");
+        assertEquals(sources, updated.requestParameters());
+        assertEquals(keys, updated.cacheKeyParameters());
+        GetIntegrationResponse stored = getIntegration();
+        assertEquals(sources, stored.requestParameters());
+        assertEquals(keys, stored.cacheKeyParameters());
+
+        updateIntegration(patch(Op.REMOVE, "/requestParameters/integration.request.header.x", null));
+        assertEquals(Map.of("integration.request.path.id", "'fixed'"), getIntegration().requestParameters());
+    }
+
+    @Test
+    void removingAMappingDropsTheCacheKeyThatNamesIt() {
+        putIntegration(Map.of("integration.request.path.id", "method.request.path.id"),
+                List.of("integration.request.path.id", "method.request.path.id"));
+
+        UpdateIntegrationResponse updated = updateIntegration(
+                patch(Op.REMOVE, "/requestParameters/integration.request.path.id", null));
+
+        assertEquals(Map.of(), updated.requestParameters());
+        assertEquals(List.of("method.request.path.id"), updated.cacheKeyParameters());
+        assertEquals(List.of("method.request.path.id"), getIntegration().cacheKeyParameters());
+    }
+
+    @Test
+    void updateIntegrationAnswersAMappingOrKeyThatIsNotThereAsNotFound() {
+        putIntegration(Map.of(), List.of());
+
+        for (PatchOperation operation : List.of(
+                patch(Op.REPLACE, "/requestParameters/integration.request.header.x", "method.request.path.id"),
+                patch(Op.REMOVE, "/requestParameters/integration.request.header.x", null),
+                patch(Op.REMOVE, "/cacheKeyParameters/method.request.path.id", null))) {
+            NotFoundException error = assertThrows(NotFoundException.class, () -> updateIntegration(operation),
+                    operation.toString());
+            assertEquals("Invalid parameter name specified", error.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void updateIntegrationChecksWhatItsPatchLeavesAndAppliesNothingItRefuses() {
+        putIntegration(Map.of("integration.request.path.id", "method.request.path.id"), List.of());
+
+        assertRefused(MAPPING_ERROR + "Invalid mapping expression parameter specified: method.request.header.x-trace]",
+                patch(Op.ADD, "/requestParameters/integration.request.header.x", "method.request.path.id"),
+                patch(Op.ADD, "/requestParameters/integration.request.header.y", "method.request.header.x-trace"));
+        assertRefused(MAPPING_ERROR + "Mapping expression missing source or destination]",
+                patch(Op.ADD, "/requestParameters/integration.request.header.x", null));
+        assertRefused("Invalid cache key parameter specified",
+                patch(Op.ADD, "/cacheKeyParameters/method.request.header.Undeclared", ""));
+        assertRefused("Invalid cache key parameter specified",
+                patch(Op.REPLACE, "/cacheKeyParameters/method.request.path.id", ""));
+
+        GetIntegrationResponse unchanged = getIntegration();
+        assertEquals(Map.of("integration.request.path.id", "method.request.path.id"), unchanged.requestParameters());
+        assertEquals(List.of(), unchanged.cacheKeyParameters());
+    }
+
+    @Test
+    void aMethodParameterRemovedUnderAMappingFailsEveryLaterUpdateAndLeavesNoCacheKey() {
+        putIntegration(Map.of("integration.request.header.x", "method.request.header.X-Trace"),
+                List.of("method.request.querystring.q"));
+
+        apigw.updateMethod(b -> b.restApiId(apiId).resourceId(resourceId).httpMethod("GET").patchOperations(
+                patch(Op.REMOVE, "/requestParameters/method.request.header.X-Trace", null),
+                patch(Op.REMOVE, "/requestParameters/method.request.querystring.q", null)));
+
+        // AWS keeps the mapping that reads the removed parameter and drops the removed cache key.
+        GetIntegrationResponse integration = getIntegration();
+        assertEquals(Map.of("integration.request.header.x", "method.request.header.X-Trace"),
+                integration.requestParameters());
+        assertEquals(List.of(), integration.cacheKeyParameters());
+        // It then checks that mapping on any update, even one that does not touch it.
+        assertRefused(MAPPING_ERROR + "Invalid mapping expression parameter specified: method.request.header.X-Trace]",
+                patch(Op.REPLACE, "/timeoutInMillis", "5000"));
+        updateIntegration(patch(Op.REMOVE, "/requestParameters/integration.request.header.x", null),
+                patch(Op.REPLACE, "/timeoutInMillis", "5000"));
+    }
+
+    private void assertRefused(String message, PatchOperation... operations) {
+        BadRequestException error = assertThrows(BadRequestException.class, () -> updateIntegration(operations));
+        assertEquals(message, error.awsErrorDetails().errorMessage());
+    }
+
+    private UpdateIntegrationResponse updateIntegration(PatchOperation... operations) {
+        return apigw.updateIntegration(b -> b.restApiId(apiId).resourceId(resourceId).httpMethod("GET")
+                .patchOperations(operations));
+    }
+
     private GetIntegrationResponse getIntegration() {
         return apigw.getIntegration(b -> b.restApiId(apiId).resourceId(resourceId).httpMethod("GET"));
+    }
+
+    private static PatchOperation patch(Op op, String path, String value) {
+        return PatchOperation.builder().op(op).path(path).value(value).build();
     }
 
     private void putIntegration(Map<String, String> requestParameters, List<String> cacheKeyParameters) {
