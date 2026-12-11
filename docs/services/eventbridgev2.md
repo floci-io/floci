@@ -263,9 +263,10 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   unchanged with `RAW`, the `WITH_METADATA` object, or the `JSONATA` result. A string result is read as JSON.
   The event keeps its `ContentType`. With `RAW` it also keeps `aws:Source` and `aws:DetailType`.
 - The events one publish makes for the subscriber go to the target bus in batches of up to `MaxBatchSize`, 100
-  when not set. A batch is also split so that its transformed data stays within 95% of 1048576 bytes. The
-  metadata does not count there. A batch takes one block of sequence numbers there. A failed batch is retried and
-  dead-lettered as a queue's is.
+  when not set. A batch is also split so that the data it forwards stays within 95% of 1048576 bytes. The
+  metadata does not count there, and an octet-stream event counts its own bytes, not their Base64 text. A batch
+  takes one block of sequence numbers there. A failed batch is retried whole and dead-lettered as a queue's is, so
+  the events the target bus took arrive there again with new ids, unless `CONTENT_BASED` deduplication drops them.
 - `EventBusV2Parameters.Metadata` replaces the event's metadata. Without it, the event keeps its own. Its keys and
   values take a literal or a JSONata expression. `SystemMetadata.EventGroupId` and `DeduplicationId` take one too,
   and fill in as they do for `PutEvents`. The original event's ids are not kept. With

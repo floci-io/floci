@@ -243,7 +243,8 @@ public class EventBridgeV2Delivery {
                 break;
             }
             Entry entry = transform(subscriber, events.get(next));
-            full = full || bytes + entry.size() > maxBytes;
+            long size = batchSize(subscriber, entry);
+            full = full || bytes + size > maxBytes;
             if (ordered && next > 0 && (full || entry.body() == null)) {
                 break;
             }
@@ -258,7 +259,7 @@ public class EventBridgeV2Delivery {
                 bytes = 0;
             }
             current.add(entry);
-            bytes += entry.size();
+            bytes += size;
         }
         groups.addAll(failed);
         List<Batch> batches = new ArrayList<>();
@@ -812,8 +813,7 @@ public class EventBridgeV2Delivery {
         for (Entry entry : forwarding) {
             PublishedEvent event = entry.event();
             MessageParameters parameters = entry.parameters();
-            byte[] data = raw && event.opaque() ? Base64.getDecoder().decode(entry.body())
-                    : entry.body().getBytes(StandardCharsets.UTF_8);
+            byte[] data = forwardedData(subscriber, entry);
             List<String> path = new ArrayList<>(event.forwardedFrom());
             path.add(subscriber.getEventBusArn());
             forwarded.add(new ForwardedEvent(data, JsonNodes.asText(event.systemMetadata().path("ContentType")),
@@ -850,6 +850,19 @@ public class EventBridgeV2Delivery {
             }
         }
         return partialBatchFailure(refused);
+    }
+
+    private static long batchSize(SubscriberV2 subscriber, Entry entry) {
+        if (entry.body() == null || TargetType.of(subscriber) != TargetType.BUS) {
+            return entry.size();
+        }
+        return forwardedData(subscriber, entry).length;
+    }
+
+    /** A RAW subscriber forwards an opaque event's own bytes, not the Base64 text the other targets get. */
+    private static byte[] forwardedData(SubscriberV2 subscriber, Entry entry) {
+        return "RAW".equals(transformerType(subscriber)) && entry.event().opaque()
+                ? Base64.getDecoder().decode(entry.body()) : entry.body().getBytes(StandardCharsets.UTF_8);
     }
 
     private static Failure busFailure(String errorCode, AwsException e) {

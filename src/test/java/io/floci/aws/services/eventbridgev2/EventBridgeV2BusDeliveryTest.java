@@ -16,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -578,6 +579,30 @@ class EventBridgeV2BusDeliveryTest {
         JsonNode body = downstream(0);
         assertEquals("AQID/w==", body.path("Data").asString());
         assertEquals("application/octet-stream", body.path("SystemMetadata").path("ContentType").asString());
+    }
+
+    @Test
+    void octetStreamRawForward_bytesWithinTheSplitSize_goInOneCall() {
+        assertEquals(1, forwardCalls(490_000));
+    }
+
+    @Test
+    void octetStreamRawForward_bytesOverTheSplitSize_goInTwoCalls() {
+        assertEquals(2, forwardCalls(510_000));
+    }
+
+    /** How many calls a RAW subscriber makes to forward two octet-stream events of {@code bytes} each. */
+    private int forwardCalls(int bytes) {
+        forward(busA, busB, null, null);
+        down(busB, REGION);
+
+        putRaw(busA, RawEntries.of(new byte[bytes], "application/octet-stream"),
+                RawEntries.of(new byte[bytes], "application/octet-stream"));
+
+        awaitDownstream(2);
+        BigInteger first = new BigInteger(downstream(0).at("/SystemMetadata/aws:SequenceNumber").asString());
+        BigInteger second = new BigInteger(downstream(1).at("/SystemMetadata/aws:SequenceNumber").asString());
+        return second.subtract(first).abs().equals(BigInteger.ONE) ? 1 : 2;
     }
 
     private void refuse(String targetArn) {
