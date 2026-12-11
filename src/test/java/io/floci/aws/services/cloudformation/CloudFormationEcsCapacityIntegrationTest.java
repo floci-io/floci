@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.ecs.model.CapacityProvider;
+import software.amazon.awssdk.services.ecs.model.CapacityProviderStatus;
+import software.amazon.awssdk.services.ecs.model.CapacityProviderUpdateStatus;
 import software.amazon.awssdk.services.ecs.model.DescribeCapacityProvidersResponse;
 
 import static io.restassured.RestAssured.given;
@@ -146,7 +148,10 @@ class CloudFormationEcsCapacityIntegrationTest {
                 """.formatted(name);
         createStack(stack, template);
         try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1)) {
-            ecs.deleteCapacityProvider(request -> request.capacityProvider(name));
+            CapacityProvider deleting = ecs.deleteCapacityProvider(request -> request.capacityProvider(name))
+                    .capacityProvider();
+            assertThat(deleting.status(), equalTo(CapacityProviderStatus.DEPROVISIONING));
+            assertThat(deleting.updateStatus(), equalTo(CapacityProviderUpdateStatus.DELETE_IN_PROGRESS));
             CfnRequests.cfn("UpdateStack", stack).header("Authorization", CFN_AUTH)
                     .formParam("TemplateBody", template.replace("before", "after"))
                     .when().post("/").then().statusCode(200);

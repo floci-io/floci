@@ -71,7 +71,7 @@ class EcsCapacityProviderLegacyKeyTest {
         CapacityProvider response = service.deleteCapacityProvider(LEGACY_ARN, REGION);
         assertTrue(service.describeCapacityProviders(List.of(), REGION).stream()
                 .noneMatch(provider -> NAME.equals(provider.getName())));
-        assertEquals("ACTIVE", response.getStatus());
+        assertEquals("DEPROVISIONING", response.getStatus());
         assertEquals("DELETE_IN_PROGRESS", response.getUpdateStatus());
         assertEquals(Set.of(REGION + "::" + NAME), Set.copyOf(providers.keys()));
 
@@ -117,6 +117,8 @@ class EcsCapacityProviderLegacyKeyTest {
         assertTrue(service.describeCapacityProviders(List.of("unknown"), REGION).isEmpty());
         assertTrue(service.describeCapacityProviders(List.of(LEGACY_ARN), OTHER).isEmpty());
         assertTrue(service.describeCapacityProviders(List.of(LEGACY_ARN.replace(":ecs:", ":s3:")), REGION).isEmpty());
+        String clusterArn = LEGACY_ARN.replace(":capacity-provider/", ":cluster/");
+        assertTrue(service.describeCapacityProviders(List.of(clusterArn), REGION).isEmpty());
         assertEquals(List.of(LEGACY_ARN), arns(service.describeCapacityProviders(List.of(LEGACY_ARN), REGION)));
         assertTrue(service.describeCapacityProviders(List.of(), REGION).stream().noneMatch(CapacityProvider::deleted));
         verify(providers, never()).keysIncludingLegacyForAccount(eq(EcsServiceFixtures.ACCOUNT), any());

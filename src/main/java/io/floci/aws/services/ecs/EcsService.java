@@ -4607,10 +4607,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * and can't be deleted", and "only capacity providers that aren't associated with a cluster
      * can be deleted": both come back as InvalidParameterException rather than removing anything.
      *
-     * <p>The deleted provider is reported with {@code updateStatus: DELETE_IN_PROGRESS} and an
-     * unchanged {@code status}: DELETE_IN_PROGRESS is not one of the four values
-     * {@code CapacityProviderStatus} takes, so reporting it there hands the SDK an enum it
-     * cannot map. Subsequent explicit descriptions return its completed, inactive state.
+     * <p>The delete response reports DEPROVISIONING with DELETE_IN_PROGRESS. The stored provider
+     * is INACTIVE with DELETE_COMPLETE when it is next described by name or ARN.
      */
     public synchronized CapacityProvider deleteCapacityProvider(String nameOrArn, String region) {
         if (RESERVED_CAPACITY_PROVIDERS.contains(nameOrArn)) {
@@ -4634,7 +4632,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                             + "first.", 400);
         }
         capacityProviders.save(cp.withStatus(STATUS_INACTIVE, "DELETE_COMPLETE"));
-        return cp.withStatus(cp.getStatus(), STATUS_DELETE_IN_PROGRESS);
+        return cp.withStatus("DEPROVISIONING", STATUS_DELETE_IN_PROGRESS);
     }
 
     public record DescribeCapacityProvidersResult(List<CapacityProvider> capacityProviders,
