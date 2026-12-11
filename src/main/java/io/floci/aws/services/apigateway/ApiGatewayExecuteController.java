@@ -4827,7 +4827,7 @@ public class ApiGatewayExecuteController {
             return false;
         }
         for (int i = 0; i < fixed.length; i++) {
-            if (!isPathParameter(fixed[i]) && !fixed[i].equals(rParts[i])) {
+            if (!ResourcePaths.isPathParameter(fixed[i]) && !fixed[i].equals(rParts[i])) {
                 return false;
             }
         }
@@ -4843,7 +4843,7 @@ public class ApiGatewayExecuteController {
             order = Integer.compare(fb.length, fa.length);
         }
         for (int i = 0; order == 0 && i < fa.length; i++) {
-            order = Boolean.compare(isPathParameter(fa[i]), isPathParameter(fb[i]));
+            order = Boolean.compare(ResourcePaths.isPathParameter(fa[i]), ResourcePaths.isPathParameter(fb[i]));
         }
         return order;
     }
@@ -4855,22 +4855,7 @@ public class ApiGatewayExecuteController {
     }
 
     private static long literalCount(String[] segments) {
-        return Arrays.stream(segments).filter(s -> !isPathParameter(s)).count();
-    }
-
-    private static boolean isPathParameter(String segment) {
-        return segment.startsWith("{") && segment.endsWith("}");
-    }
-
-    /**
-     * True for a greedy path segment: {@code {proxy+}}, {@code {rest+}}, any {@code {name+}}.
-     *
-     * <p>AWS does not reserve the name: "you can use any string for the greedy path parameter
-     * name", so the segment is recognised by its trailing {@code +} rather than by the
-     * conventional {@code proxy} spelling. {@code {+}} is not greedy: the name must be present.
-     */
-    private static boolean isGreedySegment(String segment) {
-        return segment.length() > 3 && segment.startsWith("{") && segment.endsWith("+}");
+        return Arrays.stream(segments).filter(s -> !ResourcePaths.isPathParameter(s)).count();
     }
 
     /**
@@ -4889,7 +4874,7 @@ public class ApiGatewayExecuteController {
         if (resourcePath == null) return null;
         int lastSlash = resourcePath.lastIndexOf('/');
         if (lastSlash < 0) return null;
-        if (!isGreedySegment(resourcePath.substring(lastSlash + 1))) return null;
+        if (!ResourcePaths.isGreedySegment(resourcePath.substring(lastSlash + 1))) return null;
         return resourcePath.substring(0, lastSlash + 1);
     }
 
@@ -4947,7 +4932,7 @@ public class ApiGatewayExecuteController {
         if (greedy ? rParts.length < tParts.length : tParts.length != rParts.length) return params;
         for (int i = 0; i < tParts.length; i++) {
             String t = tParts[i];
-            if (t.startsWith("{") && t.endsWith("}")) {
+            if (ResourcePaths.isPathParameter(t)) {
                 String name = t.substring(1, t.length() - 1);
                 if (!name.endsWith("+")) { // skip {proxy+}
                     params.put(name, rParts[i]);

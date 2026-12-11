@@ -5396,9 +5396,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 for (Map.Entry<PathItem.HttpMethod, Operation> opEntry : operations.entrySet()) {
                     String httpMethod = opEntry.getKey().name().toUpperCase();
                     try {
-                        applyOperation(region, apiId, resourceId, path, httpMethod, opEntry.getValue(), openAPI,
-                                schemeToAuthorizerId, schemeToAuthType, apiKeySchemes,
-                                validatorNameToId, defaultValidatorId);
+                        applyOperation(region, apiId, resourceId, path, httpMethod, opEntry.getValue(),
+                                pathItem.getParameters(), openAPI, schemeToAuthorizerId, schemeToAuthType,
+                                apiKeySchemes, validatorNameToId, defaultValidatorId);
                     } catch (AwsException e) {
                         if (PARAMETER_NAME_ERROR.equals(e.getMessage())) {
                             throw importParameterNameFailure(httpMethod, path, e);
@@ -5418,7 +5418,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 if (anyMethodExt != null) {
                     Operation anyOperation = parseAnyMethodOperation(path, anyMethodExt);
                     try {
-                        applyOperation(region, apiId, resourceId, path, "ANY", anyOperation, openAPI,
+                        applyOperation(region, apiId, resourceId, path, "ANY", anyOperation, null, openAPI,
                                 schemeToAuthorizerId, schemeToAuthType, apiKeySchemes,
                                 validatorNameToId, defaultValidatorId);
                     } catch (AwsException e) {
@@ -5481,7 +5481,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     private void applyOperation(String region, String apiId, String resourceId, String path, String httpMethod,
-            Operation operation, OpenAPI openAPI, Map<String, String> schemeToAuthorizerId,
+            Operation operation, List<Parameter> pathParameters, OpenAPI openAPI,
+            Map<String, String> schemeToAuthorizerId,
             Map<String, String> schemeToAuthType, Set<String> apiKeySchemes,
             Map<String, String> validatorNameToId,
             String defaultValidatorId) {
@@ -5544,27 +5545,37 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             }
         }
 
-        // Map OpenAPI parameters to requestParameters
-        if (operation.getParameters() != null && !operation.getParameters().isEmpty()) {
-            Map<String, Boolean> requestParameters = new HashMap<>();
-            for (Parameter declared : operation.getParameters()) {
-                Parameter param = resolveParameter(declared, openAPI);
-                if (param == null) {
-                    continue;
-                }
-                String location = switch (param.getIn()) {
-                    case "query" -> "method.request.querystring." + param.getName();
-                    case "header" -> "method.request.header." + param.getName();
-                    case "path" -> "method.request.path." + pathParameterName(param.getName(), path);
-                    default -> null;
-                };
-                if (location != null) {
-                    requestParameters.put(location, param.getRequired() != null && param.getRequired());
-                }
+        // Declare the request parameters an AWS import declares, measured against real AWS: each
+        // variable of the path, the path's own parameters on an operation (an ANY method takes none of
+        // them), then the operation's parameters, which override them.
+        Map<String, Boolean> requestParameters = new HashMap<>();
+        for (String variable : ResourcePaths.variables(path)) {
+            requestParameters.put("method.request.path." + variable, true);
+        }
+        List<Parameter> declaredParameters = new ArrayList<>();
+        if (pathParameters != null) {
+            declaredParameters.addAll(pathParameters);
+        }
+        if (operation.getParameters() != null) {
+            declaredParameters.addAll(operation.getParameters());
+        }
+        for (Parameter declared : declaredParameters) {
+            Parameter param = resolveParameter(declared, openAPI);
+            if (param == null) {
+                continue;
             }
-            if (!requestParameters.isEmpty()) {
-                methodRequest.put("requestParameters", requestParameters);
+            String location = switch (param.getIn()) {
+                case "query" -> "method.request.querystring." + param.getName();
+                case "header" -> "method.request.header." + param.getName();
+                case "path" -> "method.request.path." + pathParameterName(param.getName(), path);
+                default -> null;
+            };
+            if (location != null) {
+                requestParameters.put(location, param.getRequired() != null && param.getRequired());
             }
+        }
+        if (!requestParameters.isEmpty()) {
+            methodRequest.put("requestParameters", requestParameters);
         }
 
         // Link request validator (operation-level overrides API-level default)
