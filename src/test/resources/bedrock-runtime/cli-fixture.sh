@@ -3,12 +3,13 @@
 # The model ID picks the behavior. $1 is the file where cli-slow writes its child's pid.
 request=$(cat)
 case "$request" in
-  *'"modelId":"cli-text"'*)
+  *'"modelId":"cli-text"'* | *'"modelId":"anthropic.cli-text"'* | *'"modelId":"openai.cli-text"'* \
+      | *':application-inference-profile/'*)
     echo '{"contentBlockDelta":{"delta":{"text":"Hello from the cli backend"}}}'
     echo '{"messageStop":{"stopReason":"end_turn"}}'
     echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
     ;;
-  *'"modelId":"cli-throttled"'*)
+  *'"modelId":"cli-throttled"'* | *'"modelId":"anthropic.cli-throttled"'*)
     echo '{"error":{"kind":"throttling","message":"Usage limit reached"}}'
     ;;
   *'"modelId":"cli-crash"'*)
