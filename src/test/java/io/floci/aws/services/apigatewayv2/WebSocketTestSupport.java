@@ -10,6 +10,7 @@ import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -144,6 +145,37 @@ public final class WebSocketTestSupport {
                 .when().post(path)
                 .then().statusCode(201)
                 .extract().path(idMember);
+    }
+
+    /**
+     * Creates, as {@code account}, an {@code AWS} integration on {@code apiId} that calls {@code uri}, as
+     * {@code credentialsArn} when it is not null, with {@code requestParameters} and the {@code $default} request and
+     * response templates given when they are not null, and a route for {@code routeKey} to it, which answers with
+     * the response template when there is one.
+     */
+    public static void createAwsRoute(String account, String region, String apiId, String routeKey, String uri,
+                                      String credentialsArn, Map<String, String> requestParameters,
+                                      String requestTemplate, String responseTemplate) {
+        Map<String, Object> integration = new HashMap<>(Map.of("integrationType", "AWS", "integrationMethod", "POST",
+                "integrationUri", uri, "templateSelectionExpression", "$default",
+                "requestParameters", requestParameters));
+        if (credentialsArn != null) {
+            integration.put("credentialsArn", credentialsArn);
+        }
+        if (requestTemplate != null) {
+            integration.put("requestTemplates", Map.of("$default", requestTemplate));
+        }
+        if (responseTemplate != null) {
+            integration.put("responseTemplates", Map.of("$default", responseTemplate));
+        }
+        String integrationId = create(account, region, "/v2/apis/" + apiId + "/integrations", integration,
+                "integrationId");
+        Map<String, Object> route = new HashMap<>(Map.of("routeKey", routeKey,
+                "target", "integrations/" + integrationId));
+        if (responseTemplate != null) {
+            route.put("routeResponseSelectionExpression", "$default");
+        }
+        create(account, region, "/v2/apis/" + apiId + "/routes", route, "routeId");
     }
 
     /** A role policy document with a single statement allowing {@code action} on {@code resource}. */

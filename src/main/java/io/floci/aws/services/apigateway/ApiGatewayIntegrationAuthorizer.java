@@ -2,14 +2,20 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -32,15 +38,23 @@ public class ApiGatewayIntegrationAuthorizer {
     private final ServiceCallAuthorizer serviceCalls;
     private final ServiceRoleAuthorizer serviceRoles;
     private final RoleResourceAccessAuthorizer roleAccess;
+    private final ResourceArnBuilder resourceArns;
+    private final IamConditionContextResolver conditionContext;
+    private final ResolvedServiceCatalog catalog;
 
     @Inject
     public ApiGatewayIntegrationAuthorizer(EmulatorConfig config, ServiceCallAuthorizer serviceCalls,
                                            ServiceRoleAuthorizer serviceRoles,
-                                           RoleResourceAccessAuthorizer roleAccess) {
+                                           RoleResourceAccessAuthorizer roleAccess, ResourceArnBuilder resourceArns,
+                                           IamConditionContextResolver conditionContext,
+                                           ResolvedServiceCatalog catalog) {
         this.config = config;
         this.serviceCalls = serviceCalls;
         this.serviceRoles = serviceRoles;
         this.roleAccess = roleAccess;
+        this.resourceArns = resourceArns;
+        this.conditionContext = conditionContext;
+        this.catalog = catalog;
     }
 
     /**
@@ -56,22 +70,11 @@ public class ApiGatewayIntegrationAuthorizer {
      */
     public boolean mayCall(String credentials, String action, String resourceArn, String region, String sourceArn,
                            String accountId) {
-        return mayCall(credentials, action, resourceArn, region, sourceArn, accountId, Map.of());
-    }
-
-    /**
-     * {@link #mayCall(String, String, String, String, String, String)} with the call's condition keys, such as the
-     * {@code aws:RequestTag/<key>} a create carries or the {@code iam:PassedToService} of a role it passes, which the
-     * target's resource policy and the role's policies see.
-     */
-    public boolean mayCall(String credentials, String action, String resourceArn, String region, String sourceArn,
-                           String accountId, Map<String, List<String>> conditionKeys) {
         if (!config.services().iam().enforcementEnabled()) {
             return true;
         }
         if (credentials == null || credentials.isBlank()) {
-            return serviceCalls.authorize(SERVICE, action, resourceArn, sourceArn, accountId, conditionKeys)
-                    == Decision.ALLOW;
+            return serviceCalls.authorize(SERVICE, action, resourceArn, sourceArn, accountId) == Decision.ALLOW;
         }
         if (passesCallerThrough(credentials)) {
             return true;
@@ -79,7 +82,7 @@ public class ApiGatewayIntegrationAuthorizer {
         Optional<String> refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE),
                 sourceArn, List.of());
         if (refusal.isEmpty()) {
-            refusal = roleAccess.refusal(credentials, action, resourceArn, region, conditionKeys);
+            refusal = roleAccess.refusal(credentials, action, resourceArn, region, Map.of());
         }
         refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
                 sourceArn, reason));
@@ -96,17 +99,65 @@ public class ApiGatewayIntegrationAuthorizer {
      */
     public boolean mayCallWithoutCallerIdentity(String credentials, String action, String resourceArn, String region,
             String sourceArn, String accountId) {
-        return mayCallWithoutCallerIdentity(credentials, action, resourceArn, region, sourceArn, accountId, Map.of());
+        return mayCall(passesCallerThrough(credentials) ? null : credentials, action, resourceArn, region, sourceArn,
+                accountId);
     }
 
     /**
-     * {@link #mayCallWithoutCallerIdentity(String, String, String, String, String, String)} with the call's condition
-     * keys, as {@link #mayCall(String, String, String, String, String, String, Map)} takes them.
+     * Why an integration may not send {@code request}, the JSON request for {@code action} of {@code service} as an
+     * integration URI names it, on a request that carries no caller identity
+     * ({@link #mayCallWithoutCallerIdentity}), or nothing when it may. The action is the service's IAM namespace's
+     * ({@code cloudwatch} for the {@code monitoring} endpoint), and the checks are the ones the same request made
+     * directly needs ({@link ResourceArnBuilder#requestChecks}). An integration with a role calls as the role
+     * ({@link RoleResourceAccessAuthorizer#requestRefusal}). One without, and one naming the caller-passthrough value,
+     * is decided by each target's resource policy, with the condition keys its resource gives a direct request
+     * ({@link IamConditionContextResolver#withResourceContext}). An operation the IAM tables do not read is refused,
+     * since nothing says what it acts on.
      */
-    public boolean mayCallWithoutCallerIdentity(String credentials, String action, String resourceArn, String region,
-            String sourceArn, String accountId, Map<String, List<String>> conditionKeys) {
-        return mayCall(passesCallerThrough(credentials) ? null : credentials, action, resourceArn, region, sourceArn,
-                accountId, conditionKeys);
+    public Optional<String> serviceRequestRefusal(String credentials, String service, String action,
+                                                  JsonNode request, String region, String sourceArn,
+                                                  String accountId) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Optional.empty();
+        }
+        String operation = catalog.canonicalCredentialScope(service) + ":" + action;
+        String partition = AwsRegions.partitionFor(region);
+        Optional<String> refusal;
+        try {
+            if (credentials == null || credentials.isBlank() || passesCallerThrough(credentials)) {
+                refusal = resourcePolicyRefusal(operation, request, partition, region, sourceArn, accountId);
+            } else {
+                refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE), sourceArn,
+                        List.of());
+                if (refusal.isEmpty()) {
+                    refusal = roleAccess.requestRefusal(credentials, operation, request, partition, region,
+                            accountId);
+                }
+            }
+        } catch (IllegalArgumentException e) {
+            refusal = Optional.of(e.getMessage());
+        }
+        refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
+                sourceArn, reason));
+        return refusal;
+    }
+
+    private Optional<String> resourcePolicyRefusal(String operation, JsonNode request, String partition,
+                                                   String region, String sourceArn, String accountId) {
+        List<RequestChecks.Check> checks = resourceArns.requestChecks(operation, request, partition, region,
+                accountId);
+        if (checks.isEmpty()) {
+            return Optional.of("the generated IAM tables read no " + operation + " request");
+        }
+        for (RequestChecks.Check check : checks) {
+            Map<String, List<String>> context = conditionContext.withResourceContext(check.context(), check.action(),
+                    check.resource());
+            if (serviceCalls.authorize(SERVICE, check.action(), check.resource(), sourceArn, accountId, context)
+                    != Decision.ALLOW) {
+                return Optional.of("no resource policy allows " + check.action() + " on " + check.resource());
+            }
+        }
+        return Optional.empty();
     }
 
     /** Whether the credentials are {@code arn:<partition>:iam::*:user/*}, the caller's identity and not a role. */

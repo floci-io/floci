@@ -18,7 +18,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -138,6 +137,25 @@ class WebSocketAwsServicePermissionIntegrationTest {
     }
 
     @Test
+    void roleDeniedPublishOnATaggedTopicIsRefused() throws Exception {
+        tagTopic("blocked", "true");
+        publishRoute(role(statement("sns:Publish", topicArn), """
+                {"Effect":"Deny","Action":"sns:Publish","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/blocked":"true"}}}"""));
+
+        assertRefused();
+    }
+
+    @Test
+    void topicPolicyConditionedOnTheTopicsTagSeesTheTag() throws Exception {
+        tagTopic("open", "yes");
+        allowPublishWhen("\"StringEquals\":{\"aws:ResourceTag/open\":\"yes\"}");
+        publishRoute(null);
+
+        assertSucceeded("<PublishResponse");
+    }
+
+    @Test
     void monitoringIsCheckedInTheCloudWatchNamespace() throws Exception {
         route("monitoring:action/PutMetricData", role(statement("cloudwatch:PutMetricData", "*")),
                 "{\"Namespace\":\"" + name + "\",\"MetricData\":[{\"MetricName\":\"m\",\"Value\":1}]}");
@@ -213,43 +231,44 @@ class WebSocketAwsServicePermissionIntegrationTest {
 
     /** A two-way {@code $default} route publishing to the topic through query string mappings. */
     private void publishRoute(String credentialsArn) {
-        createRoute("sns:action/Publish", credentialsArn, Map.of(
+        route("sns:action/Publish", credentialsArn, Map.of(
                 "integration.request.querystring.TopicArn", "'" + topicArn + "'",
                 "integration.request.querystring.Message", "'hi'"), null, "$input.body");
     }
 
     /** A two-way {@code $default} route sending {@code request} as the action's JSON request. */
     private void route(String serviceAction, String credentialsArn, String request) {
-        createRoute(serviceAction, credentialsArn, Map.of(), request, "ok:$input.body");
+        route(serviceAction, credentialsArn, Map.of(), request, "ok:$input.body");
     }
 
-    private void createRoute(String serviceAction, String credentialsArn, Map<String, String> requestParameters,
-                             String requestTemplate, String responseTemplate) {
-        Map<String, Object> integration = new HashMap<>(Map.of("integrationType", "AWS",
-                "integrationMethod", "POST", "integrationUri", "arn:aws:apigateway:" + REGION + ":" + serviceAction,
-                "requestParameters", requestParameters, "templateSelectionExpression", "$default",
-                "responseTemplates", Map.of("$default", responseTemplate)));
-        if (credentialsArn != null) {
-            integration.put("credentialsArn", credentialsArn);
-        }
-        if (requestTemplate != null) {
-            integration.put("requestTemplates", Map.of("$default", requestTemplate));
-        }
-        String integrationId = WebSocketTestSupport.create(ACCOUNT, REGION, "/v2/apis/" + apiId + "/integrations",
-                integration, "integrationId");
-        WebSocketTestSupport.create(ACCOUNT, REGION, "/v2/apis/" + apiId + "/routes", Map.of("routeKey", "$default",
-                "target", "integrations/" + integrationId, "routeResponseSelectionExpression", "$default"),
-                "routeId");
+    private void route(String serviceAction, String credentialsArn, Map<String, String> requestParameters,
+                       String requestTemplate, String responseTemplate) {
+        WebSocketTestSupport.createAwsRoute(ACCOUNT, REGION, apiId, "$default",
+                "arn:aws:apigateway:" + REGION + ":" + serviceAction, credentialsArn, requestParameters,
+                requestTemplate, responseTemplate);
     }
 
     private void allowPublishFrom(String sourceArn) {
+        allowPublishWhen("\"ArnLike\":{\"aws:SourceArn\":\"" + sourceArn + "\"}");
+    }
+
+    /** A topic policy letting API Gateway publish under {@code conditions}, the members of its Condition block. */
+    private void allowPublishWhen(String conditions) {
         String topicPolicy = """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"%s"},
-                "Action":"sns:Publish","Resource":"%s","Condition":{"ArnLike":{"aws:SourceArn":"%s"}}}]}
-                """.formatted(API_GATEWAY, topicArn, sourceArn);
+                "Action":"sns:Publish","Resource":"%s","Condition":{%s}}]}
+                """.formatted(API_GATEWAY, topicArn, conditions);
         signed("sns").contentType("application/x-www-form-urlencoded")
                 .formParams(Map.of("Action", "SetTopicAttributes", "TopicArn", topicArn,
                         "AttributeName", "Policy", "AttributeValue", topicPolicy))
+                .when().post("/")
+                .then().statusCode(200);
+    }
+
+    private void tagTopic(String key, String value) {
+        signed("sns").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "TagResource", "ResourceArn", topicArn,
+                        "Tags.member.1.Key", key, "Tags.member.1.Value", value))
                 .when().post("/")
                 .then().statusCode(200);
     }

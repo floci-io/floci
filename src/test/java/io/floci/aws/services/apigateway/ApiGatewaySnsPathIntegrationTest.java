@@ -31,7 +31,7 @@ class ApiGatewaySnsPathIntegrationTest {
     private String apiId;
 
     @BeforeEach
-    void setUp() throws Exception {
+    void setUp() {
         name = "apigw-sns-path-" + UUID.randomUUID().toString().substring(0, 8);
         queueUrl = query("sqs", "Action=CreateQueue&QueueName=" + name, "QueueUrl");
         topicArn = query("sns", "Action=CreateTopic&Name=" + name, "TopicArn");

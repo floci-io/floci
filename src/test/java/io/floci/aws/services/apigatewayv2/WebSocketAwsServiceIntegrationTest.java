@@ -3,7 +3,6 @@ package io.floci.aws.services.apigatewayv2;
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.http.ContentType;
 import io.restassured.path.xml.XmlPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -14,6 +13,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -48,6 +48,7 @@ class WebSocketAwsServiceIntegrationTest {
     private String apiId;
     private String queue;
     private String queueUrl;
+    private String topicArn;
     private WebSocket socket;
     private final WebSocketTestSupport.MultiMessageCapture capture = new WebSocketTestSupport.MultiMessageCapture();
 
@@ -56,9 +57,10 @@ class WebSocketAwsServiceIntegrationTest {
         queue = "ws-service-" + UUID.randomUUID();
         queueUrl = query("sqs", Map.of("Action", "CreateQueue", "QueueName", queue))
                 .getString("**.find { it.name() == 'QueueUrl' }");
-        apiId = create("/v2/apis", Map.of("name", "ws-service", "protocolType", "WEBSOCKET",
-                "routeSelectionExpression", "$request.body.action"), "apiId");
-        create("/v2/apis/" + apiId + "/stages", Map.of("stageName", "dev"), "stageName");
+        apiId = WebSocketTestSupport.create(ACCOUNT, REGION, "/v2/apis", Map.of("name", "ws-service",
+                "protocolType", "WEBSOCKET", "routeSelectionExpression", "$request.body.action"), "apiId");
+        WebSocketTestSupport.create(ACCOUNT, REGION, "/v2/apis/" + apiId + "/stages", Map.of("stageName", "dev"),
+                "stageName");
     }
 
     @AfterEach
@@ -67,6 +69,9 @@ class WebSocketAwsServiceIntegrationTest {
             socket.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
         }
         given().when().delete("/v2/apis/" + apiId);
+        if (topicArn != null) {
+            query("sns", Map.of("Action", "DeleteTopic", "TopicArn", topicArn));
+        }
         query("sqs", Map.of("Action", "DeleteQueue", "QueueUrl", queueUrl));
     }
 
@@ -183,6 +188,36 @@ class WebSocketAwsServiceIntegrationTest {
     }
 
     @Test
+    void aFormActionInTheMessageDoesNotReplaceTheUrisAction() throws Exception {
+        String topicArn = topicSubscribedByTheQueue();
+        route("$default", PUBLISH, Map.of("integration.request.header.Content-Type", FORM), null, null);
+
+        connect().sendText("Action=DeleteTopic&TopicArn=" + topicArn + "&Message=published", true).join();
+
+        assertEquals("published", MAPPER.readTree(awaitBody()).path("Message").asString());
+    }
+
+    @Test
+    void aJsonReplyReachesTheResponseTemplateAsJson() throws Exception {
+        String parameter = "/" + queue;
+        route("$default", "arn:aws:apigateway:" + REGION + ":ssm:action/PutParameter", Map.of(),
+                "{\"Name\":\"" + parameter + "\",\"Value\":\"v\",\"Type\":\"String\"}", "$input.body");
+        try {
+            connect().sendText(MESSAGE, true).join();
+
+            String reply = capture.getNextMessage(10, TimeUnit.SECONDS);
+            assertNotNull(reply, "no reply on the connection");
+            assertEquals(1, MAPPER.readTree(reply).path("Version").asInt(), reply);
+        } finally {
+            given().header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260101/" + REGION
+                            + "/ssm/aws4_request, SignedHeaders=host, Signature=test")
+                    .contentType("application/x-amz-json-1.1").header("X-Amz-Target", "AmazonSSM.DeleteParameter")
+                    .body(("{\"Name\":\"" + parameter + "\"}").getBytes(StandardCharsets.UTF_8))
+                    .when().post("/");
+        }
+    }
+
+    @Test
     void aFailedCallAnswersAOneWayRouteToo() throws Exception {
         route("$default", "arn:aws:apigateway:" + REGION + ":sqs:path/" + ACCOUNT + "/missing-" + queue, Map.of(),
                 "Action=SendMessage&MessageBody=$util.urlEncode($input.body)", null);
@@ -222,9 +257,12 @@ class WebSocketAwsServiceIntegrationTest {
         assertTrue(isEmpty());
     }
 
-    /** A topic the test's queue subscribes to, so a message published to it can be read back. */
+    /**
+     * A topic the test's queue subscribes to, so a message published to it can be read back; deleted after the
+     * test.
+     */
     private String topicSubscribedByTheQueue() {
-        String topicArn = query("sns", Map.of("Action", "CreateTopic", "Name", queue))
+        topicArn = query("sns", Map.of("Action", "CreateTopic", "Name", queue))
                 .getString("**.find { it.name() == 'TopicArn' }");
         query("sns", Map.of("Action", "Subscribe", "TopicArn", topicArn, "Protocol", "sqs",
                 "Endpoint", "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + queue));
@@ -238,22 +276,8 @@ class WebSocketAwsServiceIntegrationTest {
 
     private void route(String routeKey, String uri, Map<String, String> requestParameters, String requestTemplate,
                        String responseTemplate) {
-        Map<String, Object> integration = new HashMap<>(Map.of(
-                "integrationType", "AWS", "integrationMethod", "POST", "integrationUri", uri,
-                "templateSelectionExpression", "$default", "requestParameters", requestParameters));
-        if (requestTemplate != null) {
-            integration.put("requestTemplates", Map.of("$default", requestTemplate));
-        }
-        if (responseTemplate != null) {
-            integration.put("responseTemplates", Map.of("$default", responseTemplate));
-        }
-        String integrationId = create("/v2/apis/" + apiId + "/integrations", integration, "integrationId");
-        Map<String, Object> route = new HashMap<>(
-                Map.of("routeKey", routeKey, "target", "integrations/" + integrationId));
-        if (responseTemplate != null) {
-            route.put("routeResponseSelectionExpression", "$default");
-        }
-        create("/v2/apis/" + apiId + "/routes", route, "routeId");
+        WebSocketTestSupport.createAwsRoute(ACCOUNT, REGION, apiId, routeKey, uri, null, requestParameters,
+                requestTemplate, responseTemplate);
     }
 
     private String awaitBody() {
@@ -294,12 +318,5 @@ class WebSocketAwsServiceIntegrationTest {
                 .when().post("/")
                 .then().statusCode(200)
                 .extract().xmlPath();
-    }
-
-    private static String create(String path, Map<String, Object> body, String idMember) {
-        return given().contentType(ContentType.JSON).body(body)
-                .when().post(path)
-                .then().statusCode(201)
-                .extract().path(idMember);
     }
 }
