@@ -1,14 +1,17 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.testing.CfnRequests;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
-import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.emptyOrNullString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 
 /**
@@ -30,13 +33,13 @@ class CloudFormationEcsDeleteAfterRestoreIntegrationTest {
     }
 
     @Test
-    void deleteStack_withMissingEcsTaskDefinition_reachesDeleteComplete() throws Exception {
+    void deleteStack_withMissingEcsTaskDefinition_reachesDeleteComplete() {
         String stack = "cfn-1634-missing-td";
         String cluster = "cfn-1634-missing-td-cluster";
         String family = "cfn-1634-missing-td-family";
 
         String stackArn = createStack(stack, ecsTemplate(cluster, family));
-        awaitStackStatus(stackArn, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackArn, "CREATE_COMPLETE");
 
         // Simulate a persistent restore that dropped the ECS task definition: deregister then delete
         // it through the ECS API so ECS no longer has the record the stack still references. These
@@ -45,21 +48,17 @@ class CloudFormationEcsDeleteAfterRestoreIntegrationTest {
         // DeleteTaskDefinitions takes a revision, never a bare family.
         ecs("DeleteTaskDefinitions", "{\"taskDefinitions\":[\"" + family + ":1\"]}");
 
-        deleteStack(stack);
-
-        String statusXml = awaitStackSettled(stackArn);
-        assertThat(statusXml, containsString("<StackStatus>DELETE_COMPLETE</StackStatus>"));
-        assertThat(statusXml, not(containsString("<StackStatus>DELETE_FAILED</StackStatus>")));
+        CfnStackWaits.deleteStackAndVerifyStatus(stack, stackArn, null);
     }
 
     @Test
-    void deleteStack_withClusterStillRunningTasks_failsAndDoesNotSwallow() throws Exception {
+    void deleteStack_withClusterStillRunningTasks_failsAndDoesNotSwallow() {
         String stack = "cfn-1634-running-tasks";
         String cluster = "cfn-1634-running-tasks-cluster";
         String family = "cfn-1634-running-tasks-family";
 
         String stackArn = createStack(stack, ecsTemplate(cluster, family));
-        awaitStackStatus(stackArn, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackArn, "CREATE_COMPLETE");
 
         // The cluster still has a running task at delete time (a genuine ClusterContainsTasksException),
         // which must NOT be treated as already-gone. ECS runs in mock mode under test, so the task is
@@ -68,11 +67,14 @@ class CloudFormationEcsDeleteAfterRestoreIntegrationTest {
                 + "\"networkConfiguration\":{\"awsvpcConfiguration\":"
                 + "{\"subnets\":[\"" + Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000") + "\"]}}}");
 
-        deleteStack(stack);
-
-        String statusXml = awaitStackSettled(stackArn);
-        assertThat(statusXml, containsString("<StackStatus>DELETE_FAILED</StackStatus>"));
-        assertThat(statusXml, not(containsString("<StackStatus>DELETE_COMPLETE</StackStatus>")));
+        CfnRequests.cfn("DeleteStack", stack).when().post("/").then().statusCode(200);
+        CfnStackWaits.awaitStatus(stackArn, "DELETE_FAILED");
+        CfnRequests.cfn("DescribeStackResource", stackArn)
+                .formParam("LogicalResourceId", "EcsCluster")
+                .when().post("/").then().statusCode(200)
+                .rootPath("DescribeStackResourceResponse.DescribeStackResourceResult.StackResourceDetail")
+                .body("ResourceStatus", equalTo("DELETE_FAILED"))
+                .body("ResourceStatusReason", containsString("contains running tasks"));
     }
 
     private static String ecsTemplate(String clusterName, String family) {
@@ -99,24 +101,11 @@ class CloudFormationEcsDeleteAfterRestoreIntegrationTest {
     }
 
     private String createStack(String stackName, String template) {
-        String xml = given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateStack")
-            .formParam("StackName", stackName)
-            .formParam("TemplateBody", template)
-        .when().post("/")
-        .then().statusCode(200).body(containsString("<StackId>"))
-            .extract().asString();
-        return xml.substring(xml.indexOf("<StackId>") + "<StackId>".length(), xml.indexOf("</StackId>"));
-    }
-
-    private void deleteStack(String stackName) {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when().post("/")
-        .then().statusCode(200);
+        return CfnRequests.cfn("CreateStack", stackName)
+                .formParam("TemplateBody", template)
+                .when().post("/").then().statusCode(200)
+                .body("CreateStackResponse.CreateStackResult.StackId", not(emptyOrNullString()))
+                .extract().xmlPath().getString("CreateStackResponse.CreateStackResult.StackId");
     }
 
     private void ecs(String action, String body) {
@@ -126,39 +115,5 @@ class CloudFormationEcsDeleteAfterRestoreIntegrationTest {
             .body(body)
         .when().post("/")
         .then().statusCode(200);
-    }
-
-    private void awaitStackStatus(String stackArn, String status) throws Exception {
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            if (describeStacks(stackArn).contains("<StackStatus>" + status + "</StackStatus>")) {
-                return;
-            }
-            Thread.sleep(200);
-        }
-        throw new AssertionError("Stack did not reach " + status + ": " + describeStacks(stackArn));
-    }
-
-    private String awaitStackSettled(String stackArn) throws Exception {
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            String xml = describeStacks(stackArn);
-            if (xml.contains("<StackStatus>DELETE_COMPLETE</StackStatus>")
-                    || xml.contains("<StackStatus>DELETE_FAILED</StackStatus>")) {
-                return xml;
-            }
-            Thread.sleep(200);
-        }
-        throw new AssertionError("Stack did not settle into DELETE_COMPLETE/DELETE_FAILED: "
-                + describeStacks(stackArn));
-    }
-
-    private String describeStacks(String stackArn) {
-        return given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DescribeStacks")
-            .formParam("StackName", stackArn)
-        .when().post("/")
-        .then().statusCode(200).extract().asString();
     }
 }
