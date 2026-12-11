@@ -8,6 +8,8 @@ import io.restassured.response.ValidatableResponse;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
@@ -306,29 +308,36 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
         }
     }
 
-    @Test
-    void failedUpdateDoesNotReplayConfigRuleNameFromChangedStackOutput() {
+    @ParameterizedTest(name = "stack output through Mappings = {0}")
+    @ValueSource(booleans = {false, true})
+    void failedUpdateDoesNotReplayConfigRuleNameFromChangedStackOutput(boolean throughMappings) {
         String stackName = "cfn-config-output-rollback-" + Long.toString(System.nanoTime(), 36);
         String producer = stackName + "-producer";
         String ruleName = stackName + "-rule";
         String newName = ruleName + "-new";
         String producerTemplate = "{\"Outputs\": {\"RuleName\": {\"Value\": \"%s\"}}}";
         String consumerTemplate = """
-                {"Resources": {"Rule": {"Type": "AWS::Config::ConfigRule", "Properties": {
+                {%s"Resources": {"Rule": {"Type": "AWS::Config::ConfigRule", "Properties": {
                     "ConfigRuleName": %s,
                     "Source": {"Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED"},
                     "MaximumExecutionFrequency": "%s"}}%s}}""";
-        String outputReference = """
+        String stackOutput = """
                 {"Fn::GetStackOutput": {"StackName": "%s", "OutputName": "RuleName"}}""".formatted(producer);
+        String mappings = throughMappings
+                ? "\"Mappings\": {\"Config\": {\"Rule\": {\"Name\": " + stackOutput + "}}},"
+                : "";
+        String outputReference = throughMappings
+                ? "{\"Fn::FindInMap\": [\"Config\", \"Rule\", \"Name\"]}"
+                : stackOutput;
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
              ConfigClient config = AwsTestClients.create(ConfigClient.builder(), "test", Region.US_EAST_1)) {
             CfnStackWaits.createStack(cfn, producer, producerTemplate.formatted(ruleName), "CREATE_COMPLETE");
             try {
                 CfnStackWaits.createStack(cfn, stackName,
-                        consumerTemplate.formatted(outputReference, "One_Hour", ""), "CREATE_COMPLETE");
+                        consumerTemplate.formatted(mappings, outputReference, "One_Hour", ""), "CREATE_COMPLETE");
                 CfnStackWaits.updateStack(cfn, producer, producerTemplate.formatted(newName), "UPDATE_COMPLETE");
                 assertAll(
-                        () -> CfnStackWaits.updateStack(cfn, stackName, consumerTemplate.formatted("\"" + ruleName + "\"",
+                        () -> CfnStackWaits.updateStack(cfn, stackName, consumerTemplate.formatted("", "\"" + ruleName + "\"",
                                 "Six_Hours", CfnStackWaits.failingResourceAfter("Rule")), "UPDATE_ROLLBACK_FAILED"),
                         () -> {
                             StackResourceDetail rule = cfn.describeStackResource(request -> request
@@ -345,6 +354,9 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);
                 CfnStackWaits.deleteStack(cfn, producer);
+                config.describeConfigRules().configRules().stream()
+                        .filter(rule -> newName.equals(rule.configRuleName()))
+                        .forEach(rule -> config.deleteConfigRule(request -> request.configRuleName(newName)));
             }
         }
     }

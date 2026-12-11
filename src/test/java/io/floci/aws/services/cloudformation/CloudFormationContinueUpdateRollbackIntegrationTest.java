@@ -15,6 +15,8 @@ import io.restassured.http.ContentType;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentMatcher;
 import org.mockito.Mockito;
 import software.amazon.awssdk.regions.Region;
@@ -306,13 +308,18 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
         }
     }
 
-    @Test
-    void continueUpdateRollbackRetriesAnAlarmRestoreWithPreviousProperties() {
+    @ParameterizedTest(name = "parameterOnly={0}")
+    @ValueSource(booleans = {false, true})
+    void continueUpdateRollbackRetriesAnAlarmRestoreWithPreviousProperties(boolean parameterOnly) {
         String stackName = "cur-alarm-retry-" + Long.toString(System.nanoTime(), 36);
         String restoreFailure = "simulated alarm restore failure";
+        String createTemplate = parameterOnly ? parameterizedAlarmTemplate(stackName)
+                : ROLLBACK_TEMPLATE.formatted(stackName, 10, "", "");
+        String updateTemplate = parameterOnly ? createTemplate : ROLLBACK_TEMPLATE.formatted(stackName, 20, "",
+                CfnStackWaits.failingResourceAfter("Alarm"));
         try (CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "test", Region.US_EAST_1)) {
             cfn("CreateStack", stackName)
-                .formParam("TemplateBody", ROLLBACK_TEMPLATE.formatted(stackName, 10, "", ""))
+                .formParam("TemplateBody", createTemplate)
                 .when().post("/").then().statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
             String physicalId = physicalIdUnauthenticated(stackName, "Alarm");
@@ -323,23 +330,30 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
                     .doCallRealMethod().when(metricsService)
                     .putMetricAlarm(argThat(previousAlarm), anyString(), any(AlarmEvaluation.class));
 
-            updateAlarmAndAwaitFailedRollback(stackName);
+            updateAlarmAndAwaitFailedRollback(stackName, updateTemplate, parameterOnly);
+            assertEquals(restoreFailure, alarmStatusReason(stackName));
             assertEquals(20.0, cloudWatch.describeAlarms(request -> request.alarmNames(physicalId))
                     .metricAlarms().getFirst().threshold());
 
             cfn("ContinueUpdateRollback", stackName).when().post("/").then().statusCode(200);
-            CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
-            assertEquals("UPDATE_COMPLETE", resourceStatuses(stackName).get("Alarm"));
+            CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stackName);
+            String alarmStatus = resourceStatuses(stackName).get("Alarm");
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", state.status(),
+                    () -> state.reason() + " Alarm " + alarmStatus + ": " + alarmStatusReason(stackName));
+            assertEquals("UPDATE_COMPLETE", alarmStatus);
             assertEquals(physicalId, physicalIdUnauthenticated(stackName, "Alarm"));
             assertEquals(10.0, cloudWatch.describeAlarms(request -> request.alarmNames(physicalId))
                     .metricAlarms().getFirst().threshold());
             verify(metricsService, times(2)).putMetricAlarm(argThat(previousAlarm), anyString(), any(AlarmEvaluation.class));
 
+            if (parameterOnly) {
+                return;
+            }
             String retryFailure = "simulated alarm restore retry failure";
             Mockito.doThrow(new IllegalStateException(restoreFailure), new IllegalStateException(retryFailure))
                     .doCallRealMethod().when(metricsService)
                     .putMetricAlarm(argThat(previousAlarm), anyString(), any(AlarmEvaluation.class));
-            updateAlarmAndAwaitFailedRollback(stackName);
+            updateAlarmAndAwaitFailedRollback(stackName, updateTemplate, false);
             cfn("ContinueUpdateRollback", stackName).when().post("/").then().statusCode(200);
             CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_FAILED");
             assertEquals("UPDATE_FAILED", resourceStatuses(stackName).get("Alarm"));
@@ -600,11 +614,24 @@ class CloudFormationContinueUpdateRollbackIntegrationTest {
                 """.formatted(dashboardName, title, fail);
     }
 
-    private static void updateAlarmAndAwaitFailedRollback(String stackName) {
-        cfn("UpdateStack", stackName)
-            .formParam("TemplateBody", ROLLBACK_TEMPLATE.formatted(stackName, 20, "",
-                    CfnStackWaits.failingResourceAfter("Alarm")))
-            .when().post("/").then().statusCode(200);
+    private static String parameterizedAlarmTemplate(String stackName) {
+        String later = CfnStackWaits.failingResourceAfter("Alarm")
+                .replace("\"Later\": {", "\"Later\": {\"Condition\": \"FailUpdate\", ");
+        return ROLLBACK_TEMPLATE.replace("Threshold\": %d", "Threshold\": %s")
+                .formatted(stackName, "{\"Ref\": \"AlarmThreshold\"}", "", later)
+                .replace("{\"Resources\":", """
+                        {"Parameters": {"AlarmThreshold": {"Type": "Number", "Default": 10}},
+                         "Conditions": {"FailUpdate": {"Fn::Equals": [{"Ref": "AlarmThreshold"}, "20"]}},
+                         "Resources":""");
+    }
+
+    private static void updateAlarmAndAwaitFailedRollback(String stackName, String template, boolean parameterOnly) {
+        RequestSpecification request = cfn("UpdateStack", stackName).formParam("TemplateBody", template);
+        if (parameterOnly) {
+            request.formParam("Parameters.member.1.ParameterKey", "AlarmThreshold")
+                    .formParam("Parameters.member.1.ParameterValue", "20");
+        }
+        request.when().post("/").then().statusCode(200);
         CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_FAILED");
         assertEquals("UPDATE_FAILED", resourceStatuses(stackName).get("Alarm"));
     }
