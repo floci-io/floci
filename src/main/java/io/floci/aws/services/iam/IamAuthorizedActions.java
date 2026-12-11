@@ -89,15 +89,24 @@ public final class IamAuthorizedActions {
      * beside its own when it sets a value, and those it needs on each entry it reads, keyed by
      * {@code <namespace>:<Operation>}, the condition keys a web identity token's claims are read as, the claims it
      * names, limits and authorizes its session with, null where the file gives none, the namespace each name a
-     * client signs or is routed under that is no namespace is authorized under, and the actions invoking a function URL
-     * needs.
+     * client signs or is routed under that is no namespace is authorized under, the actions invoking a function URL
+     * needs, and what an IAM authentication token needs and carries to connect, keyed by its namespace.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
                  Map<String, List<ReturnedOnlyIf>> returnedOnlyIf, WebIdentityClaims webIdentityClaims,
                  WebIdentitySession webIdentitySession, Map<String, String> scopeNamespaces,
-                 List<UrlInvocationAction> functionUrlInvocation) {
+                 List<UrlInvocationAction> functionUrlInvocation, Map<String, AuthToken> authTokens) {
+    }
+
+    /**
+     * What an IAM authentication token connecting to a cache or cluster of a namespace needs and carries, as its guide
+     * says: the action it needs, and the global condition keys a connection to each resource type carries ("When using
+     * IAM authentication with replication groups, aws:SourceIp and aws:ResourceTag/%s (from associated replication
+     * groups and users) are supported"), keyed by the type; no keys for a type the guide lists none for.
+     */
+    public record AuthToken(String action, Map<String, List<String>> contextKeys) {
     }
 
     /**
@@ -267,7 +276,8 @@ public final class IamAuthorizedActions {
     /**
      * The vendored file's entries, which must give the names clients sign under that are no namespace: without them a
      * request signed {@code iotdata} would be checked under a namespace no action is listed under, and let through.
-     * They must also give the actions invoking a function URL needs, without which every invocation would be.
+     * They must also give the actions invoking a function URL needs, without which every invocation would be, and the
+     * action an IAM authentication token needs, without which every token connection would be.
      */
     static Table vendored(InputStream in) throws IOException {
         Table table = parse(in);
@@ -276,6 +286,9 @@ public final class IamAuthorizedActions {
         }
         if (table.functionUrlInvocation().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no functionUrlInvocation");
+        }
+        if (table.authTokens().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no authTokens");
         }
         return table;
     }
@@ -376,6 +389,27 @@ public final class IamAuthorizedActions {
         return Holder.TABLE.functionUrlInvocation();
     }
 
+    /**
+     * The action an IAM authentication token needs to connect to a cache or cluster of {@code namespace}, as its guide
+     * names it ("The IAM identity needs an associated policy to grant the elasticache:Connect action to the
+     * ElastiCache cache and ElastiCache user"); null where the file gives none.
+     */
+    public static String authTokenAction(String namespace) {
+        AuthToken token = namespace == null ? null : Holder.TABLE.authTokens().get(namespace);
+        return token == null ? null : token.action();
+    }
+
+    /**
+     * The global condition keys an IAM authentication token connection to a {@code resourceType} of {@code namespace}
+     * carries, as its guide lists them ("When using IAM authentication with replication groups, aws:SourceIp and
+     * aws:ResourceTag/%s (from associated replication groups and users) are supported"); none where it lists none.
+     */
+    public static List<String> authTokenContextKeys(String namespace, String resourceType) {
+        AuthToken token = namespace == null ? null : Holder.TABLE.authTokens().get(namespace);
+        return token == null || resourceType == null
+                ? List.of() : token.contextKeys().getOrDefault(resourceType, List.of());
+    }
+
     /** How a web identity token's claims are read as condition keys; no keys where the file gives none. */
     public static WebIdentityClaims webIdentityClaims() {
         return Holder.TABLE.webIdentityClaims();
@@ -464,7 +498,53 @@ public final class IamAuthorizedActions {
                 returnedOnlyIf(document.path("returnedOnlyIf")), webIdentityClaims(document.path("webIdentityClaims")),
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
-                functionUrlInvocation(document.path("functionUrlInvocation")));
+                functionUrlInvocation(document.path("functionUrlInvocation")), authTokens(document.path("authTokens")));
+    }
+
+    /** What an IAM authentication token needs and carries to connect, keyed by its namespace. */
+    private static Map<String, AuthToken> authTokens(JsonNode tokens) {
+        if (tokens.isMissingNode()) {
+            return Map.of();
+        }
+        if (!tokens.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has authTokens as something other than a map");
+        }
+        Map<String, AuthToken> found = new LinkedHashMap<>();
+        tokens.properties().forEach(token -> {
+            String action = JsonNodes.asText(token.getValue().path("action"), "");
+            if (!action.startsWith(token.getKey() + ":") || action.length() == token.getKey().length() + 1) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives authTokens." + token.getKey() + " "
+                        + token.getValue() + ", which names no action of " + token.getKey());
+            }
+            found.put(token.getKey(), new AuthToken(action,
+                    authTokenContextKeys(token.getKey(), token.getValue().path("contextKeys"))));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The global condition keys a token connection to each resource type of {@code namespace} carries, by type. */
+    private static Map<String, List<String>> authTokenContextKeys(String namespace, JsonNode types) {
+        if (types.isMissingNode()) {
+            return Map.of();
+        }
+        if (!types.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has authTokens." + namespace
+                    + ".contextKeys as something other than a map");
+        }
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        types.properties().forEach(type -> {
+            List<String> keys = new ArrayList<>();
+            for (JsonNode key : type.getValue()) {
+                keys.add(JsonNodes.asText(key, ""));
+            }
+            if (!type.getValue().isArray() || keys.isEmpty()
+                    || keys.stream().anyMatch(key -> !key.startsWith("aws:") || key.length() == "aws:".length())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives authTokens." + namespace + ".contextKeys."
+                        + type.getKey() + " " + type.getValue() + ", which is no list of global condition keys");
+            }
+            found.put(type.getKey(), List.copyOf(keys));
+        });
+        return Map.copyOf(found);
     }
 
     /** The actions invoking a function URL needs, each with the keys it carries and where each value comes from. */

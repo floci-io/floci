@@ -31,6 +31,24 @@ LAMBDA_INVOKE = {"Name": "lambda", "Operations": [], "Actions": [
     {"Name": "InvokeFunctionUrl", "ActionConditionKeys": ["aws:ResourceTag/${TagKey}", "lambda:EventSourceToken",
                                                           "lambda:FunctionArn", "lambda:FunctionUrlAuthType"]}]}
 
+
+
+def connect(namespace: str, formats: dict[str, str]) -> dict:
+    """A namespace's Connect action, on the resource types `formats` gives the ARN formats of, as the reference lists
+    the action an IAM authentication token needs."""
+    return {"Name": namespace, "Operations": [],
+            "Actions": [{"Name": "Connect", "Resources": [{"Name": name} for name in formats]}],
+            "Resources": [{"Name": name, "ARNFormats": [arn_format]} for name, arn_format in formats.items()]}
+
+
+# ElastiCache's and MemoryDB's Connect, which an IAM authentication token's connection is checked for.
+EC_CONNECT = connect("elasticache", {
+    "replicationgroup": "arn:${Partition}:elasticache:${Region}:${Account}:replicationgroup:${ReplicationGroupId}",
+    "serverlesscache": "arn:${Partition}:elasticache:${Region}:${Account}:serverlesscache:${ServerlessCacheName}",
+    "user": "arn:${Partition}:elasticache:${Region}:${Account}:user:${UserId}"})
+MDB_CONNECT = connect("memorydb", {"cluster": "arn:${Partition}:memorydb:${Region}:${Account}:cluster/${ClusterName}",
+                                   "user": "arn:${Partition}:memorydb:${Region}:${Account}:user/${UserName}"})
+
 ANCHOR_SERVICES = [
     service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
                     "DeleteMessageBatch": ["sqs:DeleteMessage"],
@@ -42,6 +60,8 @@ ANCHOR_SERVICES = [
                         "DescribeBudgets": ["aws-portal:ViewBilling", "budgets:ViewBudget"]},
             ["ModifyBudget", "TagResource", "ViewBudget"]),
     LAMBDA_INVOKE,
+    EC_CONNECT,
+    MDB_CONNECT,
 ]
 
 
@@ -1463,3 +1483,104 @@ def test_a_malformed_function_url_invocation_is_rejected(invocation):
     document = anchored()
     document["functionUrlInvocation"] = invocation
     assert any(problem.startswith("functionUrlInvocation") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# auth_tokens: what an IAM authentication token's connection is checked for
+# --------------------------------------------------------------------------- #
+def token_page(namespace: str, action: str, resources: list[str], context: list[dict] | None = None) -> dict:
+    return {"namespace": namespace, "page": f"https://docs.aws.amazon.com/{namespace}/auth-iam.html",
+            "sentence": f"The IAM identity needs an associated policy to grant the {action} action to the ...",
+            "action": action, "example": [{"Effect": "Allow", "Action": [action], "Resource": resources}],
+            "contextKeys": context or []}
+
+
+def keys_listed(resources: str, keys: list[str]) -> dict:
+    """A guide's sentence listing the global condition keys a token connection to `resources` carries."""
+    return {"sentence": f"When using IAM authentication with {resources}, ... are supported.", "resources": resources,
+            "keys": keys}
+
+
+SERVERLESS_KEYS = keys_listed("serverless caches with a VPC endpoint",
+                              ["aws:VpcSourceIp", "aws:SourceVpc", "aws:SourceVpce", "aws:CurrentTime",
+                               "aws:EpochTime", "aws:ResourceTag/%s"])
+GROUP_KEYS = keys_listed("replication groups", ["aws:SourceIp", "aws:ResourceTag/%s"])
+EC_ARNS = ["arn:aws:elasticache:us-east-1:123456789012:serverlesscache:cache-01",
+           "arn:aws:elasticache:us-east-1:123456789012:user:iam-user-01"]
+TOKEN_PERMISSIONS = {"namespaces": [
+    token_page("elasticache", "elasticache:Connect", EC_ARNS, [SERVERLESS_KEYS, GROUP_KEYS]),
+    token_page("memorydb", "memorydb:Connect", ["arn:aws:memorydb:us-east-1:123456789012:cluster/cluster-01",
+                                                "arn:aws:memorydb:us-east-1:123456789012:user/iam-user-01"])]}
+
+
+def test_a_token_connection_needs_the_action_each_guide_names_as_the_reference_spells_it():
+    lower = {"namespaces": [TOKEN_PERMISSIONS["namespaces"][0],
+                            {**TOKEN_PERMISSIONS["namespaces"][1], "action": "memorydb:connect"}]}
+    expected = {"elasticache": {"action": "elasticache:Connect", "contextKeys": {
+                    "replicationgroup": ["aws:SourceIp", "aws:ResourceTag/%s"],
+                    "serverlesscache": ["aws:VpcSourceIp", "aws:SourceVpc", "aws:SourceVpce", "aws:CurrentTime",
+                                        "aws:EpochTime", "aws:ResourceTag/%s"]}},
+                "memorydb": {"action": "memorydb:Connect", "contextKeys": {}}}
+    assert r.auth_tokens([EC_CONNECT, MDB_CONNECT], TOKEN_PERMISSIONS) == expected
+    assert r.auth_tokens([EC_CONNECT, MDB_CONNECT], lower) == expected
+
+
+@pytest.mark.parametrize(("resources", "named"), [
+    ("replication groups", "replicationgroup"),
+    ("serverless caches with a VPC endpoint", "serverlesscache"),
+    ("users", "user"),
+    ("cache clusters", None),
+])
+def test_a_sentence_s_resources_name_the_type_they_spell(resources, named):
+    assert r._named_type(resources, {"replicationgroup", "serverlesscache", "user"}) == named
+
+
+def test_no_guide_gives_no_token_connection():
+    assert r.auth_tokens([EC_CONNECT, MDB_CONNECT], None) == {}
+
+
+@pytest.mark.parametrize(("pages", "documents", "message"), [
+    ([token_page("elasticache", "elasticache:Connect",
+                 ["arn:aws:elasticache:us-east-1:1:replicationgroup:g"])], [MDB_CONNECT], "gives no document for"),
+    ([token_page("elasticache", "elasticache:Authenticate",
+                 ["arn:aws:elasticache:us-east-1:1:replicationgroup:g"])], [EC_CONNECT], "does not list"),
+    # A cache cluster is no resource type the reference lists for Connect.
+    ([token_page("elasticache", "elasticache:Connect", ["arn:aws:elasticache:us-east-1:1:cluster:c",
+                                                        "arn:aws:elasticache:us-east-1:1:user:u"])], [EC_CONNECT],
+     "fit no resource type"),
+    ([token_page("memorydb", "memorydb:Connect", ["arn:aws:memorydb:us-east-1:1:cluster/"])], [MDB_CONNECT],
+     "fit no resource type"),
+    ([token_page("memorydb", "memorydb:Connect", [])], [MDB_CONNECT], "fit no resource type"),
+    ([token_page("memorydb", "memorydb:Connect", ["arn:aws:memorydb:us-east-1:1:cluster/c"])] * 2, [MDB_CONNECT],
+     "twice"),
+    # A cache cluster is no resource type of Connect, and a type gets its keys from one sentence.
+    ([token_page("elasticache", "elasticache:Connect", EC_ARNS, [keys_listed("cache clusters", ["aws:SourceIp"])])],
+     [EC_CONNECT], "spells no one resource type"),
+    ([token_page("elasticache", "elasticache:Connect", EC_ARNS, [GROUP_KEYS, GROUP_KEYS])], [EC_CONNECT],
+     "spells no one resource type"),
+    ([token_page("elasticache", "elasticache:Connect", EC_ARNS, [keys_listed("replication groups", [])])],
+     [EC_CONNECT], "spells no one resource type"),
+])
+def test_token_permissions_that_no_longer_say_one_thing_fail_the_generation(pages, documents, message):
+    with pytest.raises(ValueError, match=message):
+        r.auth_tokens(documents, {"namespaces": pages})
+
+
+@pytest.mark.parametrize("tokens", [
+    None,
+    {},
+    {"memorydb": {"action": "memorydb:Connect"}, "elasticache": {"action": "elasticache:Connect"}},
+    {"elasticache": {"action": "memorydb:Connect"}},
+    {"elasticache": {"action": "elasticache:"}},
+    {"elasticache": {"action": "elasticache:Connect", "keys": {}}},
+    {"elasticache": "elasticache:Connect"},
+    {"elasticache": {"action": "elasticache:Connect"}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": []}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {"user": [], "replicationgroup": ["aws:SourceIp"]}}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {"replicationgroup": []}}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {"replicationgroup": ["elasticache:Key"]}}},
+])
+def test_a_malformed_token_connection_is_rejected(tokens):
+    document = anchored()
+    document["authTokens"] = tokens
+    assert any(problem.startswith("authTokens") for problem in r.validate(document, []))

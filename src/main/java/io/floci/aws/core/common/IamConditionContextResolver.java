@@ -43,6 +43,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -378,19 +379,34 @@ public class IamConditionContextResolver {
      */
     private static List<String> resourceTagPrefixes(String namespace, String resource,
                                                     Map<String, List<String>> types) {
+        String type = fittedType(namespace, resource, types.keySet());
+        return type == null ? List.of() : types.get(type);
+    }
+
+    /**
+     * The resource type of {@code namespace} whose ARN format {@code resource} fits, the longest format where several
+     * do (a type whose ARN extends another's is its own); null when it fits none.
+     */
+    public static String resourceType(String namespace, String resource) {
+        return namespace == null || resource == null ? null : fittedType(namespace, resource,
+                RequestResourceMembers.table().formats().getOrDefault(namespace, Map.of()).keySet());
+    }
+
+    /** The type among {@code types} of {@code namespace} whose ARN format {@code resource} fits, the longest. */
+    private static String fittedType(String namespace, String resource, Collection<String> types) {
         Map<String, RequestResourceMembers.ArnFormat> formats = RequestResourceMembers.table().formats()
                 .getOrDefault(namespace, Map.of());
         RequestResourceMembers.ArnFormat fitted = null;
-        List<String> prefixes = List.of();
-        for (Map.Entry<String, List<String>> type : types.entrySet()) {
-            RequestResourceMembers.ArnFormat format = formats.get(type.getKey());
+        String fittedType = null;
+        for (String type : types) {
+            RequestResourceMembers.ArnFormat format = formats.get(type);
             if (format != null && format.pattern().matcher(resource).matches()
                     && (fitted == null || format.format().length() > fitted.format().length())) {
                 fitted = format;
-                prefixes = type.getValue();
+                fittedType = type;
             }
         }
-        return prefixes;
+        return fittedType;
     }
 
     /** The registered finder of the namespace's stored resources; null when there is none. */

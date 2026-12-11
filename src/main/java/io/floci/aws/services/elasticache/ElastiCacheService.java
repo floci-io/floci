@@ -2128,6 +2128,15 @@ public class ElastiCacheService implements ResourceProvider {
             public String ownerAccountId() {
                 return account;
             }
+
+            // The serverless cache's ARN as ElastiCacheServerlessService mints it, in the cache's account and Region.
+            @Override
+            public List<String> connectResources(String username) {
+                CacheCluster cluster = cacheClusters.getForAccount(account, id).orElse(null);
+                return ElastiCacheService.this.connectResources(account, cluster == null ? null : regionResolver.buildArn(
+                        "elasticache", cluster.getRegion(), account,
+                        "serverlesscache:" + cluster.getServerlessCacheName()), member(username, true));
+            }
         };
     }
 
@@ -3405,6 +3414,12 @@ public class ElastiCacheService implements ResourceProvider {
     }
 
     private AuthMode memberAuthMode(String accountId, String groupId, String username) {
+        ElastiCacheUser member = groupMember(accountId, groupId, username);
+        return member == null ? null : member.getAuthMode();
+    }
+
+    /** The enabled user of the group that {@code username} names, {@code default} for a blank name; null for none. */
+    private ElastiCacheUser groupMember(String accountId, String groupId, String username) {
         ReplicationGroup group = groups.getForAccount(accountId, groupId).orElse(null);
         if (group == null) {
             return null;
@@ -3413,9 +3428,34 @@ public class ElastiCacheService implements ResourceProvider {
         return effectiveUserIds(accountId, group).stream()
                 .map(id -> users.getForAccount(accountId, id).orElse(null))
                 .filter(u -> u != null && target.equals(u.getUserName()) && u.isEnabled())
-                .map(ElastiCacheUser::getAuthMode)
                 .findFirst()
                 .orElse(null);
+    }
+
+    /**
+     * The resources an IAM authentication token connects to, on each of which its signer needs the connect action:
+     * "The IAM identity needs an associated policy to grant the elasticache:Connect action to the ElastiCache cache
+     * and ElastiCache user". The user is named by the ARN it is reported with. None when the cache or the user is
+     * missing, so under IAM enforcement such a token signs in nowhere: a group persisted as IAM before IAM sign-in
+     * needed an IAM user holds none.
+     */
+    private List<String> connectResources(String accountId, String cache, ElastiCacheUser member) {
+        if (cache == null || member == null) {
+            return List.of();
+        }
+        return List.of(cache, userArn(accountId, member));
+    }
+
+    /**
+     * The ARN {@code user} of {@code accountId} is reported with: the one stored at CreateUser. A user persisted before
+     * it was stored keeps the default-Region ARN it was always reported with, so its identity stays stable.
+     */
+    public String userArn(String accountId, ElastiCacheUser user) {
+        if (user.getArn() != null) {
+            return user.getArn();
+        }
+        return AwsArnUtils.Arn.of("elasticache", regionResolver.getDefaultRegion(), accountId,
+                "user:" + user.getUserId()).toString();
     }
 
     /**
@@ -3477,6 +3517,13 @@ public class ElastiCacheService implements ResourceProvider {
             @Override
             public String ownerAccountId() {
                 return accountId;
+            }
+
+            @Override
+            public List<String> connectResources(String username) {
+                return ElastiCacheService.this.connectResources(accountId,
+                        groups.getForAccount(accountId, groupId).map(ReplicationGroup::getArn).orElse(null),
+                        groupMember(accountId, groupId, username));
             }
         };
     }
