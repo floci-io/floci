@@ -313,7 +313,9 @@
   "AWS::Config::ConfigRule": [
     "ConfigRuleName"
   ],
-  "AWS::DSQL::Cluster": [],
+  "AWS::DSQL::Cluster": [
+    "Source"
+  ],
   "AWS::DynamoDB::GlobalTable": [
     "TableName"
   ],
