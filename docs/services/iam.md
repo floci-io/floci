@@ -9,6 +9,10 @@ Responses retain the catalog's canonical ARN and policy name. Attachments and
 permissions boundaries use that same identity, so alternate spellings do not create
 duplicate attachments or prevent removal. Unknown policies still return `NoSuchEntity`.
 
+A service role policy, an AWS managed policy under `/aws-service-role/`, belongs to the
+service-linked role its service creates. `AttachUserPolicy`, `AttachGroupPolicy` and
+`AttachRolePolicy` refuse one with `PolicyNotAttachable` (HTTP 400), as AWS does.
+
 ## AWS Sign-In login credentials
 
 Floci also implements the AWS Sign-In data-plane flow used by the AWS CLI login credentials

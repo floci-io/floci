@@ -2161,6 +2161,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
     }
 
+    /**
+     * An AWS managed policy under {@code /aws-service-role/} belongs to the service-linked role its
+     * service creates, so AWS refuses to attach it to anything by hand.
+     */
+    private static void requireAttachableByCaller(IamPolicy policy, String identityKind) {
+        if (AwsManagedPolicies.isManagedPolicyArn(policy.getArn())
+                && ServiceLinkedRoles.PATH.equals(policy.getPath())) {
+            throw new AwsException("PolicyNotAttachable",
+                    "Cannot attach a Service Role Policy to a " + identityKind + ".", 400);
+        }
+    }
+
     private IamPolicy requirePolicy(String policyArn) {
         return requirePolicy(policyArn, PolicyNotFound.PLAIN);
     }
@@ -2675,6 +2687,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public void attachUserPolicy(String userName, String policyArn) {
         IamUser user = getUser(userName);
         IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+        requireAttachableByCaller(policy, "User");
         if (!user.getAttachedPolicyArns().contains(policy.getArn())) {
             user.getAttachedPolicyArns().add(policy.getArn());
             users.put(userName, user);
@@ -2706,6 +2719,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public void attachGroupPolicy(String groupName, String policyArn) {
         IamGroup group = getGroup(groupName);
         IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+        requireAttachableByCaller(policy, "Group");
         if (!group.getAttachedPolicyArns().contains(policy.getArn())) {
             group.getAttachedPolicyArns().add(policy.getArn());
             groups.put(groupName, group);
@@ -2740,6 +2754,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             IamRole role = getRole(roleName);
             requireNotServiceLinked(role, roleName);
             IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+            requireAttachableByCaller(policy, "Customer Role");
             if (!role.getAttachedPolicyArns().contains(policy.getArn())) {
                 role.getAttachedPolicyArns().add(policy.getArn());
                 roles.put(roleName, role);
