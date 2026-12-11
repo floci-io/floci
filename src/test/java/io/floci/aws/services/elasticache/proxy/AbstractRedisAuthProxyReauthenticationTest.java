@@ -125,6 +125,8 @@ class AbstractRedisAuthProxyReauthenticationTest {
             assertEquals(List.of("EXEC"), received(backend));
             assertEquals(List.of("AUTH", "backend-iam-user", "backend-password-iam-user"), received(backend));
             assertEquals(attempts + 1, proxy.authenticationAttempts.get());
+            // A sign-in inside the session is checked for the address the client connects from, as the first was.
+            assertEquals(client.getLocalAddress().getHostAddress(), proxy.sourceIp);
         }
     }
 
@@ -358,6 +360,7 @@ class AbstractRedisAuthProxyReauthenticationTest {
     private static final class TestProxy extends AbstractRedisAuthProxy {
         private final boolean authRequired;
         private final AtomicInteger authenticationAttempts = new AtomicInteger();
+        private volatile String sourceIp;
 
         private TestProxy(int backendPort, boolean authRequired, LongSupplier nanoTime) {
             super(Logger.getLogger(TestProxy.class), "test", "test", "reauthentication", "127.0.0.1",
@@ -371,8 +374,9 @@ class AbstractRedisAuthProxyReauthenticationTest {
         }
 
         @Override
-        protected boolean authenticate(String username, String password) {
+        protected boolean authenticate(String username, String password, String sourceIp) {
             authenticationAttempts.incrementAndGet();
+            this.sourceIp = sourceIp;
             return SECRETS.getOrDefault(username == null ? "default" : username, List.of()).contains(password);
         }
 

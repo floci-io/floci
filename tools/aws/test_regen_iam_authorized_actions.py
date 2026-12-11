@@ -25,6 +25,55 @@ def service(namespace: str, operations: dict[str, list[str]], actions: list[str]
     }
 
 
+# Lambda's two invocation actions with the keys the reference lists for them, which a function URL's invocation reads.
+LAMBDA_INVOKE = {"Name": "lambda", "Operations": [], "Actions": [
+    {"Name": "InvokeFunction", "ActionConditionKeys": ["lambda:EventSourceToken", "lambda:InvokedViaFunctionUrl"]},
+    {"Name": "InvokeFunctionUrl", "ActionConditionKeys": ["aws:ResourceTag/${TagKey}", "lambda:EventSourceToken",
+                                                          "lambda:FunctionArn", "lambda:FunctionUrlAuthType"]}]}
+
+
+
+def connect(namespace: str, formats: dict[str, str]) -> dict:
+    """A namespace's Connect action, on the resource types `formats` gives the ARN formats of, as the reference lists
+    the action an IAM authentication token needs."""
+    return {"Name": namespace, "Operations": [],
+            "Actions": [{"Name": "Connect", "Resources": [{"Name": name} for name in formats]}],
+            "Resources": [{"Name": name, "ARNFormats": [arn_format]} for name, arn_format in formats.items()]}
+
+
+# ElastiCache's and MemoryDB's Connect, which an IAM authentication token's connection is checked for.
+EC_CONNECT = connect("elasticache", {
+    "replicationgroup": "arn:${Partition}:elasticache:${Region}:${Account}:replicationgroup:${ReplicationGroupId}",
+    "serverlesscache": "arn:${Partition}:elasticache:${Region}:${Account}:serverlesscache:${ServerlessCacheName}",
+    "user": "arn:${Partition}:elasticache:${Region}:${Account}:user:${UserId}"})
+MDB_CONNECT = connect("memorydb", {"cluster": "arn:${Partition}:memorydb:${Region}:${Account}:cluster/${ClusterName}",
+                                   "user": "arn:${Partition}:memorydb:${Region}:${Account}:user/${UserName}"})
+# RDS's connect action, on its database users, spelled as the reference spells it.
+RDS_CONNECT = {"Name": "rds-db", "Operations": [],
+               "Actions": [{"Name": "connect", "Resources": [{"Name": "db-user"}]}],
+               "Resources": [{"Name": "db-user", "ARNFormats": ["arn:${Partition}:rds-db:${Region}:${Account}:dbuser:"
+                                                               "${DbiResourceId}/${DbUserName}"]}]}
+# Aurora DSQL's two connect actions, one for its admin role and one for every other, on its clusters.
+DSQL_CONNECT = {"Name": "dsql", "Operations": [],
+                "Actions": [{"Name": name, "Resources": [{"Name": "Cluster"}]}
+                            for name in ("DbConnect", "DbConnectAdmin", "GetCluster")],
+                "Resources": [{"Name": "Cluster", "ARNFormats": ["arn:${Partition}:dsql:${Region}:${Account}:cluster/"
+                                                                "${Identifier}"]},
+                              {"Name": "Stream", "ARNFormats": ["arn:${Partition}:dsql:${Region}:${Account}:cluster/"
+                                                               "${ClusterId}/stream/${StreamId}"]}]}
+
+
+def bearer(namespace: str) -> dict:
+    """A namespace's CallWithBearerToken, with no resource type and its BearerTokenType condition key, as the
+    reference lists the action controlling the use of an API key."""
+    return {"Name": namespace, "Operations": [],
+            "Actions": [{"Name": "CallWithBearerToken", "ActionConditionKeys": [f"{namespace}:BearerTokenType"]}]}
+
+
+# Amazon Bedrock's and Bedrock Mantle's CallWithBearerToken, which a call made with an API key is checked for.
+BEDROCK_BEARER = bearer("bedrock")
+MANTLE_BEARER = bearer("bedrock-mantle")
+
 ANCHOR_SERVICES = [
     service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
                     "DeleteMessageBatch": ["sqs:DeleteMessage"],
@@ -35,6 +84,13 @@ ANCHOR_SERVICES = [
     service("budgets", {"CreateBudget": ["aws-portal:ModifyBilling", "budgets:ModifyBudget", "budgets:TagResource"],
                         "DescribeBudgets": ["aws-portal:ViewBilling", "budgets:ViewBudget"]},
             ["ModifyBudget", "TagResource", "ViewBudget"]),
+    LAMBDA_INVOKE,
+    EC_CONNECT,
+    MDB_CONNECT,
+    RDS_CONNECT,
+    DSQL_CONNECT,
+    BEDROCK_BEARER,
+    MANTLE_BEARER,
 ]
 
 
@@ -64,12 +120,22 @@ def test_an_operation_with_no_action_is_missing_data_not_a_free_call():
     assert r.authorized_actions_from([service("elasticbeanstalk", {"AbortEnvironmentUpdate": []})]) == {}
 
 
-def test_an_action_in_another_namespace_is_not_vendored():
+def test_an_action_of_another_name_in_another_namespace_is_not_vendored():
+    # A lone iam:PassRole is the side permission, the operation's own action missing from the data.
+    assert r.authorized_actions_from([service("transcribe", {"UpdateLanguageModel": ["iam:PassRole"]})]) == {}
+
+
+def test_the_operations_own_name_in_another_namespace_is_the_operation_authorized_there():
     found = r.authorized_actions_from([
-        service("transcribe", {"UpdateLanguageModel": ["iam:PassRole"]}),
+        service("iotjobsdata", {"StartCommandExecution": ["iot:StartCommandExecution"]}, ["DescribeJobExecution"]),
         service("opensearch", {"AddTags": ["es:AddTags"]}),
     ])
-    assert found == {}
+    assert found == {"iotjobsdata": {"StartCommandExecution": "iot:StartCommandExecution"},
+                     "opensearch": {"AddTags": "es:AddTags"}}
+
+
+def test_the_operations_own_name_in_another_namespace_is_left_alone_where_its_namespace_has_that_action():
+    assert r.authorized_actions_from([service("svc", {"GetThing": ["other:GetThing"]}, ["GetThing"])]) == {}
 
 
 def test_an_operation_whose_own_name_is_also_an_action_is_left_alone():
@@ -249,6 +315,10 @@ def test_a_freshly_built_document_validates():
 def test_an_action_in_another_namespace_is_rejected():
     problems = r.validate(anchored({"sqs": {"PurgeQueueBatch": "sns:Publish"}}), [])
     assert any("not an action of sqs" in problem for problem in problems)
+
+
+def test_an_operation_mapped_to_its_own_name_under_another_namespace_validates():
+    assert r.validate(anchored({"iotjobsdata": {"StartCommandExecution": "iot:StartCommandExecution"}}), []) == []
 
 
 def test_an_operation_mapped_to_its_own_name_is_rejected():
@@ -916,6 +986,109 @@ def test_an_endpoint_operation_is_authorized_as_the_first_action_its_paths_requi
     assert r.companions([CLOUDWATCH], None, endpoints=ENDPOINTS) == always
 
 
+BEDROCK = service("bedrock", {
+    "Converse": ["bedrock:ApplyGuardrail", "bedrock:CallWithBearerToken", "bedrock:InvokeModel", "bedrock:InvokeTool"],
+    "ConverseStream": ["bedrock:ApplyGuardrail", "bedrock:CallWithBearerToken",
+                       "bedrock:InvokeModelWithResponseStream", "bedrock:InvokeTool"],
+    "InvokeModel": ["bedrock:ApplyGuardrail", "bedrock:InvokeModel"],
+    "StartAsyncInvoke": ["bedrock:CallWithBearerToken", "bedrock:InvokeModel", "bedrock:TagResource"],
+}, ["ApplyGuardrail", "CallWithBearerToken", "InvokeModel", "InvokeModelWithResponseStream", "InvokeTool",
+    "TagResource"])
+BEDROCK_REQUIRED = {"required": [
+    {"operation": "Converse", "sentence": "This operation requires permission for the bedrock:InvokeModel action on "
+                                          "both the inference target and the project.",
+     "action": "bedrock:InvokeModel"},
+    {"operation": "ConverseStream", "sentence": "This operation requires permission for the "
+                                                "bedrock:InvokeModelWithResponseStream action on both the inference "
+                                                "target and the project.",
+     "action": "bedrock:InvokeModelWithResponseStream"},
+    {"operation": "StartAsyncInvoke", "sentence": "This operation requires permission for the bedrock:InvokeModel "
+                                                  "action.",
+     "action": "bedrock:InvokeModel"},
+]}
+
+
+def test_an_operation_several_actions_authorize_is_the_one_its_api_reference_page_requires():
+    # The reference lists Converse with four actions and publishes no bedrock:Converse, so it alone would leave the
+    # operation checked as an action no policy can grant.
+    assert r.authorized_actions_from([BEDROCK]) == {}
+    assert r.authorized_actions([BEDROCK], required=BEDROCK_REQUIRED) == {"bedrock": {
+        "Converse": "bedrock:InvokeModel", "ConverseStream": "bedrock:InvokeModelWithResponseStream",
+        "StartAsyncInvoke": "bedrock:InvokeModel"}}
+    document = anchored(r.authorized_actions([BEDROCK], required=BEDROCK_REQUIRED))
+    assert r.validate(document, []) == []
+
+
+def test_a_required_action_of_an_operation_or_namespace_the_reference_does_not_list_is_left_alone():
+    assert r.required_actions([], BEDROCK_REQUIRED) == {}
+    assert r.required_actions([BEDROCK], None) == {}
+    only_invoke = service("bedrock", {"InvokeModel": ["bedrock:InvokeModel"]}, ["InvokeModel"])
+    assert r.required_actions([only_invoke], BEDROCK_REQUIRED) == {}
+
+
+@pytest.mark.parametrize("reference", [
+    # The page's action is not among those the reference lists for the operation.
+    service("bedrock", {"Converse": ["bedrock:ApplyGuardrail", "bedrock:InvokeTool"]},
+            ["ApplyGuardrail", "InvokeModel", "InvokeTool"]),
+    # The reference has since published an action of the operation's own name.
+    service("bedrock", {"Converse": ["bedrock:Converse", "bedrock:InvokeModel"]}, ["Converse", "InvokeModel"]),
+])
+def test_a_required_action_the_reference_no_longer_agrees_with_fails_the_generation(reference):
+    with pytest.raises(ValueError, match="the API reference requires bedrock:InvokeModel"):
+        r.required_actions([reference], {"required": BEDROCK_REQUIRED["required"][:1]})
+
+
+AVP = service("verifiedpermissions", {"BatchIsAuthorized": [], "IsAuthorized": []}, ["IsAuthorized"])
+AVP_REQUIRED = {"required": [
+    {"operation": "BatchIsAuthorized", "sentences": [
+        "The BatchIsAuthorized operation doesn't have its own IAM permission.",
+        "To authorize this operation for AWS principals, include the permission verifiedpermissions:IsAuthorized in "
+        "their IAM policies."],
+     "action": "verifiedpermissions:IsAuthorized"},
+]}
+
+
+def test_an_operation_the_reference_lists_no_action_for_is_the_one_its_api_reference_page_includes():
+    # The reference lists BatchIsAuthorized with no authorized action and publishes no action of its name.
+    assert r.authorized_actions_from([AVP]) == {}
+    assert r.authorized_actions([AVP], required=AVP_REQUIRED) == {
+        "verifiedpermissions": {"BatchIsAuthorized": "verifiedpermissions:IsAuthorized"}}
+
+
+@pytest.mark.parametrize("reference", [
+    # The page's action is not one the namespace publishes.
+    service("verifiedpermissions", {"BatchIsAuthorized": []}, ["GetPolicy"]),
+    # The reference has since published an action of the operation's own name.
+    service("verifiedpermissions", {"BatchIsAuthorized": []}, ["BatchIsAuthorized", "IsAuthorized"]),
+    # The reference now lists what authorizes it, and the page's action is not among them.
+    service("verifiedpermissions", {"BatchIsAuthorized": ["verifiedpermissions:GetPolicy"]},
+            ["GetPolicy", "IsAuthorized"]),
+])
+def test_a_required_action_of_an_operation_listed_with_none_fails_where_the_reference_disagrees(reference):
+    with pytest.raises(ValueError, match="the API reference requires verifiedpermissions:IsAuthorized"):
+        r.required_actions([reference], AVP_REQUIRED)
+
+
+def test_every_vendored_api_reference_s_required_actions_are_loaded():
+    loaded = r.load_required_actions()
+    assert {entry["operation"] for entry in loaded["required"]} >= {
+        "Converse", "BatchIsAuthorized", "BatchIsAuthorizedWithToken", "BatchGetPolicy"}
+    assert r.load_required_actions(()) is None
+
+
+def test_a_required_action_disagreeing_with_the_reference_s_one_answer_fails_the_generation():
+    # The reference's own rule gives an operation named after one of its actions that action; a page requiring
+    # another leaves which one AWS checks unknown.
+    prefixed = service("bedrock", {"InvokeModelConverse": [
+        "bedrock:ApplyGuardrail", "bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]},
+        ["ApplyGuardrail", "InvokeModel", "InvokeModelWithResponseStream"])
+    assert r.authorized_actions_from([prefixed]) == {"bedrock": {"InvokeModelConverse": "bedrock:InvokeModel"}}
+    with pytest.raises(ValueError, match="the reference gives bedrock:InvokeModel, the API reference "
+                                         "bedrock:InvokeModelWithResponseStream"):
+        r.authorized_actions([prefixed], required={"required": [
+            {"operation": "InvokeModelConverse", "sentence": "s", "action": "bedrock:InvokeModelWithResponseStream"}]})
+
+
 def test_endpoint_operations_join_the_file_sorted_and_validate():
     renamed = r.with_endpoint_operations({"cloudwatch": {"GetLookupData": "cloudwatch:GetLookup"},
                                           "sqs": {"SendMessageBatch": "sqs:SendMessage"}}, [CLOUDWATCH], ENDPOINTS)
@@ -1113,3 +1286,450 @@ def test_the_built_document_carries_the_vendored_mapping_and_a_malformed_one_is_
     assert r.validate(document, []) == []
     assert ("webIdentityClaims is not each key with the claim it is read from, and the claims a token's audience is "
             "read from, which one key reads") in r.validate(dict(document, webIdentityClaims=broken), [])
+
+
+# --------------------------------------------------------------------------- #
+# webIdentitySession: the claims a web identity token names, limits and authorizes its session with
+# --------------------------------------------------------------------------- #
+SESSION_CLAIMS = {
+    "sessionName": {"member": "RoleSessionName", "claim": "https://aws.amazon.com/role_session_name",
+                    "refused": "ValidationError", "invalid": "InvalidIdentityToken", "sentences": ["a sentence"]},
+    "sessionDuration": {"member": "DurationSeconds", "claim": "https://aws.amazon.com/session_duration", "least": 900,
+                        "most": 43200, "invalid": "InvalidIdentityToken", "sentences": ["a sentence"]},
+    "sessionRole": {"member": "RoleArn", "claim": "https://aws.amazon.com/roles", "invalid": "InvalidIdentityToken",
+                    "key": "sts:RoleAuthorizedByIdp", "authorized": "true", "unclaimed": "false", "delimiter": ";",
+                    "sentences": ["a sentence"], "guideSentences": ["a sentence"]},
+}
+
+
+def test_a_web_identity_session_is_named_limited_and_authorized_by_the_claims_the_api_reference_gives():
+    assert r.web_identity_session(SESSION_CLAIMS) == {
+        "name": {"claim": "https://aws.amazon.com/role_session_name", "member": "RoleSessionName",
+                 "refused": "ValidationError", "invalid": "InvalidIdentityToken"},
+        "duration": {"claim": "https://aws.amazon.com/session_duration", "member": "DurationSeconds", "least": 900,
+                     "most": 43200, "invalid": "InvalidIdentityToken"},
+        "role": {"claim": "https://aws.amazon.com/roles", "member": "RoleArn", "invalid": "InvalidIdentityToken",
+                 "key": "sts:RoleAuthorizedByIdp", "authorized": "true", "unclaimed": "false", "delimiter": ";"}}
+
+
+def test_the_vendored_session_claims_are_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_web_identity_session(tmp_path / "missing.json")
+
+
+NAMED = r.web_identity_session(SESSION_CLAIMS)
+
+
+@pytest.mark.parametrize("broken", [
+    {"name": NAMED["name"]},
+    dict(NAMED, extra={}),
+    dict(NAMED, name=dict(NAMED["name"], claim="role_session_name")),
+    dict(NAMED, name=dict(NAMED["name"], refused="")),
+    dict(NAMED, name={key: value for key, value in NAMED["name"].items() if key != "invalid"}),
+    dict(NAMED, duration=dict(NAMED["duration"], least=43200)),
+    dict(NAMED, duration=dict(NAMED["duration"], least=0)),
+    dict(NAMED, duration=dict(NAMED["duration"], most="43200")),
+    dict(NAMED, duration=dict(NAMED["duration"], least=True)),
+    dict(NAMED, duration=dict(NAMED["duration"], claim="https://example.com/session_duration")),
+    {key: value for key, value in NAMED.items() if key != "role"},
+    dict(NAMED, role=dict(NAMED["role"], key="RoleAuthorizedByIdp")),
+    dict(NAMED, role=dict(NAMED["role"], unclaimed="true")),
+    dict(NAMED, role=dict(NAMED["role"], authorized="yes")),
+    dict(NAMED, role=dict(NAMED["role"], delimiter=";;")),
+    dict(NAMED, role=dict(NAMED["role"], delimiter="a")),
+    dict(NAMED, role={key: value for key, value in NAMED["role"].items() if key != "delimiter"}),
+    [],
+    {},
+    None,
+])
+def test_the_built_document_carries_the_vendored_session_claims_and_malformed_ones_are_refused(broken):
+    document = r.build(ANCHOR_SERVICES, "a test", [])
+    assert document["webIdentitySession"] == r.web_identity_session(r.load_web_identity_session())
+    assert document["webIdentitySession"]["name"]["claim"] == "https://aws.amazon.com/role_session_name"
+    assert r.validate(document, []) == []
+    broken_document = dict(document, webIdentitySession=broken)
+    if broken is None:
+        del broken_document["webIdentitySession"]
+    assert ("webIdentitySession is not the claims naming, limiting and authorizing a session, each with its member and "
+            "error codes, the seconds the limiting one takes and the key the authorizing one sets") \
+        in r.validate(broken_document, [])
+
+
+# --------------------------------------------------------------------------- #
+# scope_namespaces: the namespace of a name a client signs or is routed under
+# --------------------------------------------------------------------------- #
+def listed(namespace: str, clients: dict[str, list[str]], actions: list[str] | None = None) -> dict:
+    """A reference document listing each client's operations, none authorized by an action of another name."""
+    return {
+        "Name": namespace,
+        "Actions": [{"Name": name} for name in (actions or [])],
+        "Operations": [{"Name": operation, "AuthorizedActions": [], "SDK": [{"Name": client, "Package": "Boto3"}]}
+                       for client, operations in clients.items() for operation in operations],
+    }
+
+
+def test_a_signing_name_and_endpoint_prefix_that_are_no_namespace_take_the_clients():
+    documents = [listed("iot", {"iot-data": ["Publish"], "iot": ["DescribeThing"]})]
+    metadata = {"iot-data": {"signingName": "iotdata", "endpointPrefix": "data-ats.iot"},
+                "iot": {"endpointPrefix": "iot"}}
+    assert r.scope_namespaces(documents, metadata) == {"data-ats.iot": "iot", "iot-data": "iot", "iotdata": "iot"}
+
+
+def test_the_endpoint_prefix_signs_a_client_whose_model_gives_no_signing_name():
+    documents = [listed("cloudwatch", {"cloudwatch": ["PutMetricData"]})]
+    assert r.scope_namespaces(documents, {"cloudwatch": {"endpointPrefix": "monitoring"}}) == {"monitoring": "cloudwatch"}
+
+
+def test_a_name_that_is_a_namespace_is_never_moved():
+    # EventBridge V2 signs events, a namespace; its endpoint prefix eventsv2 is none.
+    documents = [listed("events", {"eventbridgev2": ["CreateSubscriber"]}), listed("eventbridgev2", {})]
+    metadata = {"eventbridgev2": {"signingName": "events", "endpointPrefix": "eventsv2"}}
+    assert r.scope_namespaces(documents, metadata) == {"eventsv2": "events"}
+
+
+def test_a_name_the_reference_gives_no_one_namespace_is_left_out():
+    documents = [listed("one", {"split": ["GetOne"], "first": ["GetFirst"]}),
+                 listed("two", {"split": ["GetTwo"], "second": ["GetSecond"]})]
+    metadata = {"split": {"endpointPrefix": "split"}, "first": {"endpointPrefix": "shared"},
+                "second": {"endpointPrefix": "shared"}}
+    assert r.scope_namespaces(documents, metadata) == {"first": "one", "second": "two"}
+
+
+def test_a_client_botocore_does_not_model_goes_by_its_own_name():
+    assert r.scope_namespaces([listed("iotjobsdata", {"iot-jobs-data": ["DescribeJobExecution"]})], {}) \
+        == {"iot-jobs-data": "iotjobsdata"}
+
+
+def test_the_routed_namespaces_read_a_scope_that_is_no_namespace_under_its_namespace():
+    routes = {"models": {"iot": {"credentialScope": "iot", "operations": {"DescribeThing": {"method": "GET"}}},
+                         "iot-data": {"credentialScope": "iotdata", "operations": {"Publish": {"method": "POST"}}}}}
+    scopes = {"iotdata": "iot"}
+    assert r.routed_namespaces(routes, scopes) == ["iot"]
+    assert r.route_methods(routes, scopes) == {"iot": {"DescribeThing": ["GET"], "Publish": ["POST"]}}
+
+
+@pytest.mark.parametrize("scopes", [
+    {"b": "iot", "a": "iot"},
+    {"iot": "iot"},
+    {"iotdata": "Not A Namespace"},
+    {"bad name!": "iot"},
+    ["iotdata"],
+])
+def test_a_malformed_scope_table_is_rejected(scopes):
+    document = anchored()
+    document["scopeNamespaces"] = scopes
+    assert any("scopeNamespaces" in problem for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# function_url_invocation: what a Lambda function URL invocation is checked for
+# --------------------------------------------------------------------------- #
+def url_statement(action: str, operator: str, key: str, value: str) -> dict:
+    return {"Effect": "Allow", "Principal": "*", "Action": action, "Resource": "arn:aws:lambda:us-east-1:1:function:f",
+            "Condition": {operator: {key: value}}}
+
+
+def url_auth_type(auth_type: str, actions: list[str] | None = None, statements: list[dict] | None = None) -> dict:
+    return {"authType": auth_type,
+            "required": {"paragraph": f"If you choose the {auth_type} auth type, ...",
+                         "actions": actions or ["lambda:InvokeFunctionUrl", "lambda:InvokeFunction"]},
+            "example": statements if statements is not None else [
+                url_statement("lambda:InvokeFunctionUrl", "StringEquals", "lambda:FunctionUrlAuthType", auth_type),
+                url_statement("lambda:InvokeFunction", "Bool", "lambda:InvokedViaFunctionUrl", "true")]}
+
+
+# The governance section's key describing what a URL has, with the member the actions configuring a URL set.
+URL_KEYS = [{"key": "lambda:FunctionUrlAuthType", "operations": ["CreateFunctionUrlConfig", "UpdateFunctionUrlConfig"],
+             "member": "AuthType", "row": "...", "says": ["..."]}]
+URL_PERMISSIONS = {"authTypes": [url_auth_type("AWS_IAM"), url_auth_type("NONE")], "keys": URL_KEYS}
+URL_MEMBERS = {"FunctionUrl": "FunctionUrl", "FunctionArn": "FunctionArn", "AuthType": "FunctionUrlAuthType",
+               "InvokeMode": "InvokeMode"}
+
+
+def test_a_function_url_invocation_needs_the_actions_the_guide_names_with_the_keys_it_carries():
+    assert r.function_url_invocation([LAMBDA_INVOKE], URL_PERMISSIONS, URL_MEMBERS) == {"actions": [
+        {"action": "lambda:InvokeFunctionUrl", "keys": {
+            # Each example gives its own auth type: the stored URL's member the page says the key describes.
+            "lambda:FunctionArn": {"member": "FunctionArn"},
+            "lambda:FunctionUrlAuthType": {"member": "AuthType"}}},
+        # Every example gives one value; no member of the URL is named as lambda:EventSourceToken.
+        {"action": "lambda:InvokeFunction", "keys": {"lambda:InvokedViaFunctionUrl": {"value": "true"}}}]}
+
+
+def test_no_guide_or_no_lambda_reference_gives_no_function_url_invocation():
+    assert r.function_url_invocation([LAMBDA_INVOKE], None, URL_MEMBERS) == {}
+    assert r.function_url_invocation([CLOUDWATCH], URL_PERMISSIONS, URL_MEMBERS) == {}
+
+
+@pytest.mark.parametrize(("auth_types", "message"), [
+    ([url_auth_type("AWS_IAM"), url_auth_type("NONE", ["lambda:InvokeFunctionUrl"])],
+     "names .* for NONE but"),
+    ([url_auth_type("AWS_IAM", statements=[url_statement("lambda:InvokeFunctionUrl", "StringEquals",
+                                                         "lambda:FunctionUrlAuthType", "AWS_IAM")]),
+      url_auth_type("NONE")], "AWS_IAM example grants .* but its paragraph names"),
+    # A paragraph read as naming fewer actions than its example grants: the table would drop a check.
+    ([url_auth_type("AWS_IAM", ["lambda:InvokeFunctionUrl"]), url_auth_type("NONE", ["lambda:InvokeFunctionUrl"])],
+     "AWS_IAM example grants .* but its paragraph names"),
+    ([url_auth_type("AWS_IAM", ["lambda:InvokeFunctionUrl", "lambda:InvokeUrl"],
+                    [url_statement("lambda:InvokeFunctionUrl", "StringEquals", "lambda:FunctionUrlAuthType",
+                                   "AWS_IAM"), url_statement("lambda:InvokeUrl", "Bool", "lambda:Url", "true")]),
+      url_auth_type("NONE", ["lambda:InvokeFunctionUrl", "lambda:InvokeUrl"],
+                    [url_statement("lambda:InvokeFunctionUrl", "StringEquals", "lambda:FunctionUrlAuthType", "NONE"),
+                     url_statement("lambda:InvokeUrl", "Bool", "lambda:Url", "true")])],
+     "which the reference does not list"),
+    ([url_auth_type("AWS_IAM", statements=[
+        url_statement("lambda:InvokeFunctionUrl", "StringEquals", "lambda:Principal", "AWS_IAM"),
+        url_statement("lambda:InvokeFunction", "Bool", "lambda:InvokedViaFunctionUrl", "true")]),
+      url_auth_type("NONE")], "which the reference does not list for it"),
+    ([url_auth_type("AWS_IAM", statements=[
+        url_statement("lambda:InvokeFunctionUrl", "StringEquals", "lambda:FunctionUrlAuthType", "AWS_IAM"),
+        url_statement("lambda:InvokeFunction", "Bool", "lambda:InvokedViaFunctionUrl", "false")]),
+      url_auth_type("NONE")], "neither each auth type's own nor one value for all"),
+])
+def test_function_url_permissions_that_no_longer_say_one_thing_fail_the_generation(auth_types, message):
+    with pytest.raises(ValueError, match=message):
+        r.function_url_invocation([LAMBDA_INVOKE], {"authTypes": auth_types, "keys": URL_KEYS}, URL_MEMBERS)
+
+
+@pytest.mark.parametrize("described", [[], [{**URL_KEYS[0], "member": "Type"}]])
+def test_an_auth_type_key_the_page_gives_no_member_of_the_stored_url_fails_the_generation(described):
+    with pytest.raises(ValueError, match="lambda:FunctionUrlAuthType for lambda:InvokeFunctionUrl .* neither"):
+        r.function_url_invocation([LAMBDA_INVOKE], {**URL_PERMISSIONS, "keys": described}, URL_MEMBERS)
+
+
+@pytest.mark.parametrize("invocation", [
+    None,
+    {"actions": []},
+    {"actions": [{"action": "iam:PassRole", "keys": {}}]},
+    {"actions": [{"action": "lambda:InvokeFunction", "keys": {"lambda:InvokedViaFunctionUrl": {}}}]},
+    {"actions": [{"action": "lambda:InvokeFunction",
+                  "keys": {"lambda:InvokedViaFunctionUrl": {"member": "A", "value": "true"}}}]},
+    {"actions": [{"action": "lambda:InvokeFunctionUrl", "keys": {"lambda:FunctionUrlAuthType": {"member": "AuthType"},
+                                                                  "lambda:FunctionArn": {"member": "FunctionArn"}}}]},
+    {"actions": [{"action": "lambda:InvokeFunction", "keys": {}}, {"action": "lambda:InvokeFunction", "keys": {}}]},
+])
+def test_a_malformed_function_url_invocation_is_rejected(invocation):
+    document = anchored()
+    document["functionUrlInvocation"] = invocation
+    assert any(problem.startswith("functionUrlInvocation") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# auth_tokens: what an IAM authentication token's connection is checked for
+# --------------------------------------------------------------------------- #
+def token_page(namespace: str, action: str, resources: list[str] | str, context: list[dict] | None = None,
+               roles: dict[str, str] | None = None) -> dict:
+    return {"namespace": namespace, "page": f"https://docs.aws.amazon.com/{namespace}/auth-iam.html",
+            "sentence": f"The IAM identity needs an associated policy to grant the {action} action to the ...",
+            "action": action,
+            "roles": [{"sentence": f"Use {role_action} if you're using the {role} role.", "role": role,
+                       "action": role_action} for role, role_action in (roles or {}).items()],
+            "example": [{"Effect": "Allow", "Action": [action], "Resource": resources}],
+            "contextKeys": context or []}
+
+
+def keys_listed(resources: str, keys: list[str]) -> dict:
+    """A guide's sentence listing the global condition keys a token connection to `resources` carries."""
+    return {"sentence": f"When using IAM authentication with {resources}, ... are supported.", "resources": resources,
+            "keys": keys}
+
+
+SERVERLESS_KEYS = keys_listed("serverless caches with a VPC endpoint",
+                              ["aws:VpcSourceIp", "aws:SourceVpc", "aws:SourceVpce", "aws:CurrentTime",
+                               "aws:EpochTime", "aws:ResourceTag/%s"])
+GROUP_KEYS = keys_listed("replication groups", ["aws:SourceIp", "aws:ResourceTag/%s"])
+EC_ARNS = ["arn:aws:elasticache:us-east-1:123456789012:serverlesscache:cache-01",
+           "arn:aws:elasticache:us-east-1:123456789012:user:iam-user-01"]
+TOKEN_PERMISSIONS = {"namespaces": [
+    token_page("elasticache", "elasticache:Connect", EC_ARNS, [SERVERLESS_KEYS, GROUP_KEYS]),
+    token_page("memorydb", "memorydb:Connect", ["arn:aws:memorydb:us-east-1:123456789012:cluster/cluster-01",
+                                                "arn:aws:memorydb:us-east-1:123456789012:user/iam-user-01"])]}
+
+
+def test_a_token_connection_needs_the_action_each_guide_names_as_the_reference_spells_it():
+    lower = {"namespaces": [TOKEN_PERMISSIONS["namespaces"][0],
+                            {**TOKEN_PERMISSIONS["namespaces"][1], "action": "memorydb:connect"}]}
+    expected = {"elasticache": {"action": "elasticache:Connect", "contextKeys": {
+                    "replicationgroup": ["aws:SourceIp", "aws:ResourceTag/%s"],
+                    "serverlesscache": ["aws:VpcSourceIp", "aws:SourceVpc", "aws:SourceVpce", "aws:CurrentTime",
+                                        "aws:EpochTime", "aws:ResourceTag/%s"]}, "roles": {}},
+                "memorydb": {"action": "memorydb:Connect", "contextKeys": {}, "roles": {}}}
+    assert r.auth_tokens([EC_CONNECT, MDB_CONNECT], TOKEN_PERMISSIONS) == expected
+    assert r.auth_tokens([EC_CONNECT, MDB_CONNECT], lower) == expected
+
+
+DSQL_CLUSTER = "arn:aws:dsql:us-east-1:123456789012:cluster/my-cluster"
+DSQL_PAGE = token_page("dsql", "dsql:DbConnect", DSQL_CLUSTER,
+                       [{**keys_listed("cluster", ["aws:SourceVpc", "aws:SourceIp"]),
+                         "resourcesSentence": "When someone tries to connect to your Aurora DSQL cluster, ..."}],
+                       {"admin": "dsql:dbconnectadmin"})
+
+
+def test_a_database_role_the_guide_names_another_action_for_needs_that_one():
+    # "Use dsql:DbConnectAdmin if you're using the admin role", spelled here in lower case, which names the same action;
+    # the statement grants it on one cluster, as the guide's sample does, and its key sentence names the cluster.
+    assert r.auth_tokens([DSQL_CONNECT], {"namespaces": [DSQL_PAGE]}) == {
+        "dsql": {"action": "dsql:DbConnect", "contextKeys": {"Cluster": ["aws:SourceVpc", "aws:SourceIp"]},
+                 "roles": {"admin": "dsql:DbConnectAdmin"}}}
+
+
+@pytest.mark.parametrize(("resources", "named"), [
+    ("replication groups", "replicationgroup"),
+    ("serverless caches with a VPC endpoint", "serverlesscache"),
+    ("users", "user"),
+    ("cache clusters", None),
+])
+def test_a_sentence_s_resources_name_the_type_they_spell(resources, named):
+    assert r._named_type(resources, {"replicationgroup", "serverlesscache", "user"}) == named
+
+
+def test_no_guide_gives_no_token_connection():
+    assert r.auth_tokens([EC_CONNECT, MDB_CONNECT], None) == {}
+
+
+@pytest.mark.parametrize(("pages", "documents", "message"), [
+    ([token_page("elasticache", "elasticache:Connect",
+                 ["arn:aws:elasticache:us-east-1:1:replicationgroup:g"])], [MDB_CONNECT], "gives no document for"),
+    ([token_page("elasticache", "elasticache:Authenticate",
+                 ["arn:aws:elasticache:us-east-1:1:replicationgroup:g"])], [EC_CONNECT], "does not list"),
+    # A cache cluster is no resource type the reference lists for Connect.
+    ([token_page("elasticache", "elasticache:Connect", ["arn:aws:elasticache:us-east-1:1:cluster:c",
+                                                        "arn:aws:elasticache:us-east-1:1:user:u"])], [EC_CONNECT],
+     "fit no resource type"),
+    ([token_page("memorydb", "memorydb:Connect", ["arn:aws:memorydb:us-east-1:1:cluster/"])], [MDB_CONNECT],
+     "fit no resource type"),
+    ([token_page("memorydb", "memorydb:Connect", [])], [MDB_CONNECT], "fit no resource type"),
+    ([token_page("memorydb", "memorydb:Connect", ["arn:aws:memorydb:us-east-1:1:cluster/c"])] * 2, [MDB_CONNECT],
+     "twice"),
+    # A cache cluster is no resource type of Connect, and a type gets its keys from one sentence.
+    ([token_page("elasticache", "elasticache:Connect", EC_ARNS, [keys_listed("cache clusters", ["aws:SourceIp"])])],
+     [EC_CONNECT], "spells no one resource type"),
+    ([token_page("elasticache", "elasticache:Connect", EC_ARNS, [GROUP_KEYS, GROUP_KEYS])], [EC_CONNECT],
+     "spells no one resource type"),
+    ([token_page("elasticache", "elasticache:Connect", EC_ARNS, [keys_listed("replication groups", [])])],
+     [EC_CONNECT], "spells no one resource type"),
+    # A role's action has to be one the reference lists, and another than the one for every other role.
+    ([{**DSQL_PAGE, "roles": [{**DSQL_PAGE["roles"][0], "action": "dsql:DbConnectRoot"}]}], [DSQL_CONNECT],
+     "does not list"),
+    ([{**DSQL_PAGE, "roles": [{**DSQL_PAGE["roles"][0], "action": "dsql:DbConnect"}]}], [DSQL_CONNECT],
+     "names a database role twice, or the action for every other role for one"),
+    ([{**DSQL_PAGE, "roles": DSQL_PAGE["roles"] * 2}], [DSQL_CONNECT],
+     "names a database role twice, or the action for every other role for one"),
+    ([token_page("dsql", "dsql:DbConnect", "arn:aws:dsql:us-east-1:1:witness/w")], [DSQL_CONNECT],
+     "fit no resource type"),
+    # An ARN fits the action its own statement grants: a cluster is no stream, whatever DbConnect acts on.
+    ([{**DSQL_PAGE, "example": [*DSQL_PAGE["example"], {"Effect": "Allow", "Action": "dsql:DbConnectAdmin",
+                                                         "Resource": DSQL_CLUSTER}]}],
+     [{**DSQL_CONNECT, "Actions": [{"Name": "DbConnect", "Resources": [{"Name": "Cluster"}]},
+                                   {"Name": "DbConnectAdmin", "Resources": [{"Name": "Stream"}]}]}],
+     "fit no resource type"),
+])
+def test_token_permissions_that_no_longer_say_one_thing_fail_the_generation(pages, documents, message):
+    with pytest.raises(ValueError, match=message):
+        r.auth_tokens(documents, {"namespaces": pages})
+
+
+@pytest.mark.parametrize("tokens", [
+    None,
+    {},
+    {"memorydb": {"action": "memorydb:Connect", "contextKeys": {}, "roles": {}},
+     "elasticache": {"action": "elasticache:Connect", "contextKeys": {}, "roles": {}}},
+    {"elasticache": {"action": "memorydb:Connect", "contextKeys": {}, "roles": {}}},
+    {"elasticache": {"action": "elasticache:", "contextKeys": {}, "roles": {}}},
+    {"elasticache": {"action": "elasticache:Connect", "keys": {}, "roles": {}}},
+    {"elasticache": "elasticache:Connect"},
+    {"elasticache": {"action": "elasticache:Connect"}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {}}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": [], "roles": {}}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {"user": [], "replicationgroup": ["aws:SourceIp"]},
+                     "roles": {}}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {"replicationgroup": []}, "roles": {}}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {"replicationgroup": ["elasticache:Key"]},
+                     "roles": {}}},
+    {"dsql": {"action": "dsql:DbConnect", "contextKeys": {}, "roles": []}},
+    {"dsql": {"action": "dsql:DbConnect", "contextKeys": {}, "roles": {"admin": "rds-db:connect"}}},
+    {"dsql": {"action": "dsql:DbConnect", "contextKeys": {}, "roles": {"admin": "dsql:DbConnect"}}},
+    {"dsql": {"action": "dsql:DbConnect", "contextKeys": {}, "roles": {"Admin": "dsql:DbConnectAdmin"}}},
+    {"dsql": {"action": "dsql:DbConnect", "contextKeys": {},
+              "roles": {"reader": "dsql:DbConnectReader", "admin": "dsql:DbConnectAdmin"}}},
+])
+def test_a_malformed_token_connection_is_rejected(tokens):
+    document = anchored()
+    document["authTokens"] = tokens
+    assert any(problem.startswith("authTokens") for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# bearer_tokens: what a call made with a bearer token is checked for
+# --------------------------------------------------------------------------- #
+BEARER_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys-permissions.html"
+
+
+def bearer_page(pairs: list[tuple[str, str]], values: list[tuple[str, str]] | None = None) -> dict:
+    """The guide's page pairing each action with its condition key, and giving the key's value for each kind of key."""
+    return {"page": BEARER_PAGE, "sentence": "Use ... with ...",
+            "pairs": [{"action": action, "conditionKey": key} for action, key in pairs],
+            "values": [{"sentence": f"{value} - Specifies {term} Amazon Bedrock API keys in the condition.",
+                        "value": value, "term": term}
+                       for value, term in values or [("SHORT_TERM", "short-term"), ("LONG_TERM", "long-term")]]}
+
+
+BEARER_PERMISSIONS = {"bearerTokens": [bearer_page([
+    ("bedrock:CallWithBearerToken", "bedrock:bearerTokenType"),
+    ("bedrock-mantle:CallWithBearerToken", "bedrock-mantle:bearerTokenType")])]}
+
+
+def test_a_bearer_token_call_needs_the_action_the_guide_pairs_with_its_key_as_the_reference_spells_them():
+    expected = {namespace: {"action": f"{namespace}:CallWithBearerToken",
+                            "conditionKey": f"{namespace}:BearerTokenType",
+                            "longTerm": "LONG_TERM", "shortTerm": "SHORT_TERM"}
+                for namespace in ("bedrock", "bedrock-mantle")}
+    assert r.bearer_tokens([BEDROCK_BEARER, MANTLE_BEARER], BEARER_PERMISSIONS) == expected
+    assert list(r.bearer_tokens([MANTLE_BEARER, BEDROCK_BEARER], BEARER_PERMISSIONS)) == ["bedrock", "bedrock-mantle"]
+    lower = {"bearerTokens": [bearer_page([("bedrock:callwithbearertoken", "bedrock:bearertokentype")])]}
+    assert r.bearer_tokens([BEDROCK_BEARER], lower) == {"bedrock": expected["bedrock"]}
+    assert r.bearer_tokens([BEDROCK_BEARER], None) == {}
+
+
+@pytest.mark.parametrize(("pages", "documents", "message"), [
+    ([bearer_page([("bedrock:CallWithBearerToken", "bedrock:bearerTokenType")])], [MANTLE_BEARER],
+     "gives no document for bedrock"),
+    ([bearer_page([("bedrock:CallWithApiKey", "bedrock:bearerTokenType")])], [BEDROCK_BEARER],
+     "api-keys-permissions.html names bedrock:CallWithApiKey, which the reference does not list"),
+    ([bearer_page([("bedrock:CallWithBearerToken", "bedrock:apiKeyType")])], [BEDROCK_BEARER],
+     "does not list among its condition keys"),
+    ([bearer_page([("bedrock:CallWithBearerToken", "bedrock:bearerTokenType")])] * 2, [BEDROCK_BEARER], "twice"),
+    ([bearer_page([("bedrock:CallWithBearerToken", "bedrock:bearerTokenType")],
+                  [("SHORT_TERM", "short-term"), ("TEMPORARY", "short-term")])], [BEDROCK_BEARER],
+     "not for short-term and long-term keys"),
+])
+def test_bearer_token_permissions_that_no_longer_say_one_thing_fail_the_generation(pages, documents, message):
+    with pytest.raises(ValueError, match=message):
+        r.bearer_tokens(documents, {"bearerTokens": pages})
+
+
+@pytest.mark.parametrize("tokens", [
+    None,
+    {},
+    {"bedrock-mantle": {"action": "bedrock-mantle:CallWithBearerToken", "conditionKey": "bedrock-mantle:BearerTokenType",
+                        "longTerm": "LONG_TERM", "shortTerm": "SHORT_TERM"},
+     "bedrock": {"action": "bedrock:CallWithBearerToken", "conditionKey": "bedrock:BearerTokenType",
+                 "longTerm": "LONG_TERM", "shortTerm": "SHORT_TERM"}},
+    {"bedrock": {"action": "bedrock-mantle:CallWithBearerToken", "conditionKey": "bedrock:BearerTokenType",
+                 "longTerm": "LONG_TERM", "shortTerm": "SHORT_TERM"}},
+    {"bedrock": {"action": "bedrock:CallWithBearerToken", "conditionKey": "aws:BearerTokenType",
+                 "longTerm": "LONG_TERM", "shortTerm": "SHORT_TERM"}},
+    {"bedrock": {"action": "bedrock:CallWithBearerToken", "conditionKey": "bedrock:BearerTokenType",
+                 "longTerm": "LONG_TERM", "shortTerm": "LONG_TERM"}},
+    {"bedrock": {"action": "bedrock:CallWithBearerToken", "conditionKey": "bedrock:BearerTokenType",
+                 "longTerm": "long_term", "shortTerm": "SHORT_TERM"}},
+    {"bedrock": {"action": "bedrock:CallWithBearerToken", "conditionKey": "bedrock:BearerTokenType",
+                 "shortTerm": "SHORT_TERM"}},
+    {"bedrock": {"action": "bedrock:CallWithBearerToken", "conditionKey": "bedrock:BearerTokenType",
+                 "longTerm": "LONG_TERM", "shortTerm": "SHORT_TERM", "values": []}},
+    {"bedrock": "bedrock:CallWithBearerToken"},
+])
+def test_a_malformed_bearer_token_section_is_rejected(tokens):
+    document = anchored()
+    document["bearerTokens"] = tokens
+    assert any(problem.startswith("bearerTokens") for problem in r.validate(document, []))

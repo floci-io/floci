@@ -15,6 +15,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 import static io.restassured.RestAssured.given;
@@ -435,6 +436,29 @@ public final class EnforcementFixtures {
     }
 
     /**
+     * Creates a versioned bucket holding {@code present.txt}, and {@code deleted.txt} under a delete
+     * marker, registering its removal with {@code cleanup} as soon as it exists, and returns its name.
+     * Both objects hold a two-line CSV body, so SelectObjectContent can read {@code present.txt}.
+     *
+     * @param signer a request signer, such as {@code S3RequestSigner}, for an identity allowed to
+     *               create, version, write to and remove the bucket
+     */
+    public static String createBucketWithDeleteMarker(PartitionCleanup cleanup, int port, Filter signer) {
+        String bucket = "missing-list-" + UUID.randomUUID().toString().substring(0, 8);
+        given().port(port).filter(signer).when().put("/" + bucket).then().statusCode(200);
+        cleanup.register(() -> removeBucket(port, signer, bucket));
+        given().port(port).filter(signer).contentType("application/xml")
+                .body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+                .when().put("/" + bucket + "?versioning").then().statusCode(200);
+        for (String key : new String[] {"present.txt", "deleted.txt"}) {
+            given().port(port).filter(signer).contentType("text/plain").body("a,b\n1,2\n")
+                    .when().put("/" + bucket + "/" + key).then().statusCode(200);
+        }
+        given().port(port).filter(signer).when().delete("/" + bucket + "/deleted.txt").then().statusCode(204);
+        return bucket;
+    }
+
+    /**
      * Creates an SNS topic in the account {@code authorization} signs for, registering its deletion
      * with {@code cleanup} as soon as it exists, and returns its ARN.
      *
@@ -455,6 +479,32 @@ public final class EnforcementFixtures {
     public static void setTopicPolicy(int port, String authorization, String topicArn, String policy) {
         query(port, authorization, "SetTopicAttributes", "TopicArn", topicArn,
                 "AttributeName", "Policy", "AttributeValue", policy).statusCode(200);
+    }
+
+    /**
+     * Creates an SQS queue in the account {@code authorization} signs for, registering its deletion
+     * with {@code cleanup} as soon as it exists, and returns its URL.
+     *
+     * @param authorization an SQS-scoped header for the account the queue belongs to
+     */
+    public static String createQueue(PartitionCleanup cleanup, int port, String authorization, String name) {
+        String queueUrl = query(port, authorization, "CreateQueue", "QueueName", name)
+                .statusCode(200).extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        cleanup.register(() -> query(port, authorization, "DeleteQueue", "QueueUrl", queueUrl).statusCode(200));
+        return queueUrl;
+    }
+
+    /**
+     * Receives one message from a queue, waiting up to {@code waitSeconds} for it, and returns its
+     * body, or an empty string when none arrives.
+     *
+     * @param authorization an SQS-scoped header for the queue's owner
+     */
+    public static String receiveMessageBody(int port, String authorization, String queueUrl, int waitSeconds) {
+        return query(port, authorization, "ReceiveMessage", "QueueUrl", queueUrl,
+                "WaitTimeSeconds", String.valueOf(waitSeconds))
+                .statusCode(200).extract().xmlPath()
+                .getString("ReceiveMessageResponse.ReceiveMessageResult.Message.Body");
     }
 
     private static void addVersions(List<ObjectVersion> page, XmlPath listing, String element) {

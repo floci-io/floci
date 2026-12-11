@@ -23,8 +23,8 @@
 | `DescribeRepositories` | Page repositories or fetch by name |
 | `DeleteRepository` | Delete a repository (with `force=true` semantics for non-empty repos) |
 | `GetAuthorizationToken` | Returns a docker-login token + proxy endpoint |
-| `ListImages` | Enumerate paginated tags and digests in a repository, tagged and untagged, filtered by `tagStatus` |
-| `DescribeImages` | Image metadata: digest, size, push timestamp, manifest media type |
+| `ListImages` | Enumerate paginated tags and digests in a repository, tagged and untagged, filtered by `tagStatus` and `imageStatus` |
+| `DescribeImages` | Image metadata: digest, size, push timestamp, manifest media type, `imageStatus` |
 | `BatchGetImage` | Fetch image manifests, honoring `acceptedMediaTypes` |
 | `BatchDeleteImage` | Delete images by tag or digest; a tag delete removes only that tag |
 | `PutImage` | Write an image manifest under a tag, or under its digest, into the backing registry |
@@ -53,20 +53,25 @@ or non-string members and names outside 1-64 characters return `InvalidParameter
 These settings are metadata only: they do not start scanning, enforce registry policies,
 or change the registry's blob upload behavior.
 
-`ListImages` accepts `maxResults` from 1 to 1000 (default 100) and returns `nextToken`
-when another page remains. Tokens are scoped to the region, registry, and repository;
-local pages use stable tag order. `ListImages` and `DescribeImages` also list untagged
-images by digest, taken from the recorded pushes, and honour `filter.tagStatus`
-(`TAGGED`, `UNTAGGED` or `ANY`). `ANY` and `UNTAGGED` cost one manifest HEAD per tag while
-an untagged digest is recorded. With explicit `imageIds`, `DescribeImages` returns the
-requested images and does not apply `tagStatus`, because telling tagged from untagged for
-an explicit id would need the same walk of every tag. A registry error fails the call
-instead of returning an empty list.
+`ListImages` and `DescribeImages` accept `maxResults` from 1 to 1000 (default 100) and
+return `nextToken` when another page remains. Tokens are scoped to the action, region,
+registry, repository, `tagStatus` filter and `imageStatus` filter; local pages use stable tag
+order. `ListImages` and `DescribeImages` also list untagged images by digest, taken from the
+recorded pushes, and honour `filter.tagStatus` (`TAGGED`, `UNTAGGED` or `ANY`) and
+`filter.imageStatus` (`ACTIVE`, `ARCHIVED`, `ACTIVATING` or `ANY`). Floci keeps every image in
+standard storage, so `ACTIVE`, `ANY` and an absent status return the same listing, while
+`ARCHIVED` and `ACTIVATING` return no image and no token without contacting the registry, so
+they answer empty even when no Docker daemon is reachable. `ANY` and `UNTAGGED` cost one
+manifest HEAD per tag while an untagged digest is recorded. With explicit `imageIds`,
+`DescribeImages` refuses `maxResults` or `nextToken` with `InvalidParameterException`, returns
+the requested images, and applies neither filter, because telling tagged from untagged for an
+explicit id would need the same walk of every tag. A registry error fails the call instead of
+returning an empty list, except where the status filter already decides that no image matches.
 
 `ListImages` and `DescribeImages` requests are checked against the vendored model: an
 empty `imageIds` list, an unknown `tagStatus` or `imageStatus`, or a missing `repositoryName`
-is refused with the model's message, as AWS does. `imageStatus` and `DescribeImages`'
-`maxResults` and `nextToken` are accepted but not applied.
+is refused with the model's message, as AWS does. `DescribeImages` reports each image it
+returns with `imageStatus` `ACTIVE`, the status AWS gives an image in standard storage.
 
 ### Admin Endpoints
 
@@ -90,7 +95,7 @@ is refused with the model's message, as AWS does. `imageStatus` and `DescribeIma
   - `BatchCheckLayerAvailability` lists held layers as `AVAILABLE`, and a layer the repository does not hold under `failures` as `MissingLayerDigest`.
 - **Image deletion.** `BatchDeleteImage` follows the AWS rules. Deleting by `imageTag` removes only that tag: when other tags reference the same manifest they keep serving the shared digest, so `docker pull`, `batch-get-image` and `describe-images` by a surviving tag still find the image. The manifest is deleted once the last tag referencing it goes. Deleting by `imageDigest` removes the image together with all of its tags, and the response reports one `imageIds` entry per removed tag, as the API reference's example does. Unknown tags come back per entry under `failures` as `ImageNotFound`. A manifest write to the repository, a `docker push`, a `crane delete` or a `PutImage`, is coordinated with the delete that rewrites a shared manifest under its surviving tags, so a push that arrives during the delete is never overwritten by the restore; it waits and lands after it.
 - **Authorization.** `GetAuthorizationToken` returns `Base64("AWS:floci")` plus a proxy endpoint. The backing `registry:2` runs without auth, so any `aws ecr get-login-password | docker login` succeeds.
-- **Pull through cache rule configuration.** Pull-through cache rule actions persist AWS-compatible rule metadata with account and Region isolation. `UpdatePullThroughCacheRule` preserves fields omitted by the request and refreshes `updatedAt`. `ValidatePullThroughCacheRule` checks that the rule exists and reports it as valid; Floci does not contact the upstream registry or validate credentials. Rules do not proxy or cache images from the configured upstream registry.
+- **Pull through cache rule configuration.** Pull-through cache rule actions persist AWS-compatible rule metadata with account and Region isolation. A rule created without `upstreamRepositoryPrefix` reports `ROOT` only when its upstream is another ECR registry; for any other upstream the field is left out of the response, as AWS does. A rule stored by an earlier Floci release keeps the `ROOT` it was saved with until it is recreated. `UpdatePullThroughCacheRule` preserves fields omitted by the request and refreshes `updatedAt`. `ValidatePullThroughCacheRule` checks that the rule exists and reports it as valid; Floci does not contact the upstream registry or validate credentials. Rules do not proxy or cache images from the configured upstream registry.
 - **Registry settings.** The registry policy, replication configuration and scanning configuration are kept per account and Region and returned as written. Floci does not replicate or scan images, or evaluate the registry policy.
   - Each request is checked against the constraints of the ECR service model, vendored in `src/main/resources/aws/ecr-request-shapes.json` by `tools/aws/regen_ecr_shapes.py`: member types, required members, lengths and counts, patterns and enum values. A request outside them is `InvalidParameterException` in ECR's form, `Invalid parameter at '<member>' failed to satisfy constraint: '<rule>'`.
   - Concurrent writes to the policy, replication and scanning configuration, as Terraform makes, each keep their setting.

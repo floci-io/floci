@@ -603,6 +603,42 @@ class EventBridgeTestEventPatternIntegrationTest {
     }
 
     @Test
+    void prefixEqualsIgnoreCaseFilterMatch() {
+        given()
+            .contentType(EVENT_BRIDGE_CONTENT_TYPE)
+            .header("X-Amz-Target", TARGET)
+            .body("""
+                {
+                    "EventPattern": "{\\"source\\":[{\\"prefix\\":{\\"equals-ignore-case\\":\\"COM.\\"}}]}",
+                    "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{}}"
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Result", equalTo(true));
+    }
+
+    @Test
+    void prefixEqualsIgnoreCaseFilterNoMatch() {
+        given()
+            .contentType(EVENT_BRIDGE_CONTENT_TYPE)
+            .header("X-Amz-Target", TARGET)
+            .body("""
+                {
+                    "EventPattern": "{\\"source\\":[{\\"prefix\\":{\\"equals-ignore-case\\":\\"COM.\\"}}]}",
+                    "Event": "{\\"source\\":\\"org.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{}}"
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Result", equalTo(false));
+    }
+
+    @Test
     void emptyPatternRejected() {
         // AWS spec: EventPattern is required; an empty string must be rejected
         // rather than treated as a match-all wildcard.

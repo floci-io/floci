@@ -872,6 +872,17 @@ public class S3Service implements Resettable, ResourceProvider {
         return bucket.getLoggingConfiguration();
     }
 
+    /**
+     * The bucket's server access log, in the account that owns it, which a request from another account reaches with
+     * {@code globalBucketNamespace} as it reaches the bucket; empty when the bucket logs nothing, or there is none.
+     */
+    Optional<S3AccessLogs.Log> accessLog(String bucketName) {
+        return resolveBucketEntry(bucketName).flatMap(owned -> S3AccessLogTarget.parse(
+                        owned.value().getLoggingConfiguration())
+                .map(target -> new S3AccessLogs.Log(owned.account(), findBucketRegion(bucketName).orElse(null),
+                        bucketName, target)));
+    }
+
     public S3Object putObject(String bucketName, String key, byte[] data,
                               String contentType, Map<String, String> metadata) {
         return putObject(bucketName, key, data, contentType, metadata, new PutObjectOptions());
@@ -1403,6 +1414,32 @@ public class S3Service implements Resettable, ResourceProvider {
         authorizeObjectRead(bucketName, key, versionId, action, authorization);
     }
 
+    /**
+     * Authorizes a read of an object's data or metadata: GetObject, HeadObject, GetObjectAttributes and
+     * SelectObjectContent. A key that does not exist, or whose current version is a delete marker, is
+     * answered {@code NoSuchKey} only when the caller may also list the bucket, and {@code AccessDenied}
+     * otherwise, signed or not, as AWS answers those four. A signed caller needs the read itself first.
+     * A version a request names is not covered. Other reads of an object, such as the one a conditional
+     * write makes, go through {@link #authorizeGetObject}, as AWS answers them {@code NoSuchKey} either way.
+     */
+    public void authorizeObjectDataRead(String bucketName, String key, String versionId,
+                                        RequestAuthorization authorization) {
+        if (enforceAuth && versionId == null && !isUnsignedRequest(authorization)) {
+            // The read first, which refuses an unknown key before the bucket's existence is told.
+            authorizeObjectRead(bucketName, key, null, "s3:GetObject", authorization);
+            if (!readableObjectExists(bucketName, key)) {
+                authorizeMissingObjectRead(bucketName, authorization);
+            }
+            return;
+        }
+        authorizeGetObject(bucketName, key, versionId, authorization);
+    }
+
+    /** Whether {@code key} has no current version in the bucket, or only a delete marker. */
+    public boolean currentObjectMissing(String bucketName, String key) {
+        return !readableObjectExists(bucketName, key);
+    }
+
     public void authorizeAnonymousGetObject(String bucketName, String key) {
         authorizeGetObject(bucketName, key, null, RequestAuthorization.unsigned());
     }
@@ -1485,7 +1522,7 @@ public class S3Service implements Resettable, ResourceProvider {
         RequestAuthorization authorization =
                 S3RequestAuthorizationParser.parseIfRequired(
                         enforceAuth, viewerAuthorization, new MultivaluedHashMap<>());
-        authorizeGetObject(bucketName, key, null, authorization);
+        authorizeObjectDataRead(bucketName, key, null, authorization);
     }
 
     private void authorizeCloudFrontGetObject(
@@ -1511,14 +1548,31 @@ public class S3Service implements Resettable, ResourceProvider {
                         "s3:GetObject",
                         resourceArn,
                         context);
-        if (decision == S3PublicAccessEvaluator.PublicAccessDecision.DENY) {
+        if (decision == S3PublicAccessEvaluator.PublicAccessDecision.DENY
+                || (decision != S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
+                        && !canonicalUserObjectAclAllowsRead(bucket, bucketName, key, canonicalUserId))) {
             throw new AwsException("AccessDenied", "Access Denied", 403);
         }
-        if (decision == S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
-                || canonicalUserObjectAclAllowsRead(bucket, bucketName, key, canonicalUserId)) {
-            return;
+        // S3 answers a key that does not exist, or whose current version is a delete marker, with
+        // NoSuchKey only when the requester may also list the bucket, and with AccessDenied otherwise.
+        if (!readableObjectExists(bucketName, key)) {
+            S3PublicAccessEvaluator.PublicAccessDecision listDecision =
+                    S3PublicAccessEvaluator.principalPolicyDecision(
+                            objectMapper,
+                            bucket.getPolicy(),
+                            principalType,
+                            principalValue,
+                            "s3:ListBucket",
+                            S3ResourceArns.bucket(bucketPartition(bucketName), bucketName),
+                            context);
+            boolean listGranted = listDecision == S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
+                    || canonicalUserBucketAclAllowsRead(bucket, canonicalUserId)
+                    || (!effectiveBlockPublicAccess(bucketName).ignorePublicAcls()
+                            && publicBucketAclAllowsRead(bucket));
+            if (listDecision == S3PublicAccessEvaluator.PublicAccessDecision.DENY || !listGranted) {
+                throw new AwsException("AccessDenied", "Access Denied", 403);
+            }
         }
-        throw new AwsException("AccessDenied", "Access Denied", 403);
     }
 
     void authorizeBucketRead(String bucketName, String action, RequestAuthorization authorization) {
@@ -1988,40 +2042,55 @@ public class S3Service implements Resettable, ResourceProvider {
                 .orElse(false);
     }
 
+    /** Whether the bucket ACL lets {@code canonicalUserId} read the bucket, which lets it list the objects. */
+    private boolean canonicalUserBucketAclAllowsRead(Bucket bucket, String canonicalUserId) {
+        if (ownershipIsEnforced(bucket)) {
+            return false;
+        }
+        return aclAllowsCanonicalUserRead(bucket.getAcl(), canonicalUserId);
+    }
+
     private boolean canonicalUserObjectAclAllowsRead(
             Bucket bucket, String bucketName, String key, String canonicalUserId) {
-        if (ownershipIsEnforced(bucket) || canonicalUserId == null || canonicalUserId.isBlank()) {
+        if (ownershipIsEnforced(bucket)) {
             return false;
         }
         return objectStore.get(objectKey(bucketName, key))
                 .filter(object -> !object.isDeleteMarker())
-                .map(S3Object::getAcl)
-                .map(acl -> {
-                    try {
-                        return S3AclPolicy.parse(acl).grants().stream()
-                                .anyMatch(grant ->
-                                        grant.allowsCanonicalUserRead(canonicalUserId));
-                    } catch (S3AclPolicy.AclParseException e) {
-                        LOG.debugv(e, "Failed to parse S3 ACL for CloudFront OAI access");
-                        return false;
-                    }
-                })
+                .map(object -> aclAllowsCanonicalUserRead(object.getAcl(), canonicalUserId))
                 .orElse(false);
+    }
+
+    private static boolean aclAllowsCanonicalUserRead(String acl, String canonicalUserId) {
+        if (acl == null || canonicalUserId == null || canonicalUserId.isBlank()) {
+            return false;
+        }
+        try {
+            return S3AclPolicy.parse(acl).grants().stream()
+                    .anyMatch(grant -> grant.allowsCanonicalUserRead(canonicalUserId));
+        } catch (S3AclPolicy.AclParseException e) {
+            LOG.debugv(e, "Failed to parse S3 ACL for CloudFront OAI access");
+            return false;
+        }
     }
 
     private void applyObjectLock(S3Object object, Bucket bucket,
                                  String objectLockMode, Instant retainUntilDate, String legalHoldStatus) {
+        Instant now = Instant.now();
         if (objectLockMode != null) {
             object.setObjectLockMode(objectLockMode);
             object.setRetainUntilDate(retainUntilDate);
+            object.setRetentionModifiedAt(now);
         } else if (bucket.isObjectLockEnabled() && bucket.getDefaultRetention() != null) {
             ObjectLockRetention def = bucket.getDefaultRetention();
             object.setObjectLockMode(def.mode());
             long days = "Years".equals(def.unit()) ? (long) def.value() * 365 : def.value();
-            object.setRetainUntilDate(Instant.now().plusSeconds(days * 86400L));
+            object.setRetainUntilDate(now.plusSeconds(days * 86400L));
+            object.setRetentionModifiedAt(now);
         }
         if (legalHoldStatus != null) {
             object.setLegalHoldStatus(legalHoldStatus);
+            object.setLegalHoldModifiedAt(now);
         }
     }
 
@@ -3013,9 +3082,19 @@ public class S3Service implements Resettable, ResourceProvider {
     public S3Object copyObject(String sourceBucket, String sourceKey,
                                String destBucket, String destKey, String versionId, CopyObjectOptions options)
     {
+        return copyObjectVersion(sourceBucket, sourceKey, destBucket, destKey, versionId, options).object();
+    }
+
+    /** A copy and the version id of the source object it was copied from, null when the source has none. */
+    public record CopiedObject(S3Object object, String sourceVersionId) { }
+
+    public CopiedObject copyObjectVersion(String sourceBucket, String sourceKey,
+                                          String destBucket, String destKey, String versionId,
+                                          CopyObjectOptions options) {
         CopyObjectOptions effectiveOptions = options != null ? options : new CopyObjectOptions();
-        return copyPinnedSource(sourceBucket, sourceKey, destBucket, destKey,
-                pinCopySource(sourceBucket, sourceKey, versionId), effectiveOptions);
+        CopySource source = pinCopySource(sourceBucket, sourceKey, versionId);
+        S3Object copy = copyPinnedSource(sourceBucket, sourceKey, destBucket, destKey, source, effectiveOptions);
+        return new CopiedObject(copy, source.object().getVersionId());
     }
 
     public S3Object copyObject(String sourceBucket, String sourceKey,
@@ -4994,9 +5073,15 @@ public class S3Service implements Resettable, ResourceProvider {
 
             obj.setObjectLockMode(mode);
             obj.setRetainUntilDate(retainUntil);
+            obj.setRetentionModifiedAt(Instant.now());
             putObjectMetadataForAccount(ownedObject.account(), bucketName, key, obj);
             LOG.debugv("Set retention on {0}/{1}: mode={2}, until={3}", bucketName, key, mode, retainUntil);
         }
+    }
+
+    /** The object version's retention and legal hold as they stand, whether or not it has either. */
+    public S3Object getObjectLockState(String bucketName, String key, String versionId) {
+        return getLockableObjectEntry(bucketName, key, versionId).value();
     }
 
     public S3Object getObjectRetention(String bucketName, String key, String versionId) {
@@ -5021,6 +5106,7 @@ public class S3Service implements Resettable, ResourceProvider {
                     getLockableObjectEntry(bucketName, key, versionId);
             S3Object obj = ownedObject.value();
             obj.setLegalHoldStatus(status);
+            obj.setLegalHoldModifiedAt(Instant.now());
             putObjectMetadataForAccount(ownedObject.account(), bucketName, key, obj);
             LOG.debugv("Set legal hold on {0}/{1}: {2}", bucketName, key, status);
         }
@@ -5499,10 +5585,13 @@ public class S3Service implements Resettable, ResourceProvider {
                                   SseCustomerHeaders sseCustomerHeaders) {
         return uploadPartCopy(destBucket, destKey, uploadId, partNumber, sourceBucket, sourceKey,
                 sourceVersionId, copySourceRange, copySourceSseCustomerHeaders, sseCustomerHeaders,
-                CopySourceConditions.NONE).getETag();
+                CopySourceConditions.NONE).part().getETag();
     }
 
-    public Part uploadPartCopy(String destBucket, String destKey, String uploadId, int partNumber,
+    /** A copied part and the version id of the source object it was copied from, null when the source has none. */
+    public record CopiedPart(Part part, String sourceVersionId) { }
+
+    public CopiedPart uploadPartCopy(String destBucket, String destKey, String uploadId, int partNumber,
                                   String sourceBucket, String sourceKey, String sourceVersionId,
                                   String copySourceRange,
                                   SseCustomerHeaders copySourceSseCustomerHeaders,
@@ -5522,9 +5611,10 @@ public class S3Service implements Resettable, ResourceProvider {
             if (range.length() > MAX_PART_SIZE) {
                 throw entityTooLarge(range.length(), MAX_PART_SIZE);
             }
-            return storePart(destBucket, destKey, uploadId, partNumber,
+            Part part = storePart(destBucket, destKey, uploadId, partNumber,
                     new ByteRangeInputStream(read.body(), range.first(), range.length()), UploadChecksums.NONE,
                     sseCustomerHeaders.algorithm(), sseCustomerHeaders.key(), sseCustomerHeaders.keyMd5());
+            return new CopiedPart(part, source.getVersionId());
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to close the copy source", e);
         }
@@ -7877,10 +7967,11 @@ public class S3Service implements Resettable, ResourceProvider {
                 && lambdaServiceProvider == null && lambdaInvoker == null && eventBridgeService == null) {
             return;
         }
-        Bucket bucket = bucketStore.get(bucketName).orElse(null);
-        if (bucket == null) {
+        AccountAwareStorageBackend.OwnedEntry<Bucket> ownedBucket = resolveBucketEntry(bucketName).orElse(null);
+        if (ownedBucket == null) {
             return;
         }
+        Bucket bucket = ownedBucket.value();
         NotificationConfiguration config = bucket.getNotificationConfiguration();
         if (config == null || config.isEmpty()) {
             return;
@@ -7950,7 +8041,8 @@ public class S3Service implements Resettable, ResourceProvider {
                 Map<String, Object> entry = EventBridgeService.serviceEventEntry("aws.s3", detailType,
                         buildS3EventBridgeDetail(bucketName, key, eventName, obj, region),
                         S3ResourceArns.bucket(bucketPartition(bucketName), bucketName));
-                eventBridgeService.putEvents(List.of(entry), region);
+                String busAccount = ownedBucket.account().equals(ownerId()) ? null : ownedBucket.account();
+                eventBridgeService.putEvents(List.of(entry), region, busAccount);
                 LOG.debugv("Fired S3 event {0} to EventBridge default bus", eventName);
             } catch (Exception e) {
                 LOG.warnv("Failed to deliver S3 event to EventBridge: {0}", e.getMessage());
@@ -8290,6 +8382,14 @@ public class S3Service implements Resettable, ResourceProvider {
 
     public boolean bucketExists(String bucketName) {
         return resolveBucket(bucketName).isPresent();
+    }
+
+    /**
+     * The server-side encryption S3 applies to an object written to the bucket without encryption headers, such as
+     * {@code AES256} or {@code aws:kms}, or empty when there is no such bucket.
+     */
+    public Optional<String> defaultEncryptionAlgorithm(String bucketName) {
+        return resolveBucket(bucketName).map(bucket -> defaultEncryption(bucket).algorithm());
     }
 
     /**

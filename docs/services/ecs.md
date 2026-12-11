@@ -159,6 +159,13 @@ still its `swappiness`. A daemon on cgroup v2 discards
 `NET_RAW` stay dropped whatever `capabilities` adds, because the group is enforced in the network
 namespace the task's containers share.
 
+Adding a capability outside Docker's default set (`AUDIT_WRITE`, `CHOWN`, `DAC_OVERRIDE`, `FOWNER`,
+`FSETID`, `KILL`, `MKNOD`, `NET_BIND_SERVICE`, `NET_RAW`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`,
+`SYS_CHROOT`) and `SYS_PTRACE`, which Fargate allows, widens what the container can do on the host,
+so in Docker mode `RunTask` and `StartTask` refuse a task that adds one, or `ALL`, with a
+`ClientException` unless the operator sets `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS=true`, as for
+`privileged: true`.
+
 A device hands the container the host's hardware, so Floci refuses one as it refuses a host volume:
 by default, unless its `hostPath` is under `floci.services.ecs.host-volume-roots`
 (`FLOCI_SERVICES_ECS_HOST_VOLUME_ROOTS`) or `floci.services.ecs.allow-unsafe-host-volumes` is set,
@@ -177,7 +184,14 @@ port `24224`, is rejected at launch. A `fluentbit` or `fluentd` FireLens
 container is acted on at launch: Floci generates the router config (unix socket input, TCP forward
 on bridge/awsvpc, ECS metadata, optional include of a `config-file-type=file` or `s3` extra
 config, and one output per `awsfirelens` container), starts that router first, and points application
-containers with `logDriver: awsfirelens` at the generated unix socket. A container with
+containers with `logDriver: awsfirelens` at the generated unix socket. As the ECS agent does, the router
+starts first only while it declares no `dependsOn` of its own: a router that waits on another container
+starts in `dependsOn` order, and the containers that log to it connect once it is up. What a container
+logs before it exits is lost when it exits before the router starts. In `awsvpc` mode with a shared task
+namespace, a container started ahead of the router still gets `FLUENT_HOST=127.0.0.1` and `FLUENT_PORT`;
+without one, Floci learns the router's address only once it runs, so such a container gets neither. In
+`bridge` mode an `awsfirelens` container ordered ahead of the router fails the task, as the ECS agent
+cannot give it the router's bridge address. A container with
 `logDriver: awslogs` streams to CloudWatch Logs through Floci, in the `awslogs-group` log group
 and the `awslogs-region` region (the task's region when it is not set). The log stream is
 `<awslogs-stream-prefix>/<container-name>/<task-id>`, or the Docker container ID when no prefix is
@@ -1015,7 +1029,7 @@ Every `awsvpc` task receives an ENI in its subnet. With `FLOCI_NETWORK_SECURITY_
 | `FLOCI_SERVICES_ECS_DEFAULT_CPU_UNITS` | `256` | Default CPU units when the task definition omits it |
 | `FLOCI_SERVICES_ECS_HOST_VOLUME_ROOTS` | *(unset)* | Approved parent directories for host volume bind mounts (`volumes[].host.sourcePath`) and container devices (`linuxParameters.devices[].hostPath`) |
 | `FLOCI_SERVICES_ECS_ALLOW_UNSAFE_HOST_VOLUMES` | `false` | Allow any host path, bypassing the `HOST_VOLUME_ROOTS` allowlist; traversal, the bare root, and the Docker socket are still always rejected |
-| `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` | `false` | Allow EC2 task containers requesting `privileged: true` to run with Docker privilege on the host |
+| `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` | `false` | Allow EC2 task containers requesting `privileged: true`, or adding a capability outside Docker's default set and `SYS_PTRACE`, to run on the host |
 | `FLOCI_SERVICES_ECS_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | On startup, in Docker mode, remove the ECS containers a previous run of this Floci left on the daemon before the scheduler starts replacement tasks (see [Restarts](#restarts)) |
 | `FLOCI_SERVICES_ECS_IMAGE_PULL_BEHAVIOR` | `default` | How task images are pulled at launch, as the ECS agent's `ECS_IMAGE_PULL_BEHAVIOR`: `default`, `always`, `once` or `prefer-cached` (see [Image pulls](#image-pulls)) |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED` | `false` | Vend real task IAM role credentials to task containers |
@@ -1161,7 +1175,7 @@ Always rejected, regardless of configuration:
 
 A container device's `hostPath` (`linuxParameters.devices`) goes through the same checks and the same allowlist, since a device hands the container the host's hardware.
 
-An EC2 task definition may contain `privileged: true`, but Docker-backed tasks using it stop before launch unless the Floci operator sets `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS=true`. A privileged container has access to all host devices and can bypass the host path restrictions above, so enable this only when task definition callers are trusted.
+An EC2 task definition may contain `privileged: true`, but in Docker mode `RunTask` and `StartTask` refuse a task using it with a `ClientException` unless the Floci operator sets `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS=true`. A privileged container has access to all host devices and can bypass the host path restrictions above, so enable this only when task definition callers are trusted.
 
 A rejected `sourcePath` or device `hostPath` fails `RegisterTaskDefinition` with `InvalidParameterException`; a rejection caught again at `RunTask` time (e.g. a task definition registered before this policy existed) stops the task with that message as its `stoppedReason`. Named Docker volumes, EFS volumes, and host volumes with no `sourcePath` (ephemeral storage shared within a task) are unaffected by these checks.
 

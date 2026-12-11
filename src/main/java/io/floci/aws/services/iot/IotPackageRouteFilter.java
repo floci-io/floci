@@ -9,9 +9,11 @@ import jakarta.ws.rs.container.PreMatching;
 import jakarta.ws.rs.ext.Provider;
 
 /**
- * Rewrites IoT software package catalog requests to an internal prefix before JAX-RS route matching,
- * so their {@code /packages} and {@code /package-configuration} paths do not shadow S3 buckets of
- * those names.
+ * Rewrites requests for the IoT software package catalog, dynamic thing groups, job templates and
+ * commands to an internal prefix before JAX-RS route matching, so their {@code /packages},
+ * {@code /package-configuration}, {@code /dynamic-thing-groups}, {@code /job-templates},
+ * {@code /commands} and {@code /command-executions} paths do not shadow S3 buckets of those names. The
+ * IoT Jobs Data Plane's signing name, {@code iot-jobs-data}, belongs to IoT too.
  */
 @Provider
 @PreMatching
@@ -24,7 +26,12 @@ public class IotPackageRouteFilter implements ContainerRequestFilter {
     @Inject
     public IotPackageRouteFilter(ResolvedServiceCatalog catalog) {
         this.route = new SignedServiceRoute(catalog, "iot", INTERNAL_PREFIX,
-                SignedServiceRoute.under("/packages").or(SignedServiceRoute.under("/package-configuration")));
+                SignedServiceRoute.under("/packages")
+                        .or(SignedServiceRoute.under("/package-configuration"))
+                        .or(SignedServiceRoute.under("/dynamic-thing-groups"))
+                        .or(SignedServiceRoute.under("/job-templates"))
+                        .or(SignedServiceRoute.under("/commands"))
+                        .or(SignedServiceRoute.under("/command-executions")));
     }
 
     @Override

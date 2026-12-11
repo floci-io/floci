@@ -89,6 +89,7 @@ class LifecycleHookDiscoveryIntegrationTest {
     @Test
     void discoversEveryShutdownHook() {
         assertEquals(sorted(List.of(
+                "Application Load Balancer access logs",
                 "DocDB container",
                 "DynamoDB Streams poller",
                 "DynamoDB backend",
@@ -109,7 +110,8 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "RDS instance starts",
                 "RDS proxy",
                 "RabbitMQ",
-                "Redshift zero-ETL consumer")),
+                "Redshift zero-ETL consumer",
+                "S3 server access logs")),
                 names(shutdownHooks, ShutdownHook::shutdownHookName));
     }
 

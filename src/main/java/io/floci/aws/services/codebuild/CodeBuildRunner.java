@@ -252,10 +252,9 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                     ? build.getEnvironment().getImage()
                     : project.getEnvironment().getImage();
 
-            boolean privileged = (project.getEnvironment() != null
-                    && Boolean.TRUE.equals(project.getEnvironment().getPrivilegedMode()))
-                    || (build.getEnvironment() != null
-                    && Boolean.TRUE.equals(build.getEnvironment().getPrivilegedMode()));
+            // The build's environment was fixed and checked at StartBuild; the project may have changed since.
+            boolean privileged = build.getEnvironment() != null
+                    && Boolean.TRUE.equals(build.getEnvironment().getPrivilegedMode());
 
             Map<String, Object> logsMap = new HashMap<>();
             logsMap.put("groupName", logGroup);

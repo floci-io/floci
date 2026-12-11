@@ -1,0 +1,91 @@
+package io.floci.aws.services.eventbridgev2;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.List;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+class EventBridgeV2DeliveryRoleTest {
+
+    private static final String SUBSCRIBER_ARN = "arn:aws:events:eu-west-1:111122223333:subscriber/s/abc";
+    private static final String ROLE_ARN = "arn:aws:iam::111122223333:role/Delivery";
+    private static final String QUEUE_ARN = "arn:aws:sqs:eu-west-1:111122223333:target";
+    private static final String OPERATION = "sqs:SendMessageBatch";
+    private static final ObjectNode REQUEST = JacksonConfig.jsonMapper().createObjectNode()
+            .put("QueueUrl", "https://sqs.eu-west-1.amazonaws.com/111122223333/target");
+
+    private EmulatorConfig config;
+    private ServiceRoleAuthorizer serviceRoles;
+    private RoleResourceAccessAuthorizer roleAccess;
+    private EventBridgeV2DeliveryRole role;
+    private SubscriberV2 subscriber;
+
+    @BeforeEach
+    void setUp() {
+        config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        serviceRoles = mock(ServiceRoleAuthorizer.class);
+        roleAccess = mock(RoleResourceAccessAuthorizer.class);
+        role = new EventBridgeV2DeliveryRole(config, serviceRoles, roleAccess);
+        ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode();
+        invoke.put("TargetArn", QUEUE_ARN);
+        invoke.put("RoleArn", ROLE_ARN);
+        subscriber = new SubscriberV2();
+        subscriber.setArn(SUBSCRIBER_ARN);
+        subscriber.setInvokeConfiguration(invoke);
+        when(serviceRoles.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(roleAccess.requestRefusal(any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+    }
+
+    @Test
+    void mayCall_enforcementOff_answersTrueAndAsksNeither() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(false);
+
+        assertTrue(role.mayCall(subscriber, OPERATION, REQUEST));
+
+        verifyNoInteractions(serviceRoles, roleAccess);
+    }
+
+    @Test
+    void mayCall_trustRefused_answersFalseAndSkipsTheResourceCheck() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(serviceRoles.refusal(any(), any(), any(), any(), any())).thenReturn(Optional.of("no trust"));
+
+        assertFalse(role.mayCall(subscriber, OPERATION, REQUEST));
+
+        verifyNoInteractions(roleAccess);
+    }
+
+    @Test
+    void mayCall_accessRefused_answersFalse() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+        when(roleAccess.requestRefusal(any(), any(), any(), any(), any(), any())).thenReturn(Optional.of("no access"));
+
+        assertFalse(role.mayCall(subscriber, OPERATION, REQUEST));
+    }
+
+    @Test
+    void mayCall_bothAllowed_answersTrueAskingAboutTheRequestInTheSubscribersPartitionRegionAndAccount() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+
+        assertTrue(role.mayCall(subscriber, OPERATION, REQUEST));
+
+        verify(serviceRoles).refusal(ROLE_ARN, "111122223333", "events.amazonaws.com", SUBSCRIBER_ARN, List.of());
+        verify(roleAccess).requestRefusal(ROLE_ARN, OPERATION, REQUEST, "aws", "eu-west-1", "111122223333");
+    }
+}

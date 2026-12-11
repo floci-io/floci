@@ -226,6 +226,7 @@ notes:
   AWS::EC2::KeyPair: 'a created key''s private key is stored in the `SecureString` parameter `/ec2/keypair/<KeyPairId>`, as on AWS, and deleted with the key'
   AWS::EC2::NatGateway: 'zonal; `AvailabilityMode` regional fails; a change to the `Secondary*` address properties updates the gateway in place'
   AWS::EC2::PrefixList: 'updated in place; an update that changes `AddressFamily`, or `MaxEntries` together with `Entries`, fails'
+  AWS::EC2::Route: "`InstanceId`, `NetworkInterfaceId` and `TransitGatewayId` are targets, checked as `CreateRoute` checks them: a transit gateway needs an available attachment in the route table's VPC, and is made through the EC2 API, since a stack can't create transit gateways yet"
   AWS::ApplicationAutoScaling::ScalableTarget: '`ScheduledActions` are accepted and not run; Floci has no scheduled scaling'
   AWS::RDS::DBInstance: starts a real container
   AWS::RDS::DBCluster: starts a real container
@@ -271,7 +272,7 @@ notes:
   AWS::SES::ReceiptRule: 'stored in an existing SES receipt rule set; Ref and RuleName return the rule name; management plane only, with no inbound mail delivery'
   AWS::Events::Archive: '`KmsKeyIdentifier` is ignored'
   AWS::Events::Connection: 'Ref returns the connection name; an update changes the supplied properties in place and a dropped `KmsKeyIdentifier` or `InvocationConnectivityParameters` is cleared, a dropped `Description` stays as it is and an empty one clears it, while renaming it or dropping `AuthorizationType` or `AuthParameters` is refused; `KmsKeyIdentifier` and `InvocationConnectivityParameters` are stored and not applied'
-  AWS::EventsV2::Subscriber: 'delivers only to Amazon SQS queues; `Transformer` RAW or WITH_METADATA; a target parameter takes a literal or a `$events` path'
+  AWS::EventsV2::Subscriber: 'delivers only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions'
   AWS::AppConfig::Environment: '`Tags` and `DeletionProtectionCheck` are accepted and not stored'
   AWS::AppConfig::ConfigurationProfile: '`Tags`, `KmsKeyIdentifier`, `RetrievalRoleArn`, `Validators` and `DeletionProtectionCheck` are accepted and not stored'
   AWS::AppConfig::DeploymentStrategy: '`Tags` are accepted and not stored; `ReplicateTo: SSM_DOCUMENT` writes no SSM document'
@@ -293,7 +294,7 @@ row_notes:
     `Ref` returns the AppConfig ID of each. See [AppConfig](appconfig.md#cloudformation) for updates
     and replacement.
   AWS::AppSync: >-
-    `Ref` on `GraphQLApi` and `ApiKey` returns the id where AWS returns the ARN. See
+    `Ref` on `GraphQLApi` and `ApiKey` returns the ARN, as on AWS. See
     [AppSync](appsync.md#cloudformation) for `Ref` and `Fn::GetAtt` compared with AWS.
   AWS::Lambda: >-
     Inline `ZipFile` packages include the `cfn-response` (Node.js) / `cfnresponse` (Python) module

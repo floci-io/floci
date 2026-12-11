@@ -3,6 +3,7 @@ package io.floci.aws.services.eventbridgev2;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -51,18 +52,37 @@ final class WebhookEvents {
         if (startsWithBom(body)) {
             return Optional.empty();
         }
+        return utf8Text(body).flatMap(WebhookEvents::parseText);
+    }
+
+    /** The text of the bytes, or empty when they are not UTF-8. */
+    static Optional<String> utf8Text(byte[] body) {
         try {
             // Jackson reads UTF-16 and UTF-32 from bytes by itself, so it is given the text.
-            String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString();
-            JsonNode value = STRICT.readTree(text);
-            return value == null || value.isMissingNode() ? Optional.empty() : Optional.of(value);
-        } catch (JacksonException | CharacterCodingException ignored) {
-            // Not UTF-8 or not one JSON value.
+            return Optional.of(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(body)).toString());
+        } catch (CharacterCodingException ignored) {
+            // Not UTF-8 is a body that is not JSON.
             return Optional.empty();
         }
     }
 
-    private static boolean startsWithBom(byte[] body) {
+    /** The text as one strict JSON value, or empty when it is not one. */
+    static Optional<JsonNode> parseText(String text) {
+        try {
+            JsonNode value = STRICT.readTree(text);
+            return value == null || value.isMissingNode() ? Optional.empty() : Optional.of(value);
+        } catch (JacksonException ignored) {
+            // Not one JSON value.
+            return Optional.empty();
+        }
+    }
+
+    /** A parser of the text with the rules {@link #parseText} applies. */
+    static JsonParser strictParser(String text) {
+        return STRICT.createParser(text);
+    }
+
+    static boolean startsWithBom(byte[] body) {
         return body.length >= UTF8_BOM.length && body[0] == UTF8_BOM[0] && body[1] == UTF8_BOM[1]
                 && body[2] == UTF8_BOM[2];
     }
@@ -101,10 +121,15 @@ final class WebhookEvents {
     /**
      * The hash of the body bytes and the copied metadata, each part with its length so no two requests share an
      * encoding. The headers are hashed by name order, so the hash does not follow the order they are delivered in.
-     * It holds nothing of the source, so two sources give the same hash for the same request.
+     * It holds nothing of the source, so two sources give the same hash for the same request. Absent metadata, as
+     * a null map, differs from an empty one.
      */
     static String contentHash(byte[] body, Map<String, String> metadata) {
-        ContentHashEncoder encoded = new ContentHashEncoder().bytes(body).count(metadata.size());
+        ContentHashEncoder encoded = new ContentHashEncoder().bytes(body);
+        if (metadata == null) {
+            return encoded.count(-1).sha256Hex();
+        }
+        encoded.count(metadata.size());
         for (Map.Entry<String, String> header : new TreeMap<>(metadata).entrySet()) {
             encoded.text(header.getKey()).text(header.getValue());
         }
@@ -113,17 +138,23 @@ final class WebhookEvents {
 
     static PublishedEvent event(JsonNode data, byte[] rawBody, Map<String, String> metadata, String groupId,
                                 Instant ingested, String eventId, String sequenceNumber) {
+        return event(data, new String(rawBody, StandardCharsets.UTF_8), metadata,
+                new EventIds(groupId, groupId), RawEvents.JSON, ingested, eventId, sequenceNumber);
+    }
+
+    static PublishedEvent event(JsonNode data, String rawData, Map<String, String> metadata, EventIds ids,
+                                String contentType, Instant ingested, String eventId, String sequenceNumber) {
         ObjectNode copied = JsonNodeFactory.instance.objectNode();
         metadata.forEach(copied::put);
         ObjectNode system = JsonNodeFactory.instance.objectNode();
-        system.put("EventGroupId", groupId);
-        system.put("DeduplicationId", groupId);
-        system.put("ContentType", "application/json");
+        system.put("EventGroupId", ids.eventGroupId());
+        system.put("DeduplicationId", ids.deduplicationId());
+        system.put("ContentType", contentType);
         system.put("aws:IngestionTime", INGESTION_TIME.format(ingested));
         system.put("aws:EventId", eventId);
         system.put("aws:SequenceNumber", sequenceNumber);
         system.put("aws:DeliveryType", "LIVE");
-        return new PublishedEvent(data, copied, system, new String(rawBody, StandardCharsets.UTF_8));
+        return new PublishedEvent(data, copied, system, rawData);
     }
 
     private static String trim(String value) {

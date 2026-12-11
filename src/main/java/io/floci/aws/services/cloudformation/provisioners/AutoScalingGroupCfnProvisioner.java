@@ -15,6 +15,7 @@ import io.floci.aws.services.autoscaling.model.MixedInstancesPolicy;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -170,6 +171,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    @RegisterForReflection
     public record AsgSnapshot(
             String region,
             String name,

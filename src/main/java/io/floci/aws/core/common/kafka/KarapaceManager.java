@@ -3,6 +3,7 @@ package io.floci.aws.core.common.kafka;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.Sleeper;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 
 /**
@@ -50,6 +52,8 @@ public class KarapaceManager implements ContainerTeardown {
     private final PortAllocator portAllocator;
     private final DockerHostResolver dockerHostResolver;
     private final Duration readyTimeout;
+    private final LongSupplier nanoTime;
+    private final Sleeper readinessPause;
     private final Map<String, URI> restBaseUriByTarget = new ConcurrentHashMap<>();
     private final Map<String, ManagedContainer> containersByTarget = new ConcurrentHashMap<>();
     private final Object lifecycleLock = new Object();
@@ -68,17 +72,18 @@ public class KarapaceManager implements ContainerTeardown {
                     PortAllocator portAllocator,
                     DockerHostResolver dockerHostResolver) {
         this(containerBuilder, lifecycleManager, containerDetector, config, portAllocator, dockerHostResolver,
-                READY_TIMEOUT);
+                READY_TIMEOUT, System::nanoTime, Thread::sleep);
     }
 
-    /** Test-only: overrides the readiness timeout so a failure case does not wait the full default. */
     KarapaceManager(ContainerBuilder containerBuilder,
                     ContainerLifecycleManager lifecycleManager,
                     ContainerDetector containerDetector,
                     EmulatorConfig config,
                     PortAllocator portAllocator,
                     DockerHostResolver dockerHostResolver,
-                    Duration readyTimeout) {
+                    Duration readyTimeout,
+                    LongSupplier nanoTime,
+                    Sleeper readinessPause) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
@@ -86,6 +91,8 @@ public class KarapaceManager implements ContainerTeardown {
         this.portAllocator = portAllocator;
         this.dockerHostResolver = dockerHostResolver;
         this.readyTimeout = readyTimeout;
+        this.nanoTime = nanoTime;
+        this.readinessPause = readinessPause;
     }
 
     public URI ensureStarted(String bootstrapServers) {
@@ -210,13 +217,14 @@ public class KarapaceManager implements ContainerTeardown {
     }
 
     private void waitUntilReady(URI restBaseUri) {
-        long deadline = System.nanoTime() + readyTimeout.toNanos();
-        while (System.nanoTime() < deadline) {
+        long start = nanoTime.getAsLong();
+        Duration interval = Duration.ofMillis(Math.min(200, Math.max(1, readyTimeout.toMillis() / 4)));
+        while (nanoTime.getAsLong() - start < readyTimeout.toNanos()) {
             if (isReady(restBaseUri)) {
                 return;
             }
             try {
-                Thread.sleep(Math.min(200, Math.max(1, readyTimeout.toMillis() / 4)));
+                readinessPause.sleep(interval);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("Interrupted waiting for Karapace to become ready at " + restBaseUri, e);

@@ -110,12 +110,14 @@ AWS::BedrockAgentCore::Memory	MemoryStrategies	accepted and not stored, a warnin
 AWS::BedrockAgentCore::Memory	NamespaceKeys	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Memory	StreamDeliveryResources	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	CapacityProviderConfiguration	accepted and not stored, a warning is logged
+AWS::BedrockAgentCore::Runtime	CpuConfigurations	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	FilesystemConfigurations	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	HooksConfiguration	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	LifecycleConfiguration	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	PlatformVersion	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	RequestHeaderConfiguration	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	ResourceConfigurations	accepted and not stored, a warning is logged
+AWS::BedrockAgentCore::Runtime	WorkloadIdentityTemplateArn	accepted and not stored, a warning is logged
 AWS::CertificateManager::Certificate	CertificateAuthorityArn	accepted and ignored
 AWS::CertificateManager::Certificate	CertificateUsage	accepted and ignored
 AWS::CertificateManager::Certificate	DomainValidationOptions	accepted and ignored, as the AcmCfnProvisioner javadoc records
@@ -127,7 +129,6 @@ AWS::CloudFormation::StackSet	ExecutionRoleName	accepted and ignored; local Stac
 AWS::CloudFormation::StackSet	OperationPreferences	accepted and ignored; explicit StackSet deployments execute locally without scheduling preferences
 AWS::CloudFront::Distribution	Tags	accepted and ignored
 AWS::CloudFront::DistributionTenant	DomainMappings	accepted and ignored: Floci serves every domain the same way
-AWS::CloudFront::DistributionTenant	ManagedCertificateRequest	accepted and ignored: Floci issues no managed certificates
 AWS::CloudFront::DistributionTenant	OnDomainTakeover	accepted and ignored: Floci has no domain takeover to allow or reject
 AWS::CloudFront::Function	FunctionMetadata	accepted and ignored
 AWS::CloudTrail::Trail	AggregationConfigurations	accepted and ignored
@@ -138,9 +139,7 @@ AWS::CloudTrail::Trail	KMSKeyId	accepted and ignored
 AWS::CloudTrail::Trail	RecursiveLogging	accepted and ignored
 AWS::CloudTrail::Trail	Tags	accepted and ignored
 AWS::CloudWatch::Alarm	ActionConfiguration	accepted and ignored
-AWS::CloudWatch::Alarm	EvaluateLowSampleCountPercentile	accepted and ignored
 AWS::CloudWatch::Alarm	EvaluationWindow	accepted and ignored
-AWS::CloudWatch::Alarm	ExtendedStatistic	accepted and ignored
 AWS::CloudWatch::Alarm	Metrics	accepted and ignored
 AWS::CloudWatch::Alarm	Tags	accepted and ignored
 AWS::CloudWatch::Alarm	ThresholdMetricId	accepted and ignored
@@ -213,11 +212,8 @@ AWS::EC2::NatGateway	VpcId	accepted and ignored
 AWS::EC2::NetworkAcl	Tags	accepted and ignored
 AWS::EC2::Route	CarrierGatewayId	accepted and ignored
 AWS::EC2::Route	CoreNetworkArn	accepted and ignored
-AWS::EC2::Route	InstanceId	accepted and ignored
 AWS::EC2::Route	LocalGatewayId	accepted and ignored
-AWS::EC2::Route	NetworkInterfaceId	accepted and ignored
 AWS::EC2::Route	OdbNetworkArn	accepted and ignored
-AWS::EC2::Route	TransitGatewayId	accepted and ignored
 AWS::EC2::Route	VpcEndpointId	accepted and ignored
 AWS::EC2::Subnet	AssignIpv6AddressOnCreation	accepted and ignored
 AWS::EC2::Subnet	AvailabilityZoneId	accepted and ignored
@@ -339,10 +335,8 @@ AWS::ElasticLoadBalancingV2::LoadBalancer	EnableCapacityReservationProvisionStab
 AWS::ElasticLoadBalancingV2::LoadBalancer	EnablePrefixForIpv6SourceNat	accepted and ignored
 AWS::ElasticLoadBalancingV2::LoadBalancer	EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic	accepted and ignored
 AWS::ElasticLoadBalancingV2::LoadBalancer	Ipv4IpamPoolId	accepted and ignored
-AWS::ElasticLoadBalancingV2::LoadBalancer	LoadBalancerAttributes	accepted and ignored
 AWS::ElasticLoadBalancingV2::LoadBalancer	MinimumLoadBalancerCapacity	accepted and ignored
 AWS::ElasticLoadBalancingV2::TargetGroup	TargetControlPort	accepted and ignored
-AWS::ElasticLoadBalancingV2::TargetGroup	TargetGroupAttributes	accepted and ignored
 AWS::Events::Archive	KmsKeyIdentifier	documented as ignored (docs/services/cloudformation.md, EventBridge)
 AWS::Events::EventBus	DeadLetterConfig	rejected with a ValidationError, not supported by Floci
 AWS::Events::EventBus	KmsKeyIdentifier	rejected with a ValidationError, not supported by Floci
@@ -373,7 +367,6 @@ AWS::KinesisFirehose::DeliveryStream	MSKSourceConfiguration	documented as ignore
 AWS::KinesisFirehose::DeliveryStream	RedshiftDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	SnowflakeDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	SplunkDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
-AWS::Lambda::Alias	ProvisionedConcurrencyConfig	accepted and ignored
 AWS::Lambda::CodeSigningConfig	Tags	accepted and ignored
 AWS::Lambda::EventSourceMapping	AmazonManagedKafkaEventSourceConfig	accepted and ignored
 AWS::Lambda::EventSourceMapping	DocumentDBEventSourceConfig	accepted and ignored
@@ -421,7 +414,6 @@ AWS::Pipes::Pipe	KmsKeyIdentifier	accepted and ignored
 AWS::Pipes::Pipe	LogConfiguration	accepted and ignored
 AWS::RDS::DBCluster	AllocatedStorage	accepted and ignored
 AWS::RDS::DBCluster	AutoMinorVersionUpgrade	accepted and ignored
-AWS::RDS::DBCluster	AvailabilityZones	accepted and ignored
 AWS::RDS::DBCluster	BacktrackWindow	accepted and ignored
 AWS::RDS::DBCluster	BackupRetentionPeriod	accepted and ignored
 AWS::RDS::DBCluster	CopyTagsToSnapshot	accepted and ignored

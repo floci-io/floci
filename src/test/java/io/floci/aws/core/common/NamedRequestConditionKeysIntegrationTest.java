@@ -13,7 +13,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.KeySpec;
@@ -25,6 +27,7 @@ import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -37,8 +40,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * A condition on a service key a request names as one of its members, by the key's own name, reads that member: a
  * caller allowed everything but denied an operation when the key holds a value is refused a request carrying that
- * value, and served one carrying another, in a JSON body, a Query form, an XML body S3 names as its whole payload,
- * and beside the keys a namespace's own reader gives (S3's, Lambda's).
+ * value, and served one carrying another, in a JSON body, a Query form (a list there too), an XML body S3 names as
+ * its whole payload, and beside the keys a namespace's own reader gives (S3's, Lambda's).
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -94,6 +97,29 @@ class NamedRequestConditionKeysIntegrationTest {
             caller.createCacheParameterGroup(r -> r.cacheParameterGroupName("allowed-" + suffix)
                     .cacheParameterGroupFamily("redis7").description("d"));
             admin.deleteCacheParameterGroup(r -> r.cacheParameterGroupName("allowed-" + suffix));
+        }
+    }
+
+    /**
+     * A list in a Query form is read value by value, each of the parameters the SDK numbers it as: CreateStack's
+     * ResourceTypes, as {@code cloudformation:ResourceTypes}.
+     */
+    @Test
+    void aCloudFormationResourceTypesListIsReadFromItsQueryForm() {
+        String suffix = suffix();
+        UserCredentials user = deniedWhen("cloudformation:CreateStack",
+                "{\"ForAnyValue:StringLike\":{\"cloudformation:ResourceTypes\":\"AWS::IAM::*\"}}");
+        String template = """
+                {"Resources":{"Handle":{"Type":"AWS::CloudFormation::WaitConditionHandle"}}}""";
+        try (CloudFormationClient admin = AwsTestClients.create(CloudFormationClient.builder(), ACCOUNT,
+                Region.US_EAST_1, endpoint);
+             CloudFormationClient caller = AwsTestClients.create(CloudFormationClient.builder(), user.accessKeyId(),
+                     user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            denied(() -> caller.createStack(r -> r.stackName("denied-" + suffix).templateBody(template)
+                    .resourceTypes("AWS::CloudFormation::WaitConditionHandle", "AWS::IAM::Role")));
+            caller.createStack(r -> r.stackName("allowed-" + suffix).templateBody(template)
+                    .resourceTypes("AWS::CloudFormation::WaitConditionHandle"));
+            admin.deleteStack(r -> r.stackName("allowed-" + suffix));
         }
     }
 
@@ -164,6 +190,72 @@ class NamedRequestConditionKeysIntegrationTest {
         UserCredentials byName = deniedWhen("ecs:ListServices", "{\"StringLike\":{\"ecs:cluster\":\"denied-*\"}}");
         json("ecs", ECS + "ListServices", byName.accessKeyId(), "{\"cluster\":\"" + cluster + "\"}")
                 .body(not(containsString("AccessDenied")));
+    }
+
+    /**
+     * A key naming a path of members reads the member at that path from the top of the request:
+     * {@code codebuild:vpcConfig.vpcId}, CreateProject's {@code vpcConfig.vpcId}. A key holding a variable is read
+     * under the name each element of its list fills it with:
+     * {@code codebuild:secondarySources/${sourceIdentifier}.location}, each secondary source's location under its
+     * identifier.
+     */
+    @Test
+    void aCodeBuildPathKeyAndAKeyHoldingAVariableReadTheMembersTheyName() {
+        UserCredentials byPath = deniedWhen("codebuild:CreateProject",
+                "{\"StringEquals\":{\"codebuild:vpcConfig.vpcId\":\"vpc-denied\"}}");
+        String vpc = ",\"vpcConfig\":{\"vpcId\":\"%s\",\"subnets\":[\"subnet-1\"],\"securityGroupIds\":[\"sg-1\"]}";
+        createProject(byPath, vpc.formatted("vpc-denied")).statusCode(400).body(containsString("AccessDenied"));
+        servedProject(byPath, vpc.formatted("vpc-other"));
+        UserCredentials byVariable = deniedWhen("codebuild:CreateProject",
+                "{\"StringLike\":{\"codebuild:secondarySources/restricted.location\":\"*\"}}");
+        String source = ",\"secondarySources\":[{\"type\":\"S3\",\"sourceIdentifier\":\"%s\","
+                + "\"location\":\"bucket/source.zip\"}]";
+        createProject(byVariable, source.formatted("restricted")).statusCode(400)
+                .body(containsString("AccessDenied"));
+        servedProject(byVariable, source.formatted("other"));
+    }
+
+    /**
+     * {@code kms:EncryptionContext:${EncryptionContextKey}} is read once for each pair of the request's encryption
+     * context, under its key, which a policy names letter case aside, as KMS's guide says: "The key name is not case
+     * sensitive."
+     */
+    @Test
+    void aKmsEncryptionContextPairIsReadUnderItsKey() {
+        UserCredentials user = deniedWhen("kms:Encrypt",
+                "{\"StringEquals\":{\"kms:EncryptionContext:Stage\":\"prod\"}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient caller = AwsTestClients.create(KmsClient.builder(), user.accessKeyId(),
+                     user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            String keyId = admin.createKey(r -> r.description("encryption context")).keyMetadata().keyId();
+            try {
+                SdkBytes plaintext = SdkBytes.fromUtf8String("p");
+                denied(() -> caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext)
+                        .encryptionContext(Map.of("Stage", "prod"))));
+                denied(() -> caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext)
+                        .encryptionContext(Map.of("stage", "prod"))));
+                caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext).encryptionContext(Map.of("Stage", "dev")));
+                caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext).encryptionContext(Map.of("Team", "prod")));
+            } finally {
+                admin.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7));
+            }
+        }
+    }
+
+    /** A CodeBuild CreateProject request, with {@code extra} members, signed as {@code user}. */
+    private ValidatableResponse createProject(UserCredentials user, String extra) {
+        return json("codebuild", "CodeBuild_20161006.CreateProject", user.accessKeyId(), ("{\"name\":\"named-keys-%s\","
+                + "\"source\":{\"type\":\"NO_SOURCE\",\"buildspec\":\"version: 0.2\"},"
+                + "\"artifacts\":{\"type\":\"NO_ARTIFACTS\"},\"environment\":{\"type\":\"LINUX_CONTAINER\","
+                + "\"image\":\"aws/codebuild/standard:7.0\",\"computeType\":\"BUILD_GENERAL1_SMALL\"},"
+                + "\"serviceRole\":\"arn:aws:iam::%s:role/named-keys\"%s}").formatted(suffix(), ACCOUNT, extra));
+    }
+
+    /** A CreateProject request the deny does not refuse, its project deleted. */
+    private void servedProject(UserCredentials user, String extra) {
+        String name = createProject(user, extra).statusCode(200).extract().jsonPath().getString("project.name");
+        json("codebuild", "CodeBuild_20161006.DeleteProject", ACCOUNT, "{\"name\":\"" + name + "\"}")
+                .statusCode(200);
     }
 
     /** A new user allowed everything, but denied {@code action} under {@code condition}. */

@@ -1,10 +1,7 @@
 package io.floci.aws.services.eventbridge;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.RequestContext;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.eventbridge.EventBridgeTargetLookupFixtures.RawStores;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Archive;
 import io.floci.aws.services.eventbridge.model.ArchivedEvent;
@@ -14,7 +11,6 @@ import io.floci.aws.services.eventbridge.model.Replay;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.core.storage.InMemoryStorage;
-import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -23,9 +19,6 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.when;
 
 /**
  * Resources saved before stores kept accounts apart sit under bare keys, and they are the default account's. At load
@@ -124,21 +117,7 @@ class EventBridgeLegacyKeysAtLoadTest {
 
     /** A service whose stores and resolver read {@code account} from the request, as they do in a running Floci. */
     private EventBridgeService service(String account) {
-        RequestContext request = new RequestContext();
-        request.setAccountId(account);
-        @SuppressWarnings("unchecked")
-        Instance<RequestContext> context = mock(Instance.class);
-        when(context.get()).thenReturn(request);
-        RegionResolver regions = spy(new RegionResolver(REGION, ACCOUNT));
-        when(regions.getAccountId()).thenReturn(account);
-        return new EventBridgeService(new AccountAwareStorageBackend<>(buses, context, ACCOUNT),
-                new AccountAwareStorageBackend<>(rules, context, ACCOUNT),
-                new AccountAwareStorageBackend<>(targets, context, ACCOUNT),
-                new AccountAwareStorageBackend<>(archives, context, ACCOUNT),
-                new AccountAwareStorageBackend<>(archivedEvents, context, ACCOUNT),
-                new AccountAwareStorageBackend<>(replays, context, ACCOUNT),
-                new AccountAwareStorageBackend<>(connections, context, ACCOUNT),
-                new AccountAwareStorageBackend<>(destinations, context, ACCOUNT),
-                regions, JacksonConfig.jsonMapper(), null, null, null, null, null, null);
+        return EventBridgeTargetLookupFixtures.calledBy(account, ACCOUNT, REGION, new RawStores(buses, rules, targets,
+                archives, archivedEvents, replays, connections, destinations));
     }
 }

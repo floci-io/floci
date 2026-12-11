@@ -77,7 +77,6 @@ import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.ssmmessages.DataChannelRouter;
 import io.floci.core.storage.StorageBackedMap;
-import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -128,6 +127,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
 
 @ApplicationScoped
 public class EcsService implements ContainerTeardown, ResourceProvider, Resettable, PassedRoleLookup,
@@ -1722,6 +1723,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     taskDef.getTaskDefinitionArn());
             throw new AwsException("ClientException",
                     "Task definition " + taskDef.getTaskDefinitionArn() + " has no container definitions.", 400);
+        }
+        if (dockerMode) {
+            containerManager.refusePrivilegedUnlessAllowed(taskDef);
         }
         int count = Math.max(1, request.getCount());
         NetworkConfiguration networkConfiguration = request.getNetworkConfiguration();
@@ -3855,21 +3859,21 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         String id = resource.substring(slash + 1);
         int idSlash = id.indexOf('/');
         Optional<Map<String, String>> tags = switch (resource.substring(0, slash)) {
-            case "cluster" -> readStored(clustersStore, clusters, account, clusterKey(region, id))
+            case "cluster" -> readInAccount(clustersStore, clusters, account, clusterKey(region, id))
                     .filter(c -> arn.equals(c.getClusterArn())).map(EcsCluster::getTags);
             // The key taskDefinitionKey builds from the family and revision the ARN ends in, then the one without the
             // Region a definition was saved under before.
-            case "task-definition" -> readStored(taskDefinitionsStore, taskDefinitions, account, region + "::" + id)
-                    .or(() -> readStored(taskDefinitionsStore, taskDefinitions, account, id))
+            case "task-definition" -> readInAccount(taskDefinitionsStore, taskDefinitions, account, region + "::" + id)
+                    .or(() -> readInAccount(taskDefinitionsStore, taskDefinitions, account, id))
                     .filter(td -> arn.equals(td.getTaskDefinitionArn())).map(TaskDefinition::getTags);
             case "service" -> idSlash < 0 ? Optional.empty()
-                    : readStored(servicesStore, services, account,
+                    : readInAccount(servicesStore, services, account,
                             serviceKey(region, id.substring(0, idSlash), id.substring(idSlash + 1)))
                     .filter(s -> arn.equals(s.getServiceArn())).map(EcsServiceModel::getTags);
             // The key capacityProviderKey builds, then the bare name a provider was saved under before.
-            case "capacity-provider" -> readStored(capacityProvidersStore, capacityProviders, account,
+            case "capacity-provider" -> readInAccount(capacityProvidersStore, capacityProviders, account,
                             capacityProviderKey(region, id))
-                    .or(() -> readStored(capacityProvidersStore, capacityProviders, account, id))
+                    .or(() -> readInAccount(capacityProvidersStore, capacityProviders, account, id))
                     .filter(cp -> arn.equals(cp.getCapacityProviderArn())).map(CapacityProvider::getTags);
             case "task" -> Optional.ofNullable(tasks.get(arn)).map(EcsTask::getTags);
             case "task-set" -> Optional.ofNullable(taskSets.get(arn))
@@ -3882,16 +3886,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             default -> Optional.empty();
         };
         return new LinkedHashMap<>(tags.orElse(Map.of()));
-    }
-
-    /**
-     * The value under {@code key} in {@code account}, a pre-account-aware one of the default account included, read
-     * in place; the map's when the service runs without storage.
-     */
-    private static <V> Optional<V> readStored(StorageBackend<String, V> store, Map<String, V> map, String account,
-                                              String key) {
-        return store == null ? Optional.ofNullable(map.get(key))
-                : AccountAwareStorageBackend.readInAccount(store, account, key);
     }
 
     private Object findByArn(String arn) {
@@ -6766,9 +6760,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 ? Optional.of(regionResolver.buildArn("ecs", region, "cluster/" + DEFAULT_CLUSTER)) : Optional.empty();
     }
 
-    /** The roles a task started from the definition runs with, for the {@code iam:PassRole} check of RunTask and the rest. */
+    /**
+     * The roles a task started from the definition runs with, for the {@code iam:PassRole} check of RunTask and the rest.
+     * Floci keeps task definitions only: a daemon's {@code daemon-task-definition} names none of them.
+     */
     @Override
-    public List<String> taskDefinitionRoles(String reference, String region) {
+    public List<String> taskDefinitionRoles(String kind, String reference, String region) {
+        if (!"task-definition".equals(kind)) {
+            return List.of();
+        }
         TaskDefinition td = findTaskDefinition(reference, region);
         if (td == null) {
             return List.of();

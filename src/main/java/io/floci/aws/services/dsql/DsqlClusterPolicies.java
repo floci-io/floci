@@ -1,22 +1,25 @@
 package io.floci.aws.services.dsql;
 
-import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.PublicAccessConditions;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys;
+import io.floci.aws.services.iam.PublicAccessTrustedKeys.TrustedKey;
+import io.floci.aws.services.iam.StoredPolicyForm;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.util.DefaultIndenter;
 import tools.jackson.core.util.DefaultPrettyPrinter;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -48,29 +51,17 @@ final class DsqlClusterPolicies {
     static final String PUBLIC = "Aurora DSQL can't apply the policy because it grants public access. Modify the"
             + " policy to restrict access and try again.";
 
-    private static final Set<String> DOCUMENT_KEYS = Set.of("Version", "Id", "Statement");
-    private static final Set<String> STATEMENT_KEYS = Set.of(
-            "Sid", "Effect", "Principal", "NotPrincipal", "Action", "NotAction", "Resource", "NotResource", "Condition");
-    private static final Set<String> VERSIONS = Set.of("2008-10-17", "2012-10-17");
-    /** Measured: a document without a Version is kept as the older one. */
-    private static final String DEFAULT_VERSION = "2008-10-17";
-    private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
     private static final Pattern IAM_ARN = Pattern.compile("arn:[^:]+:iam::\\d{12}:(root|role/.+|user/.+)");
     /** A role session, which has no record to look up. */
     private static final Pattern SESSION_ARN = Pattern.compile("arn:[^:]+:sts::\\d{12}:assumed-role/.+");
     /** Jackson's default pretty printer, with the line feed AWS writes on any platform. */
     private static final DefaultPrettyPrinter PRETTY =
             new DefaultPrettyPrinter().withObjectIndenter(new DefaultIndenter("  ", "\n"));
-    private static final String SOURCE_IP = "aws:sourceip";
-    private static final String PRINCIPAL_IS_AWS_SERVICE = "aws:principalisawsservice";
     /**
      * The trusted condition keys of DSQL's block public access page and those it was measured to
-     * accept too, {@code aws:SourceIp}, {@code aws:SourceVpcArn} and the three {@code aws:Vpce*}:
-     * the keys Lambda shares, and {@code aws:SourceIp}. Keys are matched in any case (measured).
+     * accept too, by each name in lower case: keys are matched in any case (measured).
      */
-    private static final Set<String> RESTRICTING_KEYS =
-            lowercase(PublicAccessConditions.with(PublicAccessConditions.TRUSTED_KEYS, "aws:SourceIp"));
-    private static final Set<String> ARN_KEYS = lowercase(PublicAccessConditions.ARN_KEYS);
+    private static final Map<String, TrustedKey> RESTRICTING_KEYS = PublicAccessTrustedKeys.ofAnyCase("dsql");
 
     private DsqlClusterPolicies() {
     }
@@ -86,18 +77,14 @@ final class DsqlClusterPolicies {
         } catch (JacksonException e) {
             throw refused(UNREADABLE);
         }
-        if (document == null || !document.isObject() || !DOCUMENT_KEYS.containsAll(fieldNames(document))) {
+        if (document == null || !document.isObject() || !StoredPolicyForm.DOCUMENT_ELEMENTS.containsAll(fieldNames(document))) {
             throw refused(INVALID);
         }
-        ObjectNode kept = mapper.createObjectNode();
         JsonNode version = document.get("Version");
-        if (version != null && !(version.isString() && VERSIONS.contains(version.stringValue(null)))) {
+        if (version != null && !(version.isString() && StoredPolicyForm.VERSIONS.contains(version.stringValue(null)))) {
             throw refused(INVALID);
         }
-        kept.put("Version", version == null ? DEFAULT_VERSION : version.stringValue(null));
-        if (document.has("Id")) {
-            kept.set("Id", text(document.get("Id")));
-        }
+        JsonNode id = document.has("Id") ? text(document.get("Id")) : null;
         JsonNode statements = document.get("Statement");
         List<JsonNode> each = new ArrayList<>();
         if (statements != null && statements.isObject()) {
@@ -108,10 +95,11 @@ final class DsqlClusterPolicies {
         if (each.isEmpty()) {
             throw refused(INVALID);
         }
-        ArrayNode keptStatements = kept.putArray("Statement");
+        List<ObjectNode> keptStatements = new ArrayList<>();
         for (JsonNode statement : each) {
             keptStatements.add(statement(mapper, statement, partition, principalExists));
         }
+        ObjectNode kept = StoredPolicyForm.document(mapper, version, id, keptStatements);
         try {
             return mapper.writer().with(PRETTY).writeValueAsString(kept);
         } catch (JacksonException e) {
@@ -137,32 +125,21 @@ final class DsqlClusterPolicies {
 
     private static ObjectNode statement(ObjectMapper mapper, JsonNode statement, String partition,
                                         Predicate<String> principalExists) {
-        if (!statement.isObject() || !STATEMENT_KEYS.containsAll(fieldNames(statement))) {
+        if (!statement.isObject() || !StoredPolicyForm.STATEMENT_ELEMENTS.containsAll(fieldNames(statement))) {
             throw refused(INVALID);
         }
-        String effect = JsonNodes.asText(statement.path("Effect"), "");
-        if (!effect.equalsIgnoreCase("Allow") && !effect.equalsIgnoreCase("Deny")) {
-            throw refused(INVALID);
-        }
+        String effect = StoredPolicyForm.effect(statement.path("Effect"), () -> refused(INVALID));
         if (statement.has("NotPrincipal") || !statement.has("Principal")
                 || statement.has("NotResource") || !statement.has("Resource")) {
             throw refused(UNREADABLE);
         }
-        ObjectNode kept = mapper.createObjectNode();
-        if (statement.has("Sid")) {
-            kept.set("Sid", text(statement.get("Sid")));
-        }
-        kept.put("Effect", effect.equalsIgnoreCase("Allow") ? "Allow" : "Deny");
-        kept.set("Principal", principal(mapper, statement.get("Principal"), partition, principalExists));
-        for (String member : List.of("Action", "NotAction", "Resource")) {
-            if (statement.has(member)) {
-                kept.set(member, values(mapper, statement.get(member)));
-            }
-        }
-        if (statement.has("Condition")) {
-            kept.set("Condition", condition(mapper, statement.get("Condition")));
-        }
-        return kept;
+        return StoredPolicyForm.statement(mapper, statement, (key, value) -> switch (key) {
+            case "Sid" -> text(value);
+            case "Effect" -> StringNode.valueOf(effect);
+            case "Principal" -> principal(mapper, value, partition, principalExists);
+            case "Condition" -> condition(mapper, value);
+            default -> values(mapper, value);
+        });
     }
 
     private static JsonNode principal(ObjectMapper mapper, JsonNode principal, String partition,
@@ -180,7 +157,7 @@ final class DsqlClusterPolicies {
         if (service != null) {
             throw refused(texts(service).contains("*") ? INVALID : SERVICE_PRINCIPAL);
         }
-        Map<String, JsonNode> kept = new HashMap<>();
+        Map<String, JsonNode> kept = new LinkedHashMap<>();
         Iterator<Map.Entry<String, JsonNode>> types = principal.properties().iterator();
         while (types.hasNext()) {
             Map.Entry<String, JsonNode> type = types.next();
@@ -188,8 +165,7 @@ final class DsqlClusterPolicies {
                 case "AWS" -> {
                     List<String> arns = new ArrayList<>();
                     for (String value : texts(type.getValue())) {
-                        String arn = ACCOUNT_ID.matcher(value).matches()
-                                ? AwsArnUtils.Arn.global(partition, "iam", value, "root").toString() : value;
+                        String arn = StoredPolicyForm.accountAsRoot(partition, value);
                         boolean known = "*".equals(arn) || SESSION_ARN.matcher(arn).matches()
                                 || IAM_ARN.matcher(arn).matches() && principalExists.test(arn);
                         if (!known) {
@@ -197,22 +173,20 @@ final class DsqlClusterPolicies {
                         }
                         arns.add(arn);
                     }
-                    kept.put("AWS", written(mapper, arns));
+                    kept.put("AWS", StoredPolicyForm.oneOrMany(mapper, arns));
                 }
                 case "Federated" -> kept.put("Federated", values(mapper, type.getValue()));
                 default -> throw refused(INVALID);
             }
         }
-        ObjectNode node = mapper.createObjectNode();
-        kept.forEach(node::set);
-        return node;
+        return StoredPolicyForm.inHashMapOrder(mapper, kept);
     }
 
     private static ObjectNode condition(ObjectMapper mapper, JsonNode condition) {
         if (!condition.isObject()) {
             throw refused(INVALID);
         }
-        Map<String, Map<String, JsonNode>> operators = new HashMap<>();
+        Map<String, JsonNode> operators = new LinkedHashMap<>();
         Iterator<Map.Entry<String, JsonNode>> each = condition.properties().iterator();
         while (each.hasNext()) {
             Map.Entry<String, JsonNode> operator = each.next();
@@ -220,16 +194,11 @@ final class DsqlClusterPolicies {
             if (!IamPolicyEvaluator.isSupportedConditionOperator(operator.getKey()) || !operator.getValue().isObject()) {
                 throw refused(INVALID);
             }
-            Map<String, JsonNode> keys = new HashMap<>();
+            Map<String, JsonNode> keys = new LinkedHashMap<>();
             operator.getValue().properties().iterator().forEachRemaining(key -> keys.put(key.getKey(), values(mapper, key.getValue())));
-            operators.put(operator.getKey(), keys);
+            operators.put(operator.getKey(), StoredPolicyForm.inHashMapOrder(mapper, keys));
         }
-        ObjectNode node = mapper.createObjectNode();
-        operators.forEach((operator, keys) -> {
-            ObjectNode keysNode = node.putObject(operator);
-            keys.forEach(keysNode::set);
-        });
-        return node;
+        return StoredPolicyForm.inHashMapOrder(mapper, operators);
     }
 
     /**
@@ -255,8 +224,8 @@ final class DsqlClusterPolicies {
             Iterator<Map.Entry<String, JsonNode>> keys = operator.getValue().properties().iterator();
             while (keys.hasNext()) {
                 Map.Entry<String, JsonNode> key = keys.next();
-                String lowered = key.getKey().toLowerCase(Locale.ROOT);
-                if (RESTRICTING_KEYS.contains(lowered) && restricts(name, lowered, texts(key.getValue()))) {
+                TrustedKey trusted = RESTRICTING_KEYS.get(key.getKey().toLowerCase(Locale.ROOT));
+                if (trusted != null && restricts(name, trusted, texts(key.getValue()))) {
                     return true;
                 }
             }
@@ -264,18 +233,18 @@ final class DsqlClusterPolicies {
         return false;
     }
 
-    private static boolean restricts(String operator, String key, List<String> values) {
-        if (SOURCE_IP.equals(key) && "IpAddress".equals(operator)) {
+    private static boolean restricts(String operator, TrustedKey key, List<String> values) {
+        if (key.holdsIpAddress() && "IpAddress".equals(operator)) {
             return values.stream().allMatch(PublicAccessConditions::isNarrowSourceIp);
         }
         return switch (operator) {
             case "StringEquals", "StringEqualsIgnoreCase" -> values.stream().noneMatch(value -> value.contains("${"));
-            case "StringLike" -> values.stream().allMatch(value -> ARN_KEYS.contains(key)
+            case "StringLike" -> values.stream().allMatch(value -> key.holdsArn()
                     ? PublicAccessConditions.isFixedAccountArn(value)
                     : PublicAccessConditions.isFixedValue(value));
             case "ArnEquals", "ArnLike" -> values.stream().allMatch(value -> value.split(":", 6).length < 6
                     || PublicAccessConditions.isFixedAccountArn(value));
-            case "Bool" -> PRINCIPAL_IS_AWS_SERVICE.equals(key) && values.stream().allMatch("true"::equalsIgnoreCase);
+            case "Bool" -> key.holdsBoolean() && values.stream().allMatch("true"::equalsIgnoreCase);
             default -> false;
         };
     }
@@ -286,16 +255,7 @@ final class DsqlClusterPolicies {
 
     /** A value or a list of values, kept as text, the list of one written as its value. */
     private static JsonNode values(ObjectMapper mapper, JsonNode node) {
-        return written(mapper, texts(node));
-    }
-
-    private static JsonNode written(ObjectMapper mapper, List<String> values) {
-        if (values.size() == 1) {
-            return mapper.getNodeFactory().textNode(values.getFirst());
-        }
-        ArrayNode list = mapper.createArrayNode();
-        values.forEach(list::add);
-        return list;
+        return StoredPolicyForm.oneOrMany(mapper, texts(node));
     }
 
     private static List<String> texts(JsonNode node) {
@@ -330,12 +290,6 @@ final class DsqlClusterPolicies {
         Set<String> names = new HashSet<>();
         node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
-    }
-
-    private static Set<String> lowercase(Set<String> keys) {
-        Set<String> lowered = new HashSet<>();
-        keys.forEach(key -> lowered.add(key.toLowerCase(Locale.ROOT)));
-        return Set.copyOf(lowered);
     }
 
     private static AwsException refused(String message) {

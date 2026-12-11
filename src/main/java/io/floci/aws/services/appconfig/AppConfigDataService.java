@@ -129,7 +129,7 @@ public class AppConfigDataService {
     }
 
     private ConfigurationData pollConfiguration(ConfigurationSession session, String token, String accept) {
-        appConfigService.getEnvironment(session.getApplicationId(), session.getEnvironmentId());
+        appConfigService.requireEnvironment(session.getApplicationId(), session.getEnvironmentId());
 
         int pollInterval = normalizePollInterval(session.getRequiredMinimumPollIntervalInSeconds());
         session.setRequiredMinimumPollIntervalInSeconds(pollInterval);

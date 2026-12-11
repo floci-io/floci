@@ -79,7 +79,7 @@ public class SqsService implements Resettable, ResourceProvider {
     /** AWS accepts MaximumMessageSize between 1 KiB and 1 MiB; 1 MiB is also the default.
      * Both the maximum and the default were raised from 256 KiB in August 2025. */
     private static final int MIN_MAXIMUM_MESSAGE_SIZE = 1024;
-    private static final int AWS_MAXIMUM_MESSAGE_SIZE = 1048576;
+    public static final int AWS_MAXIMUM_MESSAGE_SIZE = 1048576;
     private static final int DEFAULT_MESSAGE_RETENTION_PERIOD_SECONDS = 345600;
     private static final int MIN_MESSAGE_RETENTION_PERIOD_SECONDS = 60;
     private static final int MAX_MESSAGE_RETENTION_PERIOD_SECONDS = 1209600;
@@ -752,6 +752,7 @@ public class SqsService implements Resettable, ResourceProvider {
         validateMaximumMessageSize(attributes);
         attributes = validateMessageRetentionPeriod(attributes);
         validateDelaySeconds(attributes);
+        validatePolicy(attributes);
         attributes = compactRedrivePolicies(attributes);
 
         String accountId = regionResolver.getAccountId();
@@ -898,10 +899,26 @@ public class SqsService implements Resettable, ResourceProvider {
     }
 
     public String getQueueUrl(String queueName, String region) {
-        String accountId = regionResolver.getAccountId();
+        return getQueueUrl(queueName, region, null);
+    }
+
+    /**
+     * The URL of the named queue in the caller's account, or in {@code ownerAccountId}'s when GetQueueUrl names one
+     * (QueueOwnerAWSAccountId). Whether the caller may see another account's queue is authorized before this, against
+     * that queue's ARN; an owner that is not an account id has no such queue.
+     */
+    public String getQueueUrl(String queueName, String region, String ownerAccountId) {
+        boolean named = ownerAccountId != null && !ownerAccountId.isEmpty();
+        if (queueName == null || queueName.length() > 80
+                || !queueName.matches("[a-zA-Z0-9_-]+(?:\\.fifo)?")
+                || named && !ownerAccountId.matches("\\d{12}")) {
+            throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                    "The specified queue does not exist for this wsdl version.", 400);
+        }
+        String accountId = named ? ownerAccountId : regionResolver.getAccountId();
         String queueUrl = buildQueueUrl(region, accountId, queueName);
         String storageKey = regionKey(region, queueUrl);
-        if (queueStore.get(storageKey).isEmpty()) {
+        if (AccountAwareStorageBackend.readInAccount(queueStore, accountId, storageKey).isEmpty()) {
             throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                     "The specified queue does not exist for this wsdl version.", 400);
         }
@@ -1271,7 +1288,7 @@ public class SqsService implements Resettable, ResourceProvider {
         return normalized;
     }
 
-    private static final ObjectMapper REDRIVE_POLICY_MAPPER = JacksonConfig.jsonMapperBuilder()
+    private static final ObjectMapper STRICT_JSON_MAPPER = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
             .build();
 
@@ -1292,11 +1309,11 @@ public class SqsService implements Resettable, ResourceProvider {
             }
             String compact;
             try {
-                JsonNode document = REDRIVE_POLICY_MAPPER.readTree(value);
+                JsonNode document = STRICT_JSON_MAPPER.readTree(value);
                 if (document == null || !document.isObject()) {
                     continue;
                 }
-                compact = REDRIVE_POLICY_MAPPER.writeValueAsString(document);
+                compact = STRICT_JSON_MAPPER.writeValueAsString(document);
             } catch (JacksonException ignored) {
                 continue;
             }
@@ -1326,6 +1343,26 @@ public class SqsService implements Resettable, ResourceProvider {
             throw new AwsException("InvalidAttributeValue",
                     "Invalid value for the parameter DelaySeconds.", 400);
         }
+    }
+
+    private static void validatePolicy(Map<String, String> attributes) {
+        String value = attributes == null ? null : attributes.get("Policy");
+        // An empty value removes the policy.
+        if (value == null || value.isEmpty()) {
+            return;
+        }
+        try {
+            if (!STRICT_JSON_MAPPER.readTree(value).isObject()) {
+                throw invalidPolicy();
+            }
+        } catch (JacksonException ignored) {
+            throw invalidPolicy();
+        }
+    }
+
+    private static AwsException invalidPolicy() {
+        return new AwsException("InvalidAttributeValue",
+                "Invalid value for the parameter Policy.", 400);
     }
 
     private static AwsException invalidMessageRetentionPeriod() {
@@ -1858,6 +1895,7 @@ public class SqsService implements Resettable, ResourceProvider {
         validateMaximumMessageSize(attributes);
         attributes = validateMessageRetentionPeriod(attributes);
         validateDelaySeconds(attributes);
+        validatePolicy(attributes);
         attributes = compactRedrivePolicies(attributes);
         if (attributes != null) {
             for (Map.Entry<String, String> entry : attributes.entrySet()) {
@@ -2320,12 +2358,10 @@ public class SqsService implements Resettable, ResourceProvider {
         try {
             parsed = POLICY_MAPPER.readTree(raw);
         } catch (Exception e) {
-            throw new AwsException("InvalidAttributeValue",
-                    "Invalid value for the parameter Policy.", 400);
+            throw invalidPolicy();
         }
         if (!(parsed instanceof ObjectNode obj)) {
-            throw new AwsException("InvalidAttributeValue",
-                    "Invalid value for the parameter Policy.", 400);
+            throw invalidPolicy();
         }
         if (!obj.has("Version")) {
             obj.put("Version", "2012-10-17");

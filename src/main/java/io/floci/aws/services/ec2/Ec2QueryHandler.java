@@ -12,6 +12,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.XmlBuilder;
+import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
 import io.floci.aws.services.ec2.model.*;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -44,24 +45,25 @@ public class Ec2QueryHandler {
     private static final DateTimeFormatter ISO_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
             .withZone(ZoneOffset.UTC);
 
-    /** ReplaceRoute targets AWS accepts that a stored {@code Route} cannot represent here. */
     /** ModifyNetworkInterfaceAttribute members Floci does not apply, as their query names prefix them. */
     private static final List<String> UNAPPLIED_INTERFACE_ATTRIBUTES = List.of("EnablePrimaryIpv6",
             "EnaSrdSpecification", "ConnectionTrackingSpecification", "AssociatePublicIpAddress", "AssociatedSubnetId",
             "Attachment.DefaultEnaQueueCount", "Attachment.EnaQueueCount");
+    /**
+     * Route targets AWS accepts that ReplaceRoute can't set here, counted towards a route's one target by CreateRoute
+     * (which stores the egress-only gateway, so leaves it out) and ReplaceRoute.
+     */
     private static final List<String> UNSUPPORTED_ROUTE_TARGETS = List.of(
             "CarrierGatewayId", "CoreNetworkArn", "EgressOnlyInternetGatewayId",
-            "LocalGatewayId", "OdbNetworkArn",
-            "TransitGatewayId", "VpcEndpointId");
-
-    /** The gateway id a route table's built-in route carries (see Ec2Service#createRouteTable). */
-    private static final String LOCAL_GATEWAY_ID = "local";
+            "LocalGatewayId", "OdbNetworkArn", "VpcEndpointId");
 
     /**
      * The resource types CreateImage and CopyImage can tag: the AMI either action creates and
      * the snapshots it takes. RegisterImage creates no snapshots, so it allows only the image.
      */
     private static final Set<String> IMAGE_TAG_RESOURCE_TYPES = Set.of("image", "snapshot");
+    /** The RunInstances parameters a retry with the same ClientToken may change. */
+    private static final Set<String> RUN_INSTANCES_UNCOMPARED = Set.of("Action", "Version", "ClientToken", "DryRun");
 
     private final Ec2Service service;
     private final EmulatorConfig config;
@@ -73,13 +75,15 @@ public class Ec2QueryHandler {
     private final Ec2ClientVpnHandler clientVpnHandler;
     private final Ec2PrivateLinkService privateLink;
     private final Ec2PrivateLinkHandler privateLinkHandler;
+    private final Ec2CustomerGatewayHandler customerGatewayHandler;
 
     @Inject
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
                            Ec2EbsEncryptionService ebsEncryptionService,
                            Ec2BlockPublicAccessService blockPublicAccessService,
                            Ec2IpamService ipamService, RegionResolver regionResolver,
-                           Ec2ClientVpnService clientVpnService, Ec2PrivateLinkService privateLink) {
+                           Ec2ClientVpnService clientVpnService, Ec2PrivateLinkService privateLink,
+                           Ec2CustomerGatewayService customerGateways) {
         this.service = service;
         this.config = config;
         this.flowLogService = flowLogService;
@@ -90,15 +94,17 @@ public class Ec2QueryHandler {
         this.clientVpnHandler = clientVpnService == null ? null : new Ec2ClientVpnHandler(clientVpnService, service);
         this.privateLink = privateLink;
         this.privateLinkHandler = privateLink == null ? null : new Ec2PrivateLinkHandler(privateLink, service);
+        this.customerGatewayHandler = customerGateways == null ? null
+                : new Ec2CustomerGatewayHandler(customerGateways, service);
     }
 
-    /** For unit tests that exercise no Client VPN or VPC endpoint service operation. */
+    /** For unit tests that exercise no Client VPN, VPC endpoint service or customer gateway operation. */
     public Ec2QueryHandler(Ec2Service service, EmulatorConfig config, FlowLogService flowLogService,
                            Ec2EbsEncryptionService ebsEncryptionService,
                            Ec2BlockPublicAccessService blockPublicAccessService,
                            Ec2IpamService ipamService, RegionResolver regionResolver) {
         this(service, config, flowLogService, ebsEncryptionService, blockPublicAccessService, ipamService,
-                regionResolver, null, null);
+                regionResolver, null, null, null);
     }
 
     public Response handle(String action, MultivaluedMap<String, String> params, String region) {
@@ -217,9 +223,8 @@ public class Ec2QueryHandler {
                         handleDescribeTransitGatewayPeeringAttachments(params, region);
                 case "AcceptTransitGatewayPeeringAttachment" ->
                         handleAcceptTransitGatewayPeeringAttachment(params, region);
-                case "DeleteTransitGatewayPeeringAttachment" -> peeringAttachmentResponse(
-                        "DeleteTransitGatewayPeeringAttachmentResponse", service.deleteTransitGatewayPeeringAttachment(
-                                region, params.getFirst("TransitGatewayAttachmentId")));
+                case "DeleteTransitGatewayPeeringAttachment" ->
+                        handleDeleteTransitGatewayPeeringAttachment(params, region);
                 // Transit Gateway route tables, associations, propagations and routes
                 case "CreateTransitGatewayRouteTable" -> handleCreateTransitGatewayRouteTable(params, region);
                 case "DescribeTransitGatewayRouteTables" ->
@@ -298,6 +303,11 @@ public class Ec2QueryHandler {
                 // AWS-accurate for an account without VPN gateways and unblocks the
                 // CDK VPC context provider, which always issues this describe.
                 case "DescribeVpnGateways" -> handleDescribeVpnGateways(params);
+                // Customer Gateways
+                case "CreateCustomerGateway" -> customerGatewayHandler.create(params, region,
+                        parseTagsForResource(params, "customer-gateway", Set.of("customer-gateway")));
+                case "DescribeCustomerGateways" -> customerGatewayHandler.describe(params, region);
+                case "DeleteCustomerGateway" -> customerGatewayHandler.delete(params, region);
 
                 // Route Tables
                 case "CreateRouteTable" -> handleCreateRouteTable(params, region);
@@ -435,12 +445,45 @@ public class Ec2QueryHandler {
     private int parseIntParam(MultivaluedMap<String, String> p, String name, int defaultValue) {
         String val = p.getFirst(name);
         if (val == null || val.isEmpty()) return defaultValue;
+        return integerValue(val);
+    }
+
+    /**
+     * An integer member's value. AWS refuses one that isn't an integer, or is past the integer range, with
+     * {@code InvalidParameterValue} "Invalid integer value ..." before anything else, a dry run included (measured in
+     * us-east-1 on {@code MaxResults}, {@code RuleNumber}, {@code MinCount}, {@code DeviceIndex}, {@code FromPort}
+     * and {@code InstanceCount}).
+     */
+    private static int integerValue(String value) {
         try {
-            return Integer.parseInt(val);
+            return Integer.parseInt(value);
         } catch (NumberFormatException e) {
-            throw new AwsException("InvalidMaxResults",
-                    "The specified value for MaxResults is not valid.", 400);
+            throw invalidInteger(value);
         }
+    }
+
+    /** As {@link #integerValue}, for a long member: AWS answers the same ({@code TargetVersion}, {@code CurrentVersion}). */
+    private static long longValue(String value) {
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            throw invalidInteger(value);
+        }
+    }
+
+    /** The value is echoed as the client wrote it, any character an XML document can't carry replaced. */
+    private static AwsException invalidInteger(String value) {
+        return new AwsException("InvalidParameterValue", "Invalid integer value " + XmlBuilder.cleaned(value), 400);
+    }
+
+    /**
+     * {@code MaxResults} when the request sets it, read before a dry run is answered: AWS refuses a value that isn't an
+     * integer ahead of {@code DryRunOperation}, and answers the dry run for one outside the call's range (measured in
+     * us-east-1).
+     */
+    private Integer optionalMaxResults(MultivaluedMap<String, String> p) {
+        String value = p.getFirst("MaxResults");
+        return value == null || value.isEmpty() ? null : parseIntParam(p, "MaxResults", 0);
     }
 
     private List<BlockDeviceMapping> parseBlockDeviceMappings(MultivaluedMap<String, String> p) {
@@ -466,7 +509,7 @@ public class Ec2QueryHandler {
             mapping.setDeviceName(deviceName);
             EbsBlockDevice ebs = new EbsBlockDevice();
             ebs.setSnapshotId(snapshotId);
-            ebs.setVolumeSize(parseOptionalInt(volumeSize, prefix + ".Ebs.VolumeSize"));
+            ebs.setVolumeSize(parseOptionalInt(volumeSize));
             ebs.setVolumeType(volumeType);
             ebs.setDeleteOnTermination(parseOptionalBoolean(deleteOnTermination,
                     prefix + ".Ebs.DeleteOnTermination"));
@@ -477,15 +520,11 @@ public class Ec2QueryHandler {
         return mappings;
     }
 
-    private Integer parseOptionalInt(String value, String name) {
+    private Integer parseOptionalInt(String value) {
         if (value == null || value.isBlank()) {
             return null;
         }
-        try {
-            return Integer.parseInt(value);
-        } catch (NumberFormatException e) {
-            throw new AwsException("InvalidParameterValue", name + " is not a valid integer.", 400);
-        }
+        return integerValue(value);
     }
 
     private static Boolean parseOptionalBoolean(String value, String name) {
@@ -522,10 +561,10 @@ public class Ec2QueryHandler {
             String fromPort = p.getFirst(prefix + "." + i + ".FromPort");
             String toPort = p.getFirst(prefix + "." + i + ".ToPort");
             if (fromPort != null) {
-                perm.setFromPort(Integer.parseInt(fromPort));
+                perm.setFromPort(integerValue(fromPort));
             }
             if (toPort != null) {
-                perm.setToPort(Integer.parseInt(toPort));
+                perm.setToPort(integerValue(toPort));
             }
             for (int j = 1; ; j++) {
                 String cidr = p.getFirst(prefix + "." + i + ".IpRanges." + j + ".CidrIp");
@@ -827,6 +866,27 @@ public class Ec2QueryHandler {
     // ─── Instance handlers ────────────────────────────────────────────────────
 
     private Response handleRunInstances(MultivaluedMap<String, String> p, String region) {
+        String clientToken = p.getFirst("ClientToken");
+        if (dryRun(p) || !isSet(clientToken)) {
+            return runInstances(p, region);
+        }
+        return service.withRunInstancesClientToken(region, clientToken, () -> runInstances(p, region));
+    }
+
+    private Response runInstances(MultivaluedMap<String, String> p, String region) {
+        // A retry of a call whose answer was lost gets the first call's reservation, with nothing applied again.
+        // It is matched on the request as sent, before a launch template or anything else is resolved.
+        String tokenScope = null;
+        if (!dryRun(p) && isSet(p.getFirst("ClientToken"))) {
+            tokenScope = service.runInstancesTokenScope(region,
+                    firstNonBlank(p.getFirst("SubnetId"), p.getFirst("NetworkInterface.1.SubnetId")),
+                    p.getFirst("Placement.AvailabilityZone"));
+            Optional<Reservation> replay = service.replayRunInstances(region, p.getFirst("ClientToken"), tokenScope,
+                    runInstancesRequest(p));
+            if (replay.isPresent()) {
+                return runInstancesResponse(region, replay.get());
+            }
+        }
         String imageId = p.getFirst("ImageId");
         String instanceType = p.getFirst("InstanceType");
         int minCount = parseRunInstancesCount(p, "MinCount");
@@ -1005,7 +1065,8 @@ public class Ec2QueryHandler {
         }
         Reservation res = service.runInstances(region, imageId, instanceType, minCount, maxCount,
                 keyName, sgIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn,
-                associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, null, metadataOptions,
+                associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex,
+                p.getFirst("Placement.AvailabilityZone"), metadataOptions,
                 creditSpecificationCpuCredits, userDataEncoded, dryRun(p),
                 p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
                 "spot".equals(marketType), privateIpAddress, capacitySpecification, shutdownBehavior);
@@ -1044,7 +1105,25 @@ public class Ec2QueryHandler {
         if (!volumeTags.isEmpty() && !res.getLaunchVolumeIds().isEmpty()) {
             service.createTags(region, res.getLaunchVolumeIds(), volumeTags);
         }
+        // Recorded once the whole call has succeeded, so a retry of a call that failed part way launches again.
+        if (tokenScope != null) {
+            service.recordRunInstancesRequest(region, res, tokenScope, runInstancesRequest(p));
+        }
+        return runInstancesResponse(region, res);
+    }
 
+    /** A RunInstances request as sent, every parameter but the token and the dry-run flag, in a stable order. */
+    private static List<String> runInstancesRequest(MultivaluedMap<String, String> p) {
+        List<String> request = new ArrayList<>();
+        new TreeMap<>(p).forEach((name, values) -> {
+            if (!RUN_INSTANCES_UNCOMPARED.contains(name) && !name.startsWith("X-Amz-")) {
+                values.forEach(value -> request.add(name + "=" + value));
+            }
+        });
+        return request;
+    }
+
+    private Response runInstancesResponse(String region, Reservation res) {
         XmlBuilder xml = new XmlBuilder()
                 .start("RunInstancesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -1069,13 +1148,9 @@ public class Ec2QueryHandler {
         if (value == null) {
             return 1;
         }
-        try {
-            int count = Integer.parseInt(value);
-            if (count > 0) {
-                return count;
-            }
-        } catch (NumberFormatException ignored) {
-            // Malformed and non-positive counts share the same EC2 validation error.
+        int count = integerValue(value);
+        if (count > 0) {
+            return count;
         }
         throw new AwsException("InvalidParameterValue", name + " must be a positive integer", 400);
     }
@@ -1505,10 +1580,13 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInstances(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = optionalMaxResults(p);
+        checkDryRun(p);
         List<String> ids = getList(p, "InstanceId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        List<Reservation> reservations = service.describeInstances(region, ids, filters,
-                includeManagedResources(p));
+        PaginatedResult<Reservation> page = service.describeInstances(region, ids, filters,
+                includeManagedResources(p), maxResults, p.getFirst("NextToken"));
+        List<Reservation> reservations = page.items();
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeInstancesResponse", AwsNamespaces.EC2)
@@ -1530,7 +1608,11 @@ public class Ec2QueryHandler {
             }
             xml.end("instancesSet").end("item");
         }
-        xml.end("reservationSet").end("DescribeInstancesResponse");
+        xml.end("reservationSet");
+        if (page.nextToken() != null) {
+            xml.elem("nextToken", page.nextToken());
+        }
+        xml.end("DescribeInstancesResponse");
         return xmlResponse(xml.build());
     }
 
@@ -1633,6 +1715,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInstanceStatus(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "InstanceId");
         List<Instance> runningInstances = service.describeInstanceStatus(region, ids,
                 includeManagedResources(p));
@@ -1706,6 +1789,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInstanceAttribute(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "InstanceId", "Attribute");
         String instanceId = p.getFirst("InstanceId");
         String attribute = p.getFirst("Attribute");
         Instance inst = service.describeInstanceAttribute(region, instanceId, attribute);
@@ -1899,6 +1983,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVpcs(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "VpcId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         // Resolve the lookup first so unsupported filters retain their error precedence.
@@ -1979,6 +2064,7 @@ public class Ec2QueryHandler {
 
     private Response handleDescribeDhcpOptions(MultivaluedMap<String, String> p, String region) {
         int maxResults = parseIntParam(p, "MaxResults", 0);
+        checkDryRun(p);
         if (p.containsKey("MaxResults") && maxResults == 0) {
             throw new AwsException("InvalidMaxResults", "MaxResults must be between 5 and 1000", 400);
         }
@@ -2042,6 +2128,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVpcAttribute(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "VpcId", "Attribute");
         String vpcId = p.getFirst("VpcId");
         String attribute = p.getFirst("Attribute");
         Vpc vpc = service.describeVpcAttribute(region, vpcId, attribute);
@@ -2344,11 +2431,16 @@ public class Ec2QueryHandler {
             return Ec2ErrorResponses.of("MissingParameter", "The request must contain at least one ResourceId.", 400);
         }
 
+        List<Tag> flowLogTags = parseTagsForResource(p, "vpc-flow-log");
+        // A batch naming a resource that doesn't exist is refused whole, before any flow log is created, dry run or
+        // not, as AWS refuses it.
+        service.requireFlowLogResources(region, resourceType, resourceIds);
+        // Once the request is one Floci would carry out, as AWS answers a valid one (measured in us-east-1).
+        checkDryRun(p);
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateFlowLogsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("flowLogIdSet");
-        List<Tag> flowLogTags = parseTagsForResource(p, "vpc-flow-log");
         for (String resourceId : resourceIds) {
             FlowLog fl = flowLogService.createFlowLog(region, resourceId, resourceType, trafficType,
                     logDestinationType, logDestination, logGroupName, deliverLogsPermissionArn, logFormat, maxAgg,
@@ -2365,6 +2457,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeFlowLogs(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "FlowLogId");
         if (ids.isEmpty()) {
             ids = getList(p, "FlowLogIds.member");
@@ -2421,6 +2514,7 @@ public class Ec2QueryHandler {
     // ─── IPAM ─────────────────────────────────────────────────────────────────
 
     private Response handleEnableIpamOrgAdmin(MultivaluedMap<String, String> p) {
+        checkDryRun(p, "DelegatedAdminAccountId");
         ipamService.enableIpamOrganizationAdminAccount(p.getFirst("DelegatedAdminAccountId"));
         XmlBuilder xml = new XmlBuilder()
                 .start("EnableIpamOrganizationAdminAccountResponse", AwsNamespaces.EC2)
@@ -2431,6 +2525,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDisableIpamOrgAdmin(MultivaluedMap<String, String> p) {
+        checkDryRun(p, "DelegatedAdminAccountId");
         ipamService.disableIpamOrganizationAdminAccount(p.getFirst("DelegatedAdminAccountId"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DisableIpamOrganizationAdminAccountResponse", AwsNamespaces.EC2)
@@ -2684,15 +2779,18 @@ public class Ec2QueryHandler {
     }
 
     private Response handleModifyIpamPool(MultivaluedMap<String, String> p, String region) {
+        Integer minNetmaskLength = parseOptionalInt(p.getFirst("AllocationMinNetmaskLength"));
+        Integer maxNetmaskLength = parseOptionalInt(p.getFirst("AllocationMaxNetmaskLength"));
+        Integer defaultNetmaskLength = parseOptionalInt(p.getFirst("AllocationDefaultNetmaskLength"));
         checkDryRun(p);
         IpamPool pool = ipamService.modifyIpamPool(
                 region,
                 p.getFirst("IpamPoolId"),
                 p.getFirst("Description"),
                 p.getFirst("AutoImport") == null ? null : Boolean.parseBoolean(p.getFirst("AutoImport")),
-                parseOptionalInt(p.getFirst("AllocationMinNetmaskLength"), "AllocationMinNetmaskLength"),
-                parseOptionalInt(p.getFirst("AllocationMaxNetmaskLength"), "AllocationMaxNetmaskLength"),
-                parseOptionalInt(p.getFirst("AllocationDefaultNetmaskLength"), "AllocationDefaultNetmaskLength"),
+                minNetmaskLength,
+                maxNetmaskLength,
+                defaultNetmaskLength,
                 Boolean.parseBoolean(p.getFirst("ClearAllocationDefaultNetmaskLength")));
         XmlBuilder xml = new XmlBuilder()
                 .start("ModifyIpamPoolResponse", AwsNamespaces.EC2)
@@ -2703,6 +2801,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleProvisionIpamPoolCidr(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "IpamPoolId");
         IpamPoolCidr cidr = ipamService.provisionIpamPoolCidr(region,
                 p.getFirst("IpamPoolId"), p.getFirst("Cidr"), p.getFirst("ClientToken"));
         XmlBuilder xml = new XmlBuilder()
@@ -2717,6 +2816,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleGetIpamPoolCidrs(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "IpamPoolId");
         XmlBuilder xml = new XmlBuilder()
                 .start("GetIpamPoolCidrsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -2732,13 +2832,16 @@ public class Ec2QueryHandler {
     }
 
     private Response handleAllocateIpamPoolCidr(MultivaluedMap<String, String> p, String region) {
+        Integer netmaskLength = parseOptionalInt(p.getFirst("NetmaskLength"));
+        List<Tag> allocationTags = parseTagsForResource(p, "ipam-pool-allocation");
+        checkDryRun(p, "IpamPoolId");
         IpamPoolAllocation allocation = ipamService.allocateIpamPoolCidr(region,
                 p.getFirst("IpamPoolId"),
-                parseOptionalInt(p.getFirst("NetmaskLength"), "NetmaskLength"),
+                netmaskLength,
                 p.getFirst("Cidr"),
                 p.getFirst("Description"),
                 p.getFirst("ClientToken"),
-                parseTagsForResource(p, "ipam-pool-allocation"));
+                allocationTags);
         XmlBuilder xml = new XmlBuilder()
                 .start("AllocateIpamPoolCidrResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString());
@@ -2749,6 +2852,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleReleaseIpamPoolAllocation(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "IpamPoolId", "Cidr", "IpamPoolAllocationId");
         ipamService.releaseIpamPoolAllocation(region,
                 p.getFirst("IpamPoolId"),
                 p.getFirst("IpamPoolAllocationId"),
@@ -2762,6 +2866,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleGetIpamPoolAllocations(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "IpamPoolId");
         String poolRegion = ipamService.poolRegion(region, p.getFirst("IpamPoolId"));
         XmlBuilder xml = new XmlBuilder()
                 .start("GetIpamPoolAllocationsResponse", AwsNamespaces.EC2)
@@ -2860,7 +2965,7 @@ public class Ec2QueryHandler {
                 p.getFirst("PrivateDnsEnabled") != null ? Boolean.valueOf(p.getFirst("PrivateDnsEnabled")) : null,
                 p.getFirst("PolicyDocument"),
                 parseTagsForResource(p, "vpc-endpoint"),
-                parseSubnetConfigurations(p), p.getFirst("IpAddressType"));
+                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateVpcEndpointResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -2882,7 +2987,7 @@ public class Ec2QueryHandler {
                 p.getFirst("PolicyDocument"),
                 p.getFirst("ResetPolicy") != null ? Boolean.valueOf(p.getFirst("ResetPolicy")) : null,
                 p.getFirst("PrivateDnsEnabled") != null ? Boolean.valueOf(p.getFirst("PrivateDnsEnabled")) : null,
-                parseSubnetConfigurations(p), p.getFirst("IpAddressType"));
+                parseSubnetConfigurations(p), p.getFirst("IpAddressType"), dryRun(p));
         // ModifyVpcEndpoint returns only a boolean; the caller re-reads the endpoint
         // through DescribeVpcEndpoints to see the result.
         XmlBuilder xml = new XmlBuilder()
@@ -2894,6 +2999,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVpcEndpoints(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> endpointIds = getList(p, "VpcEndpointId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<VpcEndpoint> endpoints = service.describeVpcEndpoints(region, endpointIds, filters);
@@ -2932,13 +3038,19 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCreateManagedPrefixList(MultivaluedMap<String, String> p, String region) {
+        Integer maxEntries = intOrNull(p, "MaxEntries");
+        List<PrefixListEntry> entries = parsePrefixListEntries(p, "Entry");
+        List<Tag> listTags = parseTagsForResource(p, "prefix-list");
+        // An address family or an entry the real call refuses is answered with DryRunOperation too, as AWS answers
+        // it (measured in us-east-1).
+        checkDryRun(p, "PrefixListName", "MaxEntries", "AddressFamily");
         ManagedPrefixList list = service.createManagedPrefixList(
                 region,
                 p.getFirst("PrefixListName"),
                 p.getFirst("AddressFamily"),
-                intOrNull(p, "MaxEntries"),
-                parsePrefixListEntries(p, "Entry"),
-                parseTagsForResource(p, "prefix-list"));
+                maxEntries,
+                entries,
+                listTags);
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateManagedPrefixListResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -2964,8 +3076,10 @@ public class Ec2QueryHandler {
     }
 
     private Response handleGetManagedPrefixListEntries(MultivaluedMap<String, String> p, String region) {
+        Long targetVersion = longOrNull(p, "TargetVersion");
+        checkDryRun(p, "PrefixListId");
         List<PrefixListEntry> entries = service.getManagedPrefixListEntries(
-                region, p.getFirst("PrefixListId"), longOrNull(p, "TargetVersion"));
+                region, p.getFirst("PrefixListId"), targetVersion);
         XmlBuilder xml = new XmlBuilder()
                 .start("GetManagedPrefixListEntriesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -2983,13 +3097,17 @@ public class Ec2QueryHandler {
 
     private Response handleModifyManagedPrefixList(MultivaluedMap<String, String> p, String region) {
         List<PrefixListEntry> removeEntries = parsePrefixListEntries(p, "RemoveEntry");
+        Long currentVersion = longOrNull(p, "CurrentVersion");
+        Integer maxEntries = intOrNull(p, "MaxEntries");
+        List<PrefixListEntry> addEntries = parsePrefixListEntries(p, "AddEntry");
+        checkDryRun(p, "PrefixListId");
         ManagedPrefixList list = service.modifyManagedPrefixList(
                 region,
                 p.getFirst("PrefixListId"),
-                longOrNull(p, "CurrentVersion"),
+                currentVersion,
                 p.getFirst("PrefixListName"),
-                intOrNull(p, "MaxEntries"),
-                parsePrefixListEntries(p, "AddEntry"),
+                maxEntries,
+                addEntries,
                 removeEntries.stream().map(PrefixListEntry::getCidr).toList());
         XmlBuilder xml = new XmlBuilder()
                 .start("ModifyManagedPrefixListResponse", AwsNamespaces.EC2)
@@ -3000,6 +3118,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteManagedPrefixList(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "PrefixListId");
         ManagedPrefixList list = service.deleteManagedPrefixList(region, p.getFirst("PrefixListId"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteManagedPrefixListResponse", AwsNamespaces.EC2)
@@ -3010,11 +3129,16 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCreateTransitGateway(MultivaluedMap<String, String> p, String region) {
+        TransitGatewayOptions options = parseTransitGatewayOptions(p, "Options");
+        List<Tag> gatewayTags = parseTagsForResource(p, "transit-gateway");
+        // An option that isn't a number is refused first; options the real call refuses (an Amazon side ASN out
+        // of range) are answered with DryRunOperation, as AWS answers them (measured in us-east-1).
+        checkDryRun(p);
         TransitGateway gateway = service.createTransitGateway(
                 region,
                 p.getFirst("Description"),
-                parseTransitGatewayOptions(p, "Options"),
-                parseTagsForResource(p, "transit-gateway"));
+                options,
+                gatewayTags);
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateTransitGatewayResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -3039,11 +3163,15 @@ public class Ec2QueryHandler {
     }
 
     private Response handleModifyTransitGateway(MultivaluedMap<String, String> p, String region) {
+        TransitGatewayOptions options = parseTransitGatewayOptions(p, "Options");
+        // An option that isn't a number is refused first; an unknown or malformed gateway is answered with
+        // DryRunOperation, as AWS answers it (measured in us-east-1).
+        checkDryRun(p, "TransitGatewayId");
         TransitGateway gateway = service.modifyTransitGateway(
                 region,
                 p.getFirst("TransitGatewayId"),
                 p.getFirst("Description"),
-                parseTransitGatewayOptions(p, "Options"),
+                options,
                 getList(p, "Options.AddTransitGatewayCidrBlocks"),
                 getList(p, "Options.RemoveTransitGatewayCidrBlocks"));
         XmlBuilder xml = new XmlBuilder()
@@ -3089,7 +3217,8 @@ public class Ec2QueryHandler {
                 p.getFirst("VpcId"),
                 getList(p, "SubnetIds"),
                 parseVpcAttachmentOptions(p),
-                parseTagsForResource(p, "transit-gateway-attachment"));
+                parseTagsForResource(p, "transit-gateway-attachment"),
+                dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateTransitGatewayVpcAttachmentResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -3164,6 +3293,8 @@ public class Ec2QueryHandler {
     }
 
     private Response handleModifyTransitGatewayVpcAttachment(MultivaluedMap<String, String> p, String region) {
+        // An unknown attachment is answered with DryRunOperation, as AWS answers it (measured in us-east-1).
+        checkDryRun(p, "TransitGatewayAttachmentId");
         TransitGatewayVpcAttachment attachment = service.modifyTransitGatewayVpcAttachment(
                 region,
                 p.getFirst("TransitGatewayAttachmentId"),
@@ -3181,6 +3312,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteTransitGatewayVpcAttachment(MultivaluedMap<String, String> p, String region) {
+        // An unknown or malformed attachment is answered with DryRunOperation, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p, "TransitGatewayAttachmentId");
         TransitGatewayVpcAttachment attachment = service.deleteTransitGatewayVpcAttachment(
                 region, p.getFirst("TransitGatewayAttachmentId"));
         XmlBuilder xml = new XmlBuilder()
@@ -3194,6 +3328,10 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCreateTransitGatewayPeeringAttachment(MultivaluedMap<String, String> p, String region) {
+        List<Tag> attachmentTags = parseTagsForResource(p, "transit-gateway-attachment");
+        // In the real call's order, a missing member, then a malformed gateway, is refused first; an unknown one
+        // is answered with DryRunOperation, as AWS answers it (measured in us-east-1).
+        checkDryRunOfAWellFormedGateway(p, "PeerTransitGatewayId", "PeerAccountId", "PeerRegion", "TransitGatewayId");
         return peeringAttachmentResponse("CreateTransitGatewayPeeringAttachmentResponse",
                 service.createTransitGatewayPeeringAttachment(region,
                         p.getFirst("TransitGatewayId"),
@@ -3201,7 +3339,7 @@ public class Ec2QueryHandler {
                         p.getFirst("PeerAccountId"),
                         p.getFirst("PeerRegion"),
                         p.getFirst("Options.DynamicRouting"),
-                        parseTagsForResource(p, "transit-gateway-attachment")));
+                        attachmentTags));
     }
 
     private Response handleAcceptTransitGatewayPeeringAttachment(MultivaluedMap<String, String> p, String region) {
@@ -3269,10 +3407,35 @@ public class Ec2QueryHandler {
         return options;
     }
 
+    private Response handleDeleteTransitGatewayPeeringAttachment(MultivaluedMap<String, String> p, String region) {
+        // An unknown attachment is answered with DryRunOperation, as AWS answers it (measured in us-east-1).
+        checkDryRun(p, "TransitGatewayAttachmentId");
+        return peeringAttachmentResponse("DeleteTransitGatewayPeeringAttachmentResponse",
+                service.deleteTransitGatewayPeeringAttachment(region, p.getFirst("TransitGatewayAttachmentId")));
+    }
+
+    /**
+     * As {@link #checkDryRun(MultivaluedMap, String...)}; a dry run also refuses a malformed {@code TransitGatewayId}
+     * once the required members are given, as AWS refuses it before it answers. The real call checks the same in its
+     * own lookup.
+     */
+    private static void checkDryRunOfAWellFormedGateway(MultivaluedMap<String, String> p, String... required) {
+        if (dryRun(p)) {
+            for (String name : required) {
+                requiredParam(p, name);
+            }
+            Ec2Service.requireWellFormedTransitGatewayId(p.getFirst("TransitGatewayId"));
+            throw Ec2Service.dryRunOperation();
+        }
+    }
+
     private Response handleCreateTransitGatewayRouteTable(MultivaluedMap<String, String> p, String region) {
+        List<Tag> routeTableTags = parseTagsForResource(p, "transit-gateway-route-table");
+        // A missing, then a malformed, gateway is refused first; an unknown one is answered with DryRunOperation,
+        // as AWS answers it (measured in us-east-1).
+        checkDryRunOfAWellFormedGateway(p, "TransitGatewayId");
         TransitGatewayRouteTable routeTable = service.createTransitGatewayRouteTable(
-                region, p.getFirst("TransitGatewayId"),
-                parseTagsForResource(p, "transit-gateway-route-table"));
+                region, p.getFirst("TransitGatewayId"), routeTableTags);
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateTransitGatewayRouteTableResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -3298,6 +3461,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteTransitGatewayRouteTable(MultivaluedMap<String, String> p, String region) {
+        // An unknown or malformed route table is answered with DryRunOperation, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p, "TransitGatewayRouteTableId");
         TransitGatewayRouteTable routeTable = service.deleteTransitGatewayRouteTable(
                 region, p.getFirst("TransitGatewayRouteTableId"));
         XmlBuilder xml = new XmlBuilder()
@@ -3324,6 +3490,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDisassociateTransitGatewayRouteTable(MultivaluedMap<String, String> p, String region) {
+        // An unknown route table or attachment is answered with DryRunOperation, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p, "TransitGatewayRouteTableId", "TransitGatewayAttachmentId");
         String routeTableId = p.getFirst("TransitGatewayRouteTableId");
         TransitGatewayVpcAttachment attachment = service.disassociateTransitGatewayRouteTable(
                 region, routeTableId, p.getFirst("TransitGatewayAttachmentId"));
@@ -3337,6 +3506,7 @@ public class Ec2QueryHandler {
 
     private Response handleGetTransitGatewayRouteTableAssociations(
             MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "TransitGatewayRouteTableId");
         String routeTableId = p.getFirst("TransitGatewayRouteTableId");
         List<TransitGatewayVpcAttachment> associated =
                 service.associationsOf(region, routeTableId, getFiltersList(p));
@@ -3355,6 +3525,9 @@ public class Ec2QueryHandler {
 
     private Response handleEnableTransitGatewayRouteTablePropagation(
             MultivaluedMap<String, String> p, String region) {
+        // An unknown route table or attachment is answered with DryRunOperation, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p, "TransitGatewayRouteTableId");
         TransitGatewayRouteTablePropagation propagation = service.enableTransitGatewayRouteTablePropagation(
                 region, p.getFirst("TransitGatewayRouteTableId"), p.getFirst("TransitGatewayAttachmentId"));
         return xmlResponse(new XmlBuilder()
@@ -3378,6 +3551,7 @@ public class Ec2QueryHandler {
 
     private Response handleGetTransitGatewayRouteTablePropagations(
             MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "TransitGatewayRouteTableId");
         List<TransitGatewayRouteTablePropagation> propagations =
                 service.propagationsOf(region, p.getFirst("TransitGatewayRouteTableId"), getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
@@ -3409,6 +3583,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleReplaceTransitGatewayRoute(MultivaluedMap<String, String> p, String region) {
+        // An unknown route table or a malformed destination is answered with DryRunOperation, as AWS answers it
+        // (measured in us-east-1).
+        checkDryRun(p, "TransitGatewayRouteTableId", "DestinationCidrBlock");
         TransitGatewayRoute route = service.replaceTransitGatewayRoute(
                 region,
                 p.getFirst("TransitGatewayRouteTableId"),
@@ -3423,6 +3600,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteTransitGatewayRoute(MultivaluedMap<String, String> p, String region) {
+        // An unknown route table or a malformed destination is answered with DryRunOperation, as AWS answers it
+        // (measured in us-east-1).
+        checkDryRun(p, "TransitGatewayRouteTableId", "DestinationCidrBlock");
         TransitGatewayRoute route = service.deleteTransitGatewayRoute(
                 region, p.getFirst("TransitGatewayRouteTableId"), p.getFirst("DestinationCidrBlock"));
         return xmlResponse(new XmlBuilder()
@@ -3433,6 +3613,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleSearchTransitGatewayRoutes(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "TransitGatewayRouteTableId", "Filter.1.Name");
         List<TransitGatewayRoute> routes = service.searchTransitGatewayRoutes(
                 region, p.getFirst("TransitGatewayRouteTableId"), getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
@@ -3621,12 +3802,7 @@ public class Ec2QueryHandler {
         if (value == null) {
             return null;
         }
-        try {
-            return Integer.valueOf(value);
-        } catch (NumberFormatException e) {
-            throw new AwsException("InvalidParameterValue",
-                    "Invalid value '" + value + "' for " + name + ".", 400);
-        }
+        return integerValue(value);
     }
 
     private Long longOrNull(MultivaluedMap<String, String> p, String name) {
@@ -3634,17 +3810,14 @@ public class Ec2QueryHandler {
         if (value == null) {
             return null;
         }
-        try {
-            return Long.valueOf(value);
-        } catch (NumberFormatException e) {
-            throw new AwsException("InvalidParameterValue",
-                    "Invalid value '" + value + "' for " + name + ".", 400);
-        }
+        return longValue(value);
     }
 
     private Response handleCreateEgressOnlyInternetGateway(MultivaluedMap<String, String> p, String region) {
         // Tags are validated before anything is created, so a rejected tag leaves no gateway behind.
         List<Tag> resourceTags = parseTagsForResource(p, "egress-only-internet-gateway");
+        // AWS answers a dry run whatever VPC it names, an unknown or empty one included (measured in us-east-1).
+        checkDryRun(p);
         EgressOnlyInternetGateway eigw = service.createEgressOnlyInternetGateway(
                 region, p.getFirst("VpcId"), p.getFirst("ClientToken"), resourceTags);
         XmlBuilder xml = new XmlBuilder()
@@ -3659,9 +3832,10 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeEgressOnlyInternetGateways(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = p.getFirst("MaxResults") == null ? null : parseIntParam(p, "MaxResults", 0);
+        checkDryRun(p);
         EgressOnlyInternetGatewayListResult result = service.describeEgressOnlyInternetGateways(
-                region, getList(p, "EgressOnlyInternetGatewayId"), getFiltersList(p),
-                p.getFirst("MaxResults") == null ? null : parseIntParam(p, "MaxResults", 0),
+                region, getList(p, "EgressOnlyInternetGatewayId"), getFiltersList(p), maxResults,
                 p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeEgressOnlyInternetGatewaysResponse", AwsNamespaces.EC2)
@@ -3679,6 +3853,8 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteEgressOnlyInternetGateway(MultivaluedMap<String, String> p, String region) {
+        // An unknown gateway is answered with DryRunOperation too, as AWS answers it (measured in us-east-1).
+        checkDryRun(p);
         service.deleteEgressOnlyInternetGateway(region, requiredParam(p, "EgressOnlyInternetGatewayId"));
         return xmlResponse(new XmlBuilder()
                 .start("DeleteEgressOnlyInternetGatewayResponse", AwsNamespaces.EC2)
@@ -3701,11 +3877,35 @@ public class Ec2QueryHandler {
 
     private Response handleDeleteVpcEndpoints(MultivaluedMap<String, String> p, String region) {
         List<String> endpointIds = getList(p, "VpcEndpointId");
-        service.deleteVpcEndpoints(region, endpointIds);
+        if (endpointIds.isEmpty()) {
+            // As AWS refuses a request without one, dry run or not (measured in us-east-1).
+            throw new AwsException("InvalidParameter", "vpc_endpoint_id is a required member", 400);
+        }
+        // An unknown or malformed endpoint is answered with DryRunOperation too, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p);
+        // An unknown or malformed endpoint goes under unsuccessful while the others are deleted, as AWS answers it
+        // (measured in us-east-1, with this code). AWS answered "user <account> does not own a resource <id>" for
+        // four of the five IDs measured, malformed and short ones among them, and "The Vpc Endpoint Id '<id>' does
+        // not exist" for one well-formed ID, with no input that tells the two apart; Floci gives the first.
+        String account = service.callerAccountId();
+        XmlBuilder unsuccessful = new XmlBuilder();
+        for (String notFound : service.deleteEachVpcEndpoint(region, endpointIds).notFound()) {
+            // The ID is echoed as the request gave it, a character XML 1.0 can't carry replaced, so the response
+            // stays readable after the others were deleted.
+            String endpointId = XmlBuilder.cleaned(notFound);
+            unsuccessful.start("item")
+                    .start("error")
+                    .elem("code", "InvalidVpcEndpoint.NotFound")
+                    .elem("message", "user " + account + " does not own a resource " + endpointId)
+                    .end("error")
+                    .elem("resourceId", endpointId)
+                    .end("item");
+        }
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteVpcEndpointsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .start("unsuccessful").end("unsuccessful")
+                .start("unsuccessful").raw(unsuccessful.build()).end("unsuccessful")
                 .end("DeleteVpcEndpointsResponse");
         return xmlResponse(xml.build());
     }
@@ -3803,6 +4003,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeSubnets(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "SubnetId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         // A requested id that does not exist is an error, not an omission from the result. Returning
@@ -3891,6 +4092,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeSecurityGroups(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> groupIds = getList(p, "GroupId");
         List<String> groupNames = getList(p, "GroupName");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
@@ -3908,6 +4110,11 @@ public class Ec2QueryHandler {
 
     private Response handleGetSecurityGroupsForVpc(MultivaluedMap<String, String> p, String region) {
         String vpcId = p.getFirst("VpcId");
+        if (dryRun(p)) {
+            // AWS looks the VPC up first, so the dry run is answered once it is found (measured in us-east-1).
+            service.requireVpc(region, requiredParam(p, "VpcId"));
+            throw Ec2Service.dryRunOperation();
+        }
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<SecurityGroup> sgs = service.getSecurityGroupsForVpc(region, vpcId, filters);
         XmlBuilder xml = new XmlBuilder()
@@ -4004,6 +4211,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeSecurityGroupRules(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         // The AWS SDK sends the security group id as a filter with name "group-id". Rule ids can
         // arrive as the SecurityGroupRuleId.N parameter or the "security-group-rule-id" filter;
@@ -4090,6 +4298,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeKeyPairs(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         boolean includePublicKey = Boolean.TRUE.equals(parseOptionalBoolean(p.getFirst("IncludePublicKey"), "IncludePublicKey"));
         List<String> keyNames = getList(p, "KeyName");
         List<String> keyPairIds = getList(p, "KeyPairId");
@@ -4180,6 +4389,9 @@ public class Ec2QueryHandler {
             throw new AwsException("InvalidKey.Format", "Key is not in valid OpenSSH public key format", 400);
         }
         List<Tag> tags = parseTagsForResource(p, "key-pair");
+        // Material that isn't a public key is answered with DryRunOperation too, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p);
         KeyPair kp = service.importKeyPair(region, keyName, publicKeyMaterial);
         applyResourceTags(tags, region, kp.getKeyPairId());
         XmlBuilder xml = new XmlBuilder()
@@ -4196,6 +4408,7 @@ public class Ec2QueryHandler {
     // ─── AMI handlers ─────────────────────────────────────────────────────────
 
     private Response handleDescribeImages(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> imageIds = getList(p, "ImageId");
         List<String> owners = getList(p, "Owner");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
@@ -4370,6 +4583,9 @@ public class Ec2QueryHandler {
     private Response handleCreateImage(MultivaluedMap<String, String> p, String region) {
         List<Tag> imageTags = parseTagsForResource(p, "image", IMAGE_TAG_RESOURCE_TYPES);
         List<Tag> snapshotTags = parseTagsForResource(p, "snapshot", IMAGE_TAG_RESOURCE_TYPES);
+        // An unknown or malformed instance is answered with DryRunOperation too, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p, "InstanceId", "Name");
         Image image = service.createImage(
                 region,
                 p.getFirst("InstanceId"),
@@ -4388,13 +4604,19 @@ public class Ec2QueryHandler {
 
     private Response handleRegisterImage(MultivaluedMap<String, String> p, String region) {
         List<Tag> imageTags = parseTagsForResource(p, "image", Set.of("image"));
+        // Parsed first: AWS refuses a volume size that isn't a number before it answers a dry run (measured in
+        // us-east-1).
+        List<BlockDeviceMapping> mappings = parseBlockDeviceMappings(p);
+        // An unknown or malformed snapshot, or no root device at all, is answered with DryRunOperation too, as AWS
+        // answers it (measured in us-east-1).
+        checkDryRun(p, "Name");
         Image image = service.registerImage(
                 region,
                 p.getFirst("Name"),
                 p.getFirst("Description"),
                 p.getFirst("Architecture"),
                 p.getFirst("RootDeviceName"),
-                parseBlockDeviceMappings(p));
+                mappings);
         applyResourceTags(imageTags, region, image.getImageId());
         XmlBuilder xml = new XmlBuilder()
                 .start("RegisterImageResponse", AwsNamespaces.EC2)
@@ -4444,6 +4666,9 @@ public class Ec2QueryHandler {
     private Response handleCopyImage(MultivaluedMap<String, String> p, String region) {
         List<Tag> imageTags = parseTagsForResource(p, "image", IMAGE_TAG_RESOURCE_TYPES);
         List<Tag> snapshotTags = parseTagsForResource(p, "snapshot", IMAGE_TAG_RESOURCE_TYPES);
+        // An unknown or malformed source image, or an unknown source Region, is answered with DryRunOperation too, as
+        // AWS answers it (measured in us-east-1).
+        checkDryRun(p, "Name", "SourceImageId", "SourceRegion");
         Image image = service.copyImage(
                 region,
                 p.getFirst("SourceRegion"),
@@ -4463,6 +4688,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeSnapshots(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "SnapshotId");
         List<String> owners = getList(p, "Owner", "OwnerId", "OwnerIds");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
@@ -4549,9 +4775,9 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeTags(MultivaluedMap<String, String> p, String region) {
-        String maxResults = p.getFirst("MaxResults");
-        PaginatedResult<Map<String, String>> result = service.describeTags(region, getFiltersList(p),
-                maxResults == null || maxResults.isEmpty() ? null : parseIntParam(p, "MaxResults", 0),
+        Integer maxResults = optionalMaxResults(p);
+        checkDryRun(p);
+        PaginatedResult<Map<String, String>> result = service.describeTags(region, getFiltersList(p), maxResults,
                 p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeTagsResponse", AwsNamespaces.EC2)
@@ -4588,6 +4814,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInternetGateways(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "InternetGatewayId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<InternetGateway> igws = service.describeInternetGateways(region, ids, filters);
@@ -4633,6 +4860,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVpnGateways(MultivaluedMap<String, String> p) {
+        checkDryRun(p);
         service.describeVpnGatewayIds(getList(p, "VpnGatewayId"), getFiltersList(p));
         return emptyDescribeResponse("DescribeVpnGateways", "vpnGatewaySet");
     }
@@ -4695,21 +4923,18 @@ public class Ec2QueryHandler {
         String pcxId = p.getFirst("VpcPeeringConnectionId");
         String instanceId = p.getFirst("InstanceId");
         String networkInterfaceId = p.getFirst("NetworkInterfaceId");
+        String transitGatewayId = p.getFirst("TransitGatewayId");
+        // The egress-only gateway is a target CreateRoute holds; the others a route can't hold here are only counted,
+        // a blank one too, as AWS counts a blank TransitGatewayId.
+        List<String> unmodeledTargets = UNSUPPORTED_ROUTE_TARGETS.stream()
+                .filter(target -> !"EgressOnlyInternetGatewayId".equals(target) && p.getFirst(target) != null)
+                .toList();
         service.createRoute(region, rtId, dest, destIpv6, destPrefixList, gwId, natGwId, eigwId, pcxId,
-                instanceId, networkInterfaceId);
+                instanceId, networkInterfaceId, transitGatewayId, unmodeledTargets);
         return booleanResponse("CreateRoute");
     }
 
     private Response handleReplaceRoute(MultivaluedMap<String, String> p, String region) {
-        // A route holds only a gateway or a NAT gateway here. Every other AWS target keeps the
-        // UnsupportedOperation it returned before this action existed, rather than being accepted
-        // and quietly clearing the route it was meant to repoint.
-        for (String target : UNSUPPORTED_ROUTE_TARGETS) {
-            if (p.getFirst(target) != null) {
-                throw new AwsException("UnsupportedOperation",
-                        "ReplaceRoute with " + target + " is not supported.", 400);
-            }
-        }
         String rtId = p.getFirst("RouteTableId");
         String dest = p.getFirst("DestinationCidrBlock");
         String destIpv6 = p.getFirst("DestinationIpv6CidrBlock");
@@ -4719,18 +4944,12 @@ public class Ec2QueryHandler {
         String pcxId = p.getFirst("VpcPeeringConnectionId");
         String instanceId = p.getFirst("InstanceId");
         String networkInterfaceId = p.getFirst("NetworkInterfaceId");
-        // Resetting a route to the local target is expressible: `local` is the gateway id the
-        // route table's built-in route already carries, so it needs no new field on Route.
-        if (Boolean.parseBoolean(p.getFirst("LocalTarget"))) {
-            if (gwId != null || natGwId != null || pcxId != null || instanceId != null || networkInterfaceId != null) {
-                throw new AwsException("InvalidParameterCombination",
-                        "ReplaceRoute takes exactly one target.", 400);
-            }
-            gwId = LOCAL_GATEWAY_ID;
-        }
+        String transitGatewayId = p.getFirst("TransitGatewayId");
+        List<String> unmodeledTargets = UNSUPPORTED_ROUTE_TARGETS.stream()
+                .filter(target -> p.getFirst(target) != null).toList();
         service.replaceRoute(region, rtId, dest, destIpv6, destPrefixList, gwId, natGwId, pcxId,
-                instanceId, networkInterfaceId,
-                dryRun(p));
+                instanceId, networkInterfaceId, transitGatewayId, unmodeledTargets,
+                Boolean.parseBoolean(p.getFirst("LocalTarget")), dryRun(p));
         return booleanResponse("ReplaceRoute");
     }
 
@@ -4751,6 +4970,9 @@ public class Ec2QueryHandler {
         String peerOwnerId = p.getFirst("PeerOwnerId");
         String peerRegion = p.getFirst("PeerRegion");
         List<Tag> pcxTags = parseTagsForResource(p, "vpc-peering-connection");
+        // Whatever VPCs, owner and Region it names, unknown, malformed or the same VPC twice, as AWS answers it
+        // (measured in us-east-1).
+        checkDryRun(p, "VpcId");
         VpcPeeringConnection pcx = service.createVpcPeeringConnection(region, vpcId, peerVpcId, peerOwnerId,
                 peerRegion, pcxTags);
         XmlBuilder xml = new XmlBuilder()
@@ -4762,7 +4984,8 @@ public class Ec2QueryHandler {
     }
 
     private Response handleAcceptVpcPeeringConnection(MultivaluedMap<String, String> p, String region) {
-        VpcPeeringConnection pcx = service.acceptVpcPeeringConnection(region, p.getFirst("VpcPeeringConnectionId"));
+        VpcPeeringConnection pcx = service.acceptVpcPeeringConnection(region, p.getFirst("VpcPeeringConnectionId"),
+                dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("AcceptVpcPeeringConnectionResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -4772,6 +4995,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVpcPeeringConnections(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "VpcPeeringConnectionId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<VpcPeeringConnection> connections = service.describeVpcPeeringConnections(region, ids, filters);
@@ -4794,6 +5018,9 @@ public class Ec2QueryHandler {
         Boolean requesterDns = parseOptionalBoolean(
                 p.getFirst("RequesterPeeringConnectionOptions.AllowDnsResolutionFromRemoteVpc"),
                 "RequesterPeeringConnectionOptions.AllowDnsResolutionFromRemoteVpc");
+        // An unknown or malformed connection is answered with DryRunOperation too, as AWS answers it (measured in
+        // us-east-1).
+        checkDryRun(p, "VpcPeeringConnectionId");
         VpcPeeringConnection pcx = service.modifyVpcPeeringConnectionOptions(region, pcxId, accepterDns, requesterDns);
         XmlBuilder xml = new XmlBuilder()
                 .start("ModifyVpcPeeringConnectionOptionsResponse", AwsNamespaces.EC2)
@@ -4809,7 +5036,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteVpcPeeringConnection(MultivaluedMap<String, String> p, String region) {
-        service.deleteVpcPeeringConnection(region, p.getFirst("VpcPeeringConnectionId"));
+        service.deleteVpcPeeringConnection(region, p.getFirst("VpcPeeringConnectionId"), dryRun(p));
         return booleanResponse("DeleteVpcPeeringConnection");
     }
 
@@ -4854,6 +5081,7 @@ public class Ec2QueryHandler {
 
     private Response handleCreateNetworkAcl(MultivaluedMap<String, String> p, String region) {
         List<Tag> tags = parseTagsForResource(p, "network-acl");
+        checkDryRun(p, "VpcId");
         NetworkAcl acl = service.createNetworkAcl(region, p.getFirst("VpcId"));
         applyResourceTags(tags, region, acl.getNetworkAclId());
         XmlBuilder xml = new XmlBuilder()
@@ -4881,40 +5109,56 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteNetworkAcl(MultivaluedMap<String, String> p, String region) {
-        service.deleteNetworkAcl(region, p.getFirst("NetworkAclId"));
+        // AWS looks the network ACL up first, so the dry run is answered once it is found (measured in us-east-1).
+        boolean dryRun = dryRun(p);
+        service.deleteNetworkAcl(region, requiredParam(p, "NetworkAclId"), dryRun);
         return booleanResponse("DeleteNetworkAcl");
     }
 
     private Response handleNetworkAclEntry(MultivaluedMap<String, String> p, String region, String action) {
-        String fromStr = p.getFirst("PortRange.From");
-        String toStr = p.getFirst("PortRange.To");
-        String icmpType = p.getFirst("Icmp.Type");
-        String icmpCode = p.getFirst("Icmp.Code");
+        // An unknown or malformed network ACL, a rule number out of range or a malformed CIDR block is answered with
+        // DryRunOperation, as AWS answers it (measured in us-east-1).
+        // Its numbers are parsed first, so one that isn't a number, or is blank, is refused with InvalidParameterValue
+        // rather than failing the request. A missing Egress reads as false, dry run or not.
+        Integer ruleNumber = intOrNull(p, "RuleNumber");
+        Integer icmpType = intOrNull(p, "Icmp.Type");
+        Integer icmpCode = intOrNull(p, "Icmp.Code");
+        Integer from = intOrNull(p, "PortRange.From");
+        Integer to = intOrNull(p, "PortRange.To");
+        checkDryRun(p, "NetworkAclId", "RuleNumber", "Protocol", "RuleAction");
+        requiredParam(p, "RuleNumber");
         service.createNetworkAclEntry(region,
                 p.getFirst("NetworkAclId"),
-                Integer.parseInt(p.getFirst("RuleNumber")),
+                ruleNumber,
                 p.getFirst("Protocol"),
                 p.getFirst("RuleAction"),
                 Boolean.parseBoolean(p.getFirst("Egress")),
                 p.getFirst("CidrBlock"),
                 p.getFirst("Ipv6CidrBlock"),
-                icmpType != null ? Integer.valueOf(icmpType) : null,
-                icmpCode != null ? Integer.valueOf(icmpCode) : null,
-                fromStr != null ? Integer.valueOf(fromStr) : null,
-                toStr != null ? Integer.valueOf(toStr) : null,
+                icmpType,
+                icmpCode,
+                from,
+                to,
                 "ReplaceNetworkAclEntry".equals(action));
         return booleanResponse(action);
     }
 
     private Response handleDeleteNetworkAclEntry(MultivaluedMap<String, String> p, String region) {
+        Integer ruleNumber = intOrNull(p, "RuleNumber");
+        boolean dryRun = dryRun(p);
+        requiredParam(p, "NetworkAclId");
+        requiredParam(p, "RuleNumber");
+        // AWS looks the network ACL up first, so the dry run is answered once it is found (measured in us-east-1).
         service.deleteNetworkAclEntry(region,
                 p.getFirst("NetworkAclId"),
-                Integer.parseInt(p.getFirst("RuleNumber")),
-                Boolean.parseBoolean(p.getFirst("Egress")));
+                ruleNumber,
+                Boolean.parseBoolean(p.getFirst("Egress")),
+                dryRun);
         return booleanResponse("DeleteNetworkAclEntry");
     }
 
     private Response handleReplaceNetworkAclAssociation(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "AssociationId", "NetworkAclId");
         NetworkAclAssociation assoc = service.replaceNetworkAclAssociation(region,
                 p.getFirst("AssociationId"), p.getFirst("NetworkAclId"));
         XmlBuilder xml = new XmlBuilder()
@@ -4929,6 +5173,7 @@ public class Ec2QueryHandler {
 
     private Response handleCreateNatGateway(MultivaluedMap<String, String> p, String region) {
         Ec2Service.requireZonalNatGateway(p.getFirst("AvailabilityMode"));
+        List<Tag> resourceTags = parseTagsForResource(p, "natgateway");
         NatGateway natGateway = service.createNatGateway(
                 region,
                 p.getFirst("SubnetId"),
@@ -4938,7 +5183,8 @@ public class Ec2QueryHandler {
                 getList(p, "SecondaryAllocationId"),
                 getList(p, "SecondaryPrivateIpAddress"),
                 p.getFirst("SecondaryPrivateIpAddressCount"),
-                parseTagsForResource(p, "natgateway"));
+                resourceTags,
+                dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateNatGatewayResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -4964,6 +5210,8 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDeleteNatGateway(MultivaluedMap<String, String> p, String region) {
+        // An unknown gateway is answered with DryRunOperation too, as AWS answers it (measured in us-east-1).
+        checkDryRun(p);
         NatGateway natGateway = service.deleteNatGateway(region, p.getFirst("NatGatewayId"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DeleteNatGatewayResponse", AwsNamespaces.EC2)
@@ -5067,22 +5315,29 @@ public class Ec2QueryHandler {
 
     private Response handleCreateCapacityReservation(MultivaluedMap<String, String> p, String region) {
         List<Tag> resourceTags = parseTagsForResource(p, "capacity-reservation");
+        Integer instanceCount = intOrNull(p, "InstanceCount");
+        Instant endDate = instantOrNull(p, "EndDate");
+        Instant startDate = instantOrNull(p, "StartDate");
+        Long commitmentDuration = longOrNull(p, "CommitmentDuration");
+        // An unknown instance type, a count of 0 or no Availability Zone is answered with DryRunOperation too, as
+        // AWS answers it (measured in us-east-1).
+        checkDryRun(p, "InstanceType", "InstancePlatform", "InstanceCount");
         CapacityReservation reservation = service.createCapacityReservation(
                 region,
                 p.getFirst("InstanceType"),
                 p.getFirst("InstancePlatform"),
                 p.getFirst("AvailabilityZone"),
                 p.getFirst("AvailabilityZoneId"),
-                intOrNull(p, "InstanceCount"),
+                instanceCount,
                 p.getFirst("Tenancy"),
                 p.getFirst("EbsOptimized") != null ? Boolean.valueOf(p.getFirst("EbsOptimized")) : null,
                 p.getFirst("EphemeralStorage") != null ? Boolean.valueOf(p.getFirst("EphemeralStorage")) : null,
                 p.getFirst("EndDateType"),
-                instantOrNull(p, "EndDate"),
+                endDate,
                 p.getFirst("InstanceMatchCriteria"),
                 p.getFirst("OutpostArn"),
                 p.getFirst("PlacementGroupArn"),
-                instantOrNull(p, "StartDate"), longOrNull(p, "CommitmentDuration"),
+                startDate, commitmentDuration,
                 p.getFirst("DeliveryPreference"), p.getFirst("ClientToken"), resourceTags);
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateCapacityReservationResponse", AwsNamespaces.EC2)
@@ -5121,6 +5376,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleCancelCapacityReservation(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p, "CapacityReservationId");
         service.cancelCapacityReservation(region, p.getFirst("CapacityReservationId"));
         return booleanResponse("CancelCapacityReservation");
     }
@@ -5339,6 +5595,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeAddresses(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> allocationIds = getList(p, "AllocationId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<Address> addrs = service.describeAddresses(region, allocationIds, filters);
@@ -5354,6 +5611,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeAddressesAttribute(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> allocationIds = getList(p, "AllocationId");
         List<Address> addrs = service.describeAddresses(region, allocationIds, Map.of());
         XmlBuilder xml = new XmlBuilder()
@@ -5376,6 +5634,7 @@ public class Ec2QueryHandler {
     // ─── Region / AZ / Account handlers ──────────────────────────────────────
 
     private Response handleDescribeAvailabilityZones(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> zoneNames = getList(p, "ZoneName");
         List<String> zoneIds = getList(p, "ZoneId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
@@ -5470,7 +5729,17 @@ public class Ec2QueryHandler {
             if (Boolean.TRUE.equals(t.get("instanceStorageSupported"))) {
                 xml.start("instanceStorageInfo")
                         .elem("totalSizeInGB", String.valueOf(t.get("localStorageGiB")))
-                        .end("instanceStorageInfo");
+                        .elem("nvmeSupport", (String) t.get("instanceStoreNvmeSupport"));
+                List<CatalogDisk> disks = (List<CatalogDisk>) t.get("disks");
+                if (!disks.isEmpty()) {
+                    xml.start("disks");
+                    for (CatalogDisk disk : disks) {
+                        xml.start("item").elem("count", disk.count()).elem("sizeInGB", disk.sizeInGB())
+                                .elem("type", disk.type()).end("item");
+                    }
+                    xml.end("disks");
+                }
+                xml.end("instanceStorageInfo");
             }
             xml.start("processorInfo")
                     .elem("manufacturer", (String) t.get("processorManufacturer"))
@@ -5506,9 +5775,10 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeInstanceTypeOfferings(MultivaluedMap<String, String> p, String region) {
+        Integer maxResults = p.getFirst("MaxResults") == null ? null : parseIntParam(p, "MaxResults", 0);
+        checkDryRun(p);
         List<String> typeNames = getList(p, "InstanceType");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
-        Integer maxResults = p.getFirst("MaxResults") == null ? null : parseIntParam(p, "MaxResults", 0);
         PaginatedResult<Map<String, String>> result = service.describeInstanceTypeOfferings(
                 region, typeNames, p.getFirst("LocationType"), filters, maxResults, p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
@@ -5533,11 +5803,16 @@ public class Ec2QueryHandler {
     // ─── Launch Template handlers ─────────────────────────────────────────────
 
     private Response handleCreateLaunchTemplate(MultivaluedMap<String, String> p, String region) {
+        List<Tag> templateTags = parseTagsForResource(p, "launch-template");
+        // A member that isn't a number is refused first; an unknown image or instance type, data the real call
+        // refuses, or a name it refuses, is answered with DryRunOperation, as AWS answers it (measured in us-east-1).
+        LaunchTemplateData data = parseLaunchTemplateData(p);
+        checkDryRun(p, "LaunchTemplateName");
         LaunchTemplate launchTemplate = service.createLaunchTemplate(
                 region,
                 p.getFirst("LaunchTemplateName"),
-                parseLaunchTemplateData(p),
-                parseTagsForResource(p, "launch-template"),
+                data,
+                templateTags,
                 p.getFirst("VersionDescription"));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateLaunchTemplateResponse", AwsNamespaces.EC2)
@@ -5554,7 +5829,8 @@ public class Ec2QueryHandler {
                 p.getFirst("LaunchTemplateName"),
                 p.getFirst("SourceVersion"),
                 parseLaunchTemplateData(p),
-                p.getFirst("VersionDescription"));
+                p.getFirst("VersionDescription"),
+                dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateLaunchTemplateVersionResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -5564,6 +5840,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeLaunchTemplates(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "LaunchTemplateId");
         List<String> names = getList(p, "LaunchTemplateName");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
@@ -5580,6 +5857,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeLaunchTemplateVersions(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         String id = p.getFirst("LaunchTemplateId");
         String name = p.getFirst("LaunchTemplateName");
         List<String> versions = getList(p, "LaunchTemplateVersion");
@@ -5659,12 +5937,11 @@ public class Ec2QueryHandler {
     // ─── Network Interface handlers ───────────────────────────────────────────
 
     private Response handleDescribeNetworkInterfaces(MultivaluedMap<String, String> p, String region) {
+        int maxResults = parseIntParam(p, "MaxResults", 0);
         checkDryRun(p);
         List<String> ids = getList(p, "NetworkInterfaceId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
 
-        // Phase 5: pagination parameters
-        int maxResults = parseIntParam(p, "MaxResults", 0);
         String nextToken = p.getFirst("NextToken");
 
         NetworkInterfaceListResult result = service.describeNetworkInterfaces(region, ids, filters, maxResults, nextToken);
@@ -5824,7 +6101,7 @@ public class Ec2QueryHandler {
         for (int i = 1; p.getFirst("Ipv6Addresses." + i + ".Ipv6Address") != null; i++) {
             ipv6Addresses.add(p.getFirst("Ipv6Addresses." + i + ".Ipv6Address"));
         }
-        Integer ipv6AddressCount = parseOptionalInt(p.getFirst("Ipv6AddressCount"), "Ipv6AddressCount");
+        Integer ipv6AddressCount = parseOptionalInt(p.getFirst("Ipv6AddressCount"));
         String ipv6Source = !ipv6Addresses.isEmpty() ? "Ipv6Addresses"
                 : p.getFirst("Ipv6Prefix.1.Ipv6Prefix") != null ? "Ipv6Prefix"
                 : p.getFirst("Ipv6PrefixCount") != null ? "Ipv6PrefixCount" : null;
@@ -5878,7 +6155,7 @@ public class Ec2QueryHandler {
         // botocore's Ipv6Addresses member carries the locationName ipv6Addresses, which the EC2 protocol
         // capitalizes into the query name the SDKs and the CLI send: Ipv6Addresses.N.
         List<String> assigned = service.assignIpv6Addresses(region, networkInterfaceId,
-                getList(p, "Ipv6Addresses"), parseOptionalInt(p.getFirst("Ipv6AddressCount"), "Ipv6AddressCount"));
+                getList(p, "Ipv6Addresses"), parseOptionalInt(p.getFirst("Ipv6AddressCount")));
         return ipv6AddressesResponse("AssignIpv6Addresses", "assignedIpv6Addresses", networkInterfaceId, assigned);
     }
 
@@ -5956,7 +6233,7 @@ public class Ec2QueryHandler {
     private Response handleDescribeNetworkInterfacePermissions(MultivaluedMap<String, String> p, String region) {
         Ec2Service.NetworkInterfacePermissionPage page = service.describeNetworkInterfacePermissions(region,
                 getList(p, "NetworkInterfacePermissionId"), getFiltersList(p),
-                parseOptionalInt(p.getFirst("MaxResults"), "MaxResults"), p.getFirst("NextToken"));
+                parseOptionalInt(p.getFirst("MaxResults")), p.getFirst("NextToken"));
         XmlBuilder xml = startResponse("DescribeNetworkInterfacePermissions").start("networkInterfacePermissions");
         for (NetworkInterfacePermission permission : page.permissions()) {
             xml.start("item").raw(networkInterfacePermissionXml(permission)).end("item");
@@ -6350,6 +6627,7 @@ public class Ec2QueryHandler {
                     .elem("networkInterfaceId", r.getNetworkInterfaceId())
                     .elem("egressOnlyInternetGatewayId", r.getEgressOnlyInternetGatewayId())
                     .elem("vpcPeeringConnectionId", r.getVpcPeeringConnectionId())
+                    .elem("transitGatewayId", r.getTransitGatewayId())
                     .elem("state", r.getState())
                     .elem("origin", r.getOrigin())
                     .end("item");
@@ -7309,6 +7587,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeVolumes(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "VolumeId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<Volume> volList = service.describeVolumes(region, ids, filters);
@@ -7335,10 +7614,10 @@ public class Ec2QueryHandler {
         if (volumeId == null || volumeId.isBlank()) {
             throw new AwsException("MissingParameter", "The parameter VolumeId is missing", 400);
         }
-        Integer size = parseOptionalInt(p.getFirst("Size"), "Size");
+        Integer size = parseOptionalInt(p.getFirst("Size"));
         String volumeType = p.getFirst("VolumeType");
-        Integer iops = parseOptionalInt(p.getFirst("Iops"), "Iops");
-        Integer throughput = parseOptionalInt(p.getFirst("Throughput"), "Throughput");
+        Integer iops = parseOptionalInt(p.getFirst("Iops"));
+        Integer throughput = parseOptionalInt(p.getFirst("Throughput"));
         Boolean multiAttachEnabled = p.getFirst("MultiAttachEnabled") != null
                 ? Boolean.parseBoolean(p.getFirst("MultiAttachEnabled"))
                 : null;
@@ -7576,6 +7855,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleDescribeSpotInstanceRequests(MultivaluedMap<String, String> p, String region) {
+        checkDryRun(p);
         List<String> ids = getList(p, "SpotInstanceRequestId");
         List<Map.Entry<String, List<String>>> filters = getFiltersList(p);
         List<SpotInstanceRequest> requests = service.describeSpotInstanceRequests(region, ids, filters);
@@ -7637,15 +7917,10 @@ public class Ec2QueryHandler {
         int maxResults = 0;
         String maxResultsStr = p.getFirst("MaxResults");
         if (maxResultsStr != null && !maxResultsStr.isEmpty()) {
-            try {
-                maxResults = Integer.parseInt(maxResultsStr);
-                if (maxResults < 1) {
-                    throw new AwsException("InvalidParameterValue",
-                            "The parameter MaxResults must be greater than or equal to 1", 400);
-                }
-            } catch (NumberFormatException e) {
+            maxResults = integerValue(maxResultsStr);
+            if (maxResults < 1) {
                 throw new AwsException("InvalidParameterValue",
-                        "The specified value for MaxResults is not valid.", 400);
+                        "The parameter MaxResults must be greater than or equal to 1", 400);
             }
         }
 

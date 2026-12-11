@@ -48,6 +48,16 @@ PAGES = {
         "<p>The EKS Pod Identity role must be in your EKS cluster&#8217;s account due to IAM PassRole requirements, "
         "while the Target IAM Role can be in any AWS account. PassRole enables an AWS entity to delegate role "
         "assumption to another service.</p>"),
+    API + "API_CreateAccessEntry.html": (
+        '<dl><dt id="AmazonEKS-CreateAccessEntry-request-principalArn"><b><code class="code">principalArn</code></b>'
+        '</dt><dd><p>The ARN of the IAM principal for the <code class="code">AccessEntry</code>.</p><p>Type: String'
+        '</p></dd><dt id="AmazonEKS-CreateAccessEntry-request-type"><b><code class="code">type</code></b></dt><dd>'
+        '<p>The type of the new access entry. Valid values are <code class="code">STANDARD</code>, '
+        '<code class="code">EC2_LINUX</code>, <code class="code">EC2_WINDOWS</code>, and '
+        '<code class="code">HYBRID_LINUX</code>.</p><p>Type: String</p></dd></dl>'),
+    GUIDE + "creating-access-entries.html": (
+        "<p>If you create an access entry with type <code>EC2_LINUX</code> or <code>EC2_WINDOWS</code>, the IAM "
+        "principal creating the access entry must have the <code>iam:PassRole</code> permission.</p>"),
 }
 TARGET_SENTENCE = ("This role is assumed by using the EKS Pod Identity association role, then the credentials for "
                    "this role are injected into the Pod.")
@@ -55,6 +65,8 @@ TARGET_DESCRIPTION = ("The Amazon Resource Name (ARN) of the target IAM role to 
                       + TARGET_SENTENCE)
 GUIDE_SENTENCE = ("The EKS Pod Identity role must be in your EKS cluster\u2019s account due to IAM PassRole "
                   "requirements, while the Target IAM Role can be in any AWS account.")
+NODE_SENTENCE = ("If you create an access entry with type EC2_LINUX or EC2_WINDOWS , the IAM principal creating the "
+                 "access entry must have the iam:PassRole permission.")
 
 
 def test_each_member_gives_its_description_and_the_service_its_roles_page_trusts():
@@ -77,7 +89,25 @@ def test_each_member_gives_its_description_and_the_service_its_roles_page_trusts
         *({"operation": operation, "member": "targetRoleArn", "description": TARGET_DESCRIPTION,
            "sentence": TARGET_SENTENCE, "guidePage": GUIDE + "pod-id-assign-target-role.html",
            "guideSentence": GUIDE_SENTENCE, "passesNone": True}
-          for operation in ("CreatePodIdentityAssociation", "UpdatePodIdentityAssociation"))]
+          for operation in ("CreatePodIdentityAssociation", "UpdatePodIdentityAssociation")),
+        # An access entry's principal is a passed role for the node types alone.
+        *({"operation": "CreateAccessEntry", "member": "principalArn",
+           "description": "The ARN of the IAM principal for the AccessEntry .",
+           "guidePage": GUIDE + "creating-access-entries.html", "guideSentence": NODE_SENTENCE,
+           "when": {"type": node}, "namesRole": True}
+          for node in ("EC2_LINUX", "EC2_WINDOWS"))]
+
+
+@pytest.mark.parametrize("pages, refusal", [
+    # A value the other member's entry no longer lists, or a guide sentence no longer naming it.
+    ({API + "API_CreateAccessEntry.html": PAGES[API + "API_CreateAccessEntry.html"].replace(
+        '<code class="code">EC2_WINDOWS</code>, ', "")}, "does not list EC2_WINDOWS as a valid value"),
+    ({GUIDE + "creating-access-entries.html": "<p>Node roles need no permission.</p>"}, "0 times, not once"),
+])
+def test_a_member_read_beside_another_whose_pages_changed_is_refused(pages, refusal):
+    changed = dict(PAGES, **pages)
+    with pytest.raises(ValueError, match=refusal):
+        f.build(lambda url: changed[url])
 
 
 def test_a_page_whose_layout_changed_is_refused():

@@ -220,10 +220,13 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             if (egressOnly != null) {
                 CfnDeletes.safeDelete("route", routeTableId, () -> ec2Service.deleteRoute(region, routeTableId, cidr,
                         ipv6, prefixList), "InvalidRoute.NotFound");
-                ec2Service.createRoute(region, routeTableId, cidr, ipv6, prefixList, null, null, egressOnly, null);
+                ec2Service.createRoute(region, routeTableId, cidr, ipv6, prefixList, null, null, egressOnly, null,
+                        null, null, null);
             } else {
                 ec2Service.replaceRoute(region, routeTableId, cidr, ipv6, prefixList,
-                        text(target, "gatewayId"), text(target, "natGatewayId"), text(target, "vpcPeeringConnectionId"));
+                        text(target, "gatewayId"), text(target, "natGatewayId"), text(target, "vpcPeeringConnectionId"),
+                        text(target, "instanceId"), text(target, "networkInterfaceId"), text(target, "transitGatewayId"),
+                        false);
             }
         }
     }
@@ -592,6 +595,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String natGatewayId = ctx.resolveOptional(props, "NatGatewayId");
         String egressOnlyInternetGatewayId = ctx.resolveOptional(props, "EgressOnlyInternetGatewayId");
         String vpcPeeringConnectionId = ctx.resolveOptional(props, "VpcPeeringConnectionId");
+        String instanceId = ctx.resolveOptional(props, "InstanceId");
+        String networkInterfaceId = ctx.resolveOptional(props, "NetworkInterfaceId");
+        String transitGatewayId = ctx.resolveOptional(props, "TransitGatewayId");
         require(ROUTE, "RouteTableId", routeTableId);
         long destinations = Stream.of(destinationCidr, destinationIpv6Cidr, destinationPrefixListId)
                 .filter(value -> value != null && !value.isBlank()).count();
@@ -613,7 +619,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         Supplier<Void> create = () -> {
             ec2Service.createRoute(ctx.region(), routeTableId, destinationCidr, destinationIpv6Cidr,
                     destinationPrefixListId, gatewayId, natGatewayId, egressOnlyInternetGatewayId,
-                    vpcPeeringConnectionId);
+                    vpcPeeringConnectionId, instanceId, networkInterfaceId, transitGatewayId);
             return null;
         };
         // The table and destination are createOnly: the same pair changes the target in place,
@@ -631,15 +637,22 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             target.put("natGatewayId", current.getNatGatewayId());
             target.put("egressOnlyInternetGatewayId", current.getEgressOnlyInternetGatewayId());
             target.put("vpcPeeringConnectionId", current.getVpcPeeringConnectionId());
+            target.put("instanceId", current.getInstanceId());
+            target.put("networkInterfaceId", current.getNetworkInterfaceId());
+            target.put("transitGatewayId", current.getTransitGatewayId());
             writeInPlacePrior(r, prior);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
                 if (egressOnlyInternetGatewayId != null) {
-                    // ReplaceRoute has no egress-only target; re-creating the route is the same outcome.
+                    // ReplaceRoute has no egress-only target; re-creating the route is the same outcome. The targets
+                    // are checked first, as CreateRoute checks them, so a refused combination leaves the route.
+                    Ec2Service.requireOneTarget(gatewayId, natGatewayId, egressOnlyInternetGatewayId,
+                            vpcPeeringConnectionId, instanceId, networkInterfaceId, transitGatewayId);
                     ec2Service.deleteRoute(ctx.region(), routeTableId, destinationCidr, destinationIpv6Cidr, destinationPrefixListId);
                     create.get();
                 } else {
                     ec2Service.replaceRoute(ctx.region(), routeTableId, destinationCidr, destinationIpv6Cidr,
-                            destinationPrefixListId, gatewayId, natGatewayId, vpcPeeringConnectionId);
+                            destinationPrefixListId, gatewayId, natGatewayId, vpcPeeringConnectionId, instanceId,
+                            networkInterfaceId, transitGatewayId, false);
                 }
             });
         } else {

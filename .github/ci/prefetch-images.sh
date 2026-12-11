@@ -77,6 +77,10 @@ if starts Ec2GuestShutdownDockerNightlyIntegrationTest; then
     ecr public.ecr.aws/docker/library/alpine:latest
     pull alpine:3.21
 fi
+# Ec2SshdRestartDockerNightlyIntegrationTest launches ami-alpine with a key pair.
+if starts Ec2SshdRestartDockerNightlyIntegrationTest; then
+    ecr public.ecr.aws/docker/library/alpine:latest
+fi
 # EksNodeRestartDockerNightlyIntegrationTest attaches a volume to a k3s node through the same volume helper; the k3s
 # image is pulled for the /eks/ package below.
 if starts EksNodeRestartDockerNightlyIntegrationTest; then
@@ -142,6 +146,7 @@ REGISTRY_IMAGE="$(test_image REGISTRY)"
 starts EcsImagePullDockerIntegrationTest && [ -n "$REGISTRY_IMAGE" ] && pull "$REGISTRY_IMAGE"
 PYTHON_ALPINE_IMAGE="$(test_image PYTHON_ALPINE)"
 starts ContainerCaBundleDockerIntegrationTest EcsCredentialsProxyDockerNightlyIntegrationTest SageMakerDockerNightlyIntegrationTest \
+    EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
 # DNS lifecycle guests use Python, including inherited protected/shared checks. Their network helpers build
 # from alpine:3.21 locally, so prefetch the base rather than pulling the locally built helper image.
@@ -151,8 +156,10 @@ if starts EcsPrivateDnsGuestDockerNightlyIntegrationTest EcsSharedPrivateDnsGues
     [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
     pull alpine:3.21
 fi
-# VPC route scripts run from the network helper, built from alpine:3.21 locally, in a busybox container's namespace.
-if starts Ec2InstanceRoutesDockerNightlyIntegrationTest EksVpcRouteProgrammingDockerNightlyIntegrationTest; then
+# VPC route scripts run from the network helper, built from alpine:3.21 locally, in a busybox container's namespace;
+# a VPC peering or transit gateway router runs the network helper too.
+if starts Ec2InstanceRoutesDockerNightlyIntegrationTest EksVpcRouteProgrammingDockerNightlyIntegrationTest \
+        VpcPeeringDockerNightlyIntegrationTest TransitGatewayDockerNightlyIntegrationTest; then
     [ -n "$BUSYBOX_IMAGE" ] && pull "$BUSYBOX_IMAGE"
     pull alpine:3.21
 fi
@@ -275,9 +282,12 @@ starts RdsEndpointsInVpcDockerNightlyIntegrationTest && configured_image ec2 soc
 # ElbV2AddressesInVpcDockerNightlyIntegrationTest runs its node relays, targets and client on EC2's socat image.
 starts ElbV2AddressesInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
 # The template-database restore fixture selects its own PostgreSQL image.
-# Read that override so its first CreateDBInstance does not also have to pull PostGIS.
+# Read its inline override or named test profile so the first CreateDBInstance need not pull PostGIS.
 POSTGIS_TEST="$(find src/test/java -name RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest.java -print -quit)"
-POSTGIS_IMAGE="$(awk -F'"' '$2 == "floci.services.rds.default-postgres-image" { print $4 }' "${POSTGIS_TEST:-/dev/null}")"
+POSTGIS_PROFILE_NAME="$(sed -nE 's/^@TestProfile\(([[:alnum:]_]+)\.class\).*$/\1/p' "${POSTGIS_TEST:-/dev/null}")"
+POSTGIS_PROFILE="$(find src/test/java -name "${POSTGIS_PROFILE_NAME:-__none__}.java" -print -quit)"
+POSTGIS_IMAGE="$(awk -F'"' '$2 == "floci.services.rds.default-postgres-image" { print $4; exit }' \
+    "${POSTGIS_TEST:-/dev/null}" "${POSTGIS_PROFILE:-/dev/null}")"
 [ -n "$POSTGIS_IMAGE" ] \
     || echo "$(date -u +%H:%M:%S) prefetch skipped: RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest default-postgres-image not readable" >> "$PREFETCH_LOG"
 starts RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest \
@@ -285,6 +295,7 @@ starts RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest \
 # These DSQL fixtures start the configured PostgreSQL sidecar; unit-only shards do not.
 DSQL_IMAGE="$(awk '/^    dsql:/ { in_dsql=1; next } in_dsql && /^    [a-z]/ { exit } in_dsql && /^      image:/ { gsub(/"/, "", $2); print $2; exit }' src/main/resources/application.yml)"
 starts DsqlDataPlaneIntegrationTest DsqlClusterPolicyIntegrationTest DsqlTransactionAgeIntegrationTest \
+    EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$DSQL_IMAGE" ] && pull "$DSQL_IMAGE"
 # CodeArtifact's real registry fixtures each use one configured sidecar image.
 # Keep unrelated unit-test shards from pulling registries they do not use.

@@ -19,7 +19,12 @@ training job by its name, as `arn:aws:sagemaker:<region>:<account>:<type>/<name>
 mints, and a tag call on its `ResourceArn`. `CreateEndpoint` and `UpdateEndpoint` are checked on the
 endpoint their `EndpointName` names and the configuration their `EndpointConfigName` names, and
 `ListTags` on the resource its `ResourceArn` names; the other list actions name no resource and are
-checked on `*`. A create carrying `Tags` also needs `sagemaker:AddTags`.
+checked on `*`. A create carrying `Tags` also needs `sagemaker:AddTags`. A runtime invocation is
+checked as `sagemaker:InvokeEndpoint` on the endpoint its path names, by the route botocore's
+SageMaker Runtime model gives it, and on the inference component its
+`X-Amzn-SageMaker-Inference-Component` header names. The model of a multi-model endpoint its
+`X-Amzn-SageMaker-Target-Model` header names is its `sagemaker:TargetModel` condition key, so a
+policy can allow `company_a/*` alone, as the SageMaker guide's example does.
 
 ## Supported Actions
 
@@ -74,6 +79,8 @@ floci:
 | `enabled` | Off by default. While off, every training container is CPU-only, exactly as before. |
 | `mode` | How the request reaches the daemon. `cdi` names [Container Device Interface](https://github.com/cncf-tags/container-device-interface) devices, `device-ids` uses daemon device ids, and `count` asks for a number and lets the daemon choose. |
 | `devices` | The devices Floci may use, for `cdi` and `device-ids`. Unset allows none, so a shared machine does not hand over every GPU by default. Ignored by `count`. |
+
+EC2 instances have settings of their own under `floci.services.ec2.gpu`, so enabling one service never hands GPUs to the other (see [EC2 GPU instance types](ec2.md#gpu-instance-types)).
 
 `mode` defaults to `cdi` because daemons differ: Podman resolves only CDI and will accept a count request while attaching no device ([containers/podman#22645](https://github.com/containers/podman/issues/22645)). Choosing CDI means a misconfiguration fails the container start rather than quietly training on CPU. Use `count` or `device-ids` against Docker.
 

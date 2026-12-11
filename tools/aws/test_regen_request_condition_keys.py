@@ -4,8 +4,8 @@ import subprocess
 
 import pytest
 
-from regen_request_condition_keys import (OUTPUT, action_keys, member_shapes, named_candidates, named_carried,
-                                          named_member, request_members, validate)
+from regen_request_condition_keys import (OUTPUT, action_keys, carried_member, member_shapes, named_candidates,
+                                          named_carried, named_member, request_members, validate)
 
 
 def test_resource_and_action_keys_are_combined():
@@ -72,6 +72,61 @@ def test_a_vendored_member_is_found_by_its_name_letter_case_aside():
         "lambda:Request/WebFunctionAuthType": ["AuthType"]}}
 
 
+def test_a_namespace_reads_each_of_its_pages_in_its_own_client_s_model():
+    # Lambda Web Functions' page is read in botocore's lambda-web model, and the function URL page in its lambda model.
+    import regen_request_condition_keys as r
+    assert r.SERVICES["lambda"]["models"]["lambda:FunctionUrlAuthType"] == "lambda"
+    assert r.SERVICES["lambda"]["models"]["lambda:Request/WebFunctionAuthType"] == "lambda-web"
+    model = {"metadata": {"protocol": "rest-json"},
+             "operations": {"CreateFunctionUrlConfig": {"input": {"shape": "Url"}},
+                            "CreateWebFunctionEndpoint": {"input": {"shape": "Web"}}},
+             "shapes": {"Url": {"members": {"AuthType": {"shape": "FunctionUrlAuthType"}}},
+                        "Web": {"members": {"authType": {"shape": "FunctionUrlAuthType"}}},
+                        "FunctionUrlAuthType": {"type": "string"}}}
+    actions = {"lambda:CreateFunctionUrlConfig": ["lambda:FunctionUrlAuthType"],
+               "lambda:CreateWebFunctionEndpoint": ["lambda:Request/WebFunctionAuthType"]}
+    assert request_members("lambda", model, actions, "lambda") == {
+        "lambda:CreateFunctionUrlConfig": {"lambda:FunctionUrlAuthType": ["AuthType"]}}
+    assert request_members("lambda", model, actions, "lambda-web") == {
+        "lambda:CreateWebFunctionEndpoint": {"lambda:Request/WebFunctionAuthType": ["authType"]}}
+
+
+def test_a_key_two_pages_give_is_refused(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [{"key": "lambda:FunctionUrlAuthType", "member": "AuthType"}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "lambda", [{"model": "lambda", "source": page},
+                                                        {"model": "lambda-web", "source": page}])
+    with pytest.raises(ValueError, match="given by two vendored pages"):
+        r.vendored_service("lambda")
+
+
+def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others_where_granted():
+    # Lambda's guide gives lambda:FunctionUrlAuthType the AuthType of the two requests configuring a URL; AddPermission's
+    # request names it FunctionUrlAuthType, which is read by name.
+    import regen_request_condition_keys as r
+    assert r.page_reads("lambda", "lambda:FunctionUrlAuthType", "CreateFunctionUrlConfig")
+    assert not r.page_reads("lambda", "lambda:FunctionUrlAuthType", "AddPermission")
+    assert named_candidates("lambda", {"Name": "AddPermission", "ActionConditionKeys": [
+        "lambda:FunctionUrlAuthType", "lambda:Principal"]}) == ["lambda:FunctionUrlAuthType", "lambda:Principal"]
+    assert named_candidates("lambda", {"Name": "UpdateFunctionUrlConfig", "ActionConditionKeys": [
+        "lambda:FunctionUrlAuthType", "lambda:FunctionArn"]}) == ["lambda:FunctionArn"]
+    # Another namespace's key a page gives is read from no other action's request: EventBridge's events:source is
+    # PutRule's event pattern's alone.
+    assert r.page_reads("events", "events:source", "PutEvents")
+    assert named_candidates("events", {"Name": "PutEvents", "ActionConditionKeys": ["events:source"]}) == []
+
+
+def test_the_vendored_table_reads_a_function_url_s_auth_type():
+    document = json.loads(OUTPUT.read_text())
+    for action in ("lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig"):
+        assert document["members"][action] == {"lambda:FunctionUrlAuthType": ["AuthType"]}
+    assert document["members"]["lambda:AddPermission"]["lambda:FunctionUrlAuthType"] == ["FunctionUrlAuthType"]
+    # GetFunctionUrlConfig takes the key, and its request carries no auth type.
+    assert "lambda:FunctionUrlAuthType" in document["actions"]["lambda:GetFunctionUrlConfig"]
+    assert "lambda:GetFunctionUrlConfig" not in document["members"]
+
+
 UNSIGNED = {"authtype": "none", "auth": ["smithy.api#noAuth"]}
 STS = {"metadata": {"protocol": "query"}, "operations": {
     "AssumeRole": {"input": {"shape": "AssumeRoleRequest"}},
@@ -96,6 +151,7 @@ def json_model(members: dict, protocol: str = "json", payload: str | None = None
             "shapes": {"Input": {"members": members, **({"payload": payload} if payload else {})},
                        "Settings": {"type": "structure", "members": {"Mode": {"shape": "String"}}},
                        "Names": {"type": "list", "member": {"shape": "String"}},
+                       "Document": {"type": "string", "jsonvalue": True},
                        "String": {"type": "string"}}}
 
 
@@ -121,16 +177,18 @@ def test_a_shape_two_members_share_names_the_key_under_each_so_it_is_not_read():
 
 
 @pytest.mark.parametrize("member, protocol, payload", [
+    # A member of the path, for a namespace PATH_MEMBER_NAMESPACES does not grant.
     ({"shape": "String", "location": "uri", "locationName": "Mode"}, "rest-json", None),
-    ({"shape": "String", "location": "header", "locationName": "x-mode"}, "rest-json", None),
+    # A map of the headers a prefix names, a list in a header, joined by commas, and a JSON document in one.
+    ({"shape": "String", "location": "headers", "locationName": "x-mode-"}, "rest-json", None),
+    ({"shape": "Names", "location": "header", "locationName": "x-mode"}, "rest-json", None),
+    ({"shape": "Document", "location": "header", "locationName": "x-mode"}, "rest-json", None),
     # The member that is the whole body, which is no value of it.
     ({"shape": "String"}, "rest-json", "Mode"),
     # A JSON body sends a member under its locationName.
     ({"shape": "String", "locationName": "mode"}, "json", None),
     # EC2's form sends a member under its queryName.
     ({"shape": "String", "queryName": "ModeName"}, "ec2", None),
-    # A flat form sends a list's values as numbered parameters.
-    ({"shape": "Names"}, "query", None),
 ])
 def test_a_member_the_reader_does_not_read_as_named_is_not_read(member, protocol, payload):
     model = json_model({"Mode": member}, protocol, payload)
@@ -142,6 +200,13 @@ def test_a_member_of_the_query_string_and_a_list_in_a_json_body_are_read():
     assert named_member("svc:CreateThing", "svc:Mode", {"svc": query}) == ("svc", "Mode")
     listed = json_model({"Names": {"shape": "Names"}})
     assert named_member("svc:CreateThing", "svc:Names", {"svc": listed}) == ("svc", "Names")
+
+
+@pytest.mark.parametrize("protocol", ["rest-json", "rest-xml"])
+def test_a_member_in_a_header_holding_one_value_is_read_from_the_header_in_any_protocol(protocol):
+    model = json_model({"Mode": {"shape": "String", "location": "header", "locationName": "X-Amzn-Mode"}}, protocol)
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) == ("svc", "Mode")
+    assert named_carried(model, "Input", "Mode") == ("^X-Amzn-Mode", "String")
 
 
 @pytest.mark.parametrize("protocol, carried", [("rest-json", "Mode"), ("rest-xml", "Mode")])
@@ -157,6 +222,29 @@ def test_a_list_is_read_value_by_value_as_each_protocol_carries_it():
     query = json_model({"Names": {"shape": "Names", "location": "querystring", "locationName": "name"}}, "rest-json")
     assert named_carried(query, "Input", "Names") == ("?name", "Names")
     assert named_carried(json_model({"Names": {"shape": "Names"}}), "Input", "Names") == ("Names.*", "String")
+
+
+@pytest.mark.parametrize("protocol, names, carried", [
+    # A Query form numbers a list's values under its member's name, `member` unless botocore names one.
+    ("query", {"type": "list", "member": {"shape": "String"}}, "Names.member.*"),
+    ("query", {"type": "list", "member": {"shape": "String", "locationName": "Name"}}, "Names.Name.*"),
+    # A flattened list numbers them under its member's name alone, or the list's.
+    ("query", {"type": "list", "member": {"shape": "String", "locationName": "Name"}, "flattened": True}, "Name.*"),
+    ("query", {"type": "list", "member": {"shape": "String"}, "flattened": True}, "Names.*"),
+    # EC2's form numbers them under the list's own name.
+    ("ec2", {"type": "list", "member": {"shape": "String", "locationName": "Name"}}, "Names.*"),
+])
+def test_a_top_level_list_of_a_flat_form_is_read_as_its_numbered_values(protocol, names, carried):
+    model = json_model({"Names": {"shape": "Names"}}, protocol)
+    model["shapes"]["Names"] = names
+    assert named_member("svc:CreateThing", "svc:Names", {"svc": model}) == ("svc", "Names")
+    assert named_carried(model, "Input", "Names") == (carried, "String")
+
+
+def test_a_list_of_structures_in_a_flat_form_is_not_read():
+    model = json_model({"Names": {"shape": "Names"}}, "query")
+    model["shapes"]["Names"] = {"type": "list", "member": {"shape": "Settings"}}
+    assert named_member("svc:CreateThing", "svc:Names", {"svc": model}) is None
 
 
 def test_a_nested_member_of_a_flat_form_is_not_read():
@@ -176,6 +264,10 @@ def test_the_keys_a_request_may_name_by_their_own_names():
         "lambda:Request/WebFunctionAuthType", "lambda:FunctionArn", "lambda:RequestTag/${TagKey}", "aws:TagKeys",
         "iam:PassedToService"]}
     assert named_candidates("lambda", action) == ["lambda:FunctionArn"]
+    # A tag key is one by its own name: a key that only holds tag keys in its name is read by name.
+    assert named_candidates("sts", {"Name": "AssumeRole", "ActionConditionKeys": [
+        "sts:TransitiveTagKeys", "sts:TagKeys", "sts:RequestTag/${TagKey}", "sts:ResourceTag/${TagKey}"]}) == [
+        "sts:TransitiveTagKeys"]
     # A key another condition key table gives for the action is left to it.
     assert named_candidates("iam", {"Name": "AttachRolePolicy", "ActionConditionKeys": ["iam:PolicyARN"]}) == []
     assert named_candidates("dynamodb", {"Name": "Query", "ActionConditionKeys": ["dynamodb:Select"]}) == []
@@ -222,6 +314,41 @@ def test_a_json_member_keeps_its_member_names_and_has_a_shape():
              "shapes": {"Input": {"members": {"authType": {"shape": "AuthType"}}}, "AuthType": {}}}
     assert member_shapes("lambda", model, {"lambda:CreateWebFunctionEndpoint": [
         "lambda:Request/WebFunctionAuthType"]}) == {"lambda:CreateWebFunctionEndpoint": {"authType": "AuthType"}}
+
+
+def test_a_member_of_the_uri_s_path_is_read_from_its_label_where_its_namespace_is_granted(monkeypatch):
+    # A request carries a member in its path at the top level, which the reader takes from the label of the route the
+    # request matches: `/` and the label, as `?` and the parameter name spell one of its query string.
+    import regen_request_condition_keys as r
+    model = json_model({"Mode": {"shape": "String", "location": "uri", "locationName": "mode"}}, "rest-json")
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) is None
+    monkeypatch.setattr(r, "PATH_MEMBER_NAMESPACES", ("svc",))
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) == ("svc", "Mode")
+    assert carried_member(model, "Input", "Mode", False) == ("/mode", "String")
+    assert named_carried(model, "Input", "Mode") == ("/mode", "String")
+
+
+def test_a_key_of_another_prefix_its_namespace_defines_is_read_where_the_namespace_is_granted(monkeypatch):
+    # The IoT Jobs data plane defines iot:JobId, the jobId its DescribeJobExecution carries in its path.
+    import regen_request_condition_keys as r
+    reference = {"Name": "svc", "ConditionKeys": [{"Name": "other:JobId", "Types": ["String"]}],
+                 "Actions": [{"Name": "CreateThing", "ActionConditionKeys": ["other:JobId", "other:Mode"]}]}
+    model = json_model({"jobId": {"shape": "String", "location": "uri", "locationName": "jobId"},
+                        "Mode": {"shape": "String"}}, "rest-json")
+    monkeypatch.setattr(r, "PATH_MEMBER_NAMESPACES", ("svc",))
+    assert action_keys("svc", reference, {"svc": model}) == {}
+    monkeypatch.setattr(r, "DEFINED_KEY_NAMESPACES", ("svc",))
+    # other:Mode, which the namespace does not define, is the other service's to fill.
+    assert action_keys("svc", reference, {"svc": model}) == {"svc:CreateThing": ["other:JobId"]}
+    assert named_candidates("svc", reference["Actions"][0], frozenset({"other:jobid"})) == ["other:JobId"]
+    assert named_member("svc:CreateThing", "other:JobId", {"svc": model}) == ("svc", "jobId")
+
+
+def test_the_vendored_table_reads_the_iot_jobs_data_planes_job_id_from_its_path():
+    document = json.loads(OUTPUT.read_text())
+    for action in ("iotjobsdata:DescribeJobExecution", "iotjobsdata:UpdateJobExecution"):
+        assert document["actions"][action] == ["iot:JobId"]
+        assert document["members"][action] == {"iot:JobId": ["/jobId"]}
 
 
 def test_an_xml_member_the_body_does_not_nest_fails():
@@ -290,10 +417,15 @@ def test_the_vendored_table_covers_its_namespaces():
     "tools/aws/sources/ec2-instance-connect-tunnel-parameters.json",
     "tools/aws/fetch_eic_tunnel_parameters.py",
     "tools/aws/test_fetch_eic_tunnel_parameters.py",
-    # The tables whose namespaces are read by name, and whose keys are left to them.
+    "tools/aws/sources/bedrock-guardrail-condition-keys.json",
+    "tools/aws/fetch_bedrock_guardrail_conditions.py",
+    "tools/aws/test_fetch_bedrock_guardrail_conditions.py",
+    # The tables whose namespaces are read by name, and whose keys are left to them, and the one giving the action an
+    # operation a vendored page names is authorized as.
     "src/main/resources/aws/iam-request-resources.json",
     "src/main/resources/aws/iam-condition-keys.json",
     "src/main/resources/aws/dynamodb-condition-keys.json",
+    "src/main/resources/aws/iam-authorized-actions.json",
     "tools/aws/regen_iam_passed_roles.py",
     "tools/aws/regen_partitions.py",
     "tools/aws/regen_query_services.py",
@@ -357,11 +489,15 @@ def test_eks_cluster_request_members_and_create_only_bootstrap_key():
     assert "eks:DescribeCluster" not in document["actions"]
 
 
-def test_assume_role_reads_its_session_name_external_id_and_source_identity():
+def test_assume_role_reads_its_session_name_external_id_source_identity_and_transitive_tag_keys():
     document = json.loads(OUTPUT.read_text())
     assert document["members"]["sts:AssumeRole"] == {
         "sts:ExternalId": ["ExternalId"], "sts:RoleSessionName": ["RoleSessionName"],
-        "sts:SourceIdentity": ["SourceIdentity"]}
+        "sts:SourceIdentity": ["SourceIdentity"], "sts:TransitiveTagKeys": ["TransitiveTagKeys.member.*"]}
+    assert document["memberTypes"]["sts:AssumeRole"]["TransitiveTagKeys.member.*"] == "string"
+    # CloudFormation's ResourceTypes, a list in a Query form as well.
+    for action in ("cloudformation:CreateStack", "cloudformation:UpdateStack", "cloudformation:CreateChangeSet"):
+        assert document["members"][action]["cloudformation:ResourceTypes"] == ["ResourceTypes.member.*"], action
     # The federated operations take the reference's keys, but botocore marks both served without credentials, so no
     # identity-based policy is checked with their requests' members, and neither is read by name: only the source
     # identity page's key stays listed for them.
@@ -441,14 +577,116 @@ EKS = {"metadata": {"protocol": "rest-json"}, "operations": {
 
 def test_a_vendored_key_is_read_where_the_request_carries_its_member_in_the_body():
     # The Service Authorization Reference gives EKS's access entry keys as what the requests carry: a list's values
-    # are read each, a member in the URI or a structure, which the page does not say which value of holds the key,
-    # is not read.
+    # are read each, a member in the URI's path from its label, and a structure, which the page does not say which
+    # value of holds the key, is not read.
     actions = {"eks:CreateAccessEntry": ["eks:kubernetesGroups", "eks:principalArn"],
                "eks:AssociateAccessPolicy": ["eks:accessScope", "eks:namespaces", "eks:policyArn"],
                "eks:DisassociateAccessPolicy": ["eks:accessScope", "eks:namespaces", "eks:policyArn"]}
     assert request_members("eks", EKS, actions) == {
         "eks:CreateAccessEntry": {"eks:kubernetesGroups": ["kubernetesGroups.*"], "eks:principalArn": ["principalArn"]},
-        "eks:AssociateAccessPolicy": {"eks:namespaces": ["accessScope.namespaces.*"], "eks:policyArn": ["policyArn"]}}
+        "eks:AssociateAccessPolicy": {"eks:namespaces": ["accessScope.namespaces.*"], "eks:policyArn": ["policyArn"]},
+        "eks:DisassociateAccessPolicy": {"eks:policyArn": ["/policyArn"]}}
+
+
+BEDROCK = {"metadata": {"protocol": "rest-json"}, "operations": {
+    "InvokeModel": {"input": {"shape": "Invoke"}}, "Converse": {"input": {"shape": "Converse"}},
+    "StartAsyncInvoke": {"input": {"shape": "StartAsync"}}}, "shapes": {
+    "Invoke": {"type": "structure", "members": {
+        "guardrailIdentifier": {"shape": "String", "location": "header",
+                                "locationName": "X-Amzn-Bedrock-GuardrailIdentifier"},
+        "guardrailVersion": {"shape": "String", "location": "header",
+                             "locationName": "X-Amzn-Bedrock-GuardrailVersion"},
+        "serviceTier": {"shape": "String", "location": "header", "locationName": "X-Amzn-Bedrock-Service-Tier"},
+        "body": {"shape": "Blob"}}, "payload": "body"},
+    "Converse": {"type": "structure", "members": {"guardrailConfig": {"shape": "Config"},
+                                                  "serviceTier": {"shape": "ServiceTier"}}},
+    "Config": {"type": "structure", "members": {"guardrailIdentifier": {"shape": "String"},
+                                                "guardrailVersion": {"shape": "String"}}},
+    "ServiceTier": {"type": "structure", "members": {"type": {"shape": "String"}}},
+    "StartAsync": {"type": "structure", "members": {"modelId": {"shape": "String"}}},
+    "Blob": {"type": "blob"}, "String": {"type": "string"}}}
+
+
+def test_a_vendored_key_of_a_versioned_member_is_its_format_leaving_out_the_unversioned(monkeypatch):
+    # The Bedrock pages give bedrock:GuardrailIdentifier as the guardrail's ARN, followed by ':' and its version for a
+    # numeric one, and alone for DRAFT: read from InvokeModel's headers, and from Converse's guardrailConfig, which
+    # AWS authorizes as bedrock:InvokeModel, under Converse's own name.
+    import regen_request_condition_keys as r
+    service = {"model": "bedrock-runtime", "request": {"bedrock:GuardrailIdentifier":
+                                                           "{guardrailIdentifier}:{guardrailVersion}"},
+               "stored": (), "operations": {"bedrock:GuardrailIdentifier": frozenset({"InvokeModel", "Converse"})},
+               "omitted": {"bedrock:GuardrailIdentifier": {"guardrailVersion": ["DRAFT"]}},
+               "vendored": frozenset({"bedrock:GuardrailIdentifier"})}
+    monkeypatch.setitem(r.SERVICES, "bedrock", service)
+    monkeypatch.setattr(r, "authorized_as", lambda: {"bedrock": {"Converse": "bedrock:InvokeModel"}})
+    actions = {"bedrock:InvokeModel": ["bedrock:GuardrailIdentifier"]}
+    actions.update(r.operation_entries(actions, {}, lambda namespace: {"bedrock-runtime": BEDROCK}))
+    assert actions["bedrock:Converse"] == ["bedrock:GuardrailIdentifier"]
+    assert request_members("bedrock", BEDROCK, actions) == {
+        "bedrock:InvokeModel": {"bedrock:GuardrailIdentifier": [
+            "{^X-Amzn-Bedrock-GuardrailIdentifier}:{^X-Amzn-Bedrock-GuardrailVersion}"]},
+        "bedrock:Converse": {"bedrock:GuardrailIdentifier": [
+            "{guardrailConfig.guardrailIdentifier}:{guardrailConfig.guardrailVersion}"]}}
+    assert r.omitted_places("bedrock", BEDROCK, actions) == {
+        "bedrock:InvokeModel": {"^X-Amzn-Bedrock-GuardrailVersion": ["DRAFT"]},
+        "bedrock:Converse": {"guardrailConfig.guardrailVersion": ["DRAFT"]}}
+    # An operation authorized under its own name, or under an action not taking the key, gets no entry of its own.
+    monkeypatch.setattr(r, "authorized_as", lambda: {"bedrock": {"Converse": "bedrock:ApplyGuardrail"}})
+    assert r.operation_entries({"bedrock:InvokeModel": ["bedrock:GuardrailIdentifier"]}, {},
+                               lambda namespace: {"bedrock-runtime": BEDROCK}) == {}
+
+
+def test_an_operation_authorized_under_another_action_takes_the_keys_its_own_request_names(monkeypatch):
+    # Converse, authorized as bedrock:InvokeModel, carries the tier InvokeModel sends as its X-Amzn-Bedrock-Service-
+    # Tier header in its serviceTier, a structure of one type; StartAsyncInvoke, authorized the same, carries none, so
+    # its own entry takes no key and InvokeModel's header is not read for it.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "SERVICES", {})
+    monkeypatch.setattr(r, "authorized_as", lambda: {"bedrock": {"Converse": "bedrock:InvokeModel",
+                                                                 "StartAsyncInvoke": "bedrock:InvokeModel"}})
+    actions = {"bedrock:InvokeModel": ["bedrock:ServiceTier"]}
+    entries = r.operation_entries(actions, {"bedrock:servicetier": ["String"]},
+                                  lambda namespace: {"bedrock-runtime": BEDROCK})
+    assert entries == {"bedrock:Converse": ["bedrock:ServiceTier"], "bedrock:StartAsyncInvoke": []}
+    models = {"bedrock-runtime": BEDROCK}
+    assert named_carried(BEDROCK, "Invoke", named_member("bedrock:InvokeModel", "bedrock:ServiceTier", models)[1])[0] \
+        == "^X-Amzn-Bedrock-Service-Tier"
+    assert named_carried(BEDROCK, "Converse", named_member("bedrock:Converse", "bedrock:ServiceTier", models)[1])[0] \
+        == "serviceTier.type"
+    assert named_member("bedrock:StartAsyncInvoke", "bedrock:ServiceTier", models) is None
+
+
+def test_an_operation_a_vendored_page_names_that_no_action_reads_is_reported(monkeypatch):
+    # A page misspelling an operation, or naming one AWS renamed, would leave its key unread there without a word.
+    import regen_request_condition_keys as r
+    actions = {"bedrock:InvokeModel": ["bedrock:GuardrailIdentifier"],
+               "bedrock:Converse": ["bedrock:GuardrailIdentifier"]}
+    service = {**r.SERVICES["bedrock"], "operations": {"bedrock:GuardrailIdentifier": frozenset({"InvokeModel",
+                                                                                                  "Converse"})}}
+    monkeypatch.setattr(r, "SERVICES", {"bedrock": service})
+    assert r.unread_operations(actions) == []
+    service["operations"] = {"bedrock:GuardrailIdentifier": frozenset({"InvokeModel", "Convers"})}
+    assert r.unread_operations(actions) == ["bedrock:GuardrailIdentifier on bedrock:Convers"]
+
+
+def test_the_vendored_page_reads_a_versioned_member_as_its_format():
+    import regen_request_condition_keys as r
+    service = r.SERVICES["bedrock"]
+    assert service["request"]["bedrock:GuardrailIdentifier"] == "{guardrailIdentifier}:{guardrailVersion}"
+    assert service["omitted"]["bedrock:GuardrailIdentifier"] == {"guardrailVersion": ["DRAFT"]}
+    assert service["operations"]["bedrock:GuardrailIdentifier"] == {
+        "Converse", "ConverseStream", "InvokeModel", "InvokeModelWithResponseStream"}
+
+
+def test_the_vendored_table_reads_bedrock_guardrails_and_sagemaker_target_models():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["bedrock:InvokeModel"]["bedrock:GuardrailIdentifier"] == [
+        "{^X-Amzn-Bedrock-GuardrailIdentifier}:{^X-Amzn-Bedrock-GuardrailVersion}"]
+    assert document["members"]["bedrock:Converse"]["bedrock:GuardrailIdentifier"] == [
+        "{guardrailConfig.guardrailIdentifier}:{guardrailConfig.guardrailVersion}"]
+    assert document["omittedPlaces"]["bedrock:ConverseStream"] == {"guardrailConfig.guardrailVersion": ["DRAFT"]}
+    assert document["members"]["sagemaker:InvokeEndpoint"] == {
+        "sagemaker:TargetModel": ["^X-Amzn-SageMaker-Target-Model"]}
 
 
 def test_a_vendored_key_on_a_resource_type_alone_is_not_read_from_the_request():
@@ -468,8 +706,54 @@ def test_the_vendored_table_reads_eks_access_entries_and_policies():
         "eks:principalArn": ["principalArn"], "eks:username": ["username"]}
     assert document["members"]["eks:AssociateAccessPolicy"] == {
         "eks:namespaces": ["accessScope.namespaces.*"], "eks:policyArn": ["policyArn"]}
-    assert "eks:DisassociateAccessPolicy" not in document["members"]
+    assert document["members"]["eks:DisassociateAccessPolicy"] == {"eks:policyArn": ["/policyArn"]}
     assert "eks:UpdateAccessEntry" not in document["actions"]
+
+
+S3TABLES = {"metadata": {"protocol": "rest-json"}, "operations": {
+    "RenameTable": {"input": {"shape": "Rename"}}, "GetTable": {"input": {"shape": "Get"}}}, "shapes": {
+    "Rename": {"type": "structure", "members": {
+        "namespace": {"shape": "String", "location": "uri", "locationName": "namespace"},
+        "name": {"shape": "String", "location": "uri", "locationName": "name"},
+        "newName": {"shape": "String"}}},
+    "Get": {"type": "structure", "members": {
+        "name": {"shape": "String", "location": "querystring", "locationName": "name"}}},
+    "String": {"type": "string"}}}
+
+
+def test_a_vendored_key_of_a_namespace_granted_path_members_is_read_from_the_label_or_query_carrying_it():
+    # The Service Authorization Reference gives s3tables:tableName as the name of the tables, which RenameTable
+    # carries in its path and GetTable in its query; GetTableData, a permission of no request of its own, which the
+    # reference lists the key on, carries none.
+    actions = {"s3tables:RenameTable": ["s3tables:tableName"], "s3tables:GetTable": ["s3tables:tableName"],
+               "s3tables:GetTableData": ["s3tables:tableName"]}
+    assert request_members("s3tables", S3TABLES, actions) == {
+        "s3tables:RenameTable": {"s3tables:tableName": ["/name"]},
+        "s3tables:GetTable": {"s3tables:tableName": ["?name"]}}
+
+
+@pytest.mark.parametrize("changed", [
+    # An operation a vendored page names for the key.
+    {"operations": {"s3tables:tableName": frozenset({"GetTableData"})}},
+    # A key read otherwise than from a vendored page.
+    {"vendored": frozenset()},
+])
+def test_an_operation_taking_a_key_has_to_be_botocore_s_unless_a_page_names_its_member_for_every_one(monkeypatch,
+                                                                                                    changed):
+    import regen_request_condition_keys as r
+    monkeypatch.setitem(r.SERVICES, "s3tables", {**r.SERVICES["s3tables"], **changed})
+    with pytest.raises(ValueError, match="botocore has no request for it"):
+        request_members("s3tables", S3TABLES, {"s3tables:GetTableData": ["s3tables:tableName"]})
+
+
+def test_the_vendored_table_reads_s3tables_namespaces_and_table_names():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["s3tables:RenameTable"] == {"s3tables:namespace": ["/namespace"],
+                                                          "s3tables:tableName": ["/name"]}
+    assert document["members"]["s3tables:GetTable"] == {"s3tables:namespace": ["?namespace"],
+                                                       "s3tables:tableName": ["?name"]}
+    assert document["members"]["s3tables:CreateTable"]["s3tables:namespace"] == ["/namespace"]
+    assert "s3tables:GetTableData" not in document["members"]
 
 
 ROUTE53 = {"metadata": {"protocol": "rest-xml"}, "operations": {
@@ -506,3 +790,104 @@ def test_a_table_giving_a_key_no_types_is_refused():
     document = json.loads(OUTPUT.read_text())
     del document["keyTypes"]["ecs:cluster"]
     assert validate(document) == ["keyTypes gives no types for ecs:cluster"]
+
+
+def path_model(protocol: str = "json") -> dict:
+    """A request of CreateThing holding a structure, a map of strings and a list of structures each with an
+    identifier."""
+    return {"metadata": {"protocol": protocol}, "operations": {"CreateThing": {"input": {"shape": "Input"}}},
+            "shapes": {"Input": {"type": "structure", "members": {
+                "Settings": {"shape": "Settings"}, "Context": {"shape": "Context"}, "Sources": {"shape": "Sources"}}},
+                "Settings": {"type": "structure", "members": {"Mode": {"shape": "String"},
+                                                              "Names": {"shape": "Names"}}},
+                "Context": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+                "Sources": {"type": "list", "member": {"shape": "Source"}},
+                "Source": {"type": "structure", "members": {"sourceIdentifier": {"shape": "String"},
+                                                            "location": {"shape": "String"},
+                                                            "insecure": {"shape": "Boolean"}}},
+                "Names": {"type": "list", "member": {"shape": "String"}},
+                "String": {"type": "string"}, "Boolean": {"type": "boolean"}}}
+
+
+def test_a_key_naming_a_path_is_read_from_the_top_of_the_request_where_its_namespace_is_granted(monkeypatch):
+    import regen_request_condition_keys as r
+    model = path_model()
+    assert named_member("svc:CreateThing", "svc:Settings.Mode", {"svc": model}) is None
+    monkeypatch.setattr(r, "PATH_KEY_NAMESPACES", ("svc",))
+    assert named_member("svc:CreateThing", "svc:settings.mode", {"svc": model}) == ("svc", "Settings.Mode")
+    # A list on the way is stepped into, and one where the path ends is read value by value.
+    assert named_member("svc:CreateThing", "svc:Sources.location", {"svc": model}) == ("svc", "Sources.*.location")
+    assert named_member("svc:CreateThing", "svc:Settings.Names", {"svc": model}) == ("svc", "Settings.Names")
+    assert named_carried(model, "Input", "Settings.Names") == ("Settings.Names.*", "String")
+    # Each step is a member of the one before, from the top: no step is skipped.
+    assert named_member("svc:CreateThing", "svc:Mode.Other", {"svc": model}) is None
+    assert named_member("svc:CreateThing", "svc:Input.Settings.Mode", {"svc": model}) is None
+
+
+def test_a_variable_is_filled_from_each_entry_of_a_map_or_element_of_a_list(monkeypatch):
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "PATH_KEY_NAMESPACES", ("svc",))
+    model = path_model()
+    assert named_member("svc:CreateThing", "svc:Context:${ContextKey}", {"svc": model}) == ("svc", "Context.*()")
+    assert named_member("svc:CreateThing", "svc:Sources/${sourceIdentifier}.location", {"svc": model}) == (
+        "svc", "Sources.*(sourceIdentifier).location")
+    assert named_carried(model, "Input", "Sources.*(sourceIdentifier).location") == (
+        "Sources.*(sourceIdentifier).location", "String")
+    assert named_carried(model, "Input", "Context.*()") == ("Context.*()", "String")
+    # A list whose elements have no member of the variable's name, or a structure, fills none.
+    assert named_member("svc:CreateThing", "svc:Sources/${id}.location", {"svc": model}) is None
+    assert named_member("svc:CreateThing", "svc:Settings/${id}.Mode", {"svc": model}) is None
+    # A variable is read in a JSON or CBOR body alone; a path without one in any body.
+    assert named_member("svc:CreateThing", "svc:Context:${ContextKey}", {"svc": path_model("smithy-rpc-v2-cbor")}) \
+        == ("svc", "Context.*()")
+    assert named_member("svc:CreateThing", "svc:Context:${ContextKey}", {"svc": path_model("rest-xml")}) is None
+    assert named_member("svc:CreateThing", "svc:Settings.Mode", {"svc": path_model("rest-xml")}) == (
+        "svc", "Settings.Mode")
+
+
+def test_a_key_holding_a_variable_is_named_by_its_request_where_its_namespace_is_granted():
+    keys = ["codebuild:secondarySources/${sourceIdentifier}.location", "codebuild:vpcConfig.vpcId",
+            "codebuild:RequestTag/${TagKey}"]
+    assert named_candidates("codebuild", {"Name": "CreateProject", "ActionConditionKeys": keys}) == [
+        "codebuild:secondarySources/${sourceIdentifier}.location", "codebuild:vpcConfig.vpcId"]
+    assert named_candidates("events", {"Name": "PutRawEvents", "ActionConditionKeys": [
+        "events:Metadata/${MetadataKey}"]}) == []
+
+
+def test_a_key_typed_as_a_boolean_is_read_only_from_a_boolean_member(monkeypatch):
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "PATH_KEY_NAMESPACES", ("svc",))
+    keys = {"svc:Settings.Mode": ["Bool"], "svc:Sources/${sourceIdentifier}.insecure": ["Bool"],
+            "svc:Sources/${sourceIdentifier}.location": ["String"]}
+    reference = {"Name": "svc", "Resources": [],
+                 "Actions": [{"Name": "CreateThing", "ActionConditionKeys": list(keys)}],
+                 "ConditionKeys": [{"Name": key, "Types": types} for key, types in keys.items()]}
+    assert action_keys("svc", reference, {"svc": path_model()}) == {"svc:CreateThing": [
+        "svc:Sources/${sourceIdentifier}.insecure", "svc:Sources/${sourceIdentifier}.location"]}
+
+
+def test_the_vendored_table_reads_codebuild_paths_and_kms_encryption_context_pairs():
+    document = json.loads(OUTPUT.read_text())
+    project = document["members"]["codebuild:CreateProject"]
+    assert project["codebuild:vpcConfig.vpcId"] == ["vpcConfig.vpcId"]
+    assert project["codebuild:secondarySources/${sourceIdentifier}.location"] == [
+        "secondarySources.*(sourceIdentifier).location"]
+    assert document["memberTypes"]["codebuild:CreateProject"][
+        "secondarySources.*(sourceIdentifier).insecureSsl"] == "boolean"
+    # CodeBuild types its buildspec keys as booleans, of a string member: "It doesn't evaluate the content of the
+    # buildspec."
+    assert not [key for key in document["actions"]["codebuild:CreateProject"] if "buildspec" in key]
+    assert document["members"]["kms:Decrypt"]["kms:EncryptionContext:${EncryptionContextKey}"] == [
+        "EncryptionContext.*()"]
+    assert document["members"]["sagemaker:CreateModelPackage"][
+        "sagemaker:CustomerMetadataProperties/${MetadataKey}"] == ["CustomerMetadataProperties.*()"]
+
+
+def test_a_table_reading_a_key_typed_as_a_boolean_from_another_member_is_refused():
+    document = json.loads(OUTPUT.read_text())
+    document["keyTypes"]["codebuild:vpcConfig.vpcId"] = ["Bool"]
+    assert validate(document) == ["a key typed as a boolean is read from a member that holds none: "
+                                  "codebuild:CreateFleet codebuild:vpcConfig.vpcId, "
+                                  "codebuild:CreateProject codebuild:vpcConfig.vpcId, "
+                                  "codebuild:UpdateFleet codebuild:vpcConfig.vpcId, "
+                                  "codebuild:UpdateProject codebuild:vpcConfig.vpcId"]

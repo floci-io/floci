@@ -66,7 +66,9 @@ public class AcmCfnProvisioner implements CfnResourceProvisioner {
         }
         List<String> sans = ctx.resolveStringList(props, "SubjectAlternativeNames");
         String method = ctx.resolveOptional(props, "ValidationMethod");
-        ValidationMethod validationMethod = method == null ? ValidationMethod.DNS : ValidationMethod.valueOf(method);
+        ValidationMethod validationMethod = method == null
+                ? ValidationMethod.DNS
+                : ValidationMethod.requestable(method);
         KeyAlgorithm keyAlgorithm = KeyAlgorithm.fromAwsName(ctx.resolveOptional(props, "KeyAlgorithm"));
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         String export = optionValue(ctx, props, "CertificateExport", "DISABLED");

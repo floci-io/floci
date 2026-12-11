@@ -12,6 +12,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
+import io.floci.aws.services.emrserverless.FakeAwsCli;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
@@ -359,6 +360,102 @@ class EmrBootstrapRunnerTest {
                 "root", "--", "GREETING=hello", "sh", "-c", "printf '%s %s|' \"$GREETING\" \"$1\"", "sh", "two words"));
 
         assertEquals(new BootstrapProcess.Result(0, "hello two words|"), ended);
+    }
+
+    @Test
+    void awsGivesACliTooOldToReadAwsEndpointUrlFlocisEndpointAheadOfTheCommandsOwn(@TempDir Path directory)
+            throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("bin"));
+        Path image = Files.createDirectory(directory.resolve("image"));
+        Path aws = FakeAwsCli.wrapper(bin);
+        FakeAwsCli.write(image, "1.18.147");
+        String path = bin + ":" + image + ":/usr/bin:/bin";
+
+        // The emr-6.x images' CLI, and a command's own --endpoint-url after Floci's, which the CLI takes.
+        assertEquals(new BootstrapProcess.Result(0, "--endpoint-url|http://floci:4566|s3|cp|s3://bucket/a key|/tmp/|"),
+                BootstrapProcess.run(FakeAwsCli.command(List.of(aws.toString(), "s3", "cp", "s3://bucket/a key",
+                        "/tmp/"), path, "http://floci:4566", directory)));
+        assertEquals(new BootstrapProcess.Result(0,
+                        "--endpoint-url|http://floci:4566|s3|ls|--endpoint-url|http://other:4566|"),
+                BootstrapProcess.run(FakeAwsCli.command(List.of(aws.toString(), "s3", "ls", "--endpoint-url",
+                        "http://other:4566"), path, "http://floci:4566", directory)));
+        // Its version is asked once, and kept.
+        assertEquals(1, FakeAwsCli.asked(image));
+        // Without the variable, the command runs as it is, and no version is asked.
+        Path unasked = Files.createDirectory(directory.resolve("unasked"));
+        FakeAwsCli.write(unasked, "1.18.147");
+        assertEquals(new BootstrapProcess.Result(0, "s3|ls|"), BootstrapProcess.run(FakeAwsCli.command(
+                List.of(aws.toString(), "s3", "ls"), bin + ":" + unasked + ":/usr/bin:/bin", null, directory)));
+        assertEquals(0, FakeAwsCli.asked(unasked));
+    }
+
+    @Test
+    void awsRunsACliThatReadsAwsEndpointUrlAsItIsSoAServicesOwnEndpointStillWins(@TempDir Path directory)
+            throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("bin"));
+        Path aws = FakeAwsCli.wrapper(bin);
+        // "Configure the endpoint URL ... via an environment variable" came in 1.29.0 and 2.13.0.
+        for (String version : List.of("1.28.9", "2.12.7", "1.29.0", "2.13.0", "2.38.0")) {
+            Path image = Files.createDirectory(directory.resolve(version));
+            FakeAwsCli.write(image, version);
+            String expected = version.equals("1.28.9") || version.equals("2.12.7")
+                    ? "--endpoint-url|http://floci:4566|s3|ls|" : "s3|ls|";
+
+            assertEquals(new BootstrapProcess.Result(0, expected), BootstrapProcess.run(FakeAwsCli.command(
+                    List.of(aws.toString(), "s3", "ls"), bin + ":" + image + ":/usr/bin:/bin", "http://floci:4566",
+                    directory)), version);
+        }
+    }
+
+    @Test
+    void awsRunsTheAwsTheShellWouldPickAfterItself(@TempDir Path directory) throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("bin"));
+        Path aws = FakeAwsCli.wrapper(bin);
+        Path image = Files.createDirectory(directory.resolve("image"));
+        FakeAwsCli.write(image, "2.38.0");
+        Path work = Files.createDirectory(directory.resolve("work"));
+        Path here = Files.writeString(work.resolve("aws"), "#!/bin/sh\nprintf 'here|'\nprintf '%s|' \"$@\"\n");
+        assertTrue(here.toFile().setExecutable(true));
+        Path folders = Files.createDirectory(directory.resolve("folders"));
+        Files.createDirectory(folders.resolve("aws"));
+
+        // Itself under another spelling, and a folder named aws, are passed over.
+        assertEquals(new BootstrapProcess.Result(0, "s3|ls|"), BootstrapProcess.run(FakeAwsCli.command(
+                List.of(aws.toString(), "s3", "ls"), bin + "/.:" + folders + ":" + image + ":/usr/bin:/bin",
+                "http://floci:4566", directory)));
+        // An empty entry is the working directory, as for the shell.
+        ProcessBuilder empty = FakeAwsCli.command(List.of(aws.toString(), "s3", "ls"),
+                bin + "::" + image + ":/usr/bin:/bin", null, directory);
+        assertEquals(new BootstrapProcess.Result(0, "here|s3|ls|"),
+                BootstrapProcess.run(empty.directory(work.toFile())));
+        // With no other aws on the PATH, it is missing, as it would be without Floci's.
+        assertEquals(new BootstrapProcess.Result(127, "aws: command not found\n"), BootstrapProcess.run(
+                FakeAwsCli.command(List.of(aws.toString(), "s3", "ls"), bin.toString(), "http://floci:4566",
+                        directory)));
+    }
+
+    @Test
+    void eachActionFindsFlocisSudoAndAwsWhichGoBeforeTheImageIsKept(@TempDir Path directory) throws Exception {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(docker, CONTAINER, 0, "installed\n", "");
+        runner.run(bootstrap(null, action("s3://bucket/bootstrap/install.sh")), () -> false);
+        String action = commands.get(1).get(2);
+        Path bin = directory.resolve("bin");
+        Path image = Files.createDirectory(directory.resolve("image"));
+        FakeAwsCli.write(image, "1.18.147");
+
+        // The action's lines that write them and put them first on its PATH, in a folder of the test's.
+        int start = action.indexOf("mkdir -p /tmp/floci-bin");
+        int end = action.indexOf("\n", action.indexOf("export PATH=\"/tmp/floci-bin:$PATH\"", start));
+        String lines = action.substring(start, end).replace("/tmp/floci-bin", bin.toString());
+        ProcessBuilder shell = FakeAwsCli.command(List.of("bash", "-c",
+                lines + "\nsudo -u hadoop aws s3 cp s3://bucket/key /tmp/"), image + ":/usr/bin:/bin",
+                "http://floci:4566", directory);
+        assertEquals(new BootstrapProcess.Result(0, "--endpoint-url|http://floci:4566|s3|cp|s3://bucket/key|/tmp/|"),
+                BootstrapProcess.run(shell));
+        // Both go, with the versions it kept, before the container is kept as the image.
+        String cleanup = commands.get(commands.size() - 1).get(2);
+        assertTrue(cleanup.startsWith("rm -f /tmp/floci-bin/sudo /tmp/floci-bin/aws /tmp/floci-aws-cli-* "), cleanup);
+        assertTrue(cleanup.contains("; rmdir /tmp/floci-bin;"), cleanup);
     }
 
     // The files an action's output is gzipped into while it runs, in the temporary directory.

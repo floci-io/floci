@@ -176,7 +176,7 @@ public class ElastiCacheAuthProxy extends AbstractRedisAuthProxy {
     }
 
     @Override
-    protected boolean authenticate(String username, String password) {
+    protected boolean authenticate(String username, String password, String sourceIp) {
         String effectiveUser = userOrDefault(username);
         if (passwordValidator.hasMembers()) {
             if ("default".equals(effectiveUser)) {
@@ -188,7 +188,7 @@ public class ElastiCacheAuthProxy extends AbstractRedisAuthProxy {
                     defaultMode = passwordValidator.memberAuthMode(username);
                 }
                 if (defaultMode == AuthMode.IAM) {
-                    return sigV4Validator.validate(password, groupId, "default", passwordValidator.ownerAccountId());
+                    return admitsToken(password, "default", sourceIp);
                 }
                 return false;
             }
@@ -199,8 +199,7 @@ public class ElastiCacheAuthProxy extends AbstractRedisAuthProxy {
             }
             if (userMode != null) {
                 return switch (userMode) {
-                    case IAM -> sigV4Validator.validate(password, groupId, effectiveUser,
-                            passwordValidator.ownerAccountId());
+                    case IAM -> admitsToken(password, effectiveUser, sourceIp);
                     case PASSWORD, NO_AUTH -> passwordValidator.validatePassword(effectiveUser, password);
                 };
             }
@@ -208,10 +207,20 @@ public class ElastiCacheAuthProxy extends AbstractRedisAuthProxy {
         }
 
         return switch (currentAuthMode()) {
-            case IAM -> sigV4Validator.validate(password, groupId, effectiveUser, passwordValidator.ownerAccountId());
+            case IAM -> admitsToken(password, effectiveUser, sourceIp);
             case PASSWORD -> passwordValidator.validatePassword(username, password);
             case NO_AUTH -> true;
         };
+    }
+
+    /**
+     * Whether {@code token} is an IAM authentication token for this cache and {@code username}, signed by a caller
+     * whose policies let it connect from {@code sourceIp} to the resources {@link PasswordValidator#connectResources}
+     * names.
+     */
+    private boolean admitsToken(String token, String username, String sourceIp) {
+        return sigV4Validator.admits(token, groupId, username, passwordValidator.ownerAccountId(),
+                passwordValidator.connectResources(username), sourceIp);
     }
 
     // read per connection: removing a cache's last user group changes it while the proxy runs
@@ -283,6 +292,16 @@ public class ElastiCacheAuthProxy extends AbstractRedisAuthProxy {
          */
         default String ownerAccountId() {
             return null;
+        }
+
+        /**
+         * The resources an IAM authentication token signing in as {@code username} connects to, on each of which its
+         * signer's policies have to grant the connect action: the cache, and the user where the cache holds one ("The
+         * IAM identity needs an associated policy to grant the elasticache:Connect action to the ElastiCache cache and
+         * ElastiCache user"). None by default, which lets no token in with IAM enforcement on.
+         */
+        default List<String> connectResources(String username) {
+            return List.of();
         }
     }
 }

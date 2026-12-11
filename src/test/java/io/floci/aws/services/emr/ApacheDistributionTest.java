@@ -5,6 +5,8 @@ import io.floci.aws.testing.ParallelLocks;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
+import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
+import org.apache.commons.compress.archivers.zip.ZipArchiveOutputStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.zip.GZIPOutputStream;
+import java.util.zip.ZipEntry;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -94,8 +97,18 @@ class ApacheDistributionTest {
     }
 
     @Test
-    void theImageNamesItByItsChecksum() {
-        assertEquals("zookeeper " + "ab".repeat(64), distribution("AB".repeat(64)).identity());
+    void theImageNamesItByItsChecksumAndTheFilesItsLayoutWrites() {
+        assertEquals("zookeeper " + "ab".repeat(64) + " {conf/java.env=export JVMFLAGS=-Xmx512m\n, "
+                + "conf/zoo.cfg=tickTime=2000\n}", distribution("AB".repeat(64)).identity());
+    }
+
+    @Test
+    void anotherFileItsLayoutWritesMakesAnotherImage() {
+        ApacheDistribution.Layout other = new ApacheDistribution.Layout(LAYOUT.folder(), LAYOUT.name(),
+                LAYOUT.folders(), LAYOUT.files(), false, LAYOUT.leftOut(), Map.of("conf/zoo.cfg", "tickTime=3000\n"));
+
+        assertNotEquals(distribution("AB".repeat(64)).identity(), new ApacheDistribution("Apache ZooKeeper", other,
+                List.of(url()), "SHA-512", "AB".repeat(64), "example.sha512", TIMEOUT, TIMEOUT, downloads).identity());
     }
 
     @Test
@@ -112,6 +125,33 @@ class ApacheDistributionTest {
                 "zookeeper/conf/zoo.cfg", "zookeeper/conf/java.env"), List.copyOf(entries.keySet()));
         assertEquals("tickTime=2000\n", entries.get("zookeeper/conf/zoo.cfg"));
         assertEquals("/usr/lib/zookeeper", LAYOUT.home());
+    }
+
+    @Test
+    void aZipIsWrittenAsTheLayoutKeepsItStoredOrDeflatedWithItsModesAndWithoutItsLinks(@TempDir Path folder)
+            throws Exception {
+        Path download = folder.resolve("zookeeper.zip");
+        try (ZipArchiveOutputStream zip = new ZipArchiveOutputStream(download)) {
+            zipEntry(zip, "zookeeper-3.9.3/bin/zkServer.sh", "#!/bin/sh", 0100755, ZipEntry.DEFLATED);
+            zipEntry(zip, "zookeeper-3.9.3/lib/zookeeper.jar", "classes", 0100640, ZipEntry.STORED);
+            zipEntry(zip, "zookeeper-3.9.3/lib/latest.jar", "zookeeper.jar", 0120777, ZipEntry.DEFLATED);
+            zipEntry(zip, "zookeeper-3.9.3/docs/index.html", "docs", 0100644, ZipEntry.DEFLATED);
+            // A zip made elsewhere than on Unix has no mode.
+            zipEntry(zip, "zookeeper-3.9.3/LICENSE.txt", "licence", 0, ZipEntry.DEFLATED);
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+        ApacheDistribution.writeZip(LAYOUT, download, out);
+
+        Map<String, String> entries = entries(out.toByteArray());
+        assertEquals(List.of("zookeeper/bin/zkServer.sh", "zookeeper/lib/zookeeper.jar", "zookeeper/LICENSE.txt",
+                "zookeeper/conf/zoo.cfg", "zookeeper/conf/java.env"), List.copyOf(entries.keySet()));
+        assertEquals("#!/bin/sh", entries.get("zookeeper/bin/zkServer.sh"));
+        assertEquals("classes", entries.get("zookeeper/lib/zookeeper.jar"));
+        Map<String, Integer> modes = modes(out.toByteArray());
+        assertEquals(0755, modes.get("zookeeper/bin/zkServer.sh"));
+        assertEquals(0640, modes.get("zookeeper/lib/zookeeper.jar"));
+        assertEquals(0644, modes.get("zookeeper/LICENSE.txt"));
     }
 
     @Test
@@ -188,6 +228,31 @@ class ApacheDistributionTest {
             }
         }
         return bytes.toByteArray();
+    }
+
+    // An entry of a zip, its content compressed with method, its Unix mode where mode is not 0.
+    private static void zipEntry(ZipArchiveOutputStream zip, String name, String content, int mode, int method)
+            throws IOException {
+        ZipArchiveEntry entry = new ZipArchiveEntry(name);
+        if (mode != 0) {
+            entry.setUnixMode(mode);
+        }
+        entry.setMethod(method);
+        zip.putArchiveEntry(entry);
+        zip.write(content.getBytes(StandardCharsets.UTF_8));
+        zip.closeArchiveEntry();
+    }
+
+    // The permissions of each entry of an archive, by path.
+    private static Map<String, Integer> modes(byte[] archive) throws IOException {
+        Map<String, Integer> modes = new LinkedHashMap<>();
+        try (TarArchiveInputStream in = new TarArchiveInputStream(new ByteArrayInputStream(archive))) {
+            TarArchiveEntry entry;
+            while ((entry = in.getNextEntry()) != null) {
+                modes.put(entry.getName(), entry.getMode() & 07777);
+            }
+        }
+        return modes;
     }
 
     // What an archive holds, by path, in its order, each entry owned by root and Floci's readable by everyone.

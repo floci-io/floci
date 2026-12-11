@@ -11,5 +11,6 @@ public record DomainValidation(
     String validationStatus,
     String validationMethod,
     ResourceRecord resourceRecord,
-    List<String> validationEmails
+    List<String> validationEmails,
+    HttpRedirect httpRedirect
 ) {}

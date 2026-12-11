@@ -1,0 +1,135 @@
+package io.floci.aws.services.ec2;
+
+import io.floci.aws.testing.ContainerBackedEc2Profile;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.quarkus.test.InjectMock;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.atomic.AtomicLong;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.when;
+
+/**
+ * Covers the GPU refusals of RunInstances and ModifyInstanceAttribute, which need no GPU and no
+ * container daemon.
+ *
+ * <p>{@link Ec2GpuResolver} refuses a launch before any instance exists, so every launch case here
+ * reaches its verdict with the container manager mocked, as the other classes on
+ * {@link ContainerBackedEc2Profile} mock it. That profile runs EC2 container-backed, which the GPU
+ * settings need, since mock instances have no container to give a GPU to, and asks for GPUs in
+ * {@code count} mode. The refusals that need {@code cdi} mode's allowlist are pinned by
+ * {@link Ec2GpuResolverTest}. The hardware path lives in {@link Ec2GpuDockerIntegrationTest}, which
+ * skips without a GPU.
+ *
+ * <p>What is being pinned is the contract that a request Floci cannot honour fails with an EC2
+ * error naming the fix, rather than leaving an instance without the GPU its type asks for.
+ */
+@QuarkusTest
+@TestProfile(ContainerBackedEc2Profile.class)
+class Ec2GpuIntegrationTest {
+
+    private static final AtomicLong ACCOUNTS = new AtomicLong(727100000000L);
+
+    @InjectMock
+    Ec2ContainerManager containerManager;
+
+    @InjectMock
+    AmiImageResolver amiImageResolver;
+
+    @BeforeEach
+    void resolveEveryAmiToABaseImage() {
+        when(amiImageResolver.resolveImage(anyString())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
+    }
+
+    @Test
+    void gpuTypeMissingFromTheTableIsRefusedNamingTheTable() {
+        String owner = Long.toString(ACCOUNTS.incrementAndGet());
+        when(containerManager.isDockerAvailable()).thenReturn(true);
+
+        runInstances(owner, "g6f.large", 1).statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("Unsupported"))
+                .body("Response.Errors.Error.Message", containsString("g6f.large"))
+                .body("Response.Errors.Error.Message", containsString("ec2/instance-type-gpus.yaml"));
+
+        assertEquals(0, instanceCount(owner));
+    }
+
+    @Test
+    void gpuTypeIsRefusedRatherThanRunAsMetadataOnlyWhenNoDaemonIsReachable() {
+        String owner = Long.toString(ACCOUNTS.incrementAndGet());
+        when(containerManager.isDockerAvailable()).thenReturn(false);
+
+        runInstances(owner, "g5.xlarge", 2).statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("InsufficientInstanceCapacity"))
+                .body("Response.Errors.Error.Message", containsString("no Docker daemon is reachable"));
+
+        assertEquals(0, instanceCount(owner));
+    }
+
+    /** Enabling the feature must not change what a CPU instance type does, with a daemon or without one. */
+    @Test
+    void cpuInstanceTypeIsNotRefusedWhenGpuSupportIsEnabled() {
+        String owner = Long.toString(ACCOUNTS.incrementAndGet());
+        when(containerManager.isDockerAvailable()).thenReturn(false);
+
+        String instance = runInstances(owner, "t3.micro", 1).statusCode(200)
+                .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+        assertEquals(1, instanceCount(owner));
+
+        terminate(owner, instance);
+    }
+
+    @Test
+    void typeChangeThatWouldChangeTheGpuCountIsRefusedAndASameCountChangeIsNot() {
+        String owner = Long.toString(ACCOUNTS.incrementAndGet());
+        when(containerManager.isDockerAvailable()).thenReturn(true);
+        String instance = runInstances(owner, "g5.xlarge", 1).statusCode(200)
+                .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+
+        changeType(owner, instance, "t3.micro").statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("UnsupportedOperation"))
+                .body("Response.Errors.Error.Message", containsString("Launch a new t3.micro instance"));
+        changeType(owner, instance, "g5.12xlarge").statusCode(400)
+                .body("Response.Errors.Error.Code", equalTo("UnsupportedOperation"));
+        changeType(owner, instance, "g5.2xlarge").statusCode(200);
+
+        assertEquals("g5.2xlarge", request("DescribeInstances", owner).formParam("InstanceId.1", instance)
+                .post("/").then().statusCode(200).extract()
+                .path("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceType"));
+        terminate(owner, instance);
+    }
+
+    private static ValidatableResponse runInstances(String owner, String instanceType, int count) {
+        return request("RunInstances", owner).formParam("ImageId", "ami-amazonlinux2023")
+                .formParam("InstanceType", instanceType).formParam("MinCount", count)
+                .formParam("MaxCount", count).post("/").then();
+    }
+
+    private static ValidatableResponse changeType(String owner, String instance, String instanceType) {
+        return request("ModifyInstanceAttribute", owner).formParam("InstanceId", instance)
+                .formParam("InstanceType.Value", instanceType).post("/").then();
+    }
+
+    private static void terminate(String owner, String instance) {
+        request("TerminateInstances", owner).formParam("InstanceId.1", instance).post("/").then().statusCode(200);
+    }
+
+    private static int instanceCount(String owner) {
+        return request("DescribeInstances", owner).post("/").then().statusCode(200)
+                .extract().xmlPath().getList("DescribeInstancesResponse.reservationSet.item").size();
+    }
+
+    private static RequestSpecification request(String action, String owner) {
+        return given().formParam("Action", action).header("Authorization", EnforcementFixtures.auth(owner, "ec2"));
+    }
+}

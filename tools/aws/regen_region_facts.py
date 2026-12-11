@@ -47,8 +47,7 @@ China and GovCloud user guides for what neither transcribes, are the sources her
   `DistributionSummary$DomainName`, and `cloudfront.cn` for `aws-cn` from the China guide's
   CloudFront page (`CLOUDFRONT_SUFFIX_SENTENCES`),
   https://docs.amazonaws.cn/en_us/aws/latest/userguide/cloudfront.html -> cn/cloudfront.md, whose
-  Markdown rendering escapes the asterisk (`\\*.cloudfront.cn`). The other partitions have no
-  CloudFront.
+  Markdown rendering escapes the asterisk (`\\*.cloudfront.cn`).
 - The Route 53 hosted zone of an API Gateway regional endpoint: the data plane table of the General
   Reference page (`APIGATEWAY_ENDPOINT_ROW`),
   https://docs.aws.amazon.com/general/latest/gr/apigateway.html -> ../gr-apigateway.md, a sibling of
@@ -98,8 +97,8 @@ GO_ROW_RE = re.compile(r'^\s*endpoints\.([A-Za-z0-9]+)RegionID:\s*"([A-Z0-9]+)",
 TS_ROW_RE = re.compile(r"^\s*'([a-z0-9-]+)':\s*'([A-Z0-9]+)',")
 TS_ENUM_RE = re.compile(r"^\s*(\w+)\s*=\s*'([a-z-]+)',")
 TS_PARTITION_ROW_RE = re.compile(r"^\s*\[Partition\.(\w+)\]:\s*'([^']+)',")
-GO_CLOUDFRONT_RE = re.compile(r'endpoints\.(\w+)PartitionID\s*\{\s*\n\s*return "([A-Z0-9]+)"', re.MULTILINE)
-GO_CLOUDFRONT_DEFAULT_RE = re.compile(r'\}\s*\n\s*return "([A-Z0-9]+)" // See https://docs\.aws\.amazon\.com')
+GO_CLOUDFRONT_RE = re.compile(r'endpoints\.(\w+)PartitionID\s*(?:\{|:)\s*\n\s*return "([A-Z0-9]+)"', re.MULTILINE)
+GO_CLOUDFRONT_DEFAULT_RE = re.compile(r'(?:\}|default:)\s*\n\s*return "([A-Z0-9]+)" // See https://docs\.aws\.amazon\.com')
 CDK_CLOUDFRONT_RE = re.compile(r"\['([a-z-]+)'\]:\s*\{\s*zoneId:\s*'([A-Z0-9]+)'")
 VPCE_LIST_RE = re.compile(r"'([a-z0-9-]+)':\s*\[([^\]]*)\]", re.DOTALL)
 VPCE_CASE_RE = re.compile(r"((?:\s*case '[a-z0-9-]+':\n)+)\s*return '([a-z0-9.-]+)';")
@@ -159,7 +158,7 @@ APIGATEWAY_ENDPOINTS_URL = "https://docs.aws.amazon.com/general/latest/gr/apigat
 APIGATEWAY_ENDPOINTS_PAGE = "gr-apigateway.md"
 APIGATEWAY_ENDPOINT_HOST = re.compile(r"\bexecute-api\.[a-z0-9-]+\.")
 APIGATEWAY_ENDPOINT_ROW = re.compile(
-    r"^\|[^|\n]*\|\s*([a-z0-9-]+)\s*\|\s*execute-api\.\1\.[a-z0-9.-]+\s*\|\s*HTTPS\s*\|\s*(Z[0-9A-Z]+)\s*$",
+    r"^\|[^|\n]*\|\s*([a-z0-9-]+)\s*\|\s*execute-api\.\1\.[a-z0-9.-]+\s*\|\s*HTTPS\s*\|\s*(Z[0-9A-Z]+)[ \t]*\|?[ \t]*\r?$",
     re.MULTILINE)
 RDS_ZONE_SENTENCES = {
     "us-east-1": ("rds/describe-db-instances.txt", re.compile(
@@ -173,7 +172,7 @@ GUIDE_PAGES = sorted({page for page, _ in CONSOLE_HOST_SENTENCES.values()}
                      | {APIGATEWAY_REGIONAL_ZONE_PAGE}
                      | {page for page, _ in RDS_ZONE_SENTENCES.values()})
 GO_PARTITION_IDS = {"AwsCn": "aws-cn", "AwsUsGov": "aws-us-gov", "AwsIso": "aws-iso", "AwsIsoB": "aws-iso-b",
-                    "AwsIsoE": "aws-iso-e", "AwsIsoF": "aws-iso-f", "Aws": "aws"}
+                    "AwsIsoE": "aws-iso-e", "AwsIsoF": "aws-iso-f", "AwsEusc": "aws-eusc", "Aws": "aws"}
 
 
 # --------------------------------------------------------------------------- #

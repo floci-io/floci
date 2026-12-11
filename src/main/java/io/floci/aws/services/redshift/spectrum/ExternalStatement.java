@@ -6,10 +6,11 @@ import java.util.List;
 import java.util.Map;
 
 public sealed interface ExternalStatement permits ExternalStatement.CreateSchema, ExternalStatement.CreateKinesisSchema,
-        ExternalStatement.CreateMskSchema, ExternalStatement.CreateTable, ExternalStatement.AddPartitions,
+        ExternalStatement.CreateMskSchema, ExternalStatement.CreateFederatedSchema, ExternalStatement.CreateTable,
+        ExternalStatement.AddPartitions,
         ExternalStatement.DropSchema, ExternalStatement.DropTable, ExternalStatement.CreateStreamingView,
         ExternalStatement.RefreshView, ExternalStatement.DropView, ExternalStatement.CreateFunction,
-        ExternalStatement.DropFunction, ExternalStatement.CreateIntegrationDatabase {
+        ExternalStatement.DropFunction, ExternalStatement.CreateIntegrationDatabase, ExternalStatement.RenameDatabase {
     /** Read-only copy that keeps statement order, so Glue payloads are stable across runs. */
     private static <V> Map<String, V> ordered(Map<String, V> source) {
         return Collections.unmodifiableMap(new LinkedHashMap<>(source));
@@ -27,6 +28,14 @@ public sealed interface ExternalStatement permits ExternalStatement.CreateSchema
                                boolean ifNotExists) implements ExternalStatement { }
     record CreateMskSchema(String schemaName, String iamRoleArn, String authentication,
                            String clusterArn, boolean ifNotExists) implements ExternalStatement { }
+    /**
+     * {@code CREATE EXTERNAL SCHEMA ... FROM POSTGRES | MYSQL}, with the defaults already applied: {@code port} is
+     * the engine's own when the statement names none, and {@code federatedSchema} is {@code public} on PostgreSQL
+     * and null on MySQL.
+     */
+    record CreateFederatedSchema(String schemaName, FederatedEngine engine, String database, String federatedSchema,
+                                 String uri, int port, String iamRoleArn, String secretArn,
+                                 boolean ifNotExists) implements ExternalStatement { }
     record CreateTable(String schemaName, String tableName, List<ColumnDefinition> columns,
                        List<ColumnDefinition> partitionColumns, TableFormat format, String location,
                        String delimiter, String serde, Map<String, String> properties,
@@ -79,4 +88,6 @@ public sealed interface ExternalStatement permits ExternalStatement.CreateSchema
      */
     record CreateIntegrationDatabase(String databaseName, String integrationId,
                                      String sourceDatabase) implements ExternalStatement { }
+    /** {@code ALTER DATABASE <from> RENAME TO <to>}: the bindings of the database's external schemas follow it. */
+    record RenameDatabase(String from, String to) implements ExternalStatement { }
 }

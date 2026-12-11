@@ -50,6 +50,32 @@ public final class RequestScopes {
         }
     }
 
+    /**
+     * Runs {@code body} the way an AWS service calls another on a customer's behalf, such as an EventBridge rule
+     * delivering to its target: as {@code accountId} and in {@code region}, and with none of the credentials of
+     * the request that set it off, so nothing in {@code body} takes the sender of an event for the identity the
+     * call runs as. The credentials are restored afterwards when the request scope was already active.
+     */
+    public static <T> T callAsService(String accountId, String region, Supplier<T> body) {
+        return callAs(accountId, region, () -> {
+            ArcContainer container = Arc.container();
+            if (container == null || !container.isRunning() || !container.requestContext().isActive()) {
+                return body.get();
+            }
+            RequestContext ctx = container.instance(RequestContext.class).get();
+            String accessKeyId = ctx.getAccessKeyId();
+            String sessionToken = ctx.getSessionToken();
+            ctx.setAccessKeyId(null);
+            ctx.setSessionToken(null);
+            try {
+                return body.get();
+            } finally {
+                ctx.setAccessKeyId(accessKeyId);
+                ctx.setSessionToken(sessionToken);
+            }
+        });
+    }
+
     public static <T> T callAsChecked(String accountId, Callable<T> body) throws Exception {
         return callAsChecked(accountId, null, body);
     }

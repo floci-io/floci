@@ -28,6 +28,8 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.AccessKey;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iam.model.ContextProvider;
+import io.floci.aws.services.iam.model.ContextProviderKeyDefinition;
 import io.floci.aws.services.iam.model.CredentialReport;
 import io.floci.aws.services.iam.model.IamGroup;
 import io.floci.aws.services.iam.model.IamPolicy;
@@ -215,6 +217,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private static final int MAX_OIDC_CLIENT_IDS = 100;
     private static final int MAX_OIDC_THUMBPRINTS = 5;
     private static final int MAX_OIDC_URL_LENGTH = 255;
+    private static final Pattern CONTEXT_PROVIDER_KEY_PATTERN =
+            Pattern.compile("[A-Za-z0-9_.:/=+@#-]+(?: [A-Za-z0-9_.:/=+@#-]+)*");
+    private static final Pattern IDENTITY_CENTER_INSTANCE_ARN_PATTERN =
+            Pattern.compile("arn:" + AwsArnUtils.PARTITION_REGEX + ":sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}");
     private static final String ACCOUNT_PASSWORD_POLICY_KEY = "account-password-policy";
     private static final String STS_PREFERENCES_KEY = "sts-preferences";
     private static final String OUTBOUND_FEDERATION_KEY = "outbound-web-identity-federation";
@@ -323,6 +329,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      */
     private static final int MAX_SERVICE_CREDENTIALS_PER_SERVICE = 2;
     /** The unique-ID prefix table gives ACCA for a context-specific credential. */
+    private static final String SERVICE_CREDENTIAL_ID_PREFIX = "ACCA";
     private static final int SERVICE_CREDENTIAL_ID_SUFFIX_LENGTH = 16;
     /**
      * The services whose credential is a long-term API key, an alias and a secret rather than a
@@ -1662,6 +1669,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         return Optional.empty();
     }
 
+    public enum PrincipalArnMatch {
+        MISSING, DIFFERENT_RESOURCE, EXACT
+    }
+
+    public PrincipalArnMatch matchHeldPrincipalArn(String principalArn) {
+        return heldPrincipalArn(principalArn)
+                .map(held -> AwsArnUtils.parse(held).resource().equals(AwsArnUtils.parse(principalArn).resource())
+                        ? PrincipalArnMatch.EXACT : PrincipalArnMatch.DIFFERENT_RESOURCE)
+                .orElse(PrincipalArnMatch.MISSING);
+    }
+
     private static String heldArn(AwsArnUtils.Arn named, String type, String path, String name) {
         return AwsArnUtils.Arn.global(named.partition(), "iam", named.accountId(), type + normalizePath(path) + name)
                 .toString();
@@ -2386,7 +2404,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         return new PolicyEntities(attachedRoles, attachedUsers, attachedGroups);
     }
 
+    /** The listing an unfiltered request asks for: every policy the scope and path qualify. */
     public List<IamPolicy> listPolicies(String scope, String pathPrefix) {
+        return listPolicies(scope, pathPrefix, false);
+    }
+
+    public List<IamPolicy> listPolicies(String scope, String pathPrefix, boolean onlyAttached) {
         if (scope != null && !scope.isBlank()
                 && !"All".equalsIgnoreCase(scope)
                 && !"AWS".equalsIgnoreCase(scope)
@@ -2407,6 +2430,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             policies.scan(k -> true).stream()
                     .filter(p -> !AwsManagedPolicies.isManagedPolicyArn(p.getArn()))
                     .filter(p -> p.getPath().startsWith(prefix))
+                    .filter(p -> !onlyAttached || p.getAttachmentCount() > 0)
                     .sorted(Comparator.comparing(IamPolicy::getPolicyName))
                     .forEach(result::add);
         }
@@ -2414,9 +2438,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             // AWS-managed policies are global (account-less arn:aws:iam::aws:policy/... ARN), so
             // every caller sees the full set regardless of the request account — mirroring the
             // getPolicy fix, and keeping the ListPolicies and GetPolicy read paths consistent.
+            // OnlyAttached reads that same account-scoped map: a catalog policy's own counter is
+            // shared across accounts, so it would answer one account's attachments to another.
             Map<String, Integer> attachmentCounts = managedPolicyAttachmentCounts();
             awsManagedPolicies(regionResolver.getPartition()).values().stream()
                     .filter(p -> p.getPath().startsWith(prefix))
+                    .filter(p -> !onlyAttached || attachmentCounts.getOrDefault(p.getArn(), 0) > 0)
                     .map(p -> managedPolicySnapshot(p, attachmentCounts.getOrDefault(p.getArn(), 0)))
                     .forEach(result::add);
         }
@@ -4789,7 +4816,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             credential.setUserName(userName);
             credential.setServiceName(serviceName);
             credential.setServiceSpecificCredentialId(
-                    "ACCA" + randomId(SERVICE_CREDENTIAL_ID_SUFFIX_LENGTH));
+                    SERVICE_CREDENTIAL_ID_PREFIX + randomId(SERVICE_CREDENTIAL_ID_SUFFIX_LENGTH));
             credential.setStatus(CREDENTIAL_STATUS_ACTIVE);
             credential.setCreateDate(clock.instant());
             int version = freeCredentialVersion(
@@ -5439,24 +5466,42 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * Records that the role session {@code sessionAccessKeyId} was assumed by a caller who
+     * authenticated with an MFA device ({@link SessionCredential#isAssumedWithMfa}).
+     */
+    public void recordAssumedWithMfa(String sessionAccessKeyId) {
+        if (sessionAccessKeyId == null) {
+            return;
+        }
+        sessions.get(sessionAccessKeyId).ifPresent(session -> {
+            session.setAssumedWithMfa(true);
+            sessions.put(sessionAccessKeyId, session);
+        });
+    }
+
+    /**
      * Where the session behind {@code accessKeyId} came from, for a record that describes it: the
      * identity whose key minted it, for a {@code GetFederationToken} or {@code GetSessionToken}
-     * session, and the identity provider of a web identity session. Empty for a long-term key and
-     * for a session that has expired.
+     * session, the identity provider of a web identity session, whether a role session was assumed
+     * with MFA, and the metadata service version that delivered an instance's role credentials.
+     * Empty for a long-term key and for a session that has expired.
      */
     public Optional<SessionOrigin> findSessionOrigin(String accessKeyId) {
         return currentSession(accessKeyId).map(session -> new SessionOrigin(session.getIssuerArn(),
                 issuedByRoot(session) ? AwsArnUtils.parse(session.getIssuerArn()).accountId()
                         : issuingUser(session).map(IamUser::getUserId).orElse(null),
-                session.getWebIdentityProvider()));
+                session.getWebIdentityProvider(), session.isAssumedWithMfa(), session.getEc2RoleDelivery()));
     }
 
     /**
      * A session's origin ({@link #findSessionOrigin}). {@code issuerArn} and {@code issuerId} are the
      * root's or the user's ARN and ID, the root's ID being its account's, and null for a session no
-     * key minted; {@code webIdentityProvider} is null for a session no web identity token opened.
+     * key minted; {@code webIdentityProvider} is null for a session no web identity token opened;
+     * {@code assumedWithMfa} is {@link SessionCredential#isAssumedWithMfa}; {@code ec2RoleDelivery}
+     * is null for a session no instance metadata service delivered.
      */
-    public record SessionOrigin(String issuerArn, String issuerId, String webIdentityProvider) {
+    public record SessionOrigin(String issuerArn, String issuerId, String webIdentityProvider,
+                                boolean assumedWithMfa, String ec2RoleDelivery) {
     }
 
     /**
@@ -5527,6 +5572,24 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public OpenIDConnectProvider createOpenIDConnectProvider(String url, List<String> clientIdList,
                                                              List<String> thumbprintList,
                                                              Map<String, String> providerTags) {
+        return createOpenIDConnectProvider(url, clientIdList, thumbprintList, providerTags, null, null);
+    }
+
+    public OpenIDConnectProvider createOpenIDConnectProvider(String url, List<String> clientIdList,
+                                                             List<String> thumbprintList,
+                                                             Map<String, String> providerTags,
+                                                             ContextProvider contextProvider,
+                                                             String identityCenterInstanceArn) {
+        if (identityCenterInstanceArn != null) {
+            validateIdentityCenterInstanceArn(identityCenterInstanceArn);
+            if (contextProvider == null) {
+                throw new AwsException("InvalidInput",
+                        "ContextProvider must be specified when IdentityCenterInstanceArn is provided.", 400);
+            }
+        }
+        if (contextProvider != null) {
+            validateContextProvider(contextProvider);
+        }
         if (url == null || url.isBlank()) {
             throw new AwsException("ValidationError", "The request must contain the parameter Url.", 400);
         }
@@ -5562,6 +5625,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         if (providerTags != null && !providerTags.isEmpty()) {
             provider.setTags(providerTags);
         }
+        if (contextProvider != null) {
+            provider.setContextProvider(contextProvider.copy());
+        }
+        provider.setIdentityCenterInstanceArn(identityCenterInstanceArn);
         // Racing creates collide only on the same URL, but they can carry different client IDs,
         // thumbprints and tags, so an unguarded check-then-write would report success to every
         // caller while storing one arbitrary payload.
@@ -5574,6 +5641,94 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
         LOG.infov("Created OIDC provider: {0}", arn);
         return provider;
+    }
+
+    public void updateOpenIDConnectProvider(String arn, ContextProvider contextProvider,
+                                            String identityCenterInstanceArn,
+                                            boolean removeContextProvider,
+                                            boolean removeIdentityCenterInstance) {
+        requireProviderArn(arn);
+        if (contextProvider != null && removeContextProvider) {
+            throw new AwsException("InvalidInput",
+                    "ContextProvider and RemoveContextProvider cannot both be specified in the same request.", 400);
+        }
+        if (identityCenterInstanceArn != null && removeIdentityCenterInstance) {
+            throw new AwsException("InvalidInput",
+                    "IdentityCenterInstanceArn and RemoveIdentityCenterInstance cannot both be specified in the same request.",
+                    400);
+        }
+        boolean contextProviderChange = contextProvider != null || removeContextProvider;
+        boolean identityCenterChange = identityCenterInstanceArn != null || removeIdentityCenterInstance;
+        if (contextProviderChange && identityCenterChange) {
+            throw new AwsException("InvalidInput",
+                    "Cannot update both ContextProvider and IAM Identity Center association in the same request.", 400);
+        }
+        if (contextProvider != null) {
+            validateContextProvider(contextProvider);
+        }
+        if (identityCenterInstanceArn != null) {
+            validateIdentityCenterInstanceArn(identityCenterInstanceArn);
+        }
+        synchronized (oidcProviderLock) {
+            OpenIDConnectProvider existing = getOpenIDConnectProvider(arn);
+            if (removeContextProvider && existing.getIdentityCenterInstanceArn() != null) {
+                throw new AwsException("InvalidInput",
+                        "Cannot remove ContextProvider while an IAM Identity Center instance is associated.", 400);
+            }
+            if (identityCenterInstanceArn != null && existing.getContextProvider() == null) {
+                throw new AwsException("InvalidInput",
+                        "ContextProvider must be configured before associating an IAM Identity Center instance.", 400);
+            }
+            OpenIDConnectProvider updated = existing.copy();
+            if (contextProvider != null) {
+                updated.setContextProvider(contextProvider.copy());
+            } else if (removeContextProvider) {
+                updated.setContextProvider(null);
+            }
+            if (identityCenterInstanceArn != null) {
+                updated.setIdentityCenterInstanceArn(identityCenterInstanceArn);
+            } else if (removeIdentityCenterInstance) {
+                updated.setIdentityCenterInstanceArn(null);
+            }
+            oidcProviders.put(arn, updated);
+        }
+    }
+
+    private static void validateIdentityCenterInstanceArn(String arn) {
+        if (!IDENTITY_CENTER_INSTANCE_ARN_PATTERN.matcher(arn).matches()) {
+            throw new AwsException("InvalidInput",
+                    "IdentityCenterInstanceArn must be the ARN of an IAM Identity Center instance.", 400);
+        }
+    }
+
+    private static void validateContextProvider(ContextProvider contextProvider) {
+        validateContextProviderKey("ContextProvider.SubjectSourceKey", contextProvider.getSubjectSourceKey());
+        if (contextProvider.getSubjectTypeValue() != null && contextProvider.getSubjectTypeSourceKey() != null) {
+            throw new AwsException("InvalidInput",
+                    "SubjectTypeValue and SubjectTypeSourceKey are mutually exclusive.", 400);
+        }
+        if (contextProvider.getSubjectTypeSourceKey() != null) {
+            validateContextProviderKey("ContextProvider.SubjectTypeSourceKey",
+                    contextProvider.getSubjectTypeSourceKey());
+        }
+        if (contextProvider.getKeyDefinitionList() != null) {
+            for (ContextProviderKeyDefinition definition : contextProvider.getKeyDefinitionList()) {
+                validateContextProviderKey("ContextProvider.KeyDefinitionList.SourceKey", definition.getSourceKey());
+                if (definition.getTargetKey() != null) {
+                    validateContextProviderKey("ContextProvider.KeyDefinitionList.TargetKey",
+                            definition.getTargetKey());
+                }
+            }
+        }
+    }
+
+    private static void validateContextProviderKey(String field, String value) {
+        if (value == null) {
+            throw new AwsException("ValidationError", "The request must contain the parameter " + field + ".", 400);
+        }
+        if (!CONTEXT_PROVIDER_KEY_PATTERN.matcher(value).matches()) {
+            throw new AwsException("InvalidInput", field + " contains invalid characters.", 400);
+        }
     }
 
     public OpenIDConnectProvider getOpenIDConnectProvider(String arn) {
@@ -5802,6 +5957,78 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * second lookup. The account is null for a temporary key, whose session records its own.
      */
     public record OwnedSecretKey(String secretAccessKey, String accountId) {}
+
+    /**
+     * A long-term API key found by its secret: the id of its service-specific credential, which
+     * stands for the key wherever an access key id would ({@link #findApiKey}), and the account
+     * holding it.
+     */
+    public record ApiKey(String credentialId, String accountId) {}
+
+    /**
+     * The long-term API key a caller presents as a bearer token in place of a signature: the
+     * service-specific credential for {@code serviceName} whose secret is {@code secret}, from
+     * whichever account holds it, while it is {@code Active} and not past its expiry
+     * ({@link #reportedStatus}). The API Reference calls the secret the one "that should be used to
+     * authenticate API calls", and the Amazon Bedrock guide says creating such a key associates it
+     * with an IAM user, whose permissions it then has: the key's id resolves to that user in the
+     * account it routes the request to, as {@link #resolveCallerContext(String)} and the other
+     * lookups by access key id read it.
+     */
+    public Optional<ApiKey> findApiKey(String serviceName, String secret) {
+        if (serviceName == null || secret == null || secret.isEmpty()) {
+            return Optional.empty();
+        }
+        byte[] presented = secret.getBytes(StandardCharsets.UTF_8);
+        return AccountAwareStorageBackend.entriesInEveryAccount(serviceCredentials, regionResolver.getAccountId(),
+                        key -> true).stream()
+                .filter(entry -> serviceName.equals(entry.value().getServiceName())
+                        && entry.value().getServiceCredentialSecret() != null
+                        && MessageDigest.isEqual(presented,
+                                entry.value().getServiceCredentialSecret().getBytes(StandardCharsets.UTF_8))
+                        && CREDENTIAL_STATUS_ACTIVE.equals(reportedStatus(entry.value())))
+                .map(entry -> new ApiKey(entry.value().getServiceSpecificCredentialId(), entry.accountId()))
+                .findFirst();
+    }
+
+    /**
+     * Whether {@code accessKeyId} is the id of a long-term API key's credential in this account
+     * rather than an access key id, which {@link #findApiKey} gives a key presented as a bearer
+     * token and a signature never carries: enforcement refuses it from a signature as a key it
+     * does not know.
+     */
+    public boolean isApiKeyId(String accessKeyId) {
+        return apiKeyCredential(accessKeyId).isPresent();
+    }
+
+    /**
+     * The user a long-term key with this id belongs to: an access key's, or a usable long-term API
+     * key's ({@link #findApiKey}), read in this account, which the key routed the request to.
+     */
+    private Optional<String> longTermKeyUser(String accessKeyId) {
+        Optional<AccessKey> key = accessKeys.get(accessKeyId);
+        if (key.isPresent()) {
+            return key.map(AccessKey::getUserName);
+        }
+        return apiKeyCredential(accessKeyId).map(ServiceSpecificCredential::getUserName);
+    }
+
+    /**
+     * The usable long-term API key credential with this id in this account, read in place: one for a service whose
+     * key is presented as a bearer token AWS reads as its user, as the generated {@code bearerTokens} section lists
+     * (Amazon Bedrock's), and no other service's long-term key, which stands for nobody here.
+     */
+    private Optional<ServiceSpecificCredential> apiKeyCredential(String credentialId) {
+        if (credentialId == null || !credentialId.startsWith(SERVICE_CREDENTIAL_ID_PREFIX)) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(serviceCredentials, regionResolver.getAccountId(),
+                        credentialId)
+                .filter(credential -> credential.getServiceCredentialSecret() != null
+                        && IamAuthorizedActions.bearerToken(ServicePrincipals.serviceName(credential.getServiceName()))
+                                .isPresent()
+                        && CREDENTIAL_STATUS_ACTIVE.equals(reportedStatus(credential)));
+    }
 
     /**
      * The account that owns an access key id, in whatever state the key is, which is the lookup STS
@@ -6731,10 +6958,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * neither deleted here nor then answered as a key that exists nowhere.
      */
     public CallerContext resolveCallerContext(String accessKeyId, Instant now) {
-        // Check user access keys
-        Optional<AccessKey> akOpt = accessKeys.get(accessKeyId);
-        if (akOpt.isPresent()) {
-            String userName = akOpt.get().getUserName();
+        // Check user access keys, and long-term API keys
+        Optional<String> keyUser = longTermKeyUser(accessKeyId);
+        if (keyUser.isPresent()) {
+            String userName = keyUser.get();
             List<String> identityPolicies = userIdentityPolicies(userName);
             String boundaryDoc = resolveUserBoundaryDocument(userName);
             return new CallerContext(identityPolicies, null, boundaryDoc);
@@ -7195,9 +7422,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             return Optional.empty();
         }
 
-        Optional<AccessKey> akOpt = accessKeys.get(accessKeyId);
-        if (akOpt.isPresent()) {
-            return users.get(akOpt.get().getUserName()).map(IamService::callerForUser);
+        Optional<String> keyUser = longTermKeyUser(accessKeyId);
+        if (keyUser.isPresent()) {
+            return keyUser.flatMap(users::get).map(IamService::callerForUser);
         }
 
         Optional<SessionCredential> sessionOpt = findSessionForCallerContext(accessKeyId);
@@ -7881,9 +8108,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     /** What the IAM user or role behind {@code accessKeyId} holds, or nothing for any other caller. */
     public Optional<HeldPolicies> heldPolicies(String accessKeyId) {
-        Optional<AccessKey> key = accessKeys.get(accessKeyId);
-        if (key.isPresent()) {
-            return users.get(key.get().getUserName()).map(this::heldPolicies);
+        Optional<String> keyUser = longTermKeyUser(accessKeyId);
+        if (keyUser.isPresent()) {
+            return keyUser.flatMap(users::get).map(this::heldPolicies);
         }
         Optional<SessionCredential> session = findSessionForCallerContext(accessKeyId)
                 .filter(found -> found.getDelegatedApproverArn() == null && !isFederatedUserSession(found));

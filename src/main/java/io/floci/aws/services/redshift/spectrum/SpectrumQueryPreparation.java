@@ -15,6 +15,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -25,6 +26,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 
@@ -34,6 +36,8 @@ public class SpectrumQueryPreparation {
     private static final String DUPLICATE_SCHEMA = "42P06";
     private static final String UNDEFINED_FUNCTION = "42883";
     private static final String INVALID_SCHEMA_NAME = "3F000";
+    /** PostgreSQL's NAMEDATALEN less its terminator. */
+    private static final int MAX_IDENTIFIER_BYTES = 63;
     /** Fallback when checking an unqualified DROP FUNCTION without a live backend session. */
     private static final String DEFAULT_FUNCTION_SCHEMA = "public";
     static final String CURRENT_SCHEMA_SQL = "SELECT pg_catalog.current_schema()";
@@ -46,6 +50,7 @@ public class SpectrumQueryPreparation {
     private final ExternalCatalogRegistry registry;
     private final KinesisSchemaRegistry kinesisSchemas;
     private final MskSchemaRegistry mskSchemas;
+    private final FederatedSchemaRegistry federatedSchemas;
     private final ExternalFunctionRegistry functions;
     private final LambdaUdfEvaluator udfEvaluator;
     private final KinesisStreamingViews views;
@@ -58,6 +63,13 @@ public class SpectrumQueryPreparation {
     /** The Region of an account's cluster, by its identifier; null when it isn't known. */
     private final BiFunction<String, String, String> clusterRegion;
     private final IntegrationDatabaseCreator integrationDatabases;
+    /** Serialises creating a federated schema with dropping it, by account, cluster, database and schema. */
+    private final Map<String, ReentrantLock> federatedSchemaLocks = new ConcurrentHashMap<>();
+    /** Serialises database renames per account and cluster so concurrent renames cannot interleave with registry moves. */
+    private final Map<String, ReentrantLock> databaseRenameLocks = new ConcurrentHashMap<>();
+    /** Bumped each time a cluster's runtime is forgotten, so a schema created meanwhile is not bound under it. */
+    private final Map<String, Long> runtimeGenerations = new ConcurrentHashMap<>();
+    private final Object runtimeFence = new Object();
     /** What to bind once the statement that created each schema has committed, by backend. */
     private final Map<BackendSql, List<Runnable>> pendingBindings = new ConcurrentHashMap<>();
 
@@ -75,15 +87,15 @@ public class SpectrumQueryPreparation {
 
     @Inject
     public SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
-                                    MskSchemaRegistry mskSchemas, ExternalFunctionRegistry functions,
-                                    LambdaUdfEvaluator udfEvaluator,
+                                    MskSchemaRegistry mskSchemas, FederatedSchemaRegistry federatedSchemas,
+                                    ExternalFunctionRegistry functions, LambdaUdfEvaluator udfEvaluator,
                                     ExternalTableMaterializer materializer, ExternalStatementParser parser,
                                     GlueService glue, ExternalMetadataWriter metadata,
                                     ExternalCatalogLocks catalogLocks, KinesisStreamingViews views,
                                     MskStreamingViews mskViews, Instance<RedshiftService> redshift,
                                     Instance<IntegrationDatabaseCreator> integrationDatabases) {
-        this(registry, kinesisSchemas, mskSchemas, functions, udfEvaluator, materializer, parser, glue, metadata,
-                catalogLocks, views, mskViews,
+        this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions, udfEvaluator, materializer, parser,
+                glue, metadata, catalogLocks, views, mskViews,
                 (accountId, clusterIdentifier) -> redshift.get().clusterRegion(accountId, clusterIdentifier).orElse(null),
                 (statement, session, backend) -> integrationDatabases.get().create(statement, session, backend));
     }
@@ -112,6 +124,24 @@ public class SpectrumQueryPreparation {
         this(registry, kinesisSchemas,
                 new MskSchemaRegistry(AccountAwareStorageBackend.<MskSchemaBinding>inMemory("000000000000")),
                 inMemoryFunctions(), materializer, parser, glue, metadata, catalogLocks, views, clusterRegion);
+    }
+
+    SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
+                             MskSchemaRegistry mskSchemas, FederatedSchemaRegistry federatedSchemas,
+                             ExternalFunctionRegistry functions, ExternalTableMaterializer materializer,
+                             ExternalStatementParser parser, GlueService glue, ExternalMetadataWriter metadata,
+                             ExternalCatalogLocks catalogLocks, KinesisStreamingViews views,
+                             BiFunction<String, String, String> clusterRegion) {
+        this(registry, kinesisSchemas, mskSchemas, federatedSchemas, functions,
+                new LambdaUdfEvaluator(functions, unconfiguredUdfInvoker()), materializer, parser, glue, metadata,
+                catalogLocks, views, MskStreamingViews.inMemory(), clusterRegion,
+                (statement, session, backend) -> {
+                    throw new SpectrumSqlException("0A000", "CREATE DATABASE ... FROM INTEGRATION is not supported");
+                });
+    }
+
+    private static FederatedSchemaRegistry inMemoryFederatedSchemas() {
+        return new FederatedSchemaRegistry(AccountAwareStorageBackend.<FederatedSchemaBinding>inMemory("000000000000"));
     }
 
     private static ExternalFunctionRegistry inMemoryFunctions() {
@@ -155,15 +185,15 @@ public class SpectrumQueryPreparation {
                              GlueService glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
                              KinesisStreamingViews views, MskStreamingViews mskViews,
                              BiFunction<String, String, String> clusterRegion) {
-        this(registry, kinesisSchemas, mskSchemas, functions, udfEvaluator, materializer, parser, glue, metadata,
-                catalogLocks, views, mskViews, clusterRegion, (statement, session, backend) -> {
+        this(registry, kinesisSchemas, mskSchemas, inMemoryFederatedSchemas(), functions, udfEvaluator, materializer,
+                parser, glue, metadata, catalogLocks, views, mskViews, clusterRegion, (statement, session, backend) -> {
                     throw new SpectrumSqlException("0A000", "CREATE DATABASE ... FROM INTEGRATION is not supported");
                 });
     }
 
     SpectrumQueryPreparation(ExternalCatalogRegistry registry, KinesisSchemaRegistry kinesisSchemas,
-                             MskSchemaRegistry mskSchemas, ExternalFunctionRegistry functions,
-                             LambdaUdfEvaluator udfEvaluator,
+                             MskSchemaRegistry mskSchemas, FederatedSchemaRegistry federatedSchemas,
+                             ExternalFunctionRegistry functions, LambdaUdfEvaluator udfEvaluator,
                              ExternalTableMaterializer materializer, ExternalStatementParser parser,
                              GlueService glue, ExternalMetadataWriter metadata, ExternalCatalogLocks catalogLocks,
                              KinesisStreamingViews views, MskStreamingViews mskViews,
@@ -178,6 +208,7 @@ public class SpectrumQueryPreparation {
         this.registry = registry;
         this.kinesisSchemas = kinesisSchemas;
         this.mskSchemas = mskSchemas;
+        this.federatedSchemas = federatedSchemas;
         this.materializer = materializer;
         this.parser = parser;
         this.glue = glue;
@@ -263,11 +294,16 @@ public class SpectrumQueryPreparation {
         Set<String> schemas = bindingsOf(registry, session).keySet();
         Set<String> kinesisSchemaNames = bindingsOf(kinesisSchemas, session).keySet();
         Set<String> mskSchemaNames = bindingsOf(mskSchemas, session).keySet();
+        Set<String> federatedSchemaNames = bindingsOf(federatedSchemas, session).keySet();
         return !ExternalReferenceScanner.scan(sql, schemas).isEmpty()
                 || !ExternalReferenceScanner.scan(sql, kinesisSchemaNames).isEmpty()
                 || !ExternalReferenceScanner.scan(sql, mskSchemaNames).isEmpty()
-                || ExternalReferenceScanner.writeTarget(sql,
-                        externalSchemaNames(schemas, kinesisSchemaNames, mskSchemaNames)).isPresent()
+                || !ExternalReferenceScanner.scan(sql, federatedSchemaNames).isEmpty()
+                || ExternalReferenceScanner.schemaChangeTarget(sql, federatedSchemaNames).isPresent()
+                || !federatedSchemaNames.isEmpty() && (ExternalReferenceScanner.createsUnqualifiedObject(sql)
+                        || !ExternalReferenceScanner.unqualifiedTables(sql).isEmpty())
+                || ExternalReferenceScanner.writeTarget(sql, externalSchemaNames(schemas, kinesisSchemaNames,
+                        mskSchemaNames, federatedSchemaNames)).isPresent()
                 || udfEvaluator.referencesExternalFunction(sql, session);
     }
 
@@ -287,19 +323,24 @@ public class SpectrumQueryPreparation {
             case ExternalStatement.CreateSchema ignored -> true;
             case ExternalStatement.CreateKinesisSchema ignored -> true;
             case ExternalStatement.CreateMskSchema ignored -> true;
+            case ExternalStatement.CreateFederatedSchema ignored -> true;
             case ExternalStatement.CreateFunction ignored -> true;
             case ExternalStatement.CreateIntegrationDatabase ignored -> true;
+            case ExternalStatement.RenameDatabase rename ->
+                    hasDatabaseBindings(session.accountId(), session.clusterKey(), truncatePgIdentifier(rename.from()));
             case ExternalStatement.DropFunction function -> findFunctionToDrop(function, session, backend).isPresent();
             case ExternalStatement.CreateTable table -> session.inTransaction()
                     || bindingsOf(registry, session).containsKey(table.schemaName())
                     || bindingsOf(kinesisSchemas, session).containsKey(table.schemaName())
-                    || bindingsOf(mskSchemas, session).containsKey(table.schemaName());
+                    || bindingsOf(mskSchemas, session).containsKey(table.schemaName())
+                    || bindingsOf(federatedSchemas, session).containsKey(table.schemaName());
             case ExternalStatement.AddPartitions partitions ->
                     bindingsOf(registry, session).containsKey(partitions.schemaName());
             case ExternalStatement.DropTable table -> bindingsOf(registry, session).containsKey(table.schemaName());
             case ExternalStatement.DropSchema schema -> bindingsOf(registry, session).containsKey(schema.schemaName())
                     || bindingsOf(kinesisSchemas, session).containsKey(schema.schemaName())
-                    || bindingsOf(mskSchemas, session).containsKey(schema.schemaName());
+                    || bindingsOf(mskSchemas, session).containsKey(schema.schemaName())
+                    || bindingsOf(federatedSchemas, session).containsKey(schema.schemaName());
             case ExternalStatement.CreateStreamingView view -> streamSource(view.select(), session).isPresent()
                     || !ExternalReferenceScanner.scan(view.select(), bindingsOf(mskSchemas, session).keySet()).isEmpty();
             case ExternalStatement.RefreshView view ->
@@ -323,6 +364,7 @@ public class SpectrumQueryPreparation {
             case ExternalStatement.CreateFunction ignored -> "CREATE FUNCTION";
             case ExternalStatement.DropFunction ignored -> "DROP FUNCTION";
             case ExternalStatement.CreateIntegrationDatabase ignored -> "CREATE DATABASE";
+            case ExternalStatement.RenameDatabase ignored -> "ALTER DATABASE";
             case null, default -> "CREATE EXTERNAL";
         };
     }
@@ -330,6 +372,33 @@ public class SpectrumQueryPreparation {
     private boolean prepareInScope(String sql, SpectrumSession session, BackendSql backend, List<String> parameters,
                                    boolean includeUdfs) {
         Optional<ExternalStatement> statement = parser.parse(sql);
+        Map<String, FederatedSchemaBinding> federated = bindingsOf(federatedSchemas, session);
+        if (!(statement.orElse(null) instanceof ExternalStatement.DropSchema)) {
+            rejectFederatedAccess(sql, federated, backend);
+        }
+        if (statement.orElse(null) instanceof ExternalStatement.DropSchema schema && !session.inTransaction()
+                && dropFederatedSchema(schema, session, backend)) {
+            return true;
+        }
+        if (statement.orElse(null) instanceof ExternalStatement.RenameDatabase rename) {
+            String from = truncatePgIdentifier(rename.from());
+            String to = truncatePgIdentifier(rename.to());
+            ReentrantLock renameLock = databaseRenameLocks.computeIfAbsent(
+                    runtimeKey(session.accountId(), session.clusterKey()), ignored -> new ReentrantLock());
+            renameLock.lock();
+            try {
+                if (hasDatabaseBindings(session.accountId(), session.clusterKey(), from)) {
+                    rejectTransaction(session);
+                    DestinationSnapshot stale = snapshotDestination(session.accountId(), session.clusterKey(), to);
+                    backend.execute("ALTER DATABASE " + ExternalTableMaterializer.quote(from) + " RENAME TO "
+                            + ExternalTableMaterializer.quote(to));
+                    renameDatabaseBindings(session.accountId(), session.clusterKey(), from, to, stale);
+                    return true;
+                }
+            } finally {
+                renameLock.unlock();
+            }
+        }
         if (statement.orElse(null) instanceof ExternalStatement.CreateSchema schema) {
             return createSchema(schema, session, backend);
         }
@@ -338,6 +407,9 @@ public class SpectrumQueryPreparation {
         }
         if (statement.orElse(null) instanceof ExternalStatement.CreateMskSchema schema) {
             return createMskSchema(schema, session, backend);
+        }
+        if (statement.orElse(null) instanceof ExternalStatement.CreateFederatedSchema schema) {
+            return createFederatedSchema(schema, session, backend);
         }
         if (statement.orElse(null) instanceof ExternalStatement.CreateFunction function) {
             return createFunction(function, session, backend);
@@ -358,7 +430,7 @@ public class SpectrumQueryPreparation {
                 && kinesis.containsKey(schema.schemaName())) {
             rejectTransaction(session);
             List<KinesisViewBinding> dependents = views.overSchema(session, schema.schemaName());
-            dropStreamingSchema(schema, kinesis.get(schema.schemaName()), kinesisSchemas,
+            dropBoundSchema(schema, kinesis.get(schema.schemaName()), kinesisSchemas,
                     dependents.stream().map(dependent -> StreamingViewSupport.dropSql(dependent.viewSchema(), dependent.viewName(), true, true)).toList(),
                     () -> dependents.forEach(views::unbindIfCurrent), session, backend);
             return true;
@@ -369,10 +441,17 @@ public class SpectrumQueryPreparation {
             // no view may be created between reading the schema's views and dropping it, or its binding would outlive it
             mskViews.exclusivelyOnSchema(session, schema.schemaName(), () -> {
                 List<MskViewBinding> dependents = mskViews.overSchema(session, schema.schemaName());
-                dropStreamingSchema(schema, msk.get(schema.schemaName()), mskSchemas,
+                dropBoundSchema(schema, msk.get(schema.schemaName()), mskSchemas,
                         dependents.stream().map(dependent -> StreamingViewSupport.dropSql(dependent.viewSchema(), dependent.viewName(), true, true)).toList(),
                         () -> dependents.forEach(mskViews::unbindIfCurrent), session, backend);
             });
+            return true;
+        }
+        if (statement.orElse(null) instanceof ExternalStatement.DropSchema schema
+                && federated.containsKey(schema.schemaName())) {
+            rejectTransaction(session);
+            dropBoundSchema(schema, federated.get(schema.schemaName()), federatedSchemas, List.of(), () -> { },
+                    session, backend);
             return true;
         }
         if (statement.orElse(null) instanceof ExternalStatement.CreateStreamingView view) {
@@ -470,7 +549,7 @@ public class SpectrumQueryPreparation {
                     + "\" is in an MSK external schema, whose topics are only read through a streaming materialized view");
         }
         Optional<ExternalReferenceScanner.Reference> write = ExternalReferenceScanner.writeTarget(sql,
-                externalSchemaNames(bindings.keySet(), kinesis.keySet(), msk.keySet()));
+                externalSchemaNames(bindings.keySet(), kinesis.keySet(), msk.keySet(), federated.keySet()));
         if (write.isPresent()) {
             throw new SpectrumSqlException("0A000", "Writes to external relation \""
                     + write.get().schema() + "." + write.get().table() + "\" are not supported");
@@ -497,11 +576,80 @@ public class SpectrumQueryPreparation {
         return false;
     }
 
+    /**
+     * A federated schema is read only, and its tables cannot be read yet. This runs before any statement is
+     * dispatched, so no handled statement (an external function, a streaming view) can put an object in the
+     * schema or read one of its tables either.
+     */
+    private static void rejectFederatedAccess(String sql, Map<String, FederatedSchemaBinding> federated,
+                                              BackendSql backend) {
+        if (federated.isEmpty()) {
+            return;
+        }
+        Optional<ExternalReferenceScanner.Reference> change =
+                ExternalReferenceScanner.schemaChangeTarget(sql, federated.keySet())
+                        .or(() -> ExternalReferenceScanner.writeTarget(sql, federated.keySet()));
+        if (change.isPresent()) {
+            throw new SpectrumSqlException("0A000", "\"" + change.get().schema()
+                    + "\" is a federated external schema, which is read only");
+        }
+        Set<ExternalReferenceScanner.Reference> tables = ExternalReferenceScanner.scan(sql, federated.keySet());
+        if (!tables.isEmpty()) {
+            ExternalReferenceScanner.Reference table = tables.iterator().next();
+            throw new SpectrumSqlException("0A000", "\"" + table.schema() + "." + table.table() + "\" is in a federated "
+                    + federated.get(table.schema()).engine().displayName()
+                    + " external schema, and federated queries are not supported");
+        }
+        boolean createsUnqualified = ExternalReferenceScanner.createsUnqualifiedObject(sql);
+        Set<String> unqualified = ExternalReferenceScanner.unqualifiedTables(sql);
+        if (!createsUnqualified && unqualified.isEmpty()) {
+            return;
+        }
+        Optional<String> resolved = backend.queryString(
+                federatedSearchPathSql(createsUnqualified, unqualified, federated.keySet()));
+        if (resolved.isPresent()) {
+            throw new SpectrumSqlException("0A000", "\"" + resolved.get() + "\" is a federated external schema, "
+                    + "which is read only and cannot be queried yet, and the search_path resolves an unqualified "
+                    + "name of the statement to it");
+        }
+    }
+
+    /**
+     * The federated schema an unqualified name of the statement would land in, if any: the current schema when
+     * the statement creates an object, or a federated schema on the search_path when a relation it names does not
+     * resolve to a local one. A name that resolves locally is left to PostgreSQL.
+     */
+    static String federatedSearchPathSql(boolean createsUnqualified, Set<String> unqualifiedTables,
+                                         Set<String> federatedSchemas) {
+        String schemas = textArray(federatedSchemas);
+        List<String> checks = new ArrayList<>();
+        if (createsUnqualified) {
+            checks.add("SELECT pg_catalog.current_schema()::text AS schema_name "
+                    + "WHERE pg_catalog.current_schema()::text = ANY(" + schemas + ")");
+        }
+        if (!unqualifiedTables.isEmpty()) {
+            checks.add("SELECT s::text AS schema_name FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) AS s "
+                    + "WHERE s::text = ANY(" + schemas + ") AND EXISTS (SELECT 1 FROM pg_catalog.unnest("
+                    + textArray(unqualifiedTables) + ") AS n "
+                    + "WHERE pg_catalog.to_regclass(pg_catalog.quote_ident(n)) IS NULL)");
+        }
+        return "SELECT schema_name FROM (" + String.join(" UNION ALL ", checks) + ") AS hits LIMIT 1";
+    }
+
+    private static String textArray(Set<String> values) {
+        List<String> literals = new ArrayList<>();
+        for (String value : values) {
+            literals.add(PostgresWire.quoteLiteral(value));
+        }
+        return "ARRAY[" + String.join(", ", literals) + "]::text[]";
+    }
+
     private static Set<String> externalSchemaNames(Set<String> glueSchemas, Set<String> kinesisSchemas,
-                                                   Set<String> mskSchemas) {
+                                                   Set<String> mskSchemas, Set<String> federatedSchemas) {
         Set<String> names = new HashSet<>(glueSchemas);
         names.addAll(kinesisSchemas);
         names.addAll(mskSchemas);
+        names.addAll(federatedSchemas);
         return names;
     }
 
@@ -638,6 +786,7 @@ public class SpectrumQueryPreparation {
         if (session.inTransaction()) {
             throw new SpectrumSqlException("0A000", "CREATE EXTERNAL SCHEMA inside a transaction is not supported");
         }
+        requireBackendIdentifier(schema.schemaName());
         if (schemaExists(session, schema.schemaName())) {
             return existingSchemaOutcome(schema.schemaName(), schema.ifNotExists());
         }
@@ -667,6 +816,7 @@ public class SpectrumQueryPreparation {
         if (session.inTransaction()) {
             throw new SpectrumSqlException("0A000", "CREATE EXTERNAL SCHEMA inside a transaction is not supported");
         }
+        requireBackendIdentifier(schema.schemaName());
         if (schemaExists(session, schema.schemaName())) {
             return existingSchemaOutcome(schema.schemaName(), schema.ifNotExists());
         }
@@ -682,6 +832,7 @@ public class SpectrumQueryPreparation {
         if (session.inTransaction()) {
             throw new SpectrumSqlException("0A000", "CREATE EXTERNAL SCHEMA inside a transaction is not supported");
         }
+        requireBackendIdentifier(schema.schemaName());
         if (schemaExists(session, schema.schemaName())) {
             return existingSchemaOutcome(schema.schemaName(), schema.ifNotExists());
         }
@@ -691,6 +842,97 @@ public class SpectrumQueryPreparation {
         createBoundSchema(backend, schema.schemaName(), schema.ifNotExists(),
                 () -> metadata.refreshMsk(backend, binding), () -> mskSchemas.bind(binding));
         return true;
+    }
+
+    private boolean createFederatedSchema(ExternalStatement.CreateFederatedSchema schema, SpectrumSession session,
+                                          BackendSql backend) {
+        if (session.inTransaction()) {
+            throw new SpectrumSqlException("0A000", "CREATE EXTERNAL SCHEMA inside a transaction is not supported");
+        }
+        requireBackendIdentifier(schema.schemaName());
+        ReentrantLock lock = federatedSchemaLock(session, schema.schemaName());
+        lock.lock();
+        try {
+            forgetStaleFederatedSchema(session, schema.schemaName(), backend);
+            if (schemaExists(session, schema.schemaName())) {
+                return existingSchemaOutcome(schema.schemaName(), schema.ifNotExists());
+            }
+            long generation = runtimeGeneration(session.accountId(), session.clusterKey());
+            FederatedSchemaBinding binding = new FederatedSchemaBinding(session.accountId(), session.clusterKey(),
+                    session.databaseName(), schema.schemaName(), schema.engine(), schema.database(),
+                    schema.federatedSchema(), schema.uri(), schema.port(), schema.iamRoleArn(), schema.secretArn());
+            createBoundSchema(backend, schema.schemaName(), schema.ifNotExists(),
+                    () -> metadata.refreshFederated(backend, binding),
+                    () -> bindUnlessForgotten(binding, generation));
+            return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Drops a federated schema while no create of the same name runs, so a drop that comes while the schema is
+     * being created sees its binding. False when no federated schema has the name.
+     */
+    private boolean dropFederatedSchema(ExternalStatement.DropSchema schema, SpectrumSession session,
+                                        BackendSql backend) {
+        ReentrantLock lock = federatedSchemaLock(session, schema.schemaName());
+        lock.lock();
+        try {
+            Optional<FederatedSchemaBinding> binding = federatedSchemas.find(session.accountId(),
+                    session.clusterKey(), session.databaseName(), schema.schemaName());
+            if (binding.isEmpty()) {
+                return false;
+            }
+            dropBoundSchema(schema, binding.get(), federatedSchemas, List.of(), () -> { }, session, backend);
+            return true;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * A plain {@code DROP SCHEMA} that reached PostgreSQL before the create published its binding leaves the
+     * binding without a schema; it is forgotten here so the name can be used again.
+     */
+    private void forgetStaleFederatedSchema(SpectrumSession session, String schemaName, BackendSql backend) {
+        Optional<FederatedSchemaBinding> binding = federatedSchemas.find(session.accountId(), session.clusterKey(),
+                session.databaseName(), schemaName);
+        if (binding.isEmpty() || backend.queryString(namespaceExistsSql(schemaName)).isPresent()) {
+            return;
+        }
+        LOG.infov("Forgetting federated schema {0}, whose local schema no longer exists", schemaName);
+        metadata.purge(backend, schemaName);
+        federatedSchemas.unbind(session.accountId(), session.clusterKey(), session.databaseName(), schemaName);
+    }
+
+    static String namespaceExistsSql(String schemaName) {
+        return "SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = " + PostgresWire.quoteLiteral(schemaName);
+    }
+
+    private void bindUnlessForgotten(FederatedSchemaBinding binding, long generation) {
+        synchronized (runtimeFence) {
+            if (runtimeGeneration(binding.accountId(), binding.clusterKey()) != generation) {
+                LOG.infov("Not binding federated schema {0}: its cluster was removed while it was created",
+                        binding.schemaName());
+                return;
+            }
+            federatedSchemas.bind(binding);
+        }
+    }
+
+    private long runtimeGeneration(String accountId, String clusterKey) {
+        return runtimeGenerations.getOrDefault(runtimeKey(accountId, clusterKey), 0L);
+    }
+
+    private static String runtimeKey(String accountId, String clusterKey) {
+        return accountId + '\u0000' + clusterKey;
+    }
+
+    private ReentrantLock federatedSchemaLock(SpectrumSession session, String schemaName) {
+        String key = runtimeKey(session.accountId(), session.clusterKey()) + '\u0000' + session.databaseName()
+                + '\u0000' + schemaName;
+        return federatedSchemaLocks.computeIfAbsent(key, ignored -> new ReentrantLock());
     }
 
     /**
@@ -795,12 +1037,25 @@ public class SpectrumQueryPreparation {
                 + (cascade ? " CASCADE" : " RESTRICT");
     }
 
+    /**
+     * PostgreSQL truncates a longer name to its first 63 bytes, so the backend schema would not carry the name the
+     * binding and the catalog row are keyed by.
+     */
+    private static void requireBackendIdentifier(String schemaName) {
+        if (schemaName.getBytes(StandardCharsets.UTF_8).length > MAX_IDENTIFIER_BYTES) {
+            throw new SpectrumSqlException("42622", "external schema name \"" + schemaName + "\" is longer than "
+                    + MAX_IDENTIFIER_BYTES + " bytes");
+        }
+    }
+
     /** A name is taken when any kind of external schema already holds it. */
     private boolean schemaExists(SpectrumSession session, String schemaName) {
         return registry.find(session.accountId(), session.clusterKey(), session.databaseName(), schemaName).isPresent()
                 || kinesisSchemas.find(session.accountId(), session.clusterKey(), session.databaseName(),
                 schemaName).isPresent()
                 || mskSchemas.find(session.accountId(), session.clusterKey(), session.databaseName(),
+                schemaName).isPresent()
+                || federatedSchemas.find(session.accountId(), session.clusterKey(), session.databaseName(),
                 schemaName).isPresent();
     }
 
@@ -838,7 +1093,7 @@ public class SpectrumQueryPreparation {
         }
     }
 
-    private <B extends SchemaBinding> void dropStreamingSchema(ExternalStatement.DropSchema statement, B binding,
+    private <B extends SchemaBinding> void dropBoundSchema(ExternalStatement.DropSchema statement, B binding,
                                                                SchemaBindingRegistry<B> schemaRegistry,
                                                                List<String> dropDependentSql,
                                                                Runnable unbindDependents,
@@ -950,10 +1205,77 @@ public class SpectrumQueryPreparation {
         return bindings;
     }
 
+    private boolean hasDatabaseBindings(String accountId, String clusterKey, String databaseName) {
+        return !registry.list(accountId, clusterKey, databaseName).isEmpty()
+                || !kinesisSchemas.list(accountId, clusterKey, databaseName).isEmpty()
+                || !mskSchemas.list(accountId, clusterKey, databaseName).isEmpty()
+                || !federatedSchemas.list(accountId, clusterKey, databaseName).isEmpty()
+                || !functions.list(accountId, clusterKey, databaseName).isEmpty()
+                || views.hasViewsInDatabase(accountId, clusterKey, databaseName)
+                || mskViews.hasViewsInDatabase(accountId, clusterKey, databaseName);
+    }
+
+    private record DestinationSnapshot(
+            List<ExternalSchemaBinding> catalog,
+            Map<String, ExternalTableMaterializer.TableSnapshot> materialized,
+            List<KinesisSchemaBinding> kinesis,
+            List<MskSchemaBinding> msk,
+            List<FederatedSchemaBinding> federated,
+            List<ExternalFunctionBinding> functions,
+            List<KinesisViewBinding> kinesisViews,
+            List<MskViewBinding> mskViews) { }
+
+    private DestinationSnapshot snapshotDestination(String accountId, String clusterKey, String targetDatabase) {
+        return new DestinationSnapshot(
+                registry.list(accountId, clusterKey, targetDatabase),
+                materializer.snapshotDatabase(clusterKey, targetDatabase),
+                kinesisSchemas.list(accountId, clusterKey, targetDatabase),
+                mskSchemas.list(accountId, clusterKey, targetDatabase),
+                federatedSchemas.list(accountId, clusterKey, targetDatabase),
+                functions.list(accountId, clusterKey, targetDatabase),
+                views.viewsInDatabase(accountId, clusterKey, targetDatabase),
+                mskViews.viewsInDatabase(accountId, clusterKey, targetDatabase));
+    }
+
+    private void renameDatabaseBindings(String accountId, String clusterKey, String from, String to,
+                                        DestinationSnapshot stale) {
+        registry.renameDatabase(accountId, clusterKey, from, to, stale.catalog());
+        materializer.renameDatabase(clusterKey, from, to, stale.materialized());
+        kinesisSchemas.renameDatabase(accountId, clusterKey, from, to, stale.kinesis());
+        mskSchemas.renameDatabase(accountId, clusterKey, from, to, stale.msk());
+        federatedSchemas.renameDatabase(accountId, clusterKey, from, to, stale.federated());
+        functions.renameDatabase(accountId, clusterKey, from, to, stale.functions());
+        views.renameDatabase(accountId, clusterKey, from, to, stale.kinesisViews());
+        mskViews.renameDatabase(accountId, clusterKey, from, to, stale.mskViews());
+    }
+
+    /** Truncates an identifier to PostgreSQL's 63-byte NAMEDATALEN limit on a UTF-8 character boundary. */
+    private static String truncatePgIdentifier(String identifier) {
+        if (identifier.getBytes(StandardCharsets.UTF_8).length <= MAX_IDENTIFIER_BYTES) {
+            return identifier;
+        }
+        int bytes = 0;
+        int index = 0;
+        while (index < identifier.length()) {
+            int codePoint = identifier.codePointAt(index);
+            int charBytes = codePoint <= 0x7F ? 1 : codePoint <= 0x7FF ? 2 : codePoint <= 0xFFFF ? 3 : 4;
+            if (bytes + charBytes > MAX_IDENTIFIER_BYTES) {
+                break;
+            }
+            bytes += charBytes;
+            index += Character.charCount(codePoint);
+        }
+        return identifier.substring(0, index);
+    }
+
     public void forgetRuntime(String accountId, String clusterKey) {
         registry.removeCluster(accountId, clusterKey);
         kinesisSchemas.removeCluster(accountId, clusterKey);
         mskSchemas.removeCluster(accountId, clusterKey);
+        synchronized (runtimeFence) {
+            runtimeGenerations.merge(runtimeKey(accountId, clusterKey), 1L, Long::sum);
+            federatedSchemas.removeCluster(accountId, clusterKey);
+        }
         functions.removeCluster(accountId, clusterKey);
         views.forgetCluster(accountId, clusterKey);
         mskViews.forgetCluster(accountId, clusterKey);

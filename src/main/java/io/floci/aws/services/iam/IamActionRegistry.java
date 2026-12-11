@@ -12,6 +12,7 @@ import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.services.s3.S3BucketSubresources;
 import io.floci.aws.services.s3.S3ObjectActions;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.ws.rs.HttpMethod;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -23,8 +24,10 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Maps (credentialScope, httpMethod, requestPath) → IAM action string.
@@ -123,10 +126,23 @@ public class IamActionRegistry {
     /**
      * The operation, as {@code <namespace>:<Operation>}, of a request JAX-RS matched to a route whose method or
      * controller names the generated IAM operation it serves; null when neither does, or names another namespace.
+     * One authorized as its own name under another namespace is that namespace's ({@link #operationOf}).
      */
     public String matchedRouteOperation(String credentialScope, ResourceInfo resourceInfo) {
         IamOperation iamOperation = iamOperation(credentialScope, resourceInfo);
-        return iamOperation == null ? null : iamOperation.namespace() + ":" + iamOperation.operation();
+        return iamOperation == null ? null : operationOf(iamOperation.namespace(), iamOperation.operation(),
+                IamAuthorizedActions.actionFor(iamOperation.namespace(), iamOperation.operation()));
+    }
+
+    /**
+     * The operation, as {@code <namespace>:<Operation>}, a request of {@code operation} served under
+     * {@code namespace} and checked as {@code action} calls: under the action's namespace when the action is the
+     * operation's own name there, as the Jobs data plane's StartCommandExecution, served under {@code iotjobsdata},
+     * is {@code iot:StartCommandExecution}, whose request resources are iot's commands and things; under
+     * {@code namespace} otherwise.
+     */
+    public static String operationOf(String namespace, String operation, String action) {
+        return IamAuthorizedActions.authorizingNamespace(namespace, operation, action) + ":" + operation;
     }
 
     private static IamOperation iamOperation(String credentialScope, ResourceInfo resourceInfo) {
@@ -170,7 +186,7 @@ public class IamActionRegistry {
      * when nothing maps the request (caller treats this as ALLOW).
      */
     public String resolveRoute(String credentialScope, ContainerRequestContext ctx) {
-        String method = ctx.getMethod().toUpperCase();
+        String method = routedMethod(ctx);
         // Matched on the path the router dispatched on, as every scope is: S3 too, whose key of slashes alone
         // S3SlashOnlyKeyFilter rewrites escaped (PUT /bucket// writes the key "/"), and whose own reading of a key,
         // which keeps the slashes it was sent with, names the object (RequestPathLabels).
@@ -211,7 +227,8 @@ public class IamActionRegistry {
     /**
      * Whether a request of the credential scope is taken by a route of a model AWS documents on a page of its own
      * rather than in botocore, as Glue's Iceberg REST endpoint is: such a request is another API's, Apache Iceberg's
-     * REST catalog, so it carries none of its operation's members, and one its body gives was added by the caller.
+     * REST catalog, so its body carries none of its operation's members, and one it gives was added by the caller. The
+     * route's own path and query may carry them (S3 Tables' {@code {prefix}}), as {@link #routeMembers} says.
      */
     public static boolean takenByDocumentedRoute(String credentialScope, ContainerRequestContext ctx) {
         IamRestRoutes routes = IamRestRoutes.vendored();
@@ -220,12 +237,56 @@ public class IamActionRegistry {
     }
 
     /**
+     * How a request of the credential scope a documented model's route takes is refused: in the error its model's
+     * definition answers a 403 with, as AWS refuses a request to Glue's Iceberg REST endpoint. Empty for any other
+     * request, and for one whose model's block gives no refusal.
+     */
+    public static Optional<DocumentedAccessDenied> documentedAccessDenied(String credentialScope,
+                                                                          ContainerRequestContext ctx) {
+        IamRestRoutes routes = IamRestRoutes.vendored();
+        if (credentialScope == null || !routes.documents(credentialScope)) {
+            return Optional.empty();
+        }
+        return matchedRoute(routes, credentialScope, ctx).filter(IamRestRoutes.Match::documented)
+                .flatMap(match -> routes.documentedAccessDenied(match.model()));
+    }
+
+    /**
+     * The botocore operation whose vendored route a REST request of the credential scope matches, as
+     * {@link #resolveRoute} matches it, whether or not an action maps it: S3's {@code DeleteObjects}, which AWS checks
+     * as {@code s3:DeleteObject} on each object it names, maps none. Empty when the request matches no route.
+     */
+    public static Optional<String> routeOperation(String credentialScope, ContainerRequestContext ctx) {
+        IamRestRoutes routes = IamRestRoutes.vendored();
+        if (credentialScope == null || !routes.routes(credentialScope)) {
+            return Optional.empty();
+        }
+        return matchedRoute(routes, credentialScope, ctx).map(IamRestRoutes.Match::operation);
+    }
+
+    /**
+     * The botocore model, by its client's name, whose vendored route a REST request of the credential scope matches,
+     * as {@link #resolveRoute} matches it, and that route's operation. Empty when the request matches no route.
+     */
+    public Optional<ModelOperation> routeModelOperation(String credentialScope, ContainerRequestContext ctx) {
+        if (credentialScope == null || !restRoutes.routes(credentialScope)) {
+            return Optional.empty();
+        }
+        return matchedRoute(restRoutes, credentialScope, ctx)
+                .map(match -> new ModelOperation(match.model(), match.operation()));
+    }
+
+    /** A botocore model, by its client's name, and one of its operations. */
+    public record ModelOperation(String model, String operation) {
+    }
+
+    /**
      * The vendored route of the credential scope a request's method, path and query match, as {@link #resolveRoute}
      * matches it.
      */
     private static Optional<IamRestRoutes.Match> matchedRoute(IamRestRoutes routes, String credentialScope,
                                                               ContainerRequestContext ctx) {
-        return routes.match(credentialScope, ctx.getMethod().toUpperCase(), withoutInternalPrefix(ctx, routedPath(ctx)),
+        return routes.match(credentialScope, routedMethod(ctx), withoutInternalPrefix(ctx, routedPath(ctx)),
                 ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters(), movedUnderPrefix(ctx),
                 ctx.getHeaders(), routedLabels(ctx));
     }
@@ -258,24 +319,36 @@ public class IamActionRegistry {
         if (credentialScope == null || action == null) {
             return action;
         }
-        String method = ctx.getMethod().toUpperCase();
+        String method = routedMethod(ctx);
         MultivaluedMap<String, String> query = ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters();
         return restRoutes.match(credentialScope, method, withoutInternalPrefix(ctx, routedPath(ctx)), query,
                         movedUnderPrefix(ctx), ctx.getHeaders(), routedLabels(ctx))
                 .filter(match -> action.equals(IamAuthorizedActions.actionFor(credentialScope, match.operation(),
                         method, match.model(), query)))
-                .map(match -> credentialScope + ":" + match.operation())
+                .map(match -> operationOf(credentialScope, match.operation(), action))
                 .orElse(action);
     }
 
     /**
      * The vendored route a request of an operation matched: the member locations of a generated alternative route
      * ({@code located}; absent entries keep the operation's model locations) and the botocore model whose route it is
-     * ({@code model}), which tells apart the clients of an operation several serve, with that model's API version
-     * ({@code apiVersion}), which the rows of the generated table read for its API alone name.
+     * ({@code model}), which tells apart the clients of an operation several serve, with the API version of that model
+     * the route is of ({@code apiVersion}): its latest, or an older one an SDK built on it still sends, which the rows
+     * of the generated table read for its API alone name, the key the generated tables give that API version under
+     * ({@code modelKey}): the model's name for its latest, {@code <model>@<apiVersion>} for an older one, whether the
+     * model is one AWS documents on a page of its own ({@code documented}), whose request carries the operation's
+     * members only where its route locates them, and the actions every request of the route needs besides its
+     * operation's ({@code companions}), as the page documenting its model lists them, each on resources of the types
+     * the Service Reference gives it; none for most.
      */
-    public record RouteMembers(Map<String, String> located, String model, String apiVersion) {
-        static final RouteMembers NONE = new RouteMembers(Map.of(), null, null);
+    public record RouteMembers(Map<String, String> located, String model, String apiVersion, String modelKey,
+                               boolean documented, List<IamAuthorizedActions.Companion> companions) {
+        /**
+         * A position of a route's JSON body a member is located at: {@code body} and the keys leading to it, each
+         * after a dot ({@code body.source.namespace}), the keys in its group.
+         */
+        public static final Pattern BODY_POSITION = Pattern.compile("body((?:\\.[A-Za-z0-9_-]+)+)");
+        static final RouteMembers NONE = new RouteMembers(Map.of(), null, null, null, false, List.of());
     }
 
     /**
@@ -289,7 +362,7 @@ public class IamActionRegistry {
             return false;
         }
         String path = routedPath(ctx);
-        return IamRestRoutes.vendored().ambiguous(credentialScope, ctx.getMethod().toUpperCase(),
+        return IamRestRoutes.vendored().ambiguous(credentialScope, routedMethod(ctx),
                 withoutInternalPrefix(ctx, path), ctx.getUriInfo().getQueryParameters(), movedUnderPrefix(ctx),
                 ctx.getHeaders(), routedLabels(ctx));
     }
@@ -301,12 +374,11 @@ public class IamActionRegistry {
                 || ctx.getUriInfo().getRequestUri() == null) {
             return RouteMembers.NONE;
         }
-        return IamRestRoutes.vendored().match(operation.substring(0, separator), ctx.getMethod().toUpperCase(),
+        return IamRestRoutes.vendored().matchOperation(operation, routedMethod(ctx),
                         withoutInternalPrefix(ctx, routedPath(ctx)), ctx.getUriInfo().getQueryParameters(),
                         movedUnderPrefix(ctx), ctx.getHeaders(), routedLabels(ctx))
-                .filter(match -> match.operation().equals(operation.substring(separator + 1)))
-                .map(match -> new RouteMembers(match.located(), match.model(),
-                        IamRestRoutes.vendored().apiVersion(match.model())))
+                .map(match -> new RouteMembers(match.located(), match.model(), match.apiVersion(), match.modelKey(),
+                        match.documented(), match.companions()))
                 .orElse(RouteMembers.NONE);
     }
 
@@ -317,7 +389,7 @@ public class IamActionRegistry {
      * so none of the resources in the request's path is needed.
      */
     private static boolean checkedAsAws(String credentialScope, String operation, String action) {
-        return RequestResources.reads(credentialScope + ":" + operation)
+        return RequestResources.reads(operationOf(credentialScope, operation, action))
                 || IamAuthorizedActions.actsOnNoResourceType(action);
     }
 
@@ -400,6 +472,21 @@ public class IamActionRegistry {
      * for one a shared tagging controller serves: it serves a service only on the routes the service's model gives
      * ({@code TagDispatcher#resolveHandler}), so the values its own path takes name no route of the service's.
      */
+    /**
+     * The method a request is matched on: the one of the resource method the router dispatched it to, which is GET for
+     * a HEAD a GET method serves, as RESTEasy serves a HEAD no {@code @HEAD} method takes, so the HEAD is checked as
+     * the operation that runs; the request's own otherwise, as for a context no router dispatched.
+     */
+    static String routedMethod(ContainerRequestContext ctx) {
+        String method = ctx.getMethod().toUpperCase(Locale.ROOT);
+        if (!HttpMethod.HEAD.equals(method)) {
+            return method;
+        }
+        ResteasyReactiveRequestContext request = ResteasyRequests.of(ctx);
+        return request != null && request.getTarget() != null
+                && HttpMethod.GET.equals(request.getTarget().getHttpMethod()) ? HttpMethod.GET : method;
+    }
+
     private static List<String> routedLabels(ContainerRequestContext ctx) {
         ResteasyReactiveRequestContext request = ResteasyRequests.of(ctx);
         if (request != null && request.getTarget() != null

@@ -18,4 +18,8 @@ public record KinesisSchemaBinding(String accountId, String clusterKey, String d
         SchemaBinding.require(schemaName, "schemaName");
         SchemaBinding.require(iamRoleArn, "iamRoleArn");
     }
+
+    public KinesisSchemaBinding withDatabaseName(String newDatabaseName) {
+        return new KinesisSchemaBinding(accountId, clusterKey, newDatabaseName, schemaName, region, iamRoleArn);
+    }
 }

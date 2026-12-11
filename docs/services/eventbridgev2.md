@@ -20,7 +20,8 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `DescribeEventBus` | Return an event bus's name, description, configuration, state and times |
 | `DeleteEventBus` | Delete an event bus that has no subscribers or event sources that are not revoked |
 | `ListEventBuses` | List the Region's event buses in name order, filtered by name prefix, a page at a time |
-| `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue or an AWS Lambda function |
+| `UpdateEventBus` | Change an event bus's description, KMS key or retention period, keeping those the request leaves out |
+| `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue, an Amazon SNS topic or an AWS Lambda function |
 | `DescribeSubscriber` | Return a subscriber's target, filters, transformer, delivery settings, state and times |
 | `ListSubscribers` | List the Region's subscribers, or one event bus's, filtered by name prefix, a page at a time |
 | `UpdateSubscriber` | Change a subscriber's settings, keeping those the request leaves out |
@@ -35,10 +36,13 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `TagResource` | Add tags to an event bus, a subscriber or an event source |
 | `UntagResource` | Remove tags from an event bus, a subscriber or an event source |
 | `ListTagsForResource` | List the tags of an event bus, a subscriber or an event source |
+| `PutResourcePolicy` | Attach the default resource policy to an event bus, in the form AWS keeps it |
+| `GetResourcePolicy` | Return an event bus's resource policy and its revision ID |
+| `ListResourcePolicies` | List the policy names and revision IDs attached to an event bus |
+| `DeleteResourcePolicy` | Remove an event bus's default resource policy |
 | `PutEvents` | Publish events in the EventBridge envelope to an event bus |
+| `PutRawEvents` | Publish events of your own shape, JSON or bytes, to an event bus |
 <!-- floci:actions:end -->
-
-Every other EventBridge V2 operation answers `UnsupportedOperation`.
 
 ## Event buses
 
@@ -52,22 +56,51 @@ Every other EventBridge V2 operation answers `UnsupportedOperation`.
 - `ListEventBuses` lists only your own buses. Floci does not share buses across accounts, so an
   `EventBusAccountId` naming another account lists none.
 - `EncryptionConfiguration.KmsKeyIdentifier` is stored and returned as given. AWS returns the key's ARN.
-  `CreateEventBus` and a CloudFormation update look the key up. A key that does not exist, or an ARN
+  `CreateEventBus`, `UpdateEventBus` and a CloudFormation update look the key up. A key that does not exist, or an ARN
   of another Region, fails with `AccessDeniedException` and
   `KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.`
   An ARN of another account, or an AWS managed key, fails with `AccessDeniedException` and
   `KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.`
   An empty value is accepted. The state of the key is not checked.
-- `StorageConfiguration.RetentionPeriodInDays` is stored and returned. No default retention period
-  is applied when it is omitted, and `RetentionWindowStartTime` is not returned. Events are not
-  retained, so they cannot be replayed.
+- `StorageConfiguration.RetentionPeriodInDays` is stored and returned, and is 1 when it was never set.
+  `RetentionWindowStartTime` is the time the bus was created. Events are not retained, so they cannot
+  be replayed.
+- `UpdateEventBus` applies at once and changes only the settings the request gives. An empty
+  `Description` clears the description. An empty `EncryptionConfiguration`, or an empty
+  `KmsKeyIdentifier`, removes the key. `LastModifiedTime` moves only when a value changes.
+  AWS moves a bus to `UPDATING` while it changes the key. Floci changes the key at once, so the bus stays
+  `ACTIVE`. AWS refuses to update a bus that is being deleted with `InvalidStateException`. Floci deletes
+  a bus at once, so it never answers that.
+
+## Resource policies
+
+`PutResourcePolicy`, `GetResourcePolicy`, `ListResourcePolicies` and `DeleteResourcePolicy` work on an event bus.
+Only the `default` policy can be stored. The `AWS_RAM` policy cannot be changed, and a read of it finds nothing.
+Any other policy name fails with `InvalidInputException`.
+
+A put keeps the document in the form AWS writes. It is compact, with `Version` first, then `Id`, then `Statement`.
+`Statement` is always a list. `Effect` is `Allow` or `Deny`. A one-value list of actions, resources or principals
+becomes a string. Principal values are sorted and de-duplicated, and an account ID under `AWS` becomes its root ARN.
+Condition values are written as text. A document with an unknown key, an unknown condition operator or an
+invalid value fails with `InvalidInputException`, and so do `{}`, a statement without `Action` or `Resource`, and
+`Allow` with `NotPrincipal`. Floci does not yet refuse a policy that grants public access, a statement on another
+service's actions or another resource, or a principal that does not exist.
+
+Every put makes a new revision ID. `ExpectedRevisionId` that does not match the stored revision fails with
+`ConflictException`. `NO_POLICY` makes a put create-only, and a delete refuses it. Deleting the bus deletes its policy.
+Publishing to a bus of another account is not supported yet.
+
+Under IAM enforcement, the policy of a bus is evaluated with the identity policies on `events` requests that name
+the bus.
 
 ## Subscribers and filters
 
-A subscriber delivers each event to one target. Floci delivers to an **Amazon SQS queue** or an
-**AWS Lambda function** in your account and Region. The `TargetArn` of a function may carry a qualifier.
-Any other target type is refused with `InvalidInputException`, as is a parameter block that does not
-belong to the target: `SqsParameters` for a queue and `LambdaParameters` for a function.
+A subscriber delivers each event to one target. Floci delivers to an **Amazon SQS queue**, an
+**Amazon SNS topic** or an **AWS Lambda function** in your account and Region. The `TargetArn` of a function
+may carry a qualifier. Any other target type is refused with `InvalidInputException`, as is a parameter block
+that does not belong to the target: `SqsParameters` for a queue, `SnsParameters` for a topic and
+`LambdaParameters` for a function. `BatchConfiguration.MaxBatchSize` is at most 10 for a queue or a topic and
+100 for a function.
 
 A subscriber name is unique on its bus. Creating one that exists fails with
 `ResourceAlreadyExistsException` and `Resource already exists`.
@@ -78,8 +111,8 @@ match every filter. A subscriber without a `FilterConfiguration` receives every 
 | Scope | Matches against |
 | --- | --- |
 | `DATA` | The event data. For `PutEvents`, the EventBridge envelope, with your `Detail` under `detail` |
-| `METADATA` | The producer's metadata. Exact values only. A `PutEvents` event has none |
-| `SYSTEM_METADATA` | The fields EventBridge sets: `ContentType` (`application/eventbridge+json`), `EventGroupId`, `DeduplicationId`, `aws:EventId`, `aws:IngestionTime`, `aws:SequenceNumber`, `aws:DeliveryType`, `aws:Source`, `aws:DetailType` |
+| `METADATA` | The producer's metadata. Exact values only. A `PutEvents` event has none, a `PutRawEvents` event has the entry's `Metadata` |
+| `SYSTEM_METADATA` | The fields EventBridge sets: `ContentType` (`application/eventbridge+json` for `PutEvents`, the entry's own for `PutRawEvents`), `EventGroupId`, `DeduplicationId`, `aws:EventId`, `aws:IngestionTime`, `aws:SequenceNumber`, `aws:DeliveryType`, `aws:Source`, `aws:DetailType` |
 
 For `PutEvents`, `EventGroupId` and `DeduplicationId` come from the entry's `SystemMetadata`. A missing
 `DeduplicationId` is a random UUID, and a missing `EventGroupId` takes the `DeduplicationId`.
@@ -91,9 +124,18 @@ counted from the first time, is answered `SuccessCode` `DEDUPLICATED` with that 
 `DetailType`, `Detail` as sent and `Resources`. `Time` is not part of it. The hash is SHA-256 over an encoding
 of Floci's own, so it does not equal the hash AWS gives. The ids are kept in memory and are lost on restart.
 
+Sequence numbers are 20 digit strings, as on AWS. A new bus starts at `10000000000000003000`. Each `PutEvents`
+call that publishes an event moves the bus on by 1000, and its published entries count up by 1 from there.
+A webhook event and an AWS service event each take the next 1000 too.
+
 An entry without `Detail` fails alone with `ValidationError`. It is checked before deduplication.
 
 `PutEvents` is checked against the model constraints of the request, and violations are worded as AWS words them.
+
+A bus ARN of another Region or partition is refused with `InvalidInputException`, and one of another
+account with `AccessDeniedException`. Both come right after the model constraints. When every entry is
+refused, the answer lists the entry errors and the bus is not looked up. A bus that does not exist is
+`ResourceNotFoundException` only when an entry could be published.
 
 Patterns support exact values, `prefix`, `suffix`, `equals-ignore-case`, `anything-but`, `numeric`,
 `exists` and `$or`. As on AWS, a wildcard is rejected, as are two filters of one scope and patterns
@@ -103,53 +145,113 @@ have is not an error; it matches nothing.
 A matcher Floci does not evaluate, such as `cidr` or `anything-but` with `numeric`, is refused with
 `InvalidInputException` when the subscriber is created or updated, where AWS would accept it.
 
+### PutRawEvents
+
+`PutRawEvents` publishes entries whose `Data` is your own bytes. Each entry has a `SystemMetadata.ContentType`,
+which is one of `application/json`, `application/octet-stream`, `application/avro` and
+`application/protobuf`, matched exactly.
+
+- JSON data must be one valid JSON value of any type, in UTF-8 without a byte order mark, with no duplicate
+  keys and no more than 999 levels of nesting. Anything else fails that entry alone with `ValidationError`.
+- Octet-stream data is any bytes.
+- Avro and Protobuf are not deserialized. The registry checks run first, then the entry fails with
+  `Floci does not deserialize <content type> events.`
+- The size of all `Data` bytes and all `Metadata` keys and values together may be at most 1,048,576 bytes.
+  Entries that fail count too. A request over the limit is refused with `InvalidInputException`.
+- `SystemMetadata.EventGroupId` and `DeduplicationId` work as for `PutEvents`, and both operations share one
+  deduplication store. With `CONTENT_BASED`, the hash covers the `Data` bytes and the `Metadata`.
+
+A `RAW` delivery passes JSON on as it was sent, and bytes as their Base64 text, which a function gets as a
+JSON string. A `WITH_METADATA` delivery holds the parsed JSON, so `1.50` becomes `1.5`, or the Base64 text, or
+`null` for empty bytes. A `DATA` filter never matches bytes. Events whose bodies would take a queue batch over
+996,147 bytes, or a topic batch over 249,036 bytes, go in the next batch. Message attributes do not count here,
+so a batch that they take over the limit of SQS or SNS fails with `CUSTOMER_VALIDATION`. A queue refuses an empty
+body with `EmptyValue`, and a topic with `InvalidParameter`.
+
 ### Delivery
 
 - `Transformer.Type` `RAW`, the default, sends the event data as the message body: for `PutEvents`,
   the envelope. `WITH_METADATA` sends `{"Data": ..., "Metadata": ..., "SystemMetadata": ...}`.
-  A `JSONATA` transformer is refused.
-- `SqsParameters` (`MessageGroupId`, `MessageDeduplicationId`, `DelaySeconds`, `MessageAttributes`)
-  take a literal, or an expression that is a path into the event, such as
-  `{% $events.SystemMetadata.EventGroupId %}` or `{% $events.SystemMetadata."aws:EventId" %}`. Other
-  JSONata is refused when the subscriber is created.
-- A queue gets the events one `PutEvents` call, webhook event or AWS service event makes for the subscriber
-  in batches of up to `BatchConfiguration.MaxBatchSize`, 10 when not set. It gets one message per event, at
-  once and in the bus's sequence order, also across concurrent `PutEvents` requests. A failed batch is
-  retried and dead-lettered as a function's is. A retry sends the whole batch again, so a queue can get an
-  event twice.
-- A queue batch fails with `RESOURCE_NOT_FOUND` when the queue does not exist. It fails with
-  `CUSTOMER_VALIDATION` when a `DelaySeconds` is not an integer, or when the queue refuses the batch as a
-  whole, for example a FIFO queue and an event without a group id. It fails with `PARTIAL_BATCH_FAILURE`
-  when the queue refuses some entries, and it takes the rest. An expression with no value leaves its
-  parameter out. A message attribute gets an empty value instead, which the queue refuses.
+  `JSONATA` sends what its expression gives, with `JsonataConfiguration.Expression` in `{% %}`. A string
+  is sent as it is. Anything else is sent as JSON. An expression that gives nothing, or `null`, fails the
+  event.
+- `$events` is the only variable bound, besides the functions of Step Functions. `$eval` is off. For a queue
+  or a topic it is the event, in the `WITH_METADATA` form. For a function's `LambdaParameters` it is an array of the
+  batch's events. `$now()` and `$millis()` give one instant for all parameters of an event, and another one
+  in the transformer. An expression may run for 1 second and nest 100 levels deep. Past that it fails with
+  `U1003` or `U1001`. The expressions of a queue subscriber run before `PutEvents` returns.
+- `SqsParameters` (`MessageGroupId`, `MessageDeduplicationId`, `DelaySeconds`, `MessageAttributes`),
+  `SnsParameters` (`MessageGroupId`, `MessageDeduplicationId`, `Subject`, `MessageStructure`,
+  `MessageAttributes`) and
+  `LambdaParameters` (`Qualifier`, `DurableExecutionName`, `TenantId`, `InvocationTimeoutSeconds`)
+  take a literal or a JSONata expression, such as `{% $events.SystemMetadata.EventGroupId %}`. An
+  expression must give a string, or nothing. The names of `MessageAttributes` and their `StringValue` take
+  one too. `BinaryValue` and `DataType` are always literals. A value that starts with `{%` and ends with `%}`
+  is an expression. It is refused when the subscriber is created if it has whitespace around it, is blank or
+  does not parse.
+- A queue or a topic gets the events one `PutEvents` call, webhook event or AWS service event makes for the
+  subscriber in batches of up to `BatchConfiguration.MaxBatchSize`, 10 when not set. It gets one message per
+  event, in the bus's sequence order, also across concurrent `PutEvents` requests. The messages are in a queue
+  before `PutEvents` returns. A topic never holds up `PutEvents`. A failed batch is
+  retried and dead-lettered as a function's is. A retry sends the whole batch again, so a queue or a topic can
+  get an event twice.
+- Such a batch fails with `RESOURCE_NOT_FOUND` when the queue or topic does not exist. It fails with
+  `CUSTOMER_VALIDATION` when a `DelaySeconds` is not an integer, when a parameter does not give a string,
+  when an attribute name gives nothing or two names give the same text, when a `BinaryValue` is not Base64, or
+  when the target refuses the batch as a whole, for example a FIFO queue and an event without a group id. It
+  fails with `PARTIAL_BATCH_FAILURE` when the target refuses some entries, and it takes the rest. An expression
+  with no value leaves its parameter out. A `StringValue` gets an empty value instead, which a queue refuses.
+- A transformation that fails fails only its event, with `INPUT_TRANSFORMATION_FAILURE`. The event goes in a
+  batch of its own, which is retried and dead-lettered alone. On an `UNORDERED` subscriber the others stay
+  together. On a `FIFO` subscriber the events before it are delivered first, and the events after it are
+  evaluated once it is delivered or dead-lettered. A parameter that fails fails the whole batch with
+  `CUSTOMER_VALIDATION`.
+- Each retry evaluates the transformer and the parameters again. A transformation that fails only on a retry
+  splits the batch in the same way, and each part keeps the number of retries already made. On a `FIFO`
+  subscriber an event that recovers can join its batch again.
 - A function receives a JSON array of events, each in the form `Transformer.Type` gives. The events one
   `PutEvents` call, webhook event or AWS service event makes for the subscriber go in one invocation, in
   sequence order. `BatchConfiguration.MaxBatchSize`, 10 when not set, caps the events in an invocation.
   With a `MaxBatchSize` of 1 the function receives each event alone, not in an array.
   `MaxBatchWindowInSeconds` is stored but not applied.
-- `LambdaParameters.Qualifier` and `DurableExecutionName` take a literal or a path into the event, as
-  `SqsParameters` do, and are resolved for each event. A batch ends where either changes. Both are passed
-  to Invoke. `InvocationType` `EVENT` invokes the function asynchronously. `REQUEST_RESPONSE`, the
-  default, invokes it synchronously. A subscriber's invocations run in order and never hold up `PutEvents`.
-  `TenantId` and `InvocationTimeoutSeconds` are stored but not applied.
-- A failed batch, for a function or a queue, is retried after about 0.5 s, then four times longer each time.
+- A `JSONATA` string goes into the payload as text, without quotes. The string `{"a": 1}` arrives as an
+  object. An empty string with a `MaxBatchSize` of 1 arrives as `{}`. A payload that is not JSON fails the
+  batch with `CUSTOMER_VALIDATION` and a `targetRequestId`, and the function is not invoked. Text after the
+  first JSON value is accepted.
+- `LambdaParameters` are resolved once for each invocation. An expression with no value leaves its parameter
+  out. `Qualifier` and `DurableExecutionName` are passed to Invoke. `InvocationType` `EVENT` invokes the
+  function asynchronously. `REQUEST_RESPONSE`, the default, invokes it synchronously. A subscriber's
+  invocations run in order and never hold up `PutEvents`. `TenantId` and `InvocationTimeoutSeconds` are
+  evaluated but not applied.
+- A failed batch is retried after about 0.5 s, then four times longer each time.
   The retries stop when `MaxRetryAttempts` (5 when not set) is used up, or when the next retry would start
-  later than `MaxEventAgeInSeconds` (300 when not set) after the event's ingestion. A `FIFO` subscriber's
-  later events wait meanwhile. An `UNORDERED` subscriber's do not. Then the batch goes to the
+  later than `MaxEventAgeInSeconds` (300 when not set) after the event's ingestion, or for a `FIFO` subscriber
+  after the batch's first attempt. A `FIFO` subscriber's later events wait meanwhile. An `UNORDERED`
+  subscriber's do not. Then the batch goes to the
   `OnFailureConfiguration` queue as one message. Its body has `id`, `version`, `busArn`, `subscriberArn`,
   `targetArn`, `errorCode`, `errorMessage`, `exhaustedRetryCondition`, `retryAttempts` and `failedMessages`,
   which lists `eventId`, `eventGroupId`, `deduplicationId` and `timestamp` for each event. A missing function
   is `RESOURCE_NOT_FOUND` with a `targetRequestId`, any other function failure is `COMPUTE_EXECUTION_ERROR`.
-  A queue's codes are in the bullet above. The message attributes are `BUS_ARN`, `SUBSCRIBER_ARN`,
+  The codes of a queue or a topic are above. The message attributes are `BUS_ARN`, `SUBSCRIBER_ARN`,
   `TARGET_ARN`, `ERROR_CODE`, `ERROR_MESSAGE`, `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS`. A standard
   queue gets the first event's group id as its message group id. A FIFO queue also gets the event id as its
-  deduplication id. An `EVENT` invocation that Lambda accepts counts as delivered. Pending retries are kept
-  in memory. A reset, a restart or deleting the subscriber drops them.
+  deduplication id. A dead-letter send that fails, because the queue is missing or the role is refused, is
+  retried five times with the same waits and then dropped. A `FIFO` subscriber's later events wait for it. An
+  `EVENT` invocation that Lambda accepts counts as delivered. Pending retries are kept in memory. A reset, a
+  restart or deleting the subscriber drops them.
 - The `OnFailureConfiguration` queue must be in the caller's Region and account, or `CreateSubscriber` and
   `UpdateSubscriber` answer `InvalidInputException`. A FIFO queue is accepted, and so is a queue that does not exist.
 - A `STOPPED` subscriber receives nothing. `StartingPosition` `POINT_IN_TIME` is stored but delivers
   from the latest event, since events are not retained.
-- The `RoleArn` is checked for shape only; delivery does not assume it.
+- With IAM enforcement on, each delivery and each dead-letter send is made as the `RoleArn` role. The role must
+  trust `events.amazonaws.com`, and `aws:SourceArn` is the subscriber's ARN. A delivery is checked as the same
+  `SendMessageBatch`, `PublishBatch` or `Invoke` request made directly, the target's tags included, and a
+  dead-letter send as a `SendMessage`, so a `Qualifier` given apart from the function's ARN is checked on the
+  function, as a direct `Invoke`'s is. The role's policies and the target's resource policy decide together, so a
+  resource policy that allows only `events.amazonaws.com` does not let the role in. A refused delivery fails with
+  `ACCESS_DENIED` and is retried. When the role is refused, a missing queue is still `RESOURCE_NOT_FOUND`, but a
+  missing topic or function is `ACCESS_DENIED`. When the role is allowed, a missing target is `RESOURCE_NOT_FOUND`
+  as above.
 
 ### Updating a subscriber
 
@@ -295,8 +397,8 @@ event source cannot be tagged or untagged, and still lists its tags. `TagResourc
 ## IAM
 
 Under IAM enforcement, EventBridge V2 operations are authorized as the `events` actions of the same
-name, as on AWS, and checked on the resource their request names: `PutEvents`, `DescribeEventBus`
-and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber operations on the
+name, as on AWS, and checked on the resource their request names: `PutEvents`, `PutRawEvents`,
+`DescribeEventBus`, `UpdateEventBus` and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber operations on the
 `subscriber` ARN in `SubscriberArn`, and `CreateSubscriber` on its bus and on
 `subscriber/<name>/*`, and `CreateEventBus` on `event-busv2/<name>/*`. A V2 request is never
 checked on the default [EventBridge](eventbridge.md) bus.

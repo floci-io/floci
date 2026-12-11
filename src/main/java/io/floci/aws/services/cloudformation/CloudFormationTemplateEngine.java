@@ -245,6 +245,15 @@ public class CloudFormationTemplateEngine {
         }
     }
 
+    JsonNode resolveNodeWithoutDynamicReferences(JsonNode node) {
+        dynamicReferencesSuspended++;
+        try {
+            return resolveNode(node);
+        } finally {
+            dynamicReferencesSuspended--;
+        }
+    }
+
     private String resolveIntrinsic(JsonNode node) {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return "";

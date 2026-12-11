@@ -14,6 +14,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
@@ -37,6 +38,10 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * End-to-end tests for CloudFront distribution request-serving: a viewer request addressed to a
@@ -57,7 +62,7 @@ class CloudFrontDistributionServingTest {
     @Inject
     S3Service s3Service;
 
-    @Inject
+    @InjectSpy
     CloudFrontService cloudFrontService;
 
     @Test
@@ -141,6 +146,51 @@ class CloudFrontDistributionServingTest {
         // The implementation-only controller path is not an alternate public endpoint.
         given().when().get("/_cloudfront/" + dist.getId() + "/")
                 .then().statusCode(404);
+    }
+
+    @Test
+    void servesEachTenantDomainFromItsDistributionWithTheTenantsParameters() {
+        String suffix = suffix();
+        String acmeDomain = "acme-" + suffix + ".example.test";
+        String globexDomain = "globex-" + suffix + ".example.test";
+        String pausedDomain = "paused-" + suffix + ".example.test";
+        createBucket("acme-" + suffix);
+        createBucket("globex-" + suffix);
+        putObject("acme-" + suffix, "basic/index.html", "ACME-BASIC-" + suffix, "text/html");
+        putObject("globex-" + suffix, "dark/index.html", "GLOBEX-DARK-" + suffix, "text/html");
+        putObject("acme-" + suffix, "{{theme}}/index.html", "UNSUBSTITUTED-" + suffix, "text/html");
+        Origin origin = s3Origin("tenant-origin", "{{customer}}-" + suffix);
+        origin.setOriginPath("/{{theme}}");
+        DistributionConfig cfg = new DistributionConfig();
+        cfg.setEnabled(true);
+        cfg.setDefaultRootObject("index.html");
+        cfg.setConnectionMode("tenant-only");
+        cfg.setOrigins(List.of(origin));
+        cfg.setDefaultCacheBehavior(defaultBehavior("tenant-origin"));
+        cfg.setTenantConfig(CloudFrontTenantFixtures.tenantConfig(
+                CloudFrontTenantFixtures.parameter("customer", true, null),
+                CloudFrontTenantFixtures.parameter("theme", false, "basic")));
+        Distribution dist = cloudFrontService.createDistribution(distribution(cfg), Map.of());
+        cloudFrontService.createDistributionTenant(dist.getId(), "acme-" + suffix, List.of(acmeDomain), Map.of(),
+                null, Map.of("customer", "acme"), null, null);
+        cloudFrontService.createDistributionTenant(dist.getId(), "globex-" + suffix, List.of(globexDomain),
+                Map.of(), null, Map.of("customer", "globex", "theme", "dark"), null, null);
+        cloudFrontService.createDistributionTenant(dist.getId(), "paused-" + suffix, List.of(pausedDomain),
+                Map.of(), null, Map.of("customer", "acme"), null, false);
+
+        clearInvocations(cloudFrontService);
+        given().header("Host", acmeDomain).when().get("/")
+                .then().statusCode(200).body(equalTo("ACME-BASIC-" + suffix));
+        // The serving controller takes the distribution the routing filter resolved, the tenant's copy included.
+        verify(cloudFrontService, times(1)).findByHost(anyString());
+        given().header("Host", globexDomain).when().get("/index.html")
+                .then().statusCode(200).body(equalTo("GLOBEX-DARK-" + suffix));
+        given().header("Host", pausedDomain).when().get("/")
+                .then().statusCode(404);
+        // Not a CloudFront host any more, so the request reaches the rest of Floci, here S3's ListBuckets.
+        given().header("Host", dist.getId().toLowerCase() + ".cloudfront.localhost").when().get("/")
+                .then().body(containsString("ListAllMyBucketsResult"));
+        assertEquals("-", cloudFrontService.getDistribution(dist.getId()).getDomainName());
     }
 
     @Test

@@ -125,6 +125,24 @@ without a label filter continue to return the latest version of each parameter.
 | `ModifyDocumentPermission` | Share a document with other accounts, or stop sharing it |
 | `DescribeDocumentPermission` | List the accounts a document is shared with |
 
+Floci also serves AWS-managed documents, which a client references without creating them. `DescribeDocument`
+and `GetDocument` answer them, `ListDocuments` lists them under `Owner` `Amazon`, and `CreateDocument` refuses
+their names with `InvalidDocumentName`.
+
+| AWS-managed document | Type | Behaviour |
+|---|---|---|
+| `AWS-UpdateSSMAgent` | `Command` | The document State Manager associates to update the agent. Floci has no agent to update, so the document is available and associable but never runs. |
+
+With IAM enforcement on, creating an Automation runbook whose content names its `assumeRole` as a role ARN also needs
+`iam:PassRole` on that role for `ssm.amazonaws.com`, as AWS checks it at creation. The content is read as JSON, or as
+YAML when `DocumentFormat` is `YAML`. A runbook
+parameter there, such as `{{ AutomationAssumeRole }}`, names no role until the automation starts, so creating the
+runbook checks none. Floci does not run automations yet, but with IAM enforcement on a `StartAutomationExecution`
+request is checked first: for a runbook AWS owns, such as `AWS-RestartEC2Instance`, it needs `iam:PassRole` for
+`ssm.amazonaws.com` on the role the request gives the runbook's role parameter, as the Automation Runbook Reference
+describes it. A role ARN written with `{{global:ACCOUNT_ID}}` in place of the account is checked in the account the
+request is made in.
+
 ### Associations
 
 | Action | Description |
@@ -134,6 +152,10 @@ without a label filter continue to return the latest version of each parameter.
 | `UpdateAssociation` | Change an association's name, document version, targets, parameters or schedule, and raise its version |
 | `DeleteAssociation` | Delete an association by ID, or by document name and instance |
 | `ListAssociations` | List associations, filtered by `AssociationFilterList` |
+
+`CreateAssociation` resolves `Name` against the AWS-managed documents as well as the caller's own, so an
+association to `AWS-UpdateSSMAgent` needs no document of its own. Only a managed `Command` document takes that
+path; a managed session document still answers `InvalidDocument`.
 
 ### Service settings and maintenance windows
 
@@ -145,8 +167,19 @@ without a label filter continue to return the latest version of each parameter.
 | `DescribeMaintenanceWindows` | Always returns an empty list; maintenance windows are not modeled |
 
 The service settings Floci knows are `/ssm/documents/console/public-sharing-permission`,
-`/ssm/parameter-store/default-parameter-tier`, `/ssm/parameter-store/high-throughput-enabled` and
-`/ssm/managed-instance/activation-tier`. Any other setting ID is refused with `ServiceSettingNotFound`.
+`/ssm/parameter-store/default-parameter-tier`, `/ssm/parameter-store/high-throughput-enabled`,
+`/ssm/managed-instance/activation-tier` and the Default Host Management Configuration's
+`/ssm/managed-instance/default-ec2-instance-management-role`, which reads `$None` until a role is named. With IAM
+enforcement on, naming that role also needs `iam:PassRole` on it. `SettingId` takes either the bare ID or the setting's ARN
+(`arn:<partition>:ssm:<region>:<account>:servicesetting/ssm/...`), as the Terraform
+`aws_ssm_service_setting` resource sends it. An unknown setting ID is refused with
+`ServiceSettingNotFound`. An ARN is refused with `ValidationException`, as AWS does, when it is
+malformed, its resource does not start with `servicesetting`, or it names a partition, service,
+region or account other than the request's.
+With IAM enforcement on, a setting call is checked against the setting's ARN, `servicesetting/ssm/...`, whether
+`SettingId` gives the bare ID or the ARN, and a tag call naming an OpsMetadata object by its `ResourceId` against
+`opsmetadata/<id>`, with or without the ID's leading `/`: botocore's documented example ARN of each drops the ID's
+leading `/`.
 
 ### ec2messages Agent Protocol
 

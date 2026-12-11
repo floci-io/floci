@@ -14,4 +14,8 @@ public record ExternalSchemaBinding(String accountId, String clusterKey, String 
         SchemaBinding.require(glueDatabase, "glueDatabase");
         SchemaBinding.require(iamRoleArn, "iamRoleArn");
     }
+
+    public ExternalSchemaBinding withDatabaseName(String newDatabaseName) {
+        return new ExternalSchemaBinding(accountId, clusterKey, newDatabaseName, schemaName, glueDatabase, iamRoleArn);
+    }
 }

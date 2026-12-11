@@ -15,6 +15,7 @@
 | `8182–8282` | TCP | Neptune Gremlin proxy (inside Floci) | Yes |
 | `8700–8799` | HTTP | MWAA Airflow webserver proxy (inside Floci) | Yes |
 | `9400–9499` | HTTP | OpenSearch data-plane — bound directly by each OpenSearch container | **No** |
+| `9500–9599` | HTTP | OpenSearch SigV4 front of a domain with fine-grained access control (inside Floci) | Yes |
 | `12000–12499` | HTTP | Lambda Runtime API (internal, Docker-network only) | **No** |
 | `15672–15699` | HTTP | Amazon MQ (RabbitMQ) management console, bound directly by each broker container | **No** |
 
@@ -22,9 +23,9 @@
 
 There are two distinct patterns Floci uses to expose container ports:
 
-### Proxy-in-Floci (ElastiCache, MemoryDB, RDS, Neptune, MWAA)
+### Proxy-in-Floci (ElastiCache, MemoryDB, RDS, Neptune, MWAA, OpenSearch fine-grained access control)
 
-Floci runs a **proxy process inside its own container**. The proxy listens on the host port and forwards traffic to the backend container.
+Floci runs a **proxy listener inside its own process**, so inside its own container when Floci runs in Docker. The listener takes the port and forwards traffic to the backend container.
 
 ```
 host:6379  →  [docker-compose ports mapping]  →  Floci container:6379  →  Redis container:6379
@@ -138,6 +139,13 @@ curl http://localhost:9400/_cluster/health
 !!! note
     Configure the range with `FLOCI_SERVICES_OPENSEARCH_PROXY_BASE_PORT` and `FLOCI_SERVICES_OPENSEARCH_PROXY_MAX_PORT`.
 
+## Ports 9500–9599: OpenSearch SigV4 fronts (fine-grained access control)
+
+With `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED=true`, a domain created with fine-grained access control gets a front Floci serves itself, on the next available port in `9500–9599`, and its `Endpoint` names that front instead of the container's port. The front takes requests signed with SigV4 for `es` and passes the IAM identity that signed them to the domain's Security plugin (see [OpenSearch fine-grained access control](../services/opensearch.md#fine-grained-access-control-opt-in)). The listener is inside Floci, so map the range under `ports:` when Floci runs in a container.
+
+!!! note
+    Configure the range with `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_BASE_PORT` and `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_MAX_PORT`.
+
 ## Ports 5672–5699 and 15672–15699: Amazon MQ (RabbitMQ, real mode)
 
 When you create an Amazon MQ broker in real mode, Floci starts a `rabbitmq:3-management` container and binds its AMQP port (5672) to the next available host port in `5672–5699`, and its management console (15672) to the next available host port in `15672–15699`. Both are bound directly on the host by Docker, in every topology. No `docker-compose.yml` mapping is needed, and adding one on the `floci` service would only conflict with the broker container's binding.
@@ -181,6 +189,7 @@ services:
       - "7001-7099:7001-7099" # RDS proxy (proxy in Floci)
       - "8182-8282:8182-8282" # Neptune Gremlin proxy (proxy in Floci)
       - "8700-8799:8700-8799" # MWAA webserver proxy (proxy in Floci)
+      - "9500-9599:9500-9599" # OpenSearch SigV4 fronts (proxy in Floci, fine-grained access control only)
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
 ```

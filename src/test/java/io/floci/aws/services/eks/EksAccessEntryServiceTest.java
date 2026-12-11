@@ -10,6 +10,7 @@ import io.floci.aws.services.eks.model.AssociatedAccessPolicy;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.CreateAccessEntryRequest;
+import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
@@ -425,6 +426,133 @@ class EksAccessEntryServiceTest {
         when(noRole.iam.findRole("123456789012", "worker")).thenReturn(Optional.empty());
         noRole.service.ensureAutoModeNodeEntry(noRole.cluster, PRINCIPAL);
         assertTrue(noRole.storage.scan(key -> true).isEmpty());
+    }
+
+    @Test
+    void updateSetsBothMembersAndKeepsTheRestOfTheEntry() {
+        Fixture fixture = fixture();
+        Clock clock = mock(Clock.class);
+        when(clock.millis()).thenReturn(1_000L, 9_000L, 20_000L);
+        EksAccessEntryService service = new EksAccessEntryService(fixture.storage, fixture.iam, clock);
+        AccessEntry created = service.create(fixture.cluster, new CreateAccessEntryRequest(PRINCIPAL, null, "alice",
+                List.of("readers"), Map.of("team", "platform"), "create-token"));
+        service.associate(fixture.cluster, PRINCIPAL, policy(VIEW, "cluster", null));
+        String principalId = fixture.storage.scan(key -> true).getFirst().principalId();
+
+        AccessEntry updated = service.update(fixture.cluster, PRINCIPAL,
+                new UpdateAccessEntryRequest(List.of("writers", "auditors"), "bob", "update-token"));
+
+        assertEquals(List.of("writers", "auditors"), updated.kubernetesGroups());
+        assertEquals("bob", updated.username());
+        assertEquals(created.accessEntryArn(), updated.accessEntryArn());
+        assertEquals(created.principalArn(), updated.principalArn());
+        assertEquals("STANDARD", updated.type());
+        assertEquals(Map.of("team", "platform"), updated.tags());
+        assertEquals(created.createdAt(), updated.createdAt());
+        assertTrue(updated.modifiedAt() > created.modifiedAt());
+        assertEquals(updated, service.describe(fixture.cluster, PRINCIPAL));
+        EksAccessEntryService.StoredEntry stored = fixture.storage.scan(key -> true).getFirst();
+        assertEquals(principalId, stored.principalId());
+        assertEquals("create-token", stored.clientRequestToken());
+        assertEquals(List.of(VIEW), stored.accessPolicies().stream().map(AssociatedAccessPolicy::policyArn).toList());
+    }
+
+    @Test
+    void updateResetsTheMemberARequestLeavesOutToItsDefault() {
+        // EKS reads the two members as the entry's whole identity: hashicorp/terraform-provider-aws#36480 records
+        // an update of one alone reverting the other.
+        Fixture fixture = fixture();
+        String generated = "arn:aws:sts::123456789012:assumed-role/worker/{{SessionName}}";
+        fixture.service.create(fixture.cluster,
+                new CreateAccessEntryRequest(PRINCIPAL, null, "alice", List.of("readers"), null, null));
+
+        AccessEntry groupsOnly = fixture.service.update(fixture.cluster, PRINCIPAL,
+                new UpdateAccessEntryRequest(List.of("writers"), null, null));
+        assertEquals(generated, groupsOnly.username());
+        assertEquals(List.of("writers"), groupsOnly.kubernetesGroups());
+
+        AccessEntry usernameOnly = fixture.service.update(fixture.cluster, PRINCIPAL,
+                new UpdateAccessEntryRequest(null, "bob", null));
+        assertEquals("bob", usernameOnly.username());
+        assertEquals(List.of(), usernameOnly.kubernetesGroups());
+
+        AccessEntry neither = fixture.service.update(fixture.cluster, PRINCIPAL,
+                new UpdateAccessEntryRequest(null, null, null));
+        assertEquals(generated, neither.username());
+        assertEquals(List.of(), neither.kubernetesGroups());
+    }
+
+    @Test
+    void updateGivesAUserEntryItsOwnArnAsTheDefaultUsername() {
+        Fixture fixture = fixture();
+        String principal = "arn:aws:iam::999999999999:user/team/reader";
+        when(fixture.iam.findUser("999999999999", "reader")).thenReturn(Optional.of(
+                new IamUser("AIDA-reader", "reader", "/team/", principal)));
+        fixture.service.create(fixture.cluster,
+                new CreateAccessEntryRequest(principal, null, "alice", null, null, null));
+
+        AccessEntry updated = fixture.service.update(fixture.cluster, principal,
+                new UpdateAccessEntryRequest(List.of("readers"), null, null));
+
+        assertEquals(principal, updated.username());
+    }
+
+    @Test
+    void updateRefusesWhatCreateRefusesAndLeavesTheEntryAsItWas() {
+        Fixture fixture = fixture();
+        AccessEntry created = fixture.service.create(fixture.cluster,
+                new CreateAccessEntryRequest(PRINCIPAL, null, "alice", List.of("readers"), null, null));
+        for (UpdateAccessEntryRequest refused : List.of(
+                new UpdateAccessEntryRequest(null, "system:admin", null),
+                new UpdateAccessEntryRequest(null, "system:\nadmin", null),
+                new UpdateAccessEntryRequest(null, " ", null),
+                new UpdateAccessEntryRequest(null, "{{SessionName}}", null),
+                new UpdateAccessEntryRequest(Arrays.asList("writers", " "), "bob", null))) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> fixture.service.update(fixture.cluster, PRINCIPAL, refused));
+            assertEquals("InvalidParameterException", error.getErrorCode());
+            assertEquals(created, fixture.service.describe(fixture.cluster, PRINCIPAL));
+        }
+        AwsException missing = assertThrows(AwsException.class, () -> fixture.service.update(fixture.cluster,
+                "arn:aws:iam::123456789012:role/absent", new UpdateAccessEntryRequest(List.of("writers"), null, null)));
+        assertEquals("ResourceNotFoundException", missing.getErrorCode());
+        assertEquals(404, missing.getHttpStatus());
+    }
+
+    @Test
+    void updateKeepsANodeEntrysGeneratedIdentity() {
+        Fixture fixture = fixture();
+        AccessEntry node = fixture.service.create(fixture.cluster, request(PRINCIPAL, "EC2_LINUX", null));
+        for (UpdateAccessEntryRequest refused : List.of(
+                new UpdateAccessEntryRequest(List.of("writers"), null, null),
+                new UpdateAccessEntryRequest(null, "bob", null))) {
+            assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                    () -> fixture.service.update(fixture.cluster, PRINCIPAL, refused)).getErrorCode());
+        }
+        assertEquals(node, fixture.service.describe(fixture.cluster, PRINCIPAL));
+        // Neither resending what a client read back nor leaving both members out changes the generated identity.
+        for (UpdateAccessEntryRequest kept : List.of(
+                new UpdateAccessEntryRequest(node.kubernetesGroups(), node.username(), null),
+                new UpdateAccessEntryRequest(null, null, null))) {
+            AccessEntry same = fixture.service.update(fixture.cluster, PRINCIPAL, kept);
+            assertEquals(node.username(), same.username());
+            assertEquals(node.kubernetesGroups(), same.kubernetesGroups());
+        }
+    }
+
+    @Test
+    void updateAcceptsTheGeneratedUsernameResentWithNewGroups() {
+        // Terraform's aws_eks_access_entry sends kubernetesGroups and the username it last read on every update.
+        Fixture fixture = fixture();
+        AccessEntry created = fixture.service.create(fixture.cluster, new CreateAccessEntryRequest(PRINCIPAL, null,
+                null, List.of("readers"), null, null));
+        assertEquals("arn:aws:sts::123456789012:assumed-role/worker/{{SessionName}}", created.username());
+
+        AccessEntry updated = fixture.service.update(fixture.cluster, PRINCIPAL,
+                new UpdateAccessEntryRequest(List.of("writers"), created.username(), null));
+
+        assertEquals(created.username(), updated.username());
+        assertEquals(List.of("writers"), updated.kubernetesGroups());
     }
 
     private static String cn(String arn) {

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.net.VpcRoutes;
+import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -17,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -38,11 +40,7 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
 
     @BeforeEach
     void requireLinuxDocker() {
-        try {
-            Assumptions.assumeTrue("linux".equalsIgnoreCase(docker.infoCmd().exec().getOsType()));
-        } catch (Exception e) {
-            Assumptions.abort("Docker daemon is unavailable");
-        }
+        DockerAvailability.assumeLinuxDocker(docker);
     }
 
     @Test
@@ -119,11 +117,14 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
                 firewall.runInNamespace(namespaceOwner, "ip -4 route show 10.98.0.0/16", 30).stdout().trim());
 
         // A destination the guest routes itself is kept as the guest set it, and reported.
-        ContainerExec.Result kept = firewall.runInNamespace(namespaceOwner,
-                VpcRoutes.script(List.of(new VpcRoutes.Entry("10.98.0.0/16", gateway, "i-target"),
-                        new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target")), FLOCI), 60);
+        List<VpcRoutes.Entry> due = List.of(new VpcRoutes.Entry("10.98.0.0/16", gateway, "i-target"),
+                new VpcRoutes.Entry("192.0.2.7/32", gateway, "i-target"));
+        ContainerExec.Result kept = firewall.runInNamespace(namespaceOwner, VpcRoutes.script(due, FLOCI), 60);
         assertEquals(0, kept.exitCode(), kept.summary());
-        assertEquals("kept the route to 10.98.0.0/16 that is not Floci's", kept.stdout().trim());
+        // Its stdout and stderr lines, in either order.
+        assertEquals(Stream.of("kept the route to 10.98.0.0/16 that is not Floci's", "set the route to 192.0.2.7/32")
+                .sorted().toList(), kept.stdout().trim().lines().sorted().toList());
+        assertEquals(List.of(due.get(1)), VpcRoutes.setBy(due, kept.stdout()));
         assertEquals("192.0.2.7 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
 
         // A route whose target can't take the traffic is a blackhole, and goes like the others once it is not due.
@@ -146,9 +147,10 @@ class Ec2InstanceRoutesDockerNightlyIntegrationTest {
                 new VpcRoutes.Entry(defaultGateway + "/32", gateway, "i-target"),
                 new VpcRoutes.Entry("10.99.0.0/16", gateway, "i-target")), FLOCI), 60);
         assertEquals(0, guarded.exitCode(), guarded.summary());
-        assertEquals("left out the route to 192.0.2.0/24: it covers an address the namespace reaches Floci at\n"
-                + "left out the route to " + defaultGateway + "/32: it covers an address the namespace reaches Floci at",
-                guarded.stdout().trim());
+        assertEquals(Stream.of("left out the route to 192.0.2.0/24: it covers an address the namespace reaches Floci at",
+                "left out the route to " + defaultGateway + "/32: it covers an address the namespace reaches Floci at",
+                "set the route to 10.99.0.0/16").sorted().toList(),
+                guarded.stdout().trim().lines().sorted().toList());
         assertEquals("10.99.0.0/16 via " + gateway + " dev eth0", flociRoutes(namespaceOwner));
 
         // Failing closed drops the routes through a gateway, keeps the blackholes, which only drop traffic, and sets

@@ -13,7 +13,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -38,6 +40,7 @@ final class EmrClusterLifecycle {
     static final String BOOTSTRAPPING = "BOOTSTRAPPING";
     static final String PROVISIONING = "PROVISIONING";
     static final String RUNNING = "RUNNING";
+    static final String RESIZING = "RESIZING";
     static final String WAITING = "WAITING";
     static final String TERMINATING = "TERMINATING";
     static final String TERMINATED = "TERMINATED";
@@ -72,8 +75,9 @@ final class EmrClusterLifecycle {
     static final Duration ON_CLUSTER_SAMPLE = Duration.ofMinutes(1);
     // "HDFS utilization is below 10%" is one of the guide's criteria of idleness.
     private static final double HDFS_BUSY_SHARE = 0.10;
-    // "In the following AWS Regions, Amazon EMR auto-termination is available with Amazon EMR 6.14.0 and higher".
-    private static final Set<String> AUTO_TERMINATION_FROM_6_14 = Set.of(
+    // "In the following AWS Regions, Amazon EMR auto-termination is available with Amazon EMR 6.14.0 and higher", and
+    // managed scaling in the same ones.
+    private static final Set<String> FROM_6_14 = Set.of(
             "ap-east-2", "ap-southeast-4", "ap-southeast-5", "ap-southeast-6", // partition-literal: the guide's list
             "ap-southeast-7", "ca-west-1", "eu-south-2", "mx-central-1"); // partition-literal: the guide's list
 
@@ -276,7 +280,7 @@ final class EmrClusterLifecycle {
     boolean advance(EmrCluster cluster, Instant now, String region) {
         boolean changed = false;
         Instant due;
-        while ((due = nextChange(cluster)) != null && !due.isAfter(now)) {
+        while ((due = nextChange(cluster, region)) != null && !due.isAfter(now)) {
             if (WAITING.equals(cluster.getState())) {
                 Instant foundIdle = otherWork.foundIdleAt(cluster);
                 if (foundIdle != null && foundIdle.isBefore(due)) {
@@ -289,8 +293,8 @@ final class EmrClusterLifecycle {
         return changed;
     }
 
-    /** When the cluster's next change falls due, or null while it waits for a call. */
-    Instant nextChange(EmrCluster cluster) {
+    /** When the cluster, in {@code region}, has its next change fall due, or null while it waits for a call. */
+    Instant nextChange(EmrCluster cluster, String region) {
         return switch (cluster.getState()) {
             case STARTING -> cluster.getCreationDateTime().plus(startup.dividedBy(2));
             case BOOTSTRAPPING -> bootstrapTimed(cluster) ? cluster.getCreationDateTime().plus(startup) : null;
@@ -299,7 +303,7 @@ final class EmrClusterLifecycle {
                     .map(step -> step.getStartDateTime().plus(stepRun))
                     .min(Comparator.naturalOrder())
                     .orElse(null);
-            case WAITING -> idleTimeoutEnd(cluster);
+            case WAITING -> idleTimeoutEnd(cluster, region);
             case TERMINATING -> cluster.getTerminatingDateTime().plus(termination);
             default -> null;
         };
@@ -313,8 +317,8 @@ final class EmrClusterLifecycle {
      * you enable auto-termination". Null where it has no policy, its release has no auto-termination, or other work of
      * it runs until it says it is done.
      */
-    private Instant idleTimeoutEnd(EmrCluster cluster) {
-        if (!endsWhenIdle(cluster)) {
+    private Instant idleTimeoutEnd(EmrCluster cluster, String region) {
+        if (!endsWhenIdle(cluster, region)) {
             return null;
         }
         long timeout = idleTimeoutSeconds(cluster.getAutoTerminationPolicy());
@@ -359,17 +363,33 @@ final class EmrClusterLifecycle {
      * form, such as the AWS runtime for Apache Spark's, has it.
      */
     static boolean autoTerminates(String releaseLabel, String region) {
-        if (region != null && AUTO_TERMINATION_FROM_6_14.contains(region)) {
+        return from530And610(releaseLabel, region);
+    }
+
+    /**
+     * Whether a cluster of that release, in that Region, has managed scaling: "With Amazon EMR versions 5.30.0 and
+     * higher (except for Amazon EMR 6.0.0)", and in the Regions where auto-termination comes with 6.14.0, "Amazon EMR
+     * managed scaling is available with Amazon EMR 6.14.0 and higher" too. A release label of another form has it.
+     */
+    static boolean scalesManaged(String releaseLabel, String region) {
+        return from530And610(releaseLabel, region);
+    }
+
+    // From 5.30.0 and 6.1.0, or from 6.14.0 in the Regions that have it only from then.
+    private static boolean from530And610(String releaseLabel, String region) {
+        if (region != null && FROM_6_14.contains(region)) {
             return EmrService.releaseAtLeast(releaseLabel, 6, 14, 0);
         }
         return EmrService.releaseAtLeast(releaseLabel, 6, 1, 0) || EmrService.releaseAtLeast(releaseLabel, 5, 30, 0)
                 && !EmrService.releaseAtLeast(releaseLabel, 6, 0, 0);
     }
 
-    /** Whether the cluster's AutoTerminationPolicy ends it once it is idle long enough: it has one its release has. */
-    static boolean endsWhenIdle(EmrCluster cluster) {
-        return cluster.getAutoTerminationPolicy() != null
-                && autoTerminates(cluster.getReleaseLabel(), cluster.getRegion());
+    /**
+     * Whether the cluster's AutoTerminationPolicy ends it once it is idle long enough: it has one its release has in
+     * {@code region}, the Region it is in, which for a cluster stored without one is the Region it is found in.
+     */
+    static boolean endsWhenIdle(EmrCluster cluster, String region) {
+        return cluster.getAutoTerminationPolicy() != null && autoTerminates(cluster.getReleaseLabel(), region);
     }
 
     /**
@@ -647,6 +667,7 @@ final class EmrClusterLifecycle {
      */
     static void groupIn(EmrInstanceGroup group, String state) {
         group.setState(state);
+        group.setResizeStartDateTime(null);
         if (PROVISIONING.equals(state)) {
             group.setRunningInstanceCount(0);
         } else if (!TERMINATING.equals(state)) {
@@ -657,6 +678,7 @@ final class EmrClusterLifecycle {
     /** An instance fleet in {@code state}, its capacity provisioned as {@link #groupIn} has a group's instances run. */
     static void fleetIn(EmrInstanceFleet fleet, String state) {
         fleet.setState(state);
+        fleet.setResizeStartDateTime(null);
         if (PROVISIONING.equals(state)) {
             fleet.setProvisionedOnDemandCapacity(0);
             fleet.setProvisionedSpotCapacity(0);
@@ -666,19 +688,119 @@ final class EmrClusterLifecycle {
         }
     }
 
-    // The cluster's instance groups and fleets, but those that have ended, in the state its own puts them in.
+    // The cluster's instance groups and fleets, but those that have ended, in the state its own puts them in; one
+    // RESIZING stays so while its cluster runs or waits, until its resize ends.
     private static void instancesFollow(EmrCluster cluster) {
         String state = instancesState(cluster.getState());
         for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
-            if (!TERMINATED.equals(group.getState())) {
+            if (!TERMINATED.equals(group.getState()) && !stillResizing(group.getState(), state)) {
                 groupIn(group, state);
             }
         }
         for (EmrInstanceFleet fleet : cluster.getInstanceFleets()) {
-            if (!TERMINATED.equals(fleet.getState())) {
+            if (!TERMINATED.equals(fleet.getState()) && !stillResizing(fleet.getState(), state)) {
                 fleetIn(fleet, state);
             }
         }
+    }
+
+    private static boolean stillResizing(String instancesState, String clusterInstancesState) {
+        return RESIZING.equals(instancesState) && RUNNING.equals(clusterInstancesState);
+    }
+
+    /**
+     * Starts the resize of each of the cluster's instance groups and fleets that runs and asks for other instances than
+     * it has, as a resize just asked: RESIZING from {@code at}, its instances as they are until {@link #resized} ends
+     * it, queuing the guide's event of the resize started. True where one started.
+     */
+    boolean resizing(EmrCluster cluster, Instant at, String region) {
+        boolean started = false;
+        for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
+            if (resizeToStart(group)) {
+                group.setState(RESIZING);
+                group.setResizeStartDateTime(at);
+                events.queue(events.instanceGroupResizing(cluster, group, at), region);
+                started = true;
+            }
+        }
+        for (EmrInstanceFleet fleet : cluster.getInstanceFleets()) {
+            if (resizeToStart(fleet)) {
+                fleet.setState(RESIZING);
+                fleet.setResizeStartDateTime(at);
+                events.queue(events.instanceFleetResizing(cluster, fleet, at), region);
+                started = true;
+            }
+        }
+        return started;
+    }
+
+    /**
+     * Ends the resize of each of the cluster's instance groups and fleets that is RESIZING and asks for the instances
+     * {@code sizes} gave it ({@link #sizes}), as its instances are now those: RUNNING with them, queuing the guide's
+     * event of the resize done, and from then on the CoolDown of the automatic scaling rule that asked it, where it
+     * still asks for that rule's count. One asked for others since resizes on until a resize of those ends. True where
+     * one ended.
+     */
+    boolean resized(EmrCluster cluster, Map<String, List<Integer>> sizes, Instant at, String region) {
+        boolean ended = false;
+        for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
+            if (RESIZING.equals(group.getState()) && sizeOf(group).equals(sizes.get(group.getId()))) {
+                Instant started = group.getResizeStartDateTime() != null ? group.getResizeStartDateTime() : at;
+                groupIn(group, RUNNING);
+                if (group.getRuleCoolDown() != null && group.getRuleResizeEndDateTime() == null
+                        && Integer.valueOf(group.getRequestedInstanceCount()).equals(group.getRuleResizeCount())) {
+                    group.setRuleResizeEndDateTime(at);
+                }
+                events.queue(events.instanceGroupResized(cluster, group, started, at), region);
+                ended = true;
+            }
+        }
+        for (EmrInstanceFleet fleet : cluster.getInstanceFleets()) {
+            if (RESIZING.equals(fleet.getState()) && sizeOf(fleet).equals(sizes.get(fleet.getId()))) {
+                Instant started = fleet.getResizeStartDateTime() != null ? fleet.getResizeStartDateTime() : at;
+                fleetIn(fleet, RUNNING);
+                events.queue(events.instanceFleetResized(cluster, fleet, started, at), region);
+                ended = true;
+            }
+        }
+        return ended;
+    }
+
+    /**
+     * Whether a resize of one of the cluster's instance groups or fleets is under way: RESIZING, or running and asking
+     * for other instances than it has, as one asked just before a restart is until {@link #resizing} starts it.
+     */
+    static boolean resizes(EmrCluster cluster) {
+        return cluster.getInstanceGroups().stream()
+                .anyMatch(group -> RESIZING.equals(group.getState()) || resizeToStart(group))
+                || cluster.getInstanceFleets().stream()
+                .anyMatch(fleet -> RESIZING.equals(fleet.getState()) || resizeToStart(fleet));
+    }
+
+    private static boolean resizeToStart(EmrInstanceGroup group) {
+        return RUNNING.equals(group.getState()) && group.getRequestedInstanceCount() != group.getRunningInstanceCount();
+    }
+
+    private static boolean resizeToStart(EmrInstanceFleet fleet) {
+        return RUNNING.equals(fleet.getState())
+                && (fleet.getTargetOnDemandCapacity() != fleet.getProvisionedOnDemandCapacity()
+                || fleet.getTargetSpotCapacity() != fleet.getProvisionedSpotCapacity());
+    }
+
+    /** What each of the cluster's instance groups and fleets asks for, by id: a group's count, a fleet's targets. */
+    static Map<String, List<Integer>> sizes(EmrCluster cluster) {
+        Map<String, List<Integer>> sizes = new HashMap<>();
+        cluster.getInstanceGroups().forEach(group -> sizes.put(group.getId(), sizeOf(group)));
+        cluster.getInstanceFleets().forEach(fleet -> sizes.put(fleet.getId(), sizeOf(fleet)));
+        return sizes;
+    }
+
+    private static List<Integer> sizeOf(EmrInstanceGroup group) {
+        return List.of(group.getRequestedInstanceCount());
+    }
+
+    private static List<Integer> sizeOf(EmrInstanceFleet fleet) {
+        return List.of(fleet.getTargetOnDemandCapacity(), fleet.getTargetSpotCapacity());
     }
 
     private static void releaseInstanceCapacity(EmrCluster cluster) {

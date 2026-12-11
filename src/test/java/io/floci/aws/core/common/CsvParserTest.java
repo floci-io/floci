@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -79,8 +80,8 @@ class CsvParserTest {
     }
 
     /**
-     * S3 Select and Athena read line by line and expect a backslash to stay put, so the backslash
-     * rules above must not reach parseLine.
+     * S3 Select expects a backslash to stay put, so the backslash rules above must not reach
+     * parseLine.
      */
     @Test
     void parseLineKeepsBackslashesLiteral() {
@@ -95,5 +96,62 @@ class CsvParserTest {
     @Test
     void parseLineReturnsOneEmptyFieldForAnEmptyLine() {
         assertEquals(List.of(""), CsvParser.parseLine(""));
+    }
+
+    @Test
+    void parseRecordsWithNullsReadsAnUnquotedEmptyFieldAsNull() {
+        assertEquals(List.of(Arrays.asList(null, "", "a", null)), CsvParser.parseRecordsWithNulls(",\"\",a,\n"));
+    }
+
+    @Test
+    void parseRecordsWithNullsKeepsQuotedFieldsAndInnerQuotes() {
+        assertEquals(List.of(List.of("b,c", "x\"y", "")),
+                CsvParser.parseRecordsWithNulls("\"b,c\",\"x\"\"y\",\"\"\n"));
+    }
+
+    @Test
+    void parseRecordsWithNullsKeepsAQuotedLineBreakInItsRecord() {
+        assertEquals(List.of(List.of("t", "i"), List.of("a\nb", "1")),
+                CsvParser.parseRecordsWithNulls("t,i\n\"a\nb\",1\n"));
+    }
+
+    @Test
+    void parseRecordsWithNullsSplitsAtACrlfButKeepsOneInsideQuotes() {
+        assertEquals(List.of(List.of("t", "i"), List.of("a\r\nb", "1")),
+                CsvParser.parseRecordsWithNulls("t,i\r\n\"a\r\nb\",1\r\n"));
+    }
+
+    @Test
+    void parseRecordsWithNullsKeepsBackslashesLiteral() {
+        assertEquals(List.of(List.of("C:\\Users\\x", "a\\\"b")),
+                CsvParser.parseRecordsWithNulls("C:\\Users\\x,\"a\\\"\"b\"\n"));
+    }
+
+    /** A one column row holding NULL is written as an empty line, and it is still a row. */
+    @Test
+    void parseRecordsWithNullsReadsAnEmptyLineAsARowHoldingNull() {
+        List<String> nullRow = Arrays.asList((String) null);
+        assertEquals(List.of(List.of("t"), nullRow, List.of("x"), nullRow),
+                CsvParser.parseRecordsWithNulls("t\n\nx\n\n"));
+    }
+
+    @Test
+    void parseRecordsWithNullsStartsNoRecordAfterTheFinalLineBreak() {
+        assertEquals(List.of(List.of("a", "b")), CsvParser.parseRecordsWithNulls("a,b\n"));
+        assertEquals(List.of(List.of("a", "b")), CsvParser.parseRecordsWithNulls("a,b"));
+    }
+
+    /** Only an empty last line ends the document: spaces or a quoted empty string are still a row. */
+    @Test
+    void parseRecordsWithNullsKeepsALastLineThatIsNotEmpty() {
+        assertEquals(List.of(List.of("t"), List.of(" ")), CsvParser.parseRecordsWithNulls("t\n \n"));
+        assertEquals(List.of(List.of("t"), List.of(" ")), CsvParser.parseRecordsWithNulls("t\n "));
+        assertEquals(List.of(List.of("t"), List.of("")), CsvParser.parseRecordsWithNulls("t\n\"\"\n"));
+        assertEquals(List.of(List.of("t"), List.of("")), CsvParser.parseRecordsWithNulls("t\n\"\""));
+    }
+
+    @Test
+    void parseRecordsWithNullsReturnsNoRecordForAnEmptyDocument() {
+        assertEquals(List.of(), CsvParser.parseRecordsWithNulls(""));
     }
 }

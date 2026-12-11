@@ -526,6 +526,8 @@ floci:
       restore-completion-delay-seconds: 0   # FLOCI_SERVICES_S3_RESTORE_COMPLETION_DELAY_SECONDS
       lifecycle-sweep-enabled: true          # FLOCI_SERVICES_S3_LIFECYCLE_SWEEP_ENABLED - apply lifecycle expiration rules in the background
       lifecycle-sweep-interval-seconds: 60   # FLOCI_SERVICES_S3_LIFECYCLE_SWEEP_INTERVAL_SECONDS
+      server-access-logs-enabled: true       # FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_ENABLED - deliver server access logs for buckets with logging configured
+      server-access-logs-flush-interval-seconds: 60  # FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
     dynamodb:
       enabled: true
       vector-index-allocation-seconds: 4   # FLOCI_SERVICES_DYNAMODB_VECTOR_INDEX_ALLOCATION_SECONDS. Resource allocation phase of a vector index added by UpdateTable.
@@ -665,6 +667,7 @@ floci:
       default-image: "valkey/valkey:8"
       default-memcached-image: "memcached:1.6"
       shell-less-backend: false
+      shell-less-backend-dbfilename: dump.rdb
       otel-metrics-enabled: false   # FLOCI_SERVICES_ELASTICACHE_OTEL_METRICS_ENABLED - emit Valkey replication groups' OpenTelemetry metrics to CloudWatch
     memorydb:
       enabled: true
@@ -760,6 +763,8 @@ floci:
       enabled: true
     emr:
       enabled: true
+      cloudwatch-metrics-enabled: true      # FLOCI_SERVICES_EMR_CLOUDWATCH_METRICS_ENABLED - publish AWS/ElasticMapReduce cluster metrics to CloudWatch every five minutes
+      managed-scaling-enabled: true         # FLOCI_SERVICES_EMR_MANAGED_SCALING_ENABLED - resize clusters with a ManagedScalingPolicy once a minute
       cluster-startup-delay-seconds: 0      # 0 = a cluster is ready as soon as it is created
       step-duration-seconds: 0              # 0 = a step completes as soon as it starts
       cluster-termination-delay-seconds: 0  # 0 = a cluster is TERMINATED as soon as it is TERMINATING
@@ -774,6 +779,10 @@ floci:
         enabled: false                      # true = add Apache Pig, downloaded, to a docker cluster that installs Pig
         # urls: https://dlcdn.apache.org/pig/pig-0.18.0/pig-0.18.0.tar.gz,https://archive.apache.org/dist/pig/pig-0.18.0/pig-0.18.0.tar.gz
         # sha256: 6845adb936a3c3bcc71451765953cae4103e410ba2f6c5a47cc9becade0a434a
+      sqoop:
+        enabled: false                      # true = add Apache Sqoop, downloaded, to a docker cluster that installs Sqoop
+        # urls: https://archive.apache.org/dist/sqoop/1.4.7/sqoop-1.4.7.bin__hadoop-2.6.0.tar.gz
+        # sha512: b8330e5a1f8c84b406b9acc9834a53aeea6f8af30b7d4cc973788147796826640f4fbbf6c6da42f3cbd67f66f125c9971a131c4e6aa37e3011225bbf04638426
       trino:
         enabled: false                      # true = run Trino on a docker cluster that installs Trino
         # image: trinodb/trino:%s           # %s = the release's Trino version
@@ -792,6 +801,13 @@ floci:
         # sha512: c46b2af0aa688a5ca3517fe386706532b9e5818f0d6b85d0cd9dbbd2c3353e81093815701a16ee927bb612f6321c2c2c7b785a0a62d353f0837c75ac177286ed
         # query-server-urls: https://archive.apache.org/dist/phoenix/phoenix-queryserver-6.0.0/phoenix-queryserver-6.0.0-bin.tar.gz
         # query-server-sha512: 6e63be6784cd3613719b41c25d6e767c44bcc1d899081d92d49afce7e5e1a7bed4351521f1b385448770a45605ec73ba8af115f4b875d4140aa792142b840d59
+      livy:
+        enabled: false                      # true = run Apache Livy's server on a docker cluster that installs Livy
+        # urls: https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/apache-livy-0.8.0-incubating_2.12-bin.zip
+        # sha512: 467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f8937b0fea6e8179242a5f1a6ce29ba7b1d4f
+      flink:
+        enabled: false                      # true = add EMR's Flink to a docker cluster that installs Flink
+        # image-template: public.ecr.aws/emr-on-eks/flink/%s-flink:latest   # %s = the cluster's release label
       presto:
         enabled: false                      # true = run PrestoDB on a docker cluster that installs Presto
         # image: prestodb/presto:%s         # %s = the release's Presto version
@@ -908,6 +924,14 @@ floci:
       proxy-base-port: 9400
       proxy-max-port: 9499
       keep-running-on-shutdown: false
+      # Opt-in: run the OpenSearch Security plugin in domains created with fine-grained
+      # access control, with an internal master user or an IAM master ARN.
+      # FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED
+      fine-grained-access-control:
+        enabled: false
+        # The SigV4 fronts of those domains listen here, in Floci; their Endpoint names one.
+        proxy-base-port: 9500
+        proxy-max-port: 9599
     ec2:
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
@@ -942,6 +966,18 @@ floci:
       # Bound instance containers to their instance type's CPU and memory limits from the catalog.
       # FLOCI_SERVICES_EC2_INSTANCE_RESOURCE_LIMITS
       instance-resource-limits: true
+      gpu:
+        # Off by default: an existing deployment keeps launching CPU-only
+        # containers. How many GPUs an EC2 type has is shipped in
+        # ec2/instance-type-gpus.yaml; this is only about which of this
+        # machine's devices Floci may hand out.
+        enabled: false
+        # cdi | device-ids | count. Podman resolves only cdi, and accepts
+        # count while attaching no device, so cdi fails loudly instead.
+        mode: cdi
+        # Required for cdi and device-ids modes; unset allows no device.
+        # devices:
+        #   - nvidia.com/gpu=GPU-<uuid>
       aws-faithful-private-ip: false
       # Floci in a container: report an instance's address on Floci's own Docker network as its
       # public IP. FLOCI_SERVICES_EC2_PUBLIC_IP_FROM_SERVICE_NETWORK
@@ -1039,6 +1075,11 @@ floci:
         # api-key: sk-...
         # default-model: llama3
         # model-mapping: "anthropic.claude-3-sonnet-20240229-v1:0=claude-3-sonnet"
+      cli:
+        request-timeout-seconds: 300
+        max-concurrency: 4     # commands running at once; more requests wait in order
+        # command: /usr/local/bin/my-bedrock-command
+        # args: ["--flag", "value"]
     eks:
       enabled: true
       mock: false
@@ -1090,6 +1131,8 @@ floci:
       mock: false
       backend-keep-alive: true
       backend-keep-alive-timeout-seconds: 60
+      access-logs-enabled: true                    # FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED; false = access_logs.s3.* is stored but nothing is delivered
+      access-logs-flush-interval-seconds: 60       # FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
       # addresses-in-vpc: false                 # FLOCI_SERVICES_ELBV2_ADDRESSES_IN_VPC; true = an ALB or NLB gets its own address in each subnet, serving every listener, and its DNS name resolves to them
 
       alb-zone-rule: ${FLOCI_SERVICES_ELBV2_ALB_ZONE_RULE:aws}
@@ -1100,6 +1143,9 @@ floci:
     codebuild:
       enabled: true
       # docker-network: floci-network
+      # A build with privilegedMode runs its container with host-level privilege, which can take
+      # over the Docker host; such builds are refused unless this is on.
+      allow-privileged-containers: false       # FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS
     sagemaker:
       enabled: true
       # docker-network: floci-network
@@ -1201,7 +1247,7 @@ floci:
       vtl-timeout-millis: 5000             # Maximum wall-clock time a VTL resolver template may spend evaluating before it fails
       # graphql-url: http://floci-graphql:8181  # set to skip sidecar container management
       # Exact version on purpose: a cached :latest is never re-pulled. Published from floci-io/floci-sidecars.
-      graphql-image: "floci/floci-sidecar-graphql:0.2.0"
+      graphql-image: "floci/floci-sidecar-graphql:0.2.1"
       js-runtime:
         # The Node image that evaluates APPSYNC_JS resolver code. Pinned here rather than only in
         # EmulatorConfig so CI can prefetch it the same way it does the sidecar pins.

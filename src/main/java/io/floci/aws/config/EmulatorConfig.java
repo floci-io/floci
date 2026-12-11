@@ -332,7 +332,7 @@ public interface EmulatorConfig {
     }
 
     interface StorageConfig {
-        @WithDefault("hybrid")
+        @WithDefault("memory")
         String mode();
 
         @WithDefault("./data")
@@ -1538,6 +1538,14 @@ public interface EmulatorConfig {
         boolean enabled();
 
         Optional<String> dockerNetwork();
+
+        /**
+         * Allow builds whose project or StartBuild override sets {@code privilegedMode} to run their
+         * container with host-level privilege. Off by default: such a container can take over the
+         * Docker host, so a build asking for it is refused until an operator opts in.
+         */
+        @WithDefault("false")
+        boolean allowPrivilegedContainers();
     }
 
     interface BatchServiceConfig {
@@ -1556,56 +1564,59 @@ public interface EmulatorConfig {
 
         Optional<String> dockerNetwork();
 
+        /** Whether, and how, this host lends its accelerators to training containers. */
         GpuConfig gpu();
+    }
+
+    /**
+     * Whether, and how, this host lends its accelerators to the containers of one service.
+     * SageMaker training jobs and EC2 instances each carry their own copy, so turning GPUs on
+     * for one never hands them to the other.
+     *
+     * <p>How many GPUs an instance type has is an AWS fact and lives in the service's shipped
+     * catalog; this covers only the local decision of which devices Floci may use.
+     */
+    interface GpuConfig {
+        /**
+         * Off by default, so an existing deployment keeps launching CPU-only
+         * containers exactly as before.
+         */
+        @WithDefault("false")
+        boolean enabled();
 
         /**
-         * Whether, and how, this host lends its accelerators to training containers.
+         * How the device request is expressed on the wire, because daemons disagree.
          *
-         * <p>How many GPUs an instance type has is an AWS fact and lives in the shipped
-         * catalog; this covers only the local decision of which devices Floci may use.
+         * <p>Defaults to {@code cdi}: Podman resolves only that form, and accepts the
+         * {@code count} form while attaching no device
+         * (containers/podman#22645). Preferring CDI means a misconfiguration fails
+         * the container start instead of silently running on CPU. Use {@code count}
+         * or {@code device-ids} against Docker.
          */
-        interface GpuConfig {
-            /**
-             * Off by default, so an existing deployment keeps launching CPU-only
-             * containers exactly as before.
-             */
-            @WithDefault("false")
-            boolean enabled();
+        @WithDefault("cdi")
+        GpuRequestMode mode();
 
-            /**
-             * How the device request is expressed on the wire, because daemons disagree.
-             *
-             * <p>Defaults to {@code cdi}: Podman resolves only that form, and accepts the
-             * {@code count} form while attaching no device
-             * (containers/podman#22645). Preferring CDI means a misconfiguration fails
-             * the container start instead of silently training on CPU. Use {@code count}
-             * or {@code device-ids} against Docker.
-             */
-            @WithDefault("cdi")
-            GpuRequestMode mode();
+        /**
+         * The devices Floci may hand out: CDI names such as
+         * {@code nvidia.com/gpu=GPU-<uuid>} for {@code cdi} mode, or daemon device ids
+         * for {@code device-ids} mode.
+         *
+         * <p>Unset allows no device, so a GPU request in those modes is refused rather than
+         * started. Defaulting to "every device the daemon exposes" would be the wrong
+         * behaviour on a machine sharing GPUs with other workloads.
+         *
+         * <p>Ignored in {@code count} mode, where the daemon does the choosing.
+         *
+         * <p>Optional rather than a defaulted list because SmallRye rejects an empty
+         * string as a collection default: unset simply means no device is allowed.
+         */
+        Optional<List<String>> devices();
+    }
 
-            /**
-             * The devices Floci may hand out: CDI names such as
-             * {@code nvidia.com/gpu=GPU-<uuid>} for {@code cdi} mode, or daemon device ids
-             * for {@code device-ids} mode.
-             *
-             * <p>Unset allows no device, so a training job in those modes fails rather than
-             * starting. Defaulting to "every device the daemon exposes" would be the wrong
-             * behaviour on a machine sharing GPUs with other workloads.
-             *
-             * <p>Ignored in {@code count} mode, where the daemon does the choosing.
-             *
-             * <p>Optional rather than a defaulted list because SmallRye rejects an empty
-             * string as a collection default: unset simply means no device is allowed.
-             */
-            Optional<List<String>> devices();
-        }
-
-        enum GpuRequestMode {
-            CDI,
-            DEVICE_IDS,
-            COUNT
-        }
+    enum GpuRequestMode {
+        CDI,
+        DEVICE_IDS,
+        COUNT
     }
 
     interface CodeDeployServiceConfig {
@@ -1747,6 +1758,22 @@ public interface EmulatorConfig {
          */
         @WithDefault("60")
         long lifecycleSweepIntervalSeconds();
+
+        /**
+         * Delivers server access logs for the buckets whose {@code PutBucketLogging} configuration enables them, as
+         * objects in the target bucket. When off, the configuration is stored and returned but nothing is delivered.
+         * Env: FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_ENABLED
+         */
+        @WithDefault("true")
+        boolean serverAccessLogsEnabled();
+
+        /**
+         * How often pending server access log records are delivered. S3 delivers them within a few hours, on a
+         * best-effort basis; the default here keeps dev and CI feedback fast, as CloudTrail's flush interval does.
+         * Env: FLOCI_SERVICES_S3_SERVER_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
+         */
+        @WithDefault("60")
+        int serverAccessLogsFlushIntervalSeconds();
     }
 
     interface DynamoDbServiceConfig {
@@ -2460,6 +2487,21 @@ public interface EmulatorConfig {
         @WithDefault("true")
         boolean enabled();
 
+        /**
+         * Publish the AWS/ElasticMapReduce CloudWatch metrics of every running or waiting cluster every five minutes.
+         * Env: FLOCI_SERVICES_EMR_CLOUDWATCH_METRICS_ENABLED
+         */
+        @WithDefault("true")
+        boolean cloudwatchMetricsEnabled();
+
+        /**
+         * Resize the core and task nodes of every running or waiting cluster with a ManagedScalingPolicy once a minute,
+         * within the policy's limits, as managed scaling does.
+         * Env: FLOCI_SERVICES_EMR_MANAGED_SCALING_ENABLED
+         */
+        @WithDefault("true")
+        boolean managedScalingEnabled();
+
         @WithDefault("emr-7.5.0")
         String defaultReleaseLabel();
 
@@ -2535,6 +2577,9 @@ public interface EmulatorConfig {
         /** Apache Pig for a {@code docker} cluster's Pig steps, which no AWS image carries; off unless enabled. */
         EmrPigConfig pig();
 
+        /** Apache Sqoop for a {@code docker} cluster's Sqoop steps, which no AWS image carries; off unless enabled. */
+        EmrSqoopConfig sqoop();
+
         /** Trino on a {@code docker} cluster's primary node, which no AWS image carries; off unless enabled. */
         EmrTrinoConfig trino();
 
@@ -2548,6 +2593,12 @@ public interface EmulatorConfig {
 
         /** Apache Phoenix on a {@code docker} cluster's HBase, which no AWS image carries; off unless enabled. */
         EmrPhoenixConfig phoenix();
+
+        /** Apache Livy's server on a {@code docker} cluster, which no AWS image carries; off unless enabled. */
+        EmrLivyConfig livy();
+
+        /** EMR's Flink on a {@code docker} cluster, from AWS's own Flink image, a large pull; off unless enabled. */
+        EmrFlinkConfig flink();
 
         /**
          * When true, Floci removes, in the {@code docker} runner mode, every EMR step driver and bootstrap
@@ -2591,6 +2642,38 @@ public interface EmulatorConfig {
          */
         @WithDefault("6845adb936a3c3bcc71451765953cae4103e410ba2f6c5a47cc9becade0a434a")
         String sha256();
+    }
+
+    interface EmrSqoopConfig {
+        /**
+         * When true, a {@code docker} cluster that runs YARN, whose {@code Applications} name Sqoop, of a release that
+         * has it ({@code emr-7.4.0} or earlier), has Apache Sqoop in the image its steps run in, downloaded from
+         * {@link #urls()} when Floci makes that image, and its Sqoop steps run it. Off by default, as the download is
+         * Apache's, not AWS's.
+         *
+         * Env var: FLOCI_SERVICES_EMR_SQOOP_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * Where Floci downloads Apache Sqoop's binary distribution from, the first that answers: Apache's archive,
+         * which keeps the releases of a retired project such as Sqoop.
+         *
+         * Env var: FLOCI_SERVICES_EMR_SQOOP_URLS
+         */
+        @WithDefault("https://archive.apache.org/dist/sqoop/1.4.7/sqoop-1.4.7.bin__hadoop-2.6.0.tar.gz")
+        List<String> urls();
+
+        /**
+         * The SHA-512 of the distribution {@link #urls()} name, which Apache signs but publishes only an MD5 of; one
+         * downloaded with another fails the step, and no image is made of it.
+         *
+         * Env var: FLOCI_SERVICES_EMR_SQOOP_SHA512
+         */
+        @WithDefault("b8330e5a1f8c84b406b9acc9834a53aeea6f8af30b7d4cc973788147796826640f4fbbf6c6da42f3cbd67f66f125c99"
+                + "71a131c4e6aa37e3011225bbf04638426")
+        String sha512();
     }
 
     interface EmrTrinoConfig {
@@ -2737,6 +2820,59 @@ public interface EmulatorConfig {
         @WithDefault("6e63be6784cd3613719b41c25d6e767c44bcc1d899081d92d49afce7e5e1a7bed4351521f1b385448770a45605ec73ba"
                 + "8af115f4b875d4140aa792142b840d59")
         String queryServerSha512();
+    }
+
+    interface EmrLivyConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name Livy runs Apache Livy's server, its
+         * sessions and batches YARN applications on the cluster, downloaded once per cluster image. Off by default, as
+         * the download is about 60 MB.
+         *
+         * Env var: FLOCI_SERVICES_EMR_LIVY_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * Where Floci downloads Apache Livy's binary distribution for Scala 2.12 from, the first that answers: Apache's
+         * archive, which keeps every release, 0.8.0-incubating being the newest release's Livy.
+         *
+         * Env var: FLOCI_SERVICES_EMR_LIVY_URLS
+         */
+        @WithDefault("https://archive.apache.org/dist/incubator/livy/0.8.0-incubating/"
+                + "apache-livy-0.8.0-incubating_2.12-bin.zip")
+        List<String> urls();
+
+        /**
+         * The SHA-512 of the distribution {@link #urls()} name; one downloaded with another fails what needs the
+         * cluster's image, its steps and Livy's server, and no image is made of it.
+         *
+         * Env var: FLOCI_SERVICES_EMR_LIVY_SHA512
+         */
+        @WithDefault("467c977d4c72c67c2f7fa08134b9d0eeb5123b843cba67b5840620dba521e7f8cd532e7ab00b97b3e73cd737658f89"
+                + "37b0fea6e8179242a5f1a6ce29ba7b1d4f")
+        String sha512();
+    }
+
+    interface EmrFlinkConfig {
+        /**
+         * When true, a {@code docker} cluster whose {@code Applications} name Flink has EMR's Flink in the image its
+         * steps and YARN run in, taken from {@link #imageTemplate()} when Floci makes that image, so its steps run
+         * {@code flink-yarn-session} and {@code flink}. Off by default, as the image is about 5 GB to pull.
+         *
+         * Env var: FLOCI_SERVICES_EMR_FLINK_ENABLED
+         */
+        @WithDefault("false")
+        boolean enabled();
+
+        /**
+         * The image EMR's Flink comes from, {@code %s} the cluster's release label: by default AWS's Amazon EMR on EKS
+         * Flink image of the release, which has it where an EMR cluster does, in {@code /usr/lib/flink}.
+         *
+         * Env var: FLOCI_SERVICES_EMR_FLINK_IMAGE_TEMPLATE
+         */
+        @WithDefault("public.ecr.aws/emr-on-eks/flink/%s-flink:latest") // partition-literal: configurable; ECR Public exists only in the commercial partition
+        String imageTemplate();
     }
 
     interface EmrPrestoConfig {
@@ -3186,6 +3322,42 @@ public interface EmulatorConfig {
 
         @WithDefault("false")
         boolean keepRunningOnShutdown();
+
+        /** Opt-in fine-grained access control for the domains that enable it. */
+        FineGrainedAccessControlConfig fineGrainedAccessControl();
+
+        interface FineGrainedAccessControlConfig {
+            /**
+             * When true, an OpenSearch domain created with {@code AdvancedSecurityOptions} enabled, with an internal
+             * master user or an IAM master ARN, runs the OpenSearch Security plugin, which enforces its users, roles
+             * and role mappings and serves their {@code _plugins/_security} APIs. Off by default: a domain container
+             * runs with the plugin disabled, whatever its {@code AdvancedSecurityOptions} say. A domain created while
+             * it was on keeps the plugin when it is turned off later, as AWS doesn't let fine-grained access control
+             * be disabled.
+             *
+             * Env var: FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED
+             */
+            @WithDefault("false")
+            boolean enabled();
+
+            /**
+             * First port of the range the SigV4 fronts of fine-grained domains listen on, in Floci itself: a domain
+             * created with fine-grained access control answers its {@code Endpoint} on one of them, where a request
+             * signed for {@code es} reaches the Security plugin as the IAM identity that signed it.
+             *
+             * Env var: FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_BASE_PORT
+             */
+            @WithDefault("9500")
+            int proxyBasePort();
+
+            /**
+             * Last port of the range the SigV4 fronts of fine-grained domains listen on.
+             *
+             * Env var: FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_MAX_PORT
+             */
+            @WithDefault("9599")
+            int proxyMaxPort();
+        }
     }
 
     interface EcsServiceConfig {
@@ -3333,13 +3505,43 @@ public interface EmulatorConfig {
 
         /**
          * Converse/InvokeModel backend: "stub" (default, hardcoded response, no
-         * external calls) or "proxy" (forwards Converse to an OpenAI-compatible
-         * /chat/completions endpoint; see {@link BedrockProxyConfig}).
+         * external calls), "proxy" (forwards Converse to an OpenAI-compatible
+         * /chat/completions endpoint; see {@link BedrockProxyConfig}) or "cli"
+         * (runs a configured local command per Converse request; see
+         * {@link BedrockCliConfig}).
          */
         @WithDefault("stub")
         String backend();
 
         BedrockProxyConfig proxy();
+
+        BedrockCliConfig cli();
+    }
+
+    interface BedrockCliConfig {
+        /**
+         * Executable run once per Converse request when backend=cli: an absolute path, or a
+         * name found on Floci's PATH. Run directly, never through a shell. Required when
+         * backend=cli.
+         */
+        Optional<String> command();
+
+        /** Arguments passed to the command, in order. */
+        Optional<List<String>> args();
+
+        /**
+         * How long one request may run, from starting the command to its last event, before
+         * Floci stops the command and fails the request with ModelTimeoutException.
+         */
+        @WithDefault("300")
+        int requestTimeoutSeconds();
+
+        /**
+         * How many commands may run at once. Further requests wait in arrival order, and the wait
+         * counts toward request-timeout-seconds.
+         */
+        @WithDefault("4")
+        int maxConcurrency();
     }
 
     interface BedrockProxyConfig {
@@ -3525,7 +3727,7 @@ public interface EmulatorConfig {
         /** When set, Floci uses this URL and skips GraphQL sidecar container management. */
         Optional<String> graphqlUrl();
 
-        @WithDefault("floci/floci-sidecar-graphql:0.2.0")
+        @WithDefault("floci/floci-sidecar-graphql:0.2.1")
         String graphqlImage();
 
         JsRuntimeConfig jsRuntime();
@@ -4406,6 +4608,12 @@ public interface EmulatorConfig {
         @WithDefault("true")
         boolean instanceResourceLimits();
 
+        /**
+         * Whether, and how, this host lends its accelerators to the containers of GPU instance
+         * types. How many GPUs each type has is shipped in {@code ec2/instance-type-gpus.yaml}.
+         */
+        GpuConfig gpu();
+
         /** Docker-network backing for VPCs and subnets. */
         VpcNetworksConfig vpcNetworks();
     }
@@ -4549,6 +4757,24 @@ public interface EmulatorConfig {
          */
         @WithDefault("false")
         boolean addressesInVpc();
+
+        /**
+         * Delivers access logs for the Application Load Balancers whose {@code access_logs.s3.*} attributes enable
+         * them, as gzip-compressed objects in the named bucket. When off, the attributes are stored and returned but
+         * nothing is delivered.
+         * Env: FLOCI_SERVICES_ELBV2_ACCESS_LOGS_ENABLED
+         */
+        @WithDefault("true")
+        boolean accessLogsEnabled();
+
+        /**
+         * How often pending access log entries are delivered. Elastic Load Balancing publishes a log file for each
+         * load balancer node every 5 minutes; the default here keeps dev and CI feedback fast, as S3 server access
+         * logs' flush interval does.
+         * Env: FLOCI_SERVICES_ELBV2_ACCESS_LOGS_FLUSH_INTERVAL_SECONDS
+         */
+        @WithDefault("60")
+        int accessLogsFlushIntervalSeconds();
     }
 
     enum AlbZoneRule {

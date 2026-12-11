@@ -6,6 +6,7 @@ import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerHostResolver;
@@ -23,10 +24,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcIpv6CidrBlockAssociation;
 import io.floci.aws.services.eventbridge.EventBridgeService;
-import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.ResourcePolicyProvider;
-import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.rds.container.AutoPauseListener;
@@ -86,6 +84,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 
@@ -144,6 +143,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -211,11 +211,8 @@ class RdsServiceTest {
         kmsService = mock(KmsService.class);
         when(kmsService.describeKey(any(), any())).thenThrow(
                 new AwsException("NotFoundException", "Key not found", 404));
-        doAnswer(invocation -> {
-            KmsKey key = new KmsKey();
-            key.setArn("arn:aws:kms:" + invocation.getArgument(1) + ":123456789012:key/secrets-manager");
-            return key;
-        }).when(kmsService).describeKey(eq("alias/aws/secretsmanager"), any());
+        stubAwsManagedKey("alias/aws/secretsmanager", "secrets-manager");
+        stubAwsManagedKey("alias/aws/rds", "rds");
         config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig servicesConfig = mock(EmulatorConfig.ServicesConfig.class);
         rdsConfig = mock(EmulatorConfig.RdsServiceConfig.class);
@@ -259,6 +256,15 @@ class RdsServiceTest {
                         .map(securityGroups::get)
                         .filter(Objects::nonNull)
                         .toList());
+    }
+
+    /** An AWS managed key's alias resolves to a key of that name in the region asked for. */
+    private void stubAwsManagedKey(String alias, String keyName) {
+        doAnswer(invocation -> {
+            KmsKey key = new KmsKey();
+            key.setArn("arn:aws:kms:" + invocation.getArgument(1) + ":123456789012:key/" + keyName);
+            return key;
+        }).when(kmsService).describeKey(eq(alias), any());
     }
 
     @Test
@@ -382,6 +388,34 @@ class RdsServiceTest {
         } finally {
             rdsService.shutdownInstanceStarts();
         }
+    }
+
+    @Test
+    void resetStopsProxiesBeforeContainers() {
+        io.floci.core.storage.StorageFactory storage = mock();
+        EmulatorInfoController controller = resetController(storage, mock(), List.of(rdsService));
+
+        controller.reset();
+
+        InOrder teardown = inOrder(proxyManager, containerManager, storage);
+        teardown.verify(proxyManager).stopAllForReset();
+        teardown.verify(containerManager).stopAllForReset();
+        teardown.verify(storage).clearAll();
+    }
+
+    @Test
+    void failedRuntimeTeardownLeavesStorageForARetry() {
+        io.floci.core.storage.StorageFactory storage = mock();
+        EmulatorInfoController controller = resetController(storage, mock(), List.of(rdsService));
+        IllegalStateException failure = new IllegalStateException("Docker unavailable");
+        doThrow(failure).doNothing().when(containerManager).stopAllForReset();
+
+        assertSame(failure, assertThrows(IllegalStateException.class, controller::reset));
+        verify(storage, never()).clearAll();
+
+        controller.reset();
+        verify(storage).clearAll();
+        verify(containerManager, times(2)).stopAllForReset();
     }
 
     private EmulatorInfoController resetController(io.floci.core.storage.StorageFactory storage, ContainerTeardown otherContainers,
@@ -899,12 +933,8 @@ class RdsServiceTest {
         when(rdsConfig.proxyBasePort()).thenReturn(rdsPortCandidate);
         when(rdsConfig.proxyMaxPort()).thenReturn(rdsPortCandidate);
         when(rdsConfig.proxyMaxConnections()).thenReturn(10);
-        @SuppressWarnings("unchecked")
-        Instance<ScpProvider> scps = mock(Instance.class);
-        @SuppressWarnings("unchecked")
-        Instance<ResourcePolicyProvider> policies = mock(Instance.class);
         DsqlEndpoint dsql = new DsqlEndpoint(mock(DsqlTlsCertificates.class), mock(IamService.class),
-                mock(IamPolicyEvaluator.class), scps, policies, mock(DsqlPrincipals.class),
+                mock(IamAuthTokenAuthorizer.class), mock(DsqlPrincipals.class),
                 dsqlEndpointConfig(dsqlPort), Clock.systemUTC());
         RdsProxyManager manager = new RdsProxyManager(mock(RdsSigV4Validator.class),
                 mock(RdsProxyTlsCertificates.class), config, RdsBackendGate.OPEN, containerManager);
@@ -8387,6 +8417,64 @@ class RdsServiceTest {
         assertNull(copy.getKmsKeyId());
         assertTrue(restored.isStorageEncrypted());
         assertNull(restored.getKmsKeyId());
+    }
+
+    @Test
+    void anEncryptedInstanceCreatedWithoutAKeyIsEncryptedWithTheDefaultRdsKey() {
+        DbInstance instance = rdsService.beginCreateDbInstance("default-key", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false, false, null,
+                Map.of(), List.of(), null, null, true,
+                new DbInstanceSettings(true, null, null, null, null, null), null, null, null);
+
+        assertTrue(instance.isStorageEncrypted());
+        assertEquals("arn:aws:kms:us-east-1:123456789012:key/rds", instance.getKmsKeyId());
+        assertEquals("arn:aws:kms:us-east-1:123456789012:key/rds",
+                rdsService.getDbInstance("default-key").getKmsKeyId());
+    }
+
+    @Test
+    void anEncryptedInstanceCreatedOutsideTheApiRequestGetsNoDefaultKey() {
+        // CloudFormation and read replicas create through the plain entry point and keep their own key rules
+        DbInstance instance = rdsService.createDbInstance("no-default", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false, false, null,
+                Map.of(), List.of(), null, null, true,
+                new DbInstanceSettings(true, null, null, null, null, null));
+
+        assertTrue(instance.isStorageEncrypted());
+        assertNull(instance.getKmsKeyId());
+        verify(kmsService, never()).describeKey(eq("alias/aws/rds"), any());
+    }
+
+    @Test
+    void anUnencryptedInstanceHasNoKmsKeyAndTheDefaultKeyIsNotLookedUp() {
+        DbInstance instance = rdsService.beginCreateDbInstance("plain", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false, false, null,
+                Map.of(), List.of(), null, null, true,
+                new DbInstanceSettings(null, null, null, null, null, null), null, null, null);
+
+        assertFalse(instance.isStorageEncrypted());
+        assertNull(instance.getKmsKeyId());
+        verify(kmsService, never()).describeKey(eq("alias/aws/rds"), any());
+    }
+
+    @Test
+    void aGivenKmsKeyIsKeptAndTheDefaultKeyIsNotLookedUp() {
+        String given = "arn:aws:kms:us-east-1:123456789012:key/given";
+        KmsKey key = new KmsKey();
+        key.setArn(given);
+        doReturn(key).when(kmsService).describeKey(given, "us-east-1");
+
+        DbInstance instance = rdsService.beginCreateDbInstance("own-key", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false, false, null,
+                Map.of(), List.of(), null, null, true,
+                new DbInstanceSettings(true, given, null, null, null, null), null, null, null);
+
+        assertEquals(given, instance.getKmsKeyId());
+        verify(kmsService, never()).describeKey(eq("alias/aws/rds"), any());
     }
 
     @Test

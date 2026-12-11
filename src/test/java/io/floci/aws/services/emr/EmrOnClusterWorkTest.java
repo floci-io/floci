@@ -15,6 +15,7 @@ import static io.floci.aws.services.emr.EmrServiceFixture.REGION;
 import static io.floci.aws.services.emr.EmrServiceFixture.cluster;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
@@ -158,6 +159,28 @@ class EmrOnClusterWorkTest {
         assertEquals("TERMINATED", fixture.service.describeCluster(id).getState());
     }
 
+    /**
+     * Whether such a cluster is in use, for its AutoTerminationIsClusterIdle, is known only from a look its node
+     * answered: not before the first, nor once a look goes unanswered, until one is answered again.
+     */
+    @Test
+    void whetherItIsIdleIsNotKnownWhileItsNodeHasNotAnsweredTheLook() {
+        EmrCluster spec = release(cluster("on-cluster", true), "emr-7.5.0");
+        spec.setAutoTerminationPolicy("{\"IdleTimeout\":3600}");
+        String id = fixture.service.runJobFlow(spec, REGION).getId();
+
+        assertNull(inUse(id));
+        fixture.pass(Duration.ofSeconds(30));
+        assertEquals(false, inUse(id));
+        fixture.clusterStorage.workFailure = new IllegalStateException("Docker went away");
+        fixture.pass(Duration.ofMinutes(1));
+        assertNull(inUse(id));
+        fixture.clusterStorage.workFailure = null;
+        fixture.clusterStorage.onClusterWork.put(id, ONE_APPLICATION);
+        fixture.pass(Duration.ofMinutes(1));
+        assertEquals(true, inUse(id));
+    }
+
     /** A call that reads a cluster once its idle timeout has ended, before the look then, does not end it. */
     @Test
     void aReadBeforeTheLookAtTheEndOfItsIdleTimeoutDoesNotEndIt() {
@@ -236,6 +259,11 @@ class EmrOnClusterWorkTest {
         assertFalse(EmrClusterLifecycle.busyOnCluster("emr-5.36.2", touched, null, before, at));
         assertTrue(EmrClusterLifecycle.busyOnCluster("emr-6.4.0", touched, null, before, at));
         assertTrue(EmrClusterLifecycle.busyOnCluster("emr-7.5.0", touched, null, before, at));
+    }
+
+    private Boolean inUse(String id) {
+        return fixture.service.metricTargets(false).stream().filter(target -> target.cluster().getId().equals(id))
+                .findFirst().orElseThrow().inUse();
     }
 
     private String waitingCluster(String releaseLabel) {

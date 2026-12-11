@@ -113,4 +113,53 @@ class ThreadStatesTest {
         assertTrue(failure.getMessage().startsWith("the worker never reached [WAITING], it was NEW"),
                 failure.getMessage());
     }
+
+    @Test
+    void monitorTimeoutReportsTheOperationWorkerAndLastState() {
+        Thread worker = Thread.ofPlatform().name("replica-writer").unstarted(() -> {});
+
+        AssertionError failure = assertThrows(AssertionError.class, () ->
+                ThreadStates.assertMonitorBlocked(worker, Duration.ZERO, "DeleteSecret must wait"));
+
+        assertTrue(failure.getMessage().contains("DeleteSecret must wait (replica-writer)"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("it was NEW"), failure.getMessage());
+    }
+
+    @Test
+    void aWorkerThatFinishedDidNotBlockOnTheMonitor() throws InterruptedException {
+        Thread worker = Thread.ofPlatform().name("replica-writer").start(() -> {});
+        worker.join();
+
+        AssertionError failure = assertThrows(AssertionError.class, () ->
+                ThreadStates.assertMonitorBlocked(worker, Duration.ZERO, "DeleteSecret must wait"));
+
+        assertTrue(failure.getMessage().contains("DeleteSecret must wait (replica-writer)"), failure.getMessage());
+        assertTrue(failure.getMessage().contains("TERMINATED"), failure.getMessage());
+    }
+
+    @Test
+    void monitorWaitPropagatesInterruption() {
+        Thread worker = Thread.ofPlatform().unstarted(() -> {});
+        try {
+            Thread.currentThread().interrupt();
+            assertThrows(InterruptedException.class, () ->
+                    ThreadStates.assertMonitorBlocked(worker, Duration.ofSeconds(1), "DeleteSecret must wait"));
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void awaitStatePreservesInterruptionAndReportsTheCause() {
+        Thread worker = Thread.ofPlatform().unstarted(() -> {});
+        try {
+            Thread.currentThread().interrupt();
+            AssertionError failure = assertThrows(AssertionError.class, () -> ThreadStates.awaitState(
+                    worker, EnumSet.of(Thread.State.BLOCKED), Duration.ofSeconds(1), "the writer"));
+            assertTrue(failure.getCause() instanceof InterruptedException);
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
 }

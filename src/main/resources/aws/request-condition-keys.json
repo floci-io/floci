@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_request_condition_keys.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "botocore": "botocore 1.44.18 (local/aws/botocore)",
+    "botocore": "botocore 1.44.22 (local/aws/botocore)",
     "note": "make request-condition-keys-check re-derives members, their shapes and the protocols from botocore; make request-condition-keys-verify checks actions against AWS."
   },
   "actions": {
@@ -15,6 +15,32 @@
     ],
     "appsync:CreateGraphqlApi": [
       "appsync:Visibility"
+    ],
+    "aws-marketplace:ListAgreementCancellationRequests": [
+      "aws-marketplace:AgreementType",
+      "aws-marketplace:PartyType"
+    ],
+    "aws-marketplace:ListAgreementCharges": [
+      "aws-marketplace:AgreementType"
+    ],
+    "aws-marketplace:ListAgreementPaymentRequests": [
+      "aws-marketplace:AgreementType",
+      "aws-marketplace:PartyType"
+    ],
+    "aws-marketplace:ListAssessments": [
+      "aws-marketplace:Catalog"
+    ],
+    "aws-marketplace:ListBillingAdjustmentRequests": [
+      "aws-marketplace:AgreementType"
+    ],
+    "aws-marketplace:ListChangeSets": [
+      "aws-marketplace:Catalog"
+    ],
+    "aws-marketplace:ListEntities": [
+      "aws-marketplace:Catalog"
+    ],
+    "aws-marketplace:StartChangeSet": [
+      "aws-marketplace:Intent"
     ],
     "backup:AssociateBackupVaultMpaApprovalTeam": [
       "backup:MpaApprovalTeamArn"
@@ -96,17 +122,37 @@
     "bedrock-agentcore:UpdatePaymentManager": [
       "bedrock-agentcore:DiscoveryUrl"
     ],
+    "bedrock:Converse": [
+      "bedrock:GuardrailIdentifier",
+      "bedrock:ServiceTier"
+    ],
+    "bedrock:ConverseStream": [
+      "bedrock:GuardrailIdentifier",
+      "bedrock:ServiceTier"
+    ],
+    "bedrock:InvokeModel": [
+      "bedrock:GuardrailIdentifier",
+      "bedrock:ServiceTier"
+    ],
+    "bedrock:InvokeModelWithBidirectionalStream": [],
+    "bedrock:InvokeModelWithResponseStream": [
+      "bedrock:GuardrailIdentifier",
+      "bedrock:ServiceTier"
+    ],
+    "bedrock:StartAsyncInvoke": [],
     "cloudformation:ContinueUpdateRollback": [
       "cloudformation:RoleArn"
     ],
     "cloudformation:CreateChangeSet": [
       "cloudformation:ChangeSetName",
       "cloudformation:DisableValidation",
+      "cloudformation:ResourceTypes",
       "cloudformation:RoleArn",
       "cloudformation:TemplateUrl"
     ],
     "cloudformation:CreateStack": [
       "cloudformation:DisableValidation",
+      "cloudformation:ResourceTypes",
       "cloudformation:RoleArn",
       "cloudformation:StackPolicyUrl",
       "cloudformation:TemplateUrl"
@@ -143,6 +189,7 @@
     ],
     "cloudformation:UpdateStack": [
       "cloudformation:DisableValidation",
+      "cloudformation:ResourceTypes",
       "cloudformation:RoleArn",
       "cloudformation:StackPolicyUrl",
       "cloudformation:TemplateUrl"
@@ -178,19 +225,101 @@
       "cloudwatch:ResourceArn"
     ],
     "codebuild:CreateFleet": [
+      "codebuild:computeConfiguration.disk",
+      "codebuild:computeConfiguration.instanceType",
+      "codebuild:computeConfiguration.machineType",
+      "codebuild:computeConfiguration.memory",
+      "codebuild:computeConfiguration.vCpu",
       "codebuild:computeType",
       "codebuild:environmentType",
       "codebuild:fleetServiceRole",
-      "codebuild:imageId"
+      "codebuild:imageId",
+      "codebuild:vpcConfig.securityGroupIds",
+      "codebuild:vpcConfig.subnets",
+      "codebuild:vpcConfig.vpcId"
     ],
     "codebuild:CreateProject": [
+      "codebuild:artifacts.bucketOwnerAccess",
+      "codebuild:artifacts.encryptionDisabled",
+      "codebuild:artifacts.location",
       "codebuild:autoRetryLimit",
+      "codebuild:buildBatchConfig.restrictions.computeTypesAllowed",
+      "codebuild:buildBatchConfig.restrictions.fleetsAllowed",
+      "codebuild:buildBatchConfig.serviceRole",
+      "codebuild:cache.location",
+      "codebuild:cache.modes",
+      "codebuild:cache.type",
       "codebuild:concurrentBuildLimit",
-      "codebuild:encryptionKey"
+      "codebuild:encryptionKey",
+      "codebuild:environment.certificate",
+      "codebuild:environment.computeConfiguration.disk",
+      "codebuild:environment.computeConfiguration.instanceType",
+      "codebuild:environment.computeConfiguration.machineType",
+      "codebuild:environment.computeConfiguration.memory",
+      "codebuild:environment.computeConfiguration.vCpu",
+      "codebuild:environment.computeType",
+      "codebuild:environment.environmentVariables.name",
+      "codebuild:environment.environmentVariables.value",
+      "codebuild:environment.environmentVariables/${name}.value",
+      "codebuild:environment.fleet.fleetArn",
+      "codebuild:environment.image",
+      "codebuild:environment.imagePullCredentialsType",
+      "codebuild:environment.privilegedMode",
+      "codebuild:environment.registryCredential.credential",
+      "codebuild:environment.registryCredential.credentialProvider",
+      "codebuild:environment.type",
+      "codebuild:fileSystemLocations.identifier",
+      "codebuild:fileSystemLocations.location",
+      "codebuild:fileSystemLocations.type",
+      "codebuild:fileSystemLocations/${identifier}.location",
+      "codebuild:fileSystemLocations/${identifier}.type",
+      "codebuild:logsConfig.s3Logs.bucketOwnerAccess",
+      "codebuild:logsConfig.s3Logs.encryptionDisabled",
+      "codebuild:logsConfig.s3Logs.location",
+      "codebuild:logsConfig.s3Logs.status",
+      "codebuild:secondaryArtifacts.artifactIdentifier",
+      "codebuild:secondaryArtifacts.bucketOwnerAccess",
+      "codebuild:secondaryArtifacts.encryptionDisabled",
+      "codebuild:secondaryArtifacts.location",
+      "codebuild:secondaryArtifacts/${artifactIdentifier}.bucketOwnerAccess",
+      "codebuild:secondaryArtifacts/${artifactIdentifier}.encryptionDisabled",
+      "codebuild:secondaryArtifacts/${artifactIdentifier}.location",
+      "codebuild:secondarySources.auth.resource",
+      "codebuild:secondarySources.auth.type",
+      "codebuild:secondarySources.buildStatusConfig.context",
+      "codebuild:secondarySources.buildStatusConfig.targetUrl",
+      "codebuild:secondarySources.insecureSsl",
+      "codebuild:secondarySources.location",
+      "codebuild:secondarySources.sourceIdentifier",
+      "codebuild:secondarySources/${sourceIdentifier}.auth.resource",
+      "codebuild:secondarySources/${sourceIdentifier}.auth.type",
+      "codebuild:secondarySources/${sourceIdentifier}.buildStatusConfig.context",
+      "codebuild:secondarySources/${sourceIdentifier}.buildStatusConfig.targetUrl",
+      "codebuild:secondarySources/${sourceIdentifier}.insecureSsl",
+      "codebuild:secondarySources/${sourceIdentifier}.location",
+      "codebuild:source.auth.resource",
+      "codebuild:source.auth.type",
+      "codebuild:source.buildStatusConfig.context",
+      "codebuild:source.buildStatusConfig.targetUrl",
+      "codebuild:source.insecureSsl",
+      "codebuild:source.location",
+      "codebuild:vpcConfig.securityGroupIds",
+      "codebuild:vpcConfig.subnets",
+      "codebuild:vpcConfig.vpcId"
+    ],
+    "codebuild:CreateReportGroup": [
+      "codebuild:exportConfig.s3Destination.bucket",
+      "codebuild:exportConfig.s3Destination.bucketOwner",
+      "codebuild:exportConfig.s3Destination.encryptionDisabled",
+      "codebuild:exportConfig.s3Destination.encryptionKey",
+      "codebuild:exportConfig.s3Destination.path"
     ],
     "codebuild:CreateWebhook": [
       "codebuild:buildType",
-      "codebuild:manualCreation"
+      "codebuild:manualCreation",
+      "codebuild:scopeConfiguration.domain",
+      "codebuild:scopeConfiguration.name",
+      "codebuild:scopeConfiguration.scope"
     ],
     "codebuild:ImportSourceCredentials": [
       "codebuild:authType",
@@ -203,18 +332,97 @@
       "codebuild:serviceRole"
     ],
     "codebuild:UpdateFleet": [
+      "codebuild:computeConfiguration.disk",
+      "codebuild:computeConfiguration.instanceType",
+      "codebuild:computeConfiguration.machineType",
+      "codebuild:computeConfiguration.memory",
+      "codebuild:computeConfiguration.vCpu",
       "codebuild:computeType",
       "codebuild:environmentType",
       "codebuild:fleetServiceRole",
-      "codebuild:imageId"
+      "codebuild:imageId",
+      "codebuild:vpcConfig.securityGroupIds",
+      "codebuild:vpcConfig.subnets",
+      "codebuild:vpcConfig.vpcId"
     ],
     "codebuild:UpdateProject": [
+      "codebuild:artifacts.bucketOwnerAccess",
+      "codebuild:artifacts.encryptionDisabled",
+      "codebuild:artifacts.location",
       "codebuild:autoRetryLimit",
+      "codebuild:buildBatchConfig.restrictions.computeTypesAllowed",
+      "codebuild:buildBatchConfig.restrictions.fleetsAllowed",
+      "codebuild:buildBatchConfig.serviceRole",
+      "codebuild:cache.location",
+      "codebuild:cache.modes",
+      "codebuild:cache.type",
       "codebuild:concurrentBuildLimit",
-      "codebuild:encryptionKey"
+      "codebuild:encryptionKey",
+      "codebuild:environment.certificate",
+      "codebuild:environment.computeConfiguration.disk",
+      "codebuild:environment.computeConfiguration.instanceType",
+      "codebuild:environment.computeConfiguration.machineType",
+      "codebuild:environment.computeConfiguration.memory",
+      "codebuild:environment.computeConfiguration.vCpu",
+      "codebuild:environment.computeType",
+      "codebuild:environment.environmentVariables.name",
+      "codebuild:environment.environmentVariables.value",
+      "codebuild:environment.environmentVariables/${name}.value",
+      "codebuild:environment.fleet.fleetArn",
+      "codebuild:environment.image",
+      "codebuild:environment.imagePullCredentialsType",
+      "codebuild:environment.privilegedMode",
+      "codebuild:environment.registryCredential.credential",
+      "codebuild:environment.registryCredential.credentialProvider",
+      "codebuild:environment.type",
+      "codebuild:fileSystemLocations.identifier",
+      "codebuild:fileSystemLocations.location",
+      "codebuild:fileSystemLocations.type",
+      "codebuild:fileSystemLocations/${identifier}.location",
+      "codebuild:fileSystemLocations/${identifier}.type",
+      "codebuild:logsConfig.s3Logs.bucketOwnerAccess",
+      "codebuild:logsConfig.s3Logs.encryptionDisabled",
+      "codebuild:logsConfig.s3Logs.location",
+      "codebuild:logsConfig.s3Logs.status",
+      "codebuild:secondaryArtifacts.artifactIdentifier",
+      "codebuild:secondaryArtifacts.bucketOwnerAccess",
+      "codebuild:secondaryArtifacts.encryptionDisabled",
+      "codebuild:secondaryArtifacts.location",
+      "codebuild:secondaryArtifacts/${artifactIdentifier}.bucketOwnerAccess",
+      "codebuild:secondaryArtifacts/${artifactIdentifier}.encryptionDisabled",
+      "codebuild:secondaryArtifacts/${artifactIdentifier}.location",
+      "codebuild:secondarySources.auth.resource",
+      "codebuild:secondarySources.auth.type",
+      "codebuild:secondarySources.buildStatusConfig.context",
+      "codebuild:secondarySources.buildStatusConfig.targetUrl",
+      "codebuild:secondarySources.insecureSsl",
+      "codebuild:secondarySources.location",
+      "codebuild:secondarySources.sourceIdentifier",
+      "codebuild:secondarySources/${sourceIdentifier}.auth.resource",
+      "codebuild:secondarySources/${sourceIdentifier}.auth.type",
+      "codebuild:secondarySources/${sourceIdentifier}.buildStatusConfig.context",
+      "codebuild:secondarySources/${sourceIdentifier}.buildStatusConfig.targetUrl",
+      "codebuild:secondarySources/${sourceIdentifier}.insecureSsl",
+      "codebuild:secondarySources/${sourceIdentifier}.location",
+      "codebuild:source.auth.resource",
+      "codebuild:source.auth.type",
+      "codebuild:source.buildStatusConfig.context",
+      "codebuild:source.buildStatusConfig.targetUrl",
+      "codebuild:source.insecureSsl",
+      "codebuild:source.location",
+      "codebuild:vpcConfig.securityGroupIds",
+      "codebuild:vpcConfig.subnets",
+      "codebuild:vpcConfig.vpcId"
     ],
     "codebuild:UpdateProjectVisibility": [
       "codebuild:projectVisibility"
+    ],
+    "codebuild:UpdateReportGroup": [
+      "codebuild:exportConfig.s3Destination.bucket",
+      "codebuild:exportConfig.s3Destination.bucketOwner",
+      "codebuild:exportConfig.s3Destination.encryptionDisabled",
+      "codebuild:exportConfig.s3Destination.encryptionKey",
+      "codebuild:exportConfig.s3Destination.path"
     ],
     "codebuild:UpdateWebhook": [
       "codebuild:buildType"
@@ -615,6 +823,30 @@
     "inspector2:CreateSbomExport": [
       "inspector2:ExpectedBucketOwner"
     ],
+    "iot:CloseTunnel": [
+      "iot:Delete"
+    ],
+    "iot:CreateDomainConfiguration": [
+      "iot:DomainName"
+    ],
+    "iot:GetConnection": [
+      "iot:IncludeSocketInformation"
+    ],
+    "iot:GetThingConnectivityData": [
+      "iot:IncludeSocketInformation"
+    ],
+    "iot:RotateTunnelAccessToken": [
+      "iot:ClientMode"
+    ],
+    "iot:SendDirectMessage": [
+      "iot:Topic"
+    ],
+    "iotjobsdata:DescribeJobExecution": [
+      "iot:JobId"
+    ],
+    "iotjobsdata:UpdateJobExecution": [
+      "iot:JobId"
+    ],
     "kms:CreateGrant": [
       "kms:GranteePrincipal",
       "kms:GranteeServicePrincipal",
@@ -631,7 +863,8 @@
       "kms:EncapsulationAlgorithm"
     ],
     "kms:Decrypt": [
-      "kms:EncryptionAlgorithm"
+      "kms:EncryptionAlgorithm",
+      "kms:EncryptionContext:${EncryptionContextKey}"
     ],
     "kms:DeriveSharedSecret": [
       "kms:KeyAgreementAlgorithm"
@@ -643,7 +876,20 @@
       "kms:EncapsulationAlgorithm"
     ],
     "kms:Encrypt": [
-      "kms:EncryptionAlgorithm"
+      "kms:EncryptionAlgorithm",
+      "kms:EncryptionContext:${EncryptionContextKey}"
+    ],
+    "kms:GenerateDataKey": [
+      "kms:EncryptionContext:${EncryptionContextKey}"
+    ],
+    "kms:GenerateDataKeyPair": [
+      "kms:EncryptionContext:${EncryptionContextKey}"
+    ],
+    "kms:GenerateDataKeyPairWithoutPlaintext": [
+      "kms:EncryptionContext:${EncryptionContextKey}"
+    ],
+    "kms:GenerateDataKeyWithoutPlaintext": [
+      "kms:EncryptionContext:${EncryptionContextKey}"
     ],
     "kms:GenerateMac": [
       "kms:MacAlgorithm"
@@ -693,6 +939,9 @@
       "lambda:SecurityGroupIds",
       "lambda:SubnetIds"
     ],
+    "lambda:CreateFunctionUrlConfig": [
+      "lambda:FunctionUrlAuthType"
+    ],
     "lambda:CreateNetworkConnector": [
       "lambda:SecurityGroupIds",
       "lambda:SubnetIds"
@@ -703,21 +952,39 @@
     "lambda:CreateWebFunctionEndpoint": [
       "lambda:Request/WebFunctionAuthType"
     ],
+    "lambda:DeleteFunctionUrlConfig": [
+      "lambda:FunctionUrlAuthType"
+    ],
     "lambda:DeleteWebFunctionEndpoint": [
       "lambda:Resource/WebFunctionAuthType"
+    ],
+    "lambda:GetFunctionUrlConfig": [
+      "lambda:FunctionUrlAuthType"
     ],
     "lambda:GetWebFunctionEndpoint": [
       "lambda:Resource/WebFunctionAuthType"
     ],
+    "lambda:InvokeFunctionUrl": [
+      "lambda:FunctionUrlAuthType"
+    ],
     "lambda:InvokeWebFunctionEndpoint": [
       "lambda:Resource/WebFunctionAuthType"
+    ],
+    "lambda:ListFunctionUrlConfigs": [
+      "lambda:FunctionUrlAuthType"
     ],
     "lambda:PutFunctionCodeSigningConfig": [
       "lambda:CodeSigningConfigArn"
     ],
+    "lambda:RemovePermission": [
+      "lambda:FunctionUrlAuthType"
+    ],
     "lambda:UpdateFunctionConfiguration": [
       "lambda:SecurityGroupIds",
       "lambda:SubnetIds"
+    ],
+    "lambda:UpdateFunctionUrlConfig": [
+      "lambda:FunctionUrlAuthType"
     ],
     "lambda:UpdateWebFunctionEndpoint": [
       "lambda:Request/WebFunctionAuthType",
@@ -904,19 +1171,90 @@
     "s3:CreateBucket": [
       "s3:locationconstraint"
     ],
+    "s3tables:CompleteTableMigration": [
+      "s3tables:tableName"
+    ],
     "s3tables:CreateTable": [
       "s3tables:KMSKeyArn",
-      "s3tables:SSEAlgorithm"
+      "s3tables:SSEAlgorithm",
+      "s3tables:namespace"
     ],
     "s3tables:CreateTableBucket": [
       "s3tables:KMSKeyArn",
       "s3tables:SSEAlgorithm"
     ],
-    "s3tables:GetTable": [
+    "s3tables:DeleteNamespace": [
       "s3tables:namespace"
     ],
-    "s3tables:ListTableMigrations": [
+    "s3tables:DeleteTable": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:DeleteTablePolicy": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:DeleteTableReplication": [
+      "s3tables:tableName"
+    ],
+    "s3tables:DisassociateTableReplication": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetChannel": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetNamespace": [
       "s3tables:namespace"
+    ],
+    "s3tables:GetTable": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableData": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableEncryption": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableMaintenanceConfiguration": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableMaintenanceJobStatus": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableMetadataLocation": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableMigration": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTablePolicy": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableRecordExpirationConfiguration": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableRecordExpirationJobStatus": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableReplication": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableReplicationStatus": [
+      "s3tables:tableName"
+    ],
+    "s3tables:GetTableStorageClass": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:ListTableMigrations": [
+      "s3tables:namespace",
+      "s3tables:tableName"
     ],
     "s3tables:ListTables": [
       "s3tables:namespace"
@@ -928,8 +1266,42 @@
     "s3tables:PutTableBucketStorageClass": [
       "s3tables:StorageClass"
     ],
+    "s3tables:PutTableData": [
+      "s3tables:tableName"
+    ],
+    "s3tables:PutTableMaintenanceConfiguration": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:PutTablePolicy": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:PutTableRecordExpirationConfiguration": [
+      "s3tables:tableName"
+    ],
+    "s3tables:PutTableReplication": [
+      "s3tables:tableName"
+    ],
+    "s3tables:PutTableStorageClass": [
+      "s3tables:tableName"
+    ],
+    "s3tables:RenameTable": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
     "s3tables:StartTableMigration": [
       "s3tables:namespace"
+    ],
+    "s3tables:SyncTableMigration": [
+      "s3tables:tableName"
+    ],
+    "s3tables:UpdateTableMetadataLocation": [
+      "s3tables:namespace",
+      "s3tables:tableName"
+    ],
+    "s3tables:UpdateTableMigration": [
+      "s3tables:tableName"
     ],
     "s3vectors:CreateIndex": [
       "s3vectors:kmsKeyArn",
@@ -962,6 +1334,7 @@
       "sagemaker:MaxRuntimeInSeconds"
     ],
     "sagemaker:CreateModelPackage": [
+      "sagemaker:CustomerMetadataProperties/${MetadataKey}",
       "sagemaker:ModelApprovalStatus"
     ],
     "sagemaker:CreateModelQualityJobDefinition": [
@@ -993,6 +1366,9 @@
       "sagemaker:PipelineVersionAlias",
       "sagemaker:PipelineVersionId"
     ],
+    "sagemaker:InvokeEndpoint": [
+      "sagemaker:TargetModel"
+    ],
     "sagemaker:ListPipelineExecutions": [
       "sagemaker:PipelineVersionAlias"
     ],
@@ -1007,6 +1383,7 @@
       "sagemaker:AppNetworkAccessType"
     ],
     "sagemaker:UpdateModelPackage": [
+      "sagemaker:CustomerMetadataProperties/${MetadataKey}",
       "sagemaker:CustomerMetadataPropertiesToRemove",
       "sagemaker:ModelApprovalStatus"
     ],
@@ -1184,7 +1561,8 @@
     "sts:AssumeRole": [
       "sts:ExternalId",
       "sts:RoleSessionName",
-      "sts:SourceIdentity"
+      "sts:SourceIdentity",
+      "sts:TransitiveTagKeys"
     ],
     "sts:AssumeRoleWithSAML": [
       "sts:SourceIdentity"
@@ -1251,6 +1629,18 @@
     "appsync:Visibility": [
       "String"
     ],
+    "aws-marketplace:AgreementType": [
+      "ArrayOfString"
+    ],
+    "aws-marketplace:Catalog": [
+      "String"
+    ],
+    "aws-marketplace:Intent": [
+      "String"
+    ],
+    "aws-marketplace:PartyType": [
+      "String"
+    ],
     "backup:ChangeableForDays": [
       "Numeric"
     ],
@@ -1296,11 +1686,20 @@
     "bedrock-agentcore:userid": [
       "String"
     ],
+    "bedrock:GuardrailIdentifier": [
+      "ARN"
+    ],
+    "bedrock:ServiceTier": [
+      "String"
+    ],
     "cloudformation:ChangeSetName": [
       "String"
     ],
     "cloudformation:DisableValidation": [
       "Bool"
+    ],
+    "cloudformation:ResourceTypes": [
+      "ArrayOfString"
     ],
     "cloudformation:RoleArn": [
       "ARN"
@@ -1320,14 +1719,56 @@
     "cloudwatch:namespace": [
       "String"
     ],
+    "codebuild:artifacts.bucketOwnerAccess": [
+      "String"
+    ],
+    "codebuild:artifacts.encryptionDisabled": [
+      "Bool"
+    ],
+    "codebuild:artifacts.location": [
+      "String"
+    ],
     "codebuild:authType": [
       "String"
     ],
     "codebuild:autoRetryLimit": [
       "Numeric"
     ],
+    "codebuild:buildBatchConfig.restrictions.computeTypesAllowed": [
+      "ArrayOfString"
+    ],
+    "codebuild:buildBatchConfig.restrictions.fleetsAllowed": [
+      "ArrayOfString"
+    ],
+    "codebuild:buildBatchConfig.serviceRole": [
+      "String"
+    ],
     "codebuild:buildType": [
       "String"
+    ],
+    "codebuild:cache.location": [
+      "String"
+    ],
+    "codebuild:cache.modes": [
+      "ArrayOfString"
+    ],
+    "codebuild:cache.type": [
+      "String"
+    ],
+    "codebuild:computeConfiguration.disk": [
+      "Numeric"
+    ],
+    "codebuild:computeConfiguration.instanceType": [
+      "String"
+    ],
+    "codebuild:computeConfiguration.machineType": [
+      "String"
+    ],
+    "codebuild:computeConfiguration.memory": [
+      "Numeric"
+    ],
+    "codebuild:computeConfiguration.vCpu": [
+      "Numeric"
     ],
     "codebuild:computeType": [
       "String"
@@ -1338,7 +1779,88 @@
     "codebuild:encryptionKey": [
       "String"
     ],
+    "codebuild:environment.certificate": [
+      "String"
+    ],
+    "codebuild:environment.computeConfiguration.disk": [
+      "Numeric"
+    ],
+    "codebuild:environment.computeConfiguration.instanceType": [
+      "String"
+    ],
+    "codebuild:environment.computeConfiguration.machineType": [
+      "String"
+    ],
+    "codebuild:environment.computeConfiguration.memory": [
+      "Numeric"
+    ],
+    "codebuild:environment.computeConfiguration.vCpu": [
+      "Numeric"
+    ],
+    "codebuild:environment.computeType": [
+      "String"
+    ],
+    "codebuild:environment.environmentVariables.name": [
+      "ArrayOfString"
+    ],
+    "codebuild:environment.environmentVariables.value": [
+      "ArrayOfString"
+    ],
+    "codebuild:environment.environmentVariables/${name}.value": [
+      "String"
+    ],
+    "codebuild:environment.fleet.fleetArn": [
+      "ARN"
+    ],
+    "codebuild:environment.image": [
+      "String"
+    ],
+    "codebuild:environment.imagePullCredentialsType": [
+      "String"
+    ],
+    "codebuild:environment.privilegedMode": [
+      "Bool"
+    ],
+    "codebuild:environment.registryCredential.credential": [
+      "String"
+    ],
+    "codebuild:environment.registryCredential.credentialProvider": [
+      "String"
+    ],
+    "codebuild:environment.type": [
+      "String"
+    ],
     "codebuild:environmentType": [
+      "String"
+    ],
+    "codebuild:exportConfig.s3Destination.bucket": [
+      "String"
+    ],
+    "codebuild:exportConfig.s3Destination.bucketOwner": [
+      "String"
+    ],
+    "codebuild:exportConfig.s3Destination.encryptionDisabled": [
+      "Bool"
+    ],
+    "codebuild:exportConfig.s3Destination.encryptionKey": [
+      "String"
+    ],
+    "codebuild:exportConfig.s3Destination.path": [
+      "String"
+    ],
+    "codebuild:fileSystemLocations.identifier": [
+      "ArrayOfString"
+    ],
+    "codebuild:fileSystemLocations.location": [
+      "ArrayOfString"
+    ],
+    "codebuild:fileSystemLocations.type": [
+      "ArrayOfString"
+    ],
+    "codebuild:fileSystemLocations/${identifier}.location": [
+      "String"
+    ],
+    "codebuild:fileSystemLocations/${identifier}.type": [
       "String"
     ],
     "codebuild:fleetServiceRole": [
@@ -1347,10 +1869,91 @@
     "codebuild:imageId": [
       "String"
     ],
+    "codebuild:logsConfig.s3Logs.bucketOwnerAccess": [
+      "String"
+    ],
+    "codebuild:logsConfig.s3Logs.encryptionDisabled": [
+      "Bool"
+    ],
+    "codebuild:logsConfig.s3Logs.location": [
+      "String"
+    ],
+    "codebuild:logsConfig.s3Logs.status": [
+      "String"
+    ],
     "codebuild:manualCreation": [
       "Bool"
     ],
     "codebuild:projectVisibility": [
+      "String"
+    ],
+    "codebuild:scopeConfiguration.domain": [
+      "String"
+    ],
+    "codebuild:scopeConfiguration.name": [
+      "String"
+    ],
+    "codebuild:scopeConfiguration.scope": [
+      "String"
+    ],
+    "codebuild:secondaryArtifacts.artifactIdentifier": [
+      "ArrayOfString"
+    ],
+    "codebuild:secondaryArtifacts.bucketOwnerAccess": [
+      "ArrayOfString"
+    ],
+    "codebuild:secondaryArtifacts.encryptionDisabled": [
+      "ArrayOfBool"
+    ],
+    "codebuild:secondaryArtifacts.location": [
+      "ArrayOfString"
+    ],
+    "codebuild:secondaryArtifacts/${artifactIdentifier}.bucketOwnerAccess": [
+      "String"
+    ],
+    "codebuild:secondaryArtifacts/${artifactIdentifier}.encryptionDisabled": [
+      "Bool"
+    ],
+    "codebuild:secondaryArtifacts/${artifactIdentifier}.location": [
+      "String"
+    ],
+    "codebuild:secondarySources.auth.resource": [
+      "ArrayOfString"
+    ],
+    "codebuild:secondarySources.auth.type": [
+      "ArrayOfString"
+    ],
+    "codebuild:secondarySources.buildStatusConfig.context": [
+      "ArrayOfString"
+    ],
+    "codebuild:secondarySources.buildStatusConfig.targetUrl": [
+      "ArrayOfString"
+    ],
+    "codebuild:secondarySources.insecureSsl": [
+      "ArrayOfBool"
+    ],
+    "codebuild:secondarySources.location": [
+      "ArrayOfString"
+    ],
+    "codebuild:secondarySources.sourceIdentifier": [
+      "ArrayOfString"
+    ],
+    "codebuild:secondarySources/${sourceIdentifier}.auth.resource": [
+      "String"
+    ],
+    "codebuild:secondarySources/${sourceIdentifier}.auth.type": [
+      "String"
+    ],
+    "codebuild:secondarySources/${sourceIdentifier}.buildStatusConfig.context": [
+      "String"
+    ],
+    "codebuild:secondarySources/${sourceIdentifier}.buildStatusConfig.targetUrl": [
+      "String"
+    ],
+    "codebuild:secondarySources/${sourceIdentifier}.insecureSsl": [
+      "Bool"
+    ],
+    "codebuild:secondarySources/${sourceIdentifier}.location": [
       "String"
     ],
     "codebuild:serverType": [
@@ -1362,10 +1965,37 @@
     "codebuild:shouldOverwrite": [
       "Bool"
     ],
+    "codebuild:source.auth.resource": [
+      "String"
+    ],
+    "codebuild:source.auth.type": [
+      "String"
+    ],
+    "codebuild:source.buildStatusConfig.context": [
+      "String"
+    ],
+    "codebuild:source.buildStatusConfig.targetUrl": [
+      "String"
+    ],
+    "codebuild:source.insecureSsl": [
+      "Bool"
+    ],
+    "codebuild:source.location": [
+      "String"
+    ],
     "codebuild:token": [
       "String"
     ],
     "codebuild:username": [
+      "String"
+    ],
+    "codebuild:vpcConfig.securityGroupIds": [
+      "ArrayOfString"
+    ],
+    "codebuild:vpcConfig.subnets": [
+      "ArrayOfString"
+    ],
+    "codebuild:vpcConfig.vpcId": [
       "String"
     ],
     "comprehend:FlywheelIterationId": [
@@ -1518,6 +2148,24 @@
     "inspector2:ExpectedBucketOwner": [
       "String"
     ],
+    "iot:ClientMode": [
+      "String"
+    ],
+    "iot:Delete": [
+      "Bool"
+    ],
+    "iot:DomainName": [
+      "String"
+    ],
+    "iot:IncludeSocketInformation": [
+      "Bool"
+    ],
+    "iot:JobId": [
+      "String"
+    ],
+    "iot:Topic": [
+      "String"
+    ],
     "kms:BypassPolicyLockoutSafetyCheck": [
       "Bool"
     ],
@@ -1525,6 +2173,9 @@
       "String"
     ],
     "kms:EncryptionAlgorithm": [
+      "String"
+    ],
+    "kms:EncryptionContext:${EncryptionContextKey}": [
       "String"
     ],
     "kms:ExpirationModel": [
@@ -1716,6 +2367,9 @@
     "s3tables:namespace": [
       "String"
     ],
+    "s3tables:tableName": [
+      "String"
+    ],
     "s3vectors:kmsKeyArn": [
       "ARN"
     ],
@@ -1729,6 +2383,9 @@
       "String"
     ],
     "sagemaker:AuthMode": [
+      "String"
+    ],
+    "sagemaker:CustomerMetadataProperties/${MetadataKey}": [
       "String"
     ],
     "sagemaker:CustomerMetadataPropertiesToRemove": [
@@ -1771,6 +2428,9 @@
       "String"
     ],
     "sagemaker:RootAccess": [
+      "String"
+    ],
+    "sagemaker:TargetModel": [
       "String"
     ],
     "sagemaker:WorkteamArn": [
@@ -1902,6 +2562,9 @@
     "sts:TokenType": [
       "String"
     ],
+    "sts:TransitiveTagKeys": [
+      "ArrayOfString"
+    ],
     "timestream-influxdb:RestoreMode": [
       "String"
     ],
@@ -1938,6 +2601,52 @@
     "appsync:CreateGraphqlApi": {
       "appsync:Visibility": [
         "visibility"
+      ]
+    },
+    "aws-marketplace:ListAgreementCancellationRequests": {
+      "aws-marketplace:AgreementType": [
+        "agreementType"
+      ],
+      "aws-marketplace:PartyType": [
+        "partyType"
+      ]
+    },
+    "aws-marketplace:ListAgreementCharges": {
+      "aws-marketplace:AgreementType": [
+        "agreementType"
+      ]
+    },
+    "aws-marketplace:ListAgreementPaymentRequests": {
+      "aws-marketplace:AgreementType": [
+        "agreementType"
+      ],
+      "aws-marketplace:PartyType": [
+        "partyType"
+      ]
+    },
+    "aws-marketplace:ListAssessments": {
+      "aws-marketplace:Catalog": [
+        "Catalog"
+      ]
+    },
+    "aws-marketplace:ListBillingAdjustmentRequests": {
+      "aws-marketplace:AgreementType": [
+        "agreementType"
+      ]
+    },
+    "aws-marketplace:ListChangeSets": {
+      "aws-marketplace:Catalog": [
+        "Catalog"
+      ]
+    },
+    "aws-marketplace:ListEntities": {
+      "aws-marketplace:Catalog": [
+        "Catalog"
+      ]
+    },
+    "aws-marketplace:StartChangeSet": {
+      "aws-marketplace:Intent": [
+        "Intent"
       ]
     },
     "backup:AssociateBackupVaultMpaApprovalTeam": {
@@ -2088,6 +2797,38 @@
         "authorizerConfiguration.customJWTAuthorizer.discoveryUrl"
       ]
     },
+    "bedrock:Converse": {
+      "bedrock:GuardrailIdentifier": [
+        "{guardrailConfig.guardrailIdentifier}:{guardrailConfig.guardrailVersion}"
+      ],
+      "bedrock:ServiceTier": [
+        "serviceTier.type"
+      ]
+    },
+    "bedrock:ConverseStream": {
+      "bedrock:GuardrailIdentifier": [
+        "{guardrailConfig.guardrailIdentifier}:{guardrailConfig.guardrailVersion}"
+      ],
+      "bedrock:ServiceTier": [
+        "serviceTier.type"
+      ]
+    },
+    "bedrock:InvokeModel": {
+      "bedrock:GuardrailIdentifier": [
+        "{^X-Amzn-Bedrock-GuardrailIdentifier}:{^X-Amzn-Bedrock-GuardrailVersion}"
+      ],
+      "bedrock:ServiceTier": [
+        "^X-Amzn-Bedrock-Service-Tier"
+      ]
+    },
+    "bedrock:InvokeModelWithResponseStream": {
+      "bedrock:GuardrailIdentifier": [
+        "{^X-Amzn-Bedrock-GuardrailIdentifier}:{^X-Amzn-Bedrock-GuardrailVersion}"
+      ],
+      "bedrock:ServiceTier": [
+        "^X-Amzn-Bedrock-Service-Tier"
+      ]
+    },
     "cloudformation:ContinueUpdateRollback": {
       "cloudformation:RoleArn": [
         "RoleARN"
@@ -2100,6 +2841,9 @@
       "cloudformation:DisableValidation": [
         "DisableValidation"
       ],
+      "cloudformation:ResourceTypes": [
+        "ResourceTypes.member.*"
+      ],
       "cloudformation:RoleArn": [
         "RoleARN"
       ],
@@ -2110,6 +2854,9 @@
     "cloudformation:CreateStack": {
       "cloudformation:DisableValidation": [
         "DisableValidation"
+      ],
+      "cloudformation:ResourceTypes": [
+        "ResourceTypes.member.*"
       ],
       "cloudformation:RoleArn": [
         "RoleARN"
@@ -2175,6 +2922,9 @@
       "cloudformation:DisableValidation": [
         "DisableValidation"
       ],
+      "cloudformation:ResourceTypes": [
+        "ResourceTypes.member.*"
+      ],
       "cloudformation:RoleArn": [
         "RoleARN"
       ],
@@ -2236,6 +2986,21 @@
       ]
     },
     "codebuild:CreateFleet": {
+      "codebuild:computeConfiguration.disk": [
+        "computeConfiguration.disk"
+      ],
+      "codebuild:computeConfiguration.instanceType": [
+        "computeConfiguration.instanceType"
+      ],
+      "codebuild:computeConfiguration.machineType": [
+        "computeConfiguration.machineType"
+      ],
+      "codebuild:computeConfiguration.memory": [
+        "computeConfiguration.memory"
+      ],
+      "codebuild:computeConfiguration.vCpu": [
+        "computeConfiguration.vCpu"
+      ],
       "codebuild:computeType": [
         "computeType"
       ],
@@ -2247,17 +3012,235 @@
       ],
       "codebuild:imageId": [
         "imageId"
+      ],
+      "codebuild:vpcConfig.securityGroupIds": [
+        "vpcConfig.securityGroupIds.*"
+      ],
+      "codebuild:vpcConfig.subnets": [
+        "vpcConfig.subnets.*"
+      ],
+      "codebuild:vpcConfig.vpcId": [
+        "vpcConfig.vpcId"
       ]
     },
     "codebuild:CreateProject": {
+      "codebuild:artifacts.bucketOwnerAccess": [
+        "artifacts.bucketOwnerAccess"
+      ],
+      "codebuild:artifacts.encryptionDisabled": [
+        "artifacts.encryptionDisabled"
+      ],
+      "codebuild:artifacts.location": [
+        "artifacts.location"
+      ],
       "codebuild:autoRetryLimit": [
         "autoRetryLimit"
+      ],
+      "codebuild:buildBatchConfig.restrictions.computeTypesAllowed": [
+        "buildBatchConfig.restrictions.computeTypesAllowed.*"
+      ],
+      "codebuild:buildBatchConfig.restrictions.fleetsAllowed": [
+        "buildBatchConfig.restrictions.fleetsAllowed.*"
+      ],
+      "codebuild:buildBatchConfig.serviceRole": [
+        "buildBatchConfig.serviceRole"
+      ],
+      "codebuild:cache.location": [
+        "cache.location"
+      ],
+      "codebuild:cache.modes": [
+        "cache.modes.*"
+      ],
+      "codebuild:cache.type": [
+        "cache.type"
       ],
       "codebuild:concurrentBuildLimit": [
         "concurrentBuildLimit"
       ],
       "codebuild:encryptionKey": [
         "encryptionKey"
+      ],
+      "codebuild:environment.certificate": [
+        "environment.certificate"
+      ],
+      "codebuild:environment.computeConfiguration.disk": [
+        "environment.computeConfiguration.disk"
+      ],
+      "codebuild:environment.computeConfiguration.instanceType": [
+        "environment.computeConfiguration.instanceType"
+      ],
+      "codebuild:environment.computeConfiguration.machineType": [
+        "environment.computeConfiguration.machineType"
+      ],
+      "codebuild:environment.computeConfiguration.memory": [
+        "environment.computeConfiguration.memory"
+      ],
+      "codebuild:environment.computeConfiguration.vCpu": [
+        "environment.computeConfiguration.vCpu"
+      ],
+      "codebuild:environment.computeType": [
+        "environment.computeType"
+      ],
+      "codebuild:environment.environmentVariables.name": [
+        "environment.environmentVariables.*.name"
+      ],
+      "codebuild:environment.environmentVariables.value": [
+        "environment.environmentVariables.*.value"
+      ],
+      "codebuild:environment.environmentVariables/${name}.value": [
+        "environment.environmentVariables.*(name).value"
+      ],
+      "codebuild:environment.fleet.fleetArn": [
+        "environment.fleet.fleetArn"
+      ],
+      "codebuild:environment.image": [
+        "environment.image"
+      ],
+      "codebuild:environment.imagePullCredentialsType": [
+        "environment.imagePullCredentialsType"
+      ],
+      "codebuild:environment.privilegedMode": [
+        "environment.privilegedMode"
+      ],
+      "codebuild:environment.registryCredential.credential": [
+        "environment.registryCredential.credential"
+      ],
+      "codebuild:environment.registryCredential.credentialProvider": [
+        "environment.registryCredential.credentialProvider"
+      ],
+      "codebuild:environment.type": [
+        "environment.type"
+      ],
+      "codebuild:fileSystemLocations.identifier": [
+        "fileSystemLocations.*.identifier"
+      ],
+      "codebuild:fileSystemLocations.location": [
+        "fileSystemLocations.*.location"
+      ],
+      "codebuild:fileSystemLocations.type": [
+        "fileSystemLocations.*.type"
+      ],
+      "codebuild:fileSystemLocations/${identifier}.location": [
+        "fileSystemLocations.*(identifier).location"
+      ],
+      "codebuild:fileSystemLocations/${identifier}.type": [
+        "fileSystemLocations.*(identifier).type"
+      ],
+      "codebuild:logsConfig.s3Logs.bucketOwnerAccess": [
+        "logsConfig.s3Logs.bucketOwnerAccess"
+      ],
+      "codebuild:logsConfig.s3Logs.encryptionDisabled": [
+        "logsConfig.s3Logs.encryptionDisabled"
+      ],
+      "codebuild:logsConfig.s3Logs.location": [
+        "logsConfig.s3Logs.location"
+      ],
+      "codebuild:logsConfig.s3Logs.status": [
+        "logsConfig.s3Logs.status"
+      ],
+      "codebuild:secondaryArtifacts.artifactIdentifier": [
+        "secondaryArtifacts.*.artifactIdentifier"
+      ],
+      "codebuild:secondaryArtifacts.bucketOwnerAccess": [
+        "secondaryArtifacts.*.bucketOwnerAccess"
+      ],
+      "codebuild:secondaryArtifacts.encryptionDisabled": [
+        "secondaryArtifacts.*.encryptionDisabled"
+      ],
+      "codebuild:secondaryArtifacts.location": [
+        "secondaryArtifacts.*.location"
+      ],
+      "codebuild:secondaryArtifacts/${artifactIdentifier}.bucketOwnerAccess": [
+        "secondaryArtifacts.*(artifactIdentifier).bucketOwnerAccess"
+      ],
+      "codebuild:secondaryArtifacts/${artifactIdentifier}.encryptionDisabled": [
+        "secondaryArtifacts.*(artifactIdentifier).encryptionDisabled"
+      ],
+      "codebuild:secondaryArtifacts/${artifactIdentifier}.location": [
+        "secondaryArtifacts.*(artifactIdentifier).location"
+      ],
+      "codebuild:secondarySources.auth.resource": [
+        "secondarySources.*.auth.resource"
+      ],
+      "codebuild:secondarySources.auth.type": [
+        "secondarySources.*.auth.type"
+      ],
+      "codebuild:secondarySources.buildStatusConfig.context": [
+        "secondarySources.*.buildStatusConfig.context"
+      ],
+      "codebuild:secondarySources.buildStatusConfig.targetUrl": [
+        "secondarySources.*.buildStatusConfig.targetUrl"
+      ],
+      "codebuild:secondarySources.insecureSsl": [
+        "secondarySources.*.insecureSsl"
+      ],
+      "codebuild:secondarySources.location": [
+        "secondarySources.*.location"
+      ],
+      "codebuild:secondarySources.sourceIdentifier": [
+        "secondarySources.*.sourceIdentifier"
+      ],
+      "codebuild:secondarySources/${sourceIdentifier}.auth.resource": [
+        "secondarySources.*(sourceIdentifier).auth.resource"
+      ],
+      "codebuild:secondarySources/${sourceIdentifier}.auth.type": [
+        "secondarySources.*(sourceIdentifier).auth.type"
+      ],
+      "codebuild:secondarySources/${sourceIdentifier}.buildStatusConfig.context": [
+        "secondarySources.*(sourceIdentifier).buildStatusConfig.context"
+      ],
+      "codebuild:secondarySources/${sourceIdentifier}.buildStatusConfig.targetUrl": [
+        "secondarySources.*(sourceIdentifier).buildStatusConfig.targetUrl"
+      ],
+      "codebuild:secondarySources/${sourceIdentifier}.insecureSsl": [
+        "secondarySources.*(sourceIdentifier).insecureSsl"
+      ],
+      "codebuild:secondarySources/${sourceIdentifier}.location": [
+        "secondarySources.*(sourceIdentifier).location"
+      ],
+      "codebuild:source.auth.resource": [
+        "source.auth.resource"
+      ],
+      "codebuild:source.auth.type": [
+        "source.auth.type"
+      ],
+      "codebuild:source.buildStatusConfig.context": [
+        "source.buildStatusConfig.context"
+      ],
+      "codebuild:source.buildStatusConfig.targetUrl": [
+        "source.buildStatusConfig.targetUrl"
+      ],
+      "codebuild:source.insecureSsl": [
+        "source.insecureSsl"
+      ],
+      "codebuild:source.location": [
+        "source.location"
+      ],
+      "codebuild:vpcConfig.securityGroupIds": [
+        "vpcConfig.securityGroupIds.*"
+      ],
+      "codebuild:vpcConfig.subnets": [
+        "vpcConfig.subnets.*"
+      ],
+      "codebuild:vpcConfig.vpcId": [
+        "vpcConfig.vpcId"
+      ]
+    },
+    "codebuild:CreateReportGroup": {
+      "codebuild:exportConfig.s3Destination.bucket": [
+        "exportConfig.s3Destination.bucket"
+      ],
+      "codebuild:exportConfig.s3Destination.bucketOwner": [
+        "exportConfig.s3Destination.bucketOwner"
+      ],
+      "codebuild:exportConfig.s3Destination.encryptionDisabled": [
+        "exportConfig.s3Destination.encryptionDisabled"
+      ],
+      "codebuild:exportConfig.s3Destination.encryptionKey": [
+        "exportConfig.s3Destination.encryptionKey"
+      ],
+      "codebuild:exportConfig.s3Destination.path": [
+        "exportConfig.s3Destination.path"
       ]
     },
     "codebuild:CreateWebhook": {
@@ -2266,6 +3249,15 @@
       ],
       "codebuild:manualCreation": [
         "manualCreation"
+      ],
+      "codebuild:scopeConfiguration.domain": [
+        "scopeConfiguration.domain"
+      ],
+      "codebuild:scopeConfiguration.name": [
+        "scopeConfiguration.name"
+      ],
+      "codebuild:scopeConfiguration.scope": [
+        "scopeConfiguration.scope"
       ]
     },
     "codebuild:ImportSourceCredentials": {
@@ -2291,6 +3283,21 @@
       ]
     },
     "codebuild:UpdateFleet": {
+      "codebuild:computeConfiguration.disk": [
+        "computeConfiguration.disk"
+      ],
+      "codebuild:computeConfiguration.instanceType": [
+        "computeConfiguration.instanceType"
+      ],
+      "codebuild:computeConfiguration.machineType": [
+        "computeConfiguration.machineType"
+      ],
+      "codebuild:computeConfiguration.memory": [
+        "computeConfiguration.memory"
+      ],
+      "codebuild:computeConfiguration.vCpu": [
+        "computeConfiguration.vCpu"
+      ],
       "codebuild:computeType": [
         "computeType"
       ],
@@ -2302,22 +3309,240 @@
       ],
       "codebuild:imageId": [
         "imageId"
+      ],
+      "codebuild:vpcConfig.securityGroupIds": [
+        "vpcConfig.securityGroupIds.*"
+      ],
+      "codebuild:vpcConfig.subnets": [
+        "vpcConfig.subnets.*"
+      ],
+      "codebuild:vpcConfig.vpcId": [
+        "vpcConfig.vpcId"
       ]
     },
     "codebuild:UpdateProject": {
+      "codebuild:artifacts.bucketOwnerAccess": [
+        "artifacts.bucketOwnerAccess"
+      ],
+      "codebuild:artifacts.encryptionDisabled": [
+        "artifacts.encryptionDisabled"
+      ],
+      "codebuild:artifacts.location": [
+        "artifacts.location"
+      ],
       "codebuild:autoRetryLimit": [
         "autoRetryLimit"
+      ],
+      "codebuild:buildBatchConfig.restrictions.computeTypesAllowed": [
+        "buildBatchConfig.restrictions.computeTypesAllowed.*"
+      ],
+      "codebuild:buildBatchConfig.restrictions.fleetsAllowed": [
+        "buildBatchConfig.restrictions.fleetsAllowed.*"
+      ],
+      "codebuild:buildBatchConfig.serviceRole": [
+        "buildBatchConfig.serviceRole"
+      ],
+      "codebuild:cache.location": [
+        "cache.location"
+      ],
+      "codebuild:cache.modes": [
+        "cache.modes.*"
+      ],
+      "codebuild:cache.type": [
+        "cache.type"
       ],
       "codebuild:concurrentBuildLimit": [
         "concurrentBuildLimit"
       ],
       "codebuild:encryptionKey": [
         "encryptionKey"
+      ],
+      "codebuild:environment.certificate": [
+        "environment.certificate"
+      ],
+      "codebuild:environment.computeConfiguration.disk": [
+        "environment.computeConfiguration.disk"
+      ],
+      "codebuild:environment.computeConfiguration.instanceType": [
+        "environment.computeConfiguration.instanceType"
+      ],
+      "codebuild:environment.computeConfiguration.machineType": [
+        "environment.computeConfiguration.machineType"
+      ],
+      "codebuild:environment.computeConfiguration.memory": [
+        "environment.computeConfiguration.memory"
+      ],
+      "codebuild:environment.computeConfiguration.vCpu": [
+        "environment.computeConfiguration.vCpu"
+      ],
+      "codebuild:environment.computeType": [
+        "environment.computeType"
+      ],
+      "codebuild:environment.environmentVariables.name": [
+        "environment.environmentVariables.*.name"
+      ],
+      "codebuild:environment.environmentVariables.value": [
+        "environment.environmentVariables.*.value"
+      ],
+      "codebuild:environment.environmentVariables/${name}.value": [
+        "environment.environmentVariables.*(name).value"
+      ],
+      "codebuild:environment.fleet.fleetArn": [
+        "environment.fleet.fleetArn"
+      ],
+      "codebuild:environment.image": [
+        "environment.image"
+      ],
+      "codebuild:environment.imagePullCredentialsType": [
+        "environment.imagePullCredentialsType"
+      ],
+      "codebuild:environment.privilegedMode": [
+        "environment.privilegedMode"
+      ],
+      "codebuild:environment.registryCredential.credential": [
+        "environment.registryCredential.credential"
+      ],
+      "codebuild:environment.registryCredential.credentialProvider": [
+        "environment.registryCredential.credentialProvider"
+      ],
+      "codebuild:environment.type": [
+        "environment.type"
+      ],
+      "codebuild:fileSystemLocations.identifier": [
+        "fileSystemLocations.*.identifier"
+      ],
+      "codebuild:fileSystemLocations.location": [
+        "fileSystemLocations.*.location"
+      ],
+      "codebuild:fileSystemLocations.type": [
+        "fileSystemLocations.*.type"
+      ],
+      "codebuild:fileSystemLocations/${identifier}.location": [
+        "fileSystemLocations.*(identifier).location"
+      ],
+      "codebuild:fileSystemLocations/${identifier}.type": [
+        "fileSystemLocations.*(identifier).type"
+      ],
+      "codebuild:logsConfig.s3Logs.bucketOwnerAccess": [
+        "logsConfig.s3Logs.bucketOwnerAccess"
+      ],
+      "codebuild:logsConfig.s3Logs.encryptionDisabled": [
+        "logsConfig.s3Logs.encryptionDisabled"
+      ],
+      "codebuild:logsConfig.s3Logs.location": [
+        "logsConfig.s3Logs.location"
+      ],
+      "codebuild:logsConfig.s3Logs.status": [
+        "logsConfig.s3Logs.status"
+      ],
+      "codebuild:secondaryArtifacts.artifactIdentifier": [
+        "secondaryArtifacts.*.artifactIdentifier"
+      ],
+      "codebuild:secondaryArtifacts.bucketOwnerAccess": [
+        "secondaryArtifacts.*.bucketOwnerAccess"
+      ],
+      "codebuild:secondaryArtifacts.encryptionDisabled": [
+        "secondaryArtifacts.*.encryptionDisabled"
+      ],
+      "codebuild:secondaryArtifacts.location": [
+        "secondaryArtifacts.*.location"
+      ],
+      "codebuild:secondaryArtifacts/${artifactIdentifier}.bucketOwnerAccess": [
+        "secondaryArtifacts.*(artifactIdentifier).bucketOwnerAccess"
+      ],
+      "codebuild:secondaryArtifacts/${artifactIdentifier}.encryptionDisabled": [
+        "secondaryArtifacts.*(artifactIdentifier).encryptionDisabled"
+      ],
+      "codebuild:secondaryArtifacts/${artifactIdentifier}.location": [
+        "secondaryArtifacts.*(artifactIdentifier).location"
+      ],
+      "codebuild:secondarySources.auth.resource": [
+        "secondarySources.*.auth.resource"
+      ],
+      "codebuild:secondarySources.auth.type": [
+        "secondarySources.*.auth.type"
+      ],
+      "codebuild:secondarySources.buildStatusConfig.context": [
+        "secondarySources.*.buildStatusConfig.context"
+      ],
+      "codebuild:secondarySources.buildStatusConfig.targetUrl": [
+        "secondarySources.*.buildStatusConfig.targetUrl"
+      ],
+      "codebuild:secondarySources.insecureSsl": [
+        "secondarySources.*.insecureSsl"
+      ],
+      "codebuild:secondarySources.location": [
+        "secondarySources.*.location"
+      ],
+      "codebuild:secondarySources.sourceIdentifier": [
+        "secondarySources.*.sourceIdentifier"
+      ],
+      "codebuild:secondarySources/${sourceIdentifier}.auth.resource": [
+        "secondarySources.*(sourceIdentifier).auth.resource"
+      ],
+      "codebuild:secondarySources/${sourceIdentifier}.auth.type": [
+        "secondarySources.*(sourceIdentifier).auth.type"
+      ],
+      "codebuild:secondarySources/${sourceIdentifier}.buildStatusConfig.context": [
+        "secondarySources.*(sourceIdentifier).buildStatusConfig.context"
+      ],
+      "codebuild:secondarySources/${sourceIdentifier}.buildStatusConfig.targetUrl": [
+        "secondarySources.*(sourceIdentifier).buildStatusConfig.targetUrl"
+      ],
+      "codebuild:secondarySources/${sourceIdentifier}.insecureSsl": [
+        "secondarySources.*(sourceIdentifier).insecureSsl"
+      ],
+      "codebuild:secondarySources/${sourceIdentifier}.location": [
+        "secondarySources.*(sourceIdentifier).location"
+      ],
+      "codebuild:source.auth.resource": [
+        "source.auth.resource"
+      ],
+      "codebuild:source.auth.type": [
+        "source.auth.type"
+      ],
+      "codebuild:source.buildStatusConfig.context": [
+        "source.buildStatusConfig.context"
+      ],
+      "codebuild:source.buildStatusConfig.targetUrl": [
+        "source.buildStatusConfig.targetUrl"
+      ],
+      "codebuild:source.insecureSsl": [
+        "source.insecureSsl"
+      ],
+      "codebuild:source.location": [
+        "source.location"
+      ],
+      "codebuild:vpcConfig.securityGroupIds": [
+        "vpcConfig.securityGroupIds.*"
+      ],
+      "codebuild:vpcConfig.subnets": [
+        "vpcConfig.subnets.*"
+      ],
+      "codebuild:vpcConfig.vpcId": [
+        "vpcConfig.vpcId"
       ]
     },
     "codebuild:UpdateProjectVisibility": {
       "codebuild:projectVisibility": [
         "projectVisibility"
+      ]
+    },
+    "codebuild:UpdateReportGroup": {
+      "codebuild:exportConfig.s3Destination.bucket": [
+        "exportConfig.s3Destination.bucket"
+      ],
+      "codebuild:exportConfig.s3Destination.bucketOwner": [
+        "exportConfig.s3Destination.bucketOwner"
+      ],
+      "codebuild:exportConfig.s3Destination.encryptionDisabled": [
+        "exportConfig.s3Destination.encryptionDisabled"
+      ],
+      "codebuild:exportConfig.s3Destination.encryptionKey": [
+        "exportConfig.s3Destination.encryptionKey"
+      ],
+      "codebuild:exportConfig.s3Destination.path": [
+        "exportConfig.s3Destination.path"
       ]
     },
     "codebuild:UpdateWebhook": {
@@ -2817,6 +4042,11 @@
         "upgradePolicy.supportType"
       ]
     },
+    "eks:DisassociateAccessPolicy": {
+      "eks:policyArn": [
+        "/policyArn"
+      ]
+    },
     "eks:UpdateClusterConfig": {
       "eks:authenticationMode": [
         "accessConfig.authenticationMode"
@@ -3001,6 +4231,46 @@
         "s3Destination.expectedBucketOwner"
       ]
     },
+    "iot:CloseTunnel": {
+      "iot:Delete": [
+        "delete"
+      ]
+    },
+    "iot:CreateDomainConfiguration": {
+      "iot:DomainName": [
+        "domainName"
+      ]
+    },
+    "iot:GetConnection": {
+      "iot:IncludeSocketInformation": [
+        "?includeSocketInformation"
+      ]
+    },
+    "iot:GetThingConnectivityData": {
+      "iot:IncludeSocketInformation": [
+        "includeSocketInformation"
+      ]
+    },
+    "iot:RotateTunnelAccessToken": {
+      "iot:ClientMode": [
+        "clientMode"
+      ]
+    },
+    "iot:SendDirectMessage": {
+      "iot:Topic": [
+        "?topic"
+      ]
+    },
+    "iotjobsdata:DescribeJobExecution": {
+      "iot:JobId": [
+        "/jobId"
+      ]
+    },
+    "iotjobsdata:UpdateJobExecution": {
+      "iot:JobId": [
+        "/jobId"
+      ]
+    },
     "kms:CreateGrant": {
       "kms:GranteePrincipal": [
         "GranteePrincipal"
@@ -3037,6 +4307,9 @@
     "kms:Decrypt": {
       "kms:EncryptionAlgorithm": [
         "EncryptionAlgorithm"
+      ],
+      "kms:EncryptionContext:${EncryptionContextKey}": [
+        "EncryptionContext.*()"
       ]
     },
     "kms:DeriveSharedSecret": {
@@ -3057,6 +4330,29 @@
     "kms:Encrypt": {
       "kms:EncryptionAlgorithm": [
         "EncryptionAlgorithm"
+      ],
+      "kms:EncryptionContext:${EncryptionContextKey}": [
+        "EncryptionContext.*()"
+      ]
+    },
+    "kms:GenerateDataKey": {
+      "kms:EncryptionContext:${EncryptionContextKey}": [
+        "EncryptionContext.*()"
+      ]
+    },
+    "kms:GenerateDataKeyPair": {
+      "kms:EncryptionContext:${EncryptionContextKey}": [
+        "EncryptionContext.*()"
+      ]
+    },
+    "kms:GenerateDataKeyPairWithoutPlaintext": {
+      "kms:EncryptionContext:${EncryptionContextKey}": [
+        "EncryptionContext.*()"
+      ]
+    },
+    "kms:GenerateDataKeyWithoutPlaintext": {
+      "kms:EncryptionContext:${EncryptionContextKey}": [
+        "EncryptionContext.*()"
       ]
     },
     "kms:GenerateMac": {
@@ -3151,6 +4447,11 @@
         "VpcConfig.SubnetIds.*"
       ]
     },
+    "lambda:CreateFunctionUrlConfig": {
+      "lambda:FunctionUrlAuthType": [
+        "AuthType"
+      ]
+    },
     "lambda:CreateNetworkConnector": {
       "lambda:SecurityGroupIds": [
         "Configuration.VpcEgressConfiguration.SecurityGroupIds.*"
@@ -3180,6 +4481,11 @@
       ],
       "lambda:SubnetIds": [
         "VpcConfig.SubnetIds.*"
+      ]
+    },
+    "lambda:UpdateFunctionUrlConfig": {
+      "lambda:FunctionUrlAuthType": [
+        "AuthType"
       ]
     },
     "lambda:UpdateWebFunctionEndpoint": {
@@ -3528,6 +4834,9 @@
       ],
       "s3tables:SSEAlgorithm": [
         "encryptionConfiguration.sseAlgorithm"
+      ],
+      "s3tables:namespace": [
+        "/namespace"
       ]
     },
     "s3tables:CreateTableBucket": {
@@ -3538,14 +4847,94 @@
         "encryptionConfiguration.sseAlgorithm"
       ]
     },
+    "s3tables:DeleteNamespace": {
+      "s3tables:namespace": [
+        "/namespace"
+      ]
+    },
+    "s3tables:DeleteTable": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:DeleteTablePolicy": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:GetNamespace": {
+      "s3tables:namespace": [
+        "/namespace"
+      ]
+    },
     "s3tables:GetTable": {
       "s3tables:namespace": [
         "?namespace"
+      ],
+      "s3tables:tableName": [
+        "?name"
+      ]
+    },
+    "s3tables:GetTableEncryption": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:GetTableMaintenanceConfiguration": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:GetTableMaintenanceJobStatus": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:GetTableMetadataLocation": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:GetTablePolicy": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:GetTableStorageClass": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
       ]
     },
     "s3tables:ListTableMigrations": {
       "s3tables:namespace": [
         "?namespace"
+      ],
+      "s3tables:tableName": [
+        "?name"
       ]
     },
     "s3tables:ListTables": {
@@ -3566,9 +4955,41 @@
         "storageClassConfiguration.storageClass"
       ]
     },
+    "s3tables:PutTableMaintenanceConfiguration": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:PutTablePolicy": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
+    "s3tables:RenameTable": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
+      ]
+    },
     "s3tables:StartTableMigration": {
       "s3tables:namespace": [
         "destinationTable.namespace"
+      ]
+    },
+    "s3tables:UpdateTableMetadataLocation": {
+      "s3tables:namespace": [
+        "/namespace"
+      ],
+      "s3tables:tableName": [
+        "/name"
       ]
     },
     "s3vectors:CreateIndex": {
@@ -3626,6 +5047,9 @@
       ]
     },
     "sagemaker:CreateModelPackage": {
+      "sagemaker:CustomerMetadataProperties/${MetadataKey}": [
+        "CustomerMetadataProperties.*()"
+      ],
       "sagemaker:ModelApprovalStatus": [
         "ModelApprovalStatus"
       ]
@@ -3689,6 +5113,11 @@
         "PipelineVersionId"
       ]
     },
+    "sagemaker:InvokeEndpoint": {
+      "sagemaker:TargetModel": [
+        "^X-Amzn-SageMaker-Target-Model"
+      ]
+    },
     "sagemaker:ListPipelineExecutions": {
       "sagemaker:PipelineVersionAlias": [
         "PipelineVersionAlias"
@@ -3713,6 +5142,9 @@
       ]
     },
     "sagemaker:UpdateModelPackage": {
+      "sagemaker:CustomerMetadataProperties/${MetadataKey}": [
+        "CustomerMetadataProperties.*()"
+      ],
       "sagemaker:CustomerMetadataPropertiesToRemove": [
         "CustomerMetadataPropertiesToRemove.*"
       ],
@@ -4054,6 +5486,9 @@
       ],
       "sts:SourceIdentity": [
         "SourceIdentity"
+      ],
+      "sts:TransitiveTagKeys": [
+        "TransitiveTagKeys.member.*"
       ]
     },
     "sts:GetScopedCredentials": {
@@ -4150,6 +5585,32 @@
     "appsync:CreateGraphqlApi": {
       "visibility": "GraphQLApiVisibility"
     },
+    "aws-marketplace:ListAgreementCancellationRequests": {
+      "agreementType": "AgreementType",
+      "partyType": "PartyType"
+    },
+    "aws-marketplace:ListAgreementCharges": {
+      "agreementType": "AgreementType"
+    },
+    "aws-marketplace:ListAgreementPaymentRequests": {
+      "agreementType": "AgreementType",
+      "partyType": "PartyType"
+    },
+    "aws-marketplace:ListAssessments": {
+      "Catalog": "Catalog"
+    },
+    "aws-marketplace:ListBillingAdjustmentRequests": {
+      "agreementType": "AgreementType"
+    },
+    "aws-marketplace:ListChangeSets": {
+      "Catalog": "Catalog"
+    },
+    "aws-marketplace:ListEntities": {
+      "Catalog": "Catalog"
+    },
+    "aws-marketplace:StartChangeSet": {
+      "Intent": "Intent"
+    },
     "backup:AssociateBackupVaultMpaApprovalTeam": {
       "MpaApprovalTeamArn": "ARN"
     },
@@ -4230,17 +5691,31 @@
     "bedrock-agentcore:UpdatePaymentManager": {
       "authorizerConfiguration.customJWTAuthorizer.discoveryUrl": "DiscoveryUrl"
     },
+    "bedrock:Converse": {
+      "serviceTier.type": "ServiceTierType"
+    },
+    "bedrock:ConverseStream": {
+      "serviceTier.type": "ServiceTierType"
+    },
+    "bedrock:InvokeModel": {
+      "^X-Amzn-Bedrock-Service-Tier": "ServiceTierType"
+    },
+    "bedrock:InvokeModelWithResponseStream": {
+      "^X-Amzn-Bedrock-Service-Tier": "ServiceTierType"
+    },
     "cloudformation:ContinueUpdateRollback": {
       "RoleARN": "RoleARN"
     },
     "cloudformation:CreateChangeSet": {
       "ChangeSetName": "ChangeSetName",
       "DisableValidation": "DisableValidation",
+      "ResourceTypes.member.*": "ResourceType",
       "RoleARN": "RoleARN",
       "TemplateURL": "TemplateURL"
     },
     "cloudformation:CreateStack": {
       "DisableValidation": "DisableValidation",
+      "ResourceTypes.member.*": "ResourceType",
       "RoleARN": "RoleARN",
       "StackPolicyURL": "StackPolicyURL",
       "TemplateURL": "TemplateURL"
@@ -4277,6 +5752,7 @@
     },
     "cloudformation:UpdateStack": {
       "DisableValidation": "DisableValidation",
+      "ResourceTypes.member.*": "ResourceType",
       "RoleARN": "RoleARN",
       "StackPolicyURL": "StackPolicyURL",
       "TemplateURL": "TemplateURL"
@@ -4312,19 +5788,101 @@
       "ResourceArn": "ResourceArn"
     },
     "codebuild:CreateFleet": {
+      "computeConfiguration.disk": "WrapperLong",
+      "computeConfiguration.instanceType": "NonEmptyString",
+      "computeConfiguration.machineType": "MachineType",
+      "computeConfiguration.memory": "WrapperLong",
+      "computeConfiguration.vCpu": "WrapperLong",
       "computeType": "ComputeType",
       "environmentType": "EnvironmentType",
       "fleetServiceRole": "NonEmptyString",
-      "imageId": "NonEmptyString"
+      "imageId": "NonEmptyString",
+      "vpcConfig.securityGroupIds.*": "NonEmptyString",
+      "vpcConfig.subnets.*": "NonEmptyString",
+      "vpcConfig.vpcId": "NonEmptyString"
     },
     "codebuild:CreateProject": {
+      "artifacts.bucketOwnerAccess": "BucketOwnerAccess",
+      "artifacts.encryptionDisabled": "WrapperBoolean",
+      "artifacts.location": "String",
       "autoRetryLimit": "WrapperInt",
+      "buildBatchConfig.restrictions.computeTypesAllowed.*": "NonEmptyString",
+      "buildBatchConfig.restrictions.fleetsAllowed.*": "NonEmptyString",
+      "buildBatchConfig.serviceRole": "NonEmptyString",
+      "cache.location": "String",
+      "cache.modes.*": "CacheMode",
+      "cache.type": "CacheType",
       "concurrentBuildLimit": "WrapperInt",
-      "encryptionKey": "NonEmptyString"
+      "encryptionKey": "NonEmptyString",
+      "environment.certificate": "String",
+      "environment.computeConfiguration.disk": "WrapperLong",
+      "environment.computeConfiguration.instanceType": "NonEmptyString",
+      "environment.computeConfiguration.machineType": "MachineType",
+      "environment.computeConfiguration.memory": "WrapperLong",
+      "environment.computeConfiguration.vCpu": "WrapperLong",
+      "environment.computeType": "ComputeType",
+      "environment.environmentVariables.*(name).value": "String",
+      "environment.environmentVariables.*.name": "NonEmptyString",
+      "environment.environmentVariables.*.value": "String",
+      "environment.fleet.fleetArn": "String",
+      "environment.image": "NonEmptyString",
+      "environment.imagePullCredentialsType": "ImagePullCredentialsType",
+      "environment.privilegedMode": "WrapperBoolean",
+      "environment.registryCredential.credential": "NonEmptyString",
+      "environment.registryCredential.credentialProvider": "CredentialProviderType",
+      "environment.type": "EnvironmentType",
+      "fileSystemLocations.*(identifier).location": "String",
+      "fileSystemLocations.*(identifier).type": "FileSystemType",
+      "fileSystemLocations.*.identifier": "String",
+      "fileSystemLocations.*.location": "String",
+      "fileSystemLocations.*.type": "FileSystemType",
+      "logsConfig.s3Logs.bucketOwnerAccess": "BucketOwnerAccess",
+      "logsConfig.s3Logs.encryptionDisabled": "WrapperBoolean",
+      "logsConfig.s3Logs.location": "String",
+      "logsConfig.s3Logs.status": "LogsConfigStatusType",
+      "secondaryArtifacts.*(artifactIdentifier).bucketOwnerAccess": "BucketOwnerAccess",
+      "secondaryArtifacts.*(artifactIdentifier).encryptionDisabled": "WrapperBoolean",
+      "secondaryArtifacts.*(artifactIdentifier).location": "String",
+      "secondaryArtifacts.*.artifactIdentifier": "String",
+      "secondaryArtifacts.*.bucketOwnerAccess": "BucketOwnerAccess",
+      "secondaryArtifacts.*.encryptionDisabled": "WrapperBoolean",
+      "secondaryArtifacts.*.location": "String",
+      "secondarySources.*(sourceIdentifier).auth.resource": "String",
+      "secondarySources.*(sourceIdentifier).auth.type": "SourceAuthType",
+      "secondarySources.*(sourceIdentifier).buildStatusConfig.context": "String",
+      "secondarySources.*(sourceIdentifier).buildStatusConfig.targetUrl": "String",
+      "secondarySources.*(sourceIdentifier).insecureSsl": "WrapperBoolean",
+      "secondarySources.*(sourceIdentifier).location": "String",
+      "secondarySources.*.auth.resource": "String",
+      "secondarySources.*.auth.type": "SourceAuthType",
+      "secondarySources.*.buildStatusConfig.context": "String",
+      "secondarySources.*.buildStatusConfig.targetUrl": "String",
+      "secondarySources.*.insecureSsl": "WrapperBoolean",
+      "secondarySources.*.location": "String",
+      "secondarySources.*.sourceIdentifier": "String",
+      "source.auth.resource": "String",
+      "source.auth.type": "SourceAuthType",
+      "source.buildStatusConfig.context": "String",
+      "source.buildStatusConfig.targetUrl": "String",
+      "source.insecureSsl": "WrapperBoolean",
+      "source.location": "String",
+      "vpcConfig.securityGroupIds.*": "NonEmptyString",
+      "vpcConfig.subnets.*": "NonEmptyString",
+      "vpcConfig.vpcId": "NonEmptyString"
+    },
+    "codebuild:CreateReportGroup": {
+      "exportConfig.s3Destination.bucket": "NonEmptyString",
+      "exportConfig.s3Destination.bucketOwner": "String",
+      "exportConfig.s3Destination.encryptionDisabled": "WrapperBoolean",
+      "exportConfig.s3Destination.encryptionKey": "NonEmptyString",
+      "exportConfig.s3Destination.path": "String"
     },
     "codebuild:CreateWebhook": {
       "buildType": "WebhookBuildType",
-      "manualCreation": "WrapperBoolean"
+      "manualCreation": "WrapperBoolean",
+      "scopeConfiguration.domain": "String",
+      "scopeConfiguration.name": "String",
+      "scopeConfiguration.scope": "WebhookScopeType"
     },
     "codebuild:ImportSourceCredentials": {
       "authType": "AuthType",
@@ -4337,18 +5895,97 @@
       "buildBatchConfigOverride.serviceRole": "NonEmptyString"
     },
     "codebuild:UpdateFleet": {
+      "computeConfiguration.disk": "WrapperLong",
+      "computeConfiguration.instanceType": "NonEmptyString",
+      "computeConfiguration.machineType": "MachineType",
+      "computeConfiguration.memory": "WrapperLong",
+      "computeConfiguration.vCpu": "WrapperLong",
       "computeType": "ComputeType",
       "environmentType": "EnvironmentType",
       "fleetServiceRole": "NonEmptyString",
-      "imageId": "NonEmptyString"
+      "imageId": "NonEmptyString",
+      "vpcConfig.securityGroupIds.*": "NonEmptyString",
+      "vpcConfig.subnets.*": "NonEmptyString",
+      "vpcConfig.vpcId": "NonEmptyString"
     },
     "codebuild:UpdateProject": {
+      "artifacts.bucketOwnerAccess": "BucketOwnerAccess",
+      "artifacts.encryptionDisabled": "WrapperBoolean",
+      "artifacts.location": "String",
       "autoRetryLimit": "WrapperInt",
+      "buildBatchConfig.restrictions.computeTypesAllowed.*": "NonEmptyString",
+      "buildBatchConfig.restrictions.fleetsAllowed.*": "NonEmptyString",
+      "buildBatchConfig.serviceRole": "NonEmptyString",
+      "cache.location": "String",
+      "cache.modes.*": "CacheMode",
+      "cache.type": "CacheType",
       "concurrentBuildLimit": "WrapperInt",
-      "encryptionKey": "NonEmptyString"
+      "encryptionKey": "NonEmptyString",
+      "environment.certificate": "String",
+      "environment.computeConfiguration.disk": "WrapperLong",
+      "environment.computeConfiguration.instanceType": "NonEmptyString",
+      "environment.computeConfiguration.machineType": "MachineType",
+      "environment.computeConfiguration.memory": "WrapperLong",
+      "environment.computeConfiguration.vCpu": "WrapperLong",
+      "environment.computeType": "ComputeType",
+      "environment.environmentVariables.*(name).value": "String",
+      "environment.environmentVariables.*.name": "NonEmptyString",
+      "environment.environmentVariables.*.value": "String",
+      "environment.fleet.fleetArn": "String",
+      "environment.image": "NonEmptyString",
+      "environment.imagePullCredentialsType": "ImagePullCredentialsType",
+      "environment.privilegedMode": "WrapperBoolean",
+      "environment.registryCredential.credential": "NonEmptyString",
+      "environment.registryCredential.credentialProvider": "CredentialProviderType",
+      "environment.type": "EnvironmentType",
+      "fileSystemLocations.*(identifier).location": "String",
+      "fileSystemLocations.*(identifier).type": "FileSystemType",
+      "fileSystemLocations.*.identifier": "String",
+      "fileSystemLocations.*.location": "String",
+      "fileSystemLocations.*.type": "FileSystemType",
+      "logsConfig.s3Logs.bucketOwnerAccess": "BucketOwnerAccess",
+      "logsConfig.s3Logs.encryptionDisabled": "WrapperBoolean",
+      "logsConfig.s3Logs.location": "String",
+      "logsConfig.s3Logs.status": "LogsConfigStatusType",
+      "secondaryArtifacts.*(artifactIdentifier).bucketOwnerAccess": "BucketOwnerAccess",
+      "secondaryArtifacts.*(artifactIdentifier).encryptionDisabled": "WrapperBoolean",
+      "secondaryArtifacts.*(artifactIdentifier).location": "String",
+      "secondaryArtifacts.*.artifactIdentifier": "String",
+      "secondaryArtifacts.*.bucketOwnerAccess": "BucketOwnerAccess",
+      "secondaryArtifacts.*.encryptionDisabled": "WrapperBoolean",
+      "secondaryArtifacts.*.location": "String",
+      "secondarySources.*(sourceIdentifier).auth.resource": "String",
+      "secondarySources.*(sourceIdentifier).auth.type": "SourceAuthType",
+      "secondarySources.*(sourceIdentifier).buildStatusConfig.context": "String",
+      "secondarySources.*(sourceIdentifier).buildStatusConfig.targetUrl": "String",
+      "secondarySources.*(sourceIdentifier).insecureSsl": "WrapperBoolean",
+      "secondarySources.*(sourceIdentifier).location": "String",
+      "secondarySources.*.auth.resource": "String",
+      "secondarySources.*.auth.type": "SourceAuthType",
+      "secondarySources.*.buildStatusConfig.context": "String",
+      "secondarySources.*.buildStatusConfig.targetUrl": "String",
+      "secondarySources.*.insecureSsl": "WrapperBoolean",
+      "secondarySources.*.location": "String",
+      "secondarySources.*.sourceIdentifier": "String",
+      "source.auth.resource": "String",
+      "source.auth.type": "SourceAuthType",
+      "source.buildStatusConfig.context": "String",
+      "source.buildStatusConfig.targetUrl": "String",
+      "source.insecureSsl": "WrapperBoolean",
+      "source.location": "String",
+      "vpcConfig.securityGroupIds.*": "NonEmptyString",
+      "vpcConfig.subnets.*": "NonEmptyString",
+      "vpcConfig.vpcId": "NonEmptyString"
     },
     "codebuild:UpdateProjectVisibility": {
       "projectVisibility": "ProjectVisibilityType"
+    },
+    "codebuild:UpdateReportGroup": {
+      "exportConfig.s3Destination.bucket": "NonEmptyString",
+      "exportConfig.s3Destination.bucketOwner": "String",
+      "exportConfig.s3Destination.encryptionDisabled": "WrapperBoolean",
+      "exportConfig.s3Destination.encryptionKey": "NonEmptyString",
+      "exportConfig.s3Destination.path": "String"
     },
     "codebuild:UpdateWebhook": {
       "buildType": "WebhookBuildType"
@@ -4628,6 +6265,9 @@
       "resourcesVpcConfig.endpointPublicAccess": "BoxedBoolean",
       "upgradePolicy.supportType": "SupportType"
     },
+    "eks:DisassociateAccessPolicy": {
+      "/policyArn": "String"
+    },
     "eks:UpdateClusterConfig": {
       "accessConfig.authenticationMode": "AuthenticationMode",
       "deletionProtection": "BoxedBoolean",
@@ -4728,6 +6368,30 @@
     "inspector2:CreateSbomExport": {
       "s3Destination.expectedBucketOwner": "AccountId"
     },
+    "iot:CloseTunnel": {
+      "delete": "DeleteFlag"
+    },
+    "iot:CreateDomainConfiguration": {
+      "domainName": "DomainName"
+    },
+    "iot:GetConnection": {
+      "?includeSocketInformation": "IncludeSocketInformation"
+    },
+    "iot:GetThingConnectivityData": {
+      "includeSocketInformation": "Boolean"
+    },
+    "iot:RotateTunnelAccessToken": {
+      "clientMode": "ClientMode"
+    },
+    "iot:SendDirectMessage": {
+      "?topic": "Topic"
+    },
+    "iotjobsdata:DescribeJobExecution": {
+      "/jobId": "DescribeJobExecutionJobId"
+    },
+    "iotjobsdata:UpdateJobExecution": {
+      "/jobId": "JobId"
+    },
     "kms:CreateGrant": {
       "GranteePrincipal": "PrincipalIdType",
       "GranteeServicePrincipal": "ServicePrincipalType",
@@ -4744,7 +6408,8 @@
       "EncapsulationAlgorithm": "EncapsulationAlgorithmSpec"
     },
     "kms:Decrypt": {
-      "EncryptionAlgorithm": "EncryptionAlgorithmSpec"
+      "EncryptionAlgorithm": "EncryptionAlgorithmSpec",
+      "EncryptionContext.*()": "EncryptionContextValue"
     },
     "kms:DeriveSharedSecret": {
       "KeyAgreementAlgorithm": "KeyAgreementAlgorithmSpec"
@@ -4756,7 +6421,20 @@
       "EncapsulationAlgorithm": "EncapsulationAlgorithmSpec"
     },
     "kms:Encrypt": {
-      "EncryptionAlgorithm": "EncryptionAlgorithmSpec"
+      "EncryptionAlgorithm": "EncryptionAlgorithmSpec",
+      "EncryptionContext.*()": "EncryptionContextValue"
+    },
+    "kms:GenerateDataKey": {
+      "EncryptionContext.*()": "EncryptionContextValue"
+    },
+    "kms:GenerateDataKeyPair": {
+      "EncryptionContext.*()": "EncryptionContextValue"
+    },
+    "kms:GenerateDataKeyPairWithoutPlaintext": {
+      "EncryptionContext.*()": "EncryptionContextValue"
+    },
+    "kms:GenerateDataKeyWithoutPlaintext": {
+      "EncryptionContext.*()": "EncryptionContextValue"
     },
     "kms:GenerateMac": {
       "MacAlgorithm": "MacAlgorithmSpec"
@@ -4806,6 +6484,9 @@
       "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
       "VpcConfig.SubnetIds.*": "SubnetId"
     },
+    "lambda:CreateFunctionUrlConfig": {
+      "AuthType": "FunctionUrlAuthType"
+    },
     "lambda:CreateNetworkConnector": {
       "Configuration.VpcEgressConfiguration.SecurityGroupIds.*": "NetworkConnectorSecurityGroupId",
       "Configuration.VpcEgressConfiguration.SubnetIds.*": "NetworkConnectorSubnetId"
@@ -4822,6 +6503,9 @@
     "lambda:UpdateFunctionConfiguration": {
       "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
       "VpcConfig.SubnetIds.*": "SubnetId"
+    },
+    "lambda:UpdateFunctionUrlConfig": {
+      "AuthType": "FunctionUrlAuthType"
     },
     "lambda:UpdateWebFunctionEndpoint": {
       "authType": "AuthType"
@@ -4990,6 +6674,7 @@
       "LocationConstraint": "BucketLocationConstraint"
     },
     "s3tables:CreateTable": {
+      "/namespace": "NamespaceName",
       "encryptionConfiguration.kmsKeyArn": "EncryptionConfigurationKmsKeyArnString",
       "encryptionConfiguration.sseAlgorithm": "SSEAlgorithm"
     },
@@ -4997,10 +6682,50 @@
       "encryptionConfiguration.kmsKeyArn": "EncryptionConfigurationKmsKeyArnString",
       "encryptionConfiguration.sseAlgorithm": "SSEAlgorithm"
     },
+    "s3tables:DeleteNamespace": {
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:DeleteTable": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:DeleteTablePolicy": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:GetNamespace": {
+      "/namespace": "NamespaceName"
+    },
     "s3tables:GetTable": {
+      "?name": "TableName",
       "?namespace": "NamespaceName"
     },
+    "s3tables:GetTableEncryption": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:GetTableMaintenanceConfiguration": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:GetTableMaintenanceJobStatus": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:GetTableMetadataLocation": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:GetTablePolicy": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:GetTableStorageClass": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
     "s3tables:ListTableMigrations": {
+      "?name": "TableName",
       "?namespace": "NamespaceName"
     },
     "s3tables:ListTables": {
@@ -5013,8 +6738,24 @@
     "s3tables:PutTableBucketStorageClass": {
       "storageClassConfiguration.storageClass": "StorageClass"
     },
+    "s3tables:PutTableMaintenanceConfiguration": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:PutTablePolicy": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
+    "s3tables:RenameTable": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
+    },
     "s3tables:StartTableMigration": {
       "destinationTable.namespace": "NamespaceName"
+    },
+    "s3tables:UpdateTableMetadataLocation": {
+      "/name": "TableName",
+      "/namespace": "NamespaceName"
     },
     "s3vectors:CreateIndex": {
       "encryptionConfiguration.kmsKeyArn": "KmsKeyArn",
@@ -5047,6 +6788,7 @@
       "StoppingCondition.MaxRuntimeInSeconds": "MonitoringMaxRuntimeInSeconds"
     },
     "sagemaker:CreateModelPackage": {
+      "CustomerMetadataProperties.*()": "CustomerMetadataValue",
       "ModelApprovalStatus": "ModelApprovalStatus"
     },
     "sagemaker:CreateModelQualityJobDefinition": {
@@ -5078,6 +6820,9 @@
       "PipelineVersionAlias": "PipelineVersionAlias",
       "PipelineVersionId": "PipelineVersionId"
     },
+    "sagemaker:InvokeEndpoint": {
+      "^X-Amzn-SageMaker-Target-Model": "TargetModelHeader"
+    },
     "sagemaker:ListPipelineExecutions": {
       "PipelineVersionAlias": "PipelineVersionAlias"
     },
@@ -5092,6 +6837,7 @@
       "AppNetworkAccessType": "AppNetworkAccessType"
     },
     "sagemaker:UpdateModelPackage": {
+      "CustomerMetadataProperties.*()": "CustomerMetadataValue",
       "CustomerMetadataPropertiesToRemove.*": "CustomerMetadataKey",
       "ModelApprovalStatus": "ModelApprovalStatus"
     },
@@ -5269,7 +7015,8 @@
     "sts:AssumeRole": {
       "ExternalId": "externalIdType",
       "RoleSessionName": "roleSessionNameType",
-      "SourceIdentity": "sourceIdentityType"
+      "SourceIdentity": "sourceIdentityType",
+      "TransitiveTagKeys.member.*": "tagKeyType"
     },
     "sts:GetScopedCredentials": {
       "DurationSeconds": "scopedCredentialDurationSecondsType"
@@ -5324,6 +7071,32 @@
     },
     "appsync:CreateGraphqlApi": {
       "visibility": "string"
+    },
+    "aws-marketplace:ListAgreementCancellationRequests": {
+      "agreementType": "string",
+      "partyType": "string"
+    },
+    "aws-marketplace:ListAgreementCharges": {
+      "agreementType": "string"
+    },
+    "aws-marketplace:ListAgreementPaymentRequests": {
+      "agreementType": "string",
+      "partyType": "string"
+    },
+    "aws-marketplace:ListAssessments": {
+      "Catalog": "string"
+    },
+    "aws-marketplace:ListBillingAdjustmentRequests": {
+      "agreementType": "string"
+    },
+    "aws-marketplace:ListChangeSets": {
+      "Catalog": "string"
+    },
+    "aws-marketplace:ListEntities": {
+      "Catalog": "string"
+    },
+    "aws-marketplace:StartChangeSet": {
+      "Intent": "string"
     },
     "backup:AssociateBackupVaultMpaApprovalTeam": {
       "MpaApprovalTeamArn": "string"
@@ -5405,17 +7178,31 @@
     "bedrock-agentcore:UpdatePaymentManager": {
       "authorizerConfiguration.customJWTAuthorizer.discoveryUrl": "string"
     },
+    "bedrock:Converse": {
+      "serviceTier.type": "string"
+    },
+    "bedrock:ConverseStream": {
+      "serviceTier.type": "string"
+    },
+    "bedrock:InvokeModel": {
+      "^X-Amzn-Bedrock-Service-Tier": "string"
+    },
+    "bedrock:InvokeModelWithResponseStream": {
+      "^X-Amzn-Bedrock-Service-Tier": "string"
+    },
     "cloudformation:ContinueUpdateRollback": {
       "RoleARN": "string"
     },
     "cloudformation:CreateChangeSet": {
       "ChangeSetName": "string",
       "DisableValidation": "boolean",
+      "ResourceTypes.member.*": "string",
       "RoleARN": "string",
       "TemplateURL": "string"
     },
     "cloudformation:CreateStack": {
       "DisableValidation": "boolean",
+      "ResourceTypes.member.*": "string",
       "RoleARN": "string",
       "StackPolicyURL": "string",
       "TemplateURL": "string"
@@ -5452,6 +7239,7 @@
     },
     "cloudformation:UpdateStack": {
       "DisableValidation": "boolean",
+      "ResourceTypes.member.*": "string",
       "RoleARN": "string",
       "StackPolicyURL": "string",
       "TemplateURL": "string"
@@ -5487,19 +7275,101 @@
       "ResourceArn": "string"
     },
     "codebuild:CreateFleet": {
+      "computeConfiguration.disk": "long",
+      "computeConfiguration.instanceType": "string",
+      "computeConfiguration.machineType": "string",
+      "computeConfiguration.memory": "long",
+      "computeConfiguration.vCpu": "long",
       "computeType": "string",
       "environmentType": "string",
       "fleetServiceRole": "string",
-      "imageId": "string"
+      "imageId": "string",
+      "vpcConfig.securityGroupIds.*": "string",
+      "vpcConfig.subnets.*": "string",
+      "vpcConfig.vpcId": "string"
     },
     "codebuild:CreateProject": {
+      "artifacts.bucketOwnerAccess": "string",
+      "artifacts.encryptionDisabled": "boolean",
+      "artifacts.location": "string",
       "autoRetryLimit": "integer",
+      "buildBatchConfig.restrictions.computeTypesAllowed.*": "string",
+      "buildBatchConfig.restrictions.fleetsAllowed.*": "string",
+      "buildBatchConfig.serviceRole": "string",
+      "cache.location": "string",
+      "cache.modes.*": "string",
+      "cache.type": "string",
       "concurrentBuildLimit": "integer",
-      "encryptionKey": "string"
+      "encryptionKey": "string",
+      "environment.certificate": "string",
+      "environment.computeConfiguration.disk": "long",
+      "environment.computeConfiguration.instanceType": "string",
+      "environment.computeConfiguration.machineType": "string",
+      "environment.computeConfiguration.memory": "long",
+      "environment.computeConfiguration.vCpu": "long",
+      "environment.computeType": "string",
+      "environment.environmentVariables.*(name).value": "string",
+      "environment.environmentVariables.*.name": "string",
+      "environment.environmentVariables.*.value": "string",
+      "environment.fleet.fleetArn": "string",
+      "environment.image": "string",
+      "environment.imagePullCredentialsType": "string",
+      "environment.privilegedMode": "boolean",
+      "environment.registryCredential.credential": "string",
+      "environment.registryCredential.credentialProvider": "string",
+      "environment.type": "string",
+      "fileSystemLocations.*(identifier).location": "string",
+      "fileSystemLocations.*(identifier).type": "string",
+      "fileSystemLocations.*.identifier": "string",
+      "fileSystemLocations.*.location": "string",
+      "fileSystemLocations.*.type": "string",
+      "logsConfig.s3Logs.bucketOwnerAccess": "string",
+      "logsConfig.s3Logs.encryptionDisabled": "boolean",
+      "logsConfig.s3Logs.location": "string",
+      "logsConfig.s3Logs.status": "string",
+      "secondaryArtifacts.*(artifactIdentifier).bucketOwnerAccess": "string",
+      "secondaryArtifacts.*(artifactIdentifier).encryptionDisabled": "boolean",
+      "secondaryArtifacts.*(artifactIdentifier).location": "string",
+      "secondaryArtifacts.*.artifactIdentifier": "string",
+      "secondaryArtifacts.*.bucketOwnerAccess": "string",
+      "secondaryArtifacts.*.encryptionDisabled": "boolean",
+      "secondaryArtifacts.*.location": "string",
+      "secondarySources.*(sourceIdentifier).auth.resource": "string",
+      "secondarySources.*(sourceIdentifier).auth.type": "string",
+      "secondarySources.*(sourceIdentifier).buildStatusConfig.context": "string",
+      "secondarySources.*(sourceIdentifier).buildStatusConfig.targetUrl": "string",
+      "secondarySources.*(sourceIdentifier).insecureSsl": "boolean",
+      "secondarySources.*(sourceIdentifier).location": "string",
+      "secondarySources.*.auth.resource": "string",
+      "secondarySources.*.auth.type": "string",
+      "secondarySources.*.buildStatusConfig.context": "string",
+      "secondarySources.*.buildStatusConfig.targetUrl": "string",
+      "secondarySources.*.insecureSsl": "boolean",
+      "secondarySources.*.location": "string",
+      "secondarySources.*.sourceIdentifier": "string",
+      "source.auth.resource": "string",
+      "source.auth.type": "string",
+      "source.buildStatusConfig.context": "string",
+      "source.buildStatusConfig.targetUrl": "string",
+      "source.insecureSsl": "boolean",
+      "source.location": "string",
+      "vpcConfig.securityGroupIds.*": "string",
+      "vpcConfig.subnets.*": "string",
+      "vpcConfig.vpcId": "string"
+    },
+    "codebuild:CreateReportGroup": {
+      "exportConfig.s3Destination.bucket": "string",
+      "exportConfig.s3Destination.bucketOwner": "string",
+      "exportConfig.s3Destination.encryptionDisabled": "boolean",
+      "exportConfig.s3Destination.encryptionKey": "string",
+      "exportConfig.s3Destination.path": "string"
     },
     "codebuild:CreateWebhook": {
       "buildType": "string",
-      "manualCreation": "boolean"
+      "manualCreation": "boolean",
+      "scopeConfiguration.domain": "string",
+      "scopeConfiguration.name": "string",
+      "scopeConfiguration.scope": "string"
     },
     "codebuild:ImportSourceCredentials": {
       "authType": "string",
@@ -5512,18 +7382,97 @@
       "buildBatchConfigOverride.serviceRole": "string"
     },
     "codebuild:UpdateFleet": {
+      "computeConfiguration.disk": "long",
+      "computeConfiguration.instanceType": "string",
+      "computeConfiguration.machineType": "string",
+      "computeConfiguration.memory": "long",
+      "computeConfiguration.vCpu": "long",
       "computeType": "string",
       "environmentType": "string",
       "fleetServiceRole": "string",
-      "imageId": "string"
+      "imageId": "string",
+      "vpcConfig.securityGroupIds.*": "string",
+      "vpcConfig.subnets.*": "string",
+      "vpcConfig.vpcId": "string"
     },
     "codebuild:UpdateProject": {
+      "artifacts.bucketOwnerAccess": "string",
+      "artifacts.encryptionDisabled": "boolean",
+      "artifacts.location": "string",
       "autoRetryLimit": "integer",
+      "buildBatchConfig.restrictions.computeTypesAllowed.*": "string",
+      "buildBatchConfig.restrictions.fleetsAllowed.*": "string",
+      "buildBatchConfig.serviceRole": "string",
+      "cache.location": "string",
+      "cache.modes.*": "string",
+      "cache.type": "string",
       "concurrentBuildLimit": "integer",
-      "encryptionKey": "string"
+      "encryptionKey": "string",
+      "environment.certificate": "string",
+      "environment.computeConfiguration.disk": "long",
+      "environment.computeConfiguration.instanceType": "string",
+      "environment.computeConfiguration.machineType": "string",
+      "environment.computeConfiguration.memory": "long",
+      "environment.computeConfiguration.vCpu": "long",
+      "environment.computeType": "string",
+      "environment.environmentVariables.*(name).value": "string",
+      "environment.environmentVariables.*.name": "string",
+      "environment.environmentVariables.*.value": "string",
+      "environment.fleet.fleetArn": "string",
+      "environment.image": "string",
+      "environment.imagePullCredentialsType": "string",
+      "environment.privilegedMode": "boolean",
+      "environment.registryCredential.credential": "string",
+      "environment.registryCredential.credentialProvider": "string",
+      "environment.type": "string",
+      "fileSystemLocations.*(identifier).location": "string",
+      "fileSystemLocations.*(identifier).type": "string",
+      "fileSystemLocations.*.identifier": "string",
+      "fileSystemLocations.*.location": "string",
+      "fileSystemLocations.*.type": "string",
+      "logsConfig.s3Logs.bucketOwnerAccess": "string",
+      "logsConfig.s3Logs.encryptionDisabled": "boolean",
+      "logsConfig.s3Logs.location": "string",
+      "logsConfig.s3Logs.status": "string",
+      "secondaryArtifacts.*(artifactIdentifier).bucketOwnerAccess": "string",
+      "secondaryArtifacts.*(artifactIdentifier).encryptionDisabled": "boolean",
+      "secondaryArtifacts.*(artifactIdentifier).location": "string",
+      "secondaryArtifacts.*.artifactIdentifier": "string",
+      "secondaryArtifacts.*.bucketOwnerAccess": "string",
+      "secondaryArtifacts.*.encryptionDisabled": "boolean",
+      "secondaryArtifacts.*.location": "string",
+      "secondarySources.*(sourceIdentifier).auth.resource": "string",
+      "secondarySources.*(sourceIdentifier).auth.type": "string",
+      "secondarySources.*(sourceIdentifier).buildStatusConfig.context": "string",
+      "secondarySources.*(sourceIdentifier).buildStatusConfig.targetUrl": "string",
+      "secondarySources.*(sourceIdentifier).insecureSsl": "boolean",
+      "secondarySources.*(sourceIdentifier).location": "string",
+      "secondarySources.*.auth.resource": "string",
+      "secondarySources.*.auth.type": "string",
+      "secondarySources.*.buildStatusConfig.context": "string",
+      "secondarySources.*.buildStatusConfig.targetUrl": "string",
+      "secondarySources.*.insecureSsl": "boolean",
+      "secondarySources.*.location": "string",
+      "secondarySources.*.sourceIdentifier": "string",
+      "source.auth.resource": "string",
+      "source.auth.type": "string",
+      "source.buildStatusConfig.context": "string",
+      "source.buildStatusConfig.targetUrl": "string",
+      "source.insecureSsl": "boolean",
+      "source.location": "string",
+      "vpcConfig.securityGroupIds.*": "string",
+      "vpcConfig.subnets.*": "string",
+      "vpcConfig.vpcId": "string"
     },
     "codebuild:UpdateProjectVisibility": {
       "projectVisibility": "string"
+    },
+    "codebuild:UpdateReportGroup": {
+      "exportConfig.s3Destination.bucket": "string",
+      "exportConfig.s3Destination.bucketOwner": "string",
+      "exportConfig.s3Destination.encryptionDisabled": "boolean",
+      "exportConfig.s3Destination.encryptionKey": "string",
+      "exportConfig.s3Destination.path": "string"
     },
     "codebuild:UpdateWebhook": {
       "buildType": "string"
@@ -5803,6 +7752,9 @@
       "resourcesVpcConfig.endpointPublicAccess": "boolean",
       "upgradePolicy.supportType": "string"
     },
+    "eks:DisassociateAccessPolicy": {
+      "/policyArn": "string"
+    },
     "eks:UpdateClusterConfig": {
       "accessConfig.authenticationMode": "string",
       "deletionProtection": "boolean",
@@ -5903,6 +7855,30 @@
     "inspector2:CreateSbomExport": {
       "s3Destination.expectedBucketOwner": "string"
     },
+    "iot:CloseTunnel": {
+      "delete": "boolean"
+    },
+    "iot:CreateDomainConfiguration": {
+      "domainName": "string"
+    },
+    "iot:GetConnection": {
+      "?includeSocketInformation": "boolean"
+    },
+    "iot:GetThingConnectivityData": {
+      "includeSocketInformation": "boolean"
+    },
+    "iot:RotateTunnelAccessToken": {
+      "clientMode": "string"
+    },
+    "iot:SendDirectMessage": {
+      "?topic": "string"
+    },
+    "iotjobsdata:DescribeJobExecution": {
+      "/jobId": "string"
+    },
+    "iotjobsdata:UpdateJobExecution": {
+      "/jobId": "string"
+    },
     "kms:CreateGrant": {
       "GranteePrincipal": "string",
       "GranteeServicePrincipal": "string",
@@ -5919,7 +7895,8 @@
       "EncapsulationAlgorithm": "string"
     },
     "kms:Decrypt": {
-      "EncryptionAlgorithm": "string"
+      "EncryptionAlgorithm": "string",
+      "EncryptionContext.*()": "string"
     },
     "kms:DeriveSharedSecret": {
       "KeyAgreementAlgorithm": "string"
@@ -5931,7 +7908,20 @@
       "EncapsulationAlgorithm": "string"
     },
     "kms:Encrypt": {
-      "EncryptionAlgorithm": "string"
+      "EncryptionAlgorithm": "string",
+      "EncryptionContext.*()": "string"
+    },
+    "kms:GenerateDataKey": {
+      "EncryptionContext.*()": "string"
+    },
+    "kms:GenerateDataKeyPair": {
+      "EncryptionContext.*()": "string"
+    },
+    "kms:GenerateDataKeyPairWithoutPlaintext": {
+      "EncryptionContext.*()": "string"
+    },
+    "kms:GenerateDataKeyWithoutPlaintext": {
+      "EncryptionContext.*()": "string"
     },
     "kms:GenerateMac": {
       "MacAlgorithm": "string"
@@ -5981,6 +7971,9 @@
       "VpcConfig.SecurityGroupIds.*": "string",
       "VpcConfig.SubnetIds.*": "string"
     },
+    "lambda:CreateFunctionUrlConfig": {
+      "AuthType": "string"
+    },
     "lambda:CreateNetworkConnector": {
       "Configuration.VpcEgressConfiguration.SecurityGroupIds.*": "string",
       "Configuration.VpcEgressConfiguration.SubnetIds.*": "string"
@@ -5997,6 +7990,9 @@
     "lambda:UpdateFunctionConfiguration": {
       "VpcConfig.SecurityGroupIds.*": "string",
       "VpcConfig.SubnetIds.*": "string"
+    },
+    "lambda:UpdateFunctionUrlConfig": {
+      "AuthType": "string"
     },
     "lambda:UpdateWebFunctionEndpoint": {
       "authType": "string"
@@ -6165,6 +8161,7 @@
       "LocationConstraint": "string"
     },
     "s3tables:CreateTable": {
+      "/namespace": "string",
       "encryptionConfiguration.kmsKeyArn": "string",
       "encryptionConfiguration.sseAlgorithm": "string"
     },
@@ -6172,10 +8169,50 @@
       "encryptionConfiguration.kmsKeyArn": "string",
       "encryptionConfiguration.sseAlgorithm": "string"
     },
+    "s3tables:DeleteNamespace": {
+      "/namespace": "string"
+    },
+    "s3tables:DeleteTable": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:DeleteTablePolicy": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:GetNamespace": {
+      "/namespace": "string"
+    },
     "s3tables:GetTable": {
+      "?name": "string",
       "?namespace": "string"
     },
+    "s3tables:GetTableEncryption": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:GetTableMaintenanceConfiguration": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:GetTableMaintenanceJobStatus": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:GetTableMetadataLocation": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:GetTablePolicy": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:GetTableStorageClass": {
+      "/name": "string",
+      "/namespace": "string"
+    },
     "s3tables:ListTableMigrations": {
+      "?name": "string",
       "?namespace": "string"
     },
     "s3tables:ListTables": {
@@ -6188,8 +8225,24 @@
     "s3tables:PutTableBucketStorageClass": {
       "storageClassConfiguration.storageClass": "string"
     },
+    "s3tables:PutTableMaintenanceConfiguration": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:PutTablePolicy": {
+      "/name": "string",
+      "/namespace": "string"
+    },
+    "s3tables:RenameTable": {
+      "/name": "string",
+      "/namespace": "string"
+    },
     "s3tables:StartTableMigration": {
       "destinationTable.namespace": "string"
+    },
+    "s3tables:UpdateTableMetadataLocation": {
+      "/name": "string",
+      "/namespace": "string"
     },
     "s3vectors:CreateIndex": {
       "encryptionConfiguration.kmsKeyArn": "string",
@@ -6222,6 +8275,7 @@
       "StoppingCondition.MaxRuntimeInSeconds": "integer"
     },
     "sagemaker:CreateModelPackage": {
+      "CustomerMetadataProperties.*()": "string",
       "ModelApprovalStatus": "string"
     },
     "sagemaker:CreateModelQualityJobDefinition": {
@@ -6253,6 +8307,9 @@
       "PipelineVersionAlias": "string",
       "PipelineVersionId": "long"
     },
+    "sagemaker:InvokeEndpoint": {
+      "^X-Amzn-SageMaker-Target-Model": "string"
+    },
     "sagemaker:ListPipelineExecutions": {
       "PipelineVersionAlias": "string"
     },
@@ -6267,6 +8324,7 @@
       "AppNetworkAccessType": "string"
     },
     "sagemaker:UpdateModelPackage": {
+      "CustomerMetadataProperties.*()": "string",
       "CustomerMetadataPropertiesToRemove.*": "string",
       "ModelApprovalStatus": "string"
     },
@@ -6444,7 +8502,8 @@
     "sts:AssumeRole": {
       "ExternalId": "string",
       "RoleSessionName": "string",
-      "SourceIdentity": "string"
+      "SourceIdentity": "string",
+      "TransitiveTagKeys.member.*": "string"
     },
     "sts:GetScopedCredentials": {
       "DurationSeconds": "integer"
@@ -6489,10 +8548,40 @@
       "LoggingConfiguration.LogScope": "string"
     }
   },
+  "omittedPlaces": {
+    "bedrock:Converse": {
+      "guardrailConfig.guardrailVersion": [
+        "DRAFT"
+      ]
+    },
+    "bedrock:ConverseStream": {
+      "guardrailConfig.guardrailVersion": [
+        "DRAFT"
+      ]
+    },
+    "bedrock:InvokeModel": {
+      "^X-Amzn-Bedrock-GuardrailVersion": [
+        "DRAFT"
+      ]
+    },
+    "bedrock:InvokeModelWithResponseStream": {
+      "^X-Amzn-Bedrock-GuardrailVersion": [
+        "DRAFT"
+      ]
+    }
+  },
   "protocols": {
     "acm:RequestCertificate": "json",
     "acm:UpdateCertificateOptions": "json",
     "appsync:CreateGraphqlApi": "rest-json",
+    "aws-marketplace:ListAgreementCancellationRequests": "smithy-rpc-v2-cbor",
+    "aws-marketplace:ListAgreementCharges": "smithy-rpc-v2-cbor",
+    "aws-marketplace:ListAgreementPaymentRequests": "smithy-rpc-v2-cbor",
+    "aws-marketplace:ListAssessments": "rest-json",
+    "aws-marketplace:ListBillingAdjustmentRequests": "smithy-rpc-v2-cbor",
+    "aws-marketplace:ListChangeSets": "rest-json",
+    "aws-marketplace:ListEntities": "rest-json",
+    "aws-marketplace:StartChangeSet": "rest-json",
     "backup:AssociateBackupVaultMpaApprovalTeam": "rest-json",
     "backup:CreateLogicallyAirGappedBackupVault": "rest-json",
     "backup:CreateReportPlan": "rest-json",
@@ -6516,6 +8605,10 @@
     "bedrock-agentcore:RetrieveMemoryRecords": "rest-json",
     "bedrock-agentcore:UpdateAgentRuntime": "rest-json",
     "bedrock-agentcore:UpdatePaymentManager": "rest-json",
+    "bedrock:Converse": "rest-json",
+    "bedrock:ConverseStream": "rest-json",
+    "bedrock:InvokeModel": "rest-json",
+    "bedrock:InvokeModelWithResponseStream": "rest-json",
     "cloudformation:ContinueUpdateRollback": "query",
     "cloudformation:CreateChangeSet": "query",
     "cloudformation:CreateStack": "query",
@@ -6542,12 +8635,14 @@
     "cloudwatch:UpdateResourceMetricsConfiguration": "smithy-rpc-v2-cbor",
     "codebuild:CreateFleet": "smithy-rpc-v2-cbor",
     "codebuild:CreateProject": "smithy-rpc-v2-cbor",
+    "codebuild:CreateReportGroup": "smithy-rpc-v2-cbor",
     "codebuild:CreateWebhook": "smithy-rpc-v2-cbor",
     "codebuild:ImportSourceCredentials": "smithy-rpc-v2-cbor",
     "codebuild:StartBuildBatch": "smithy-rpc-v2-cbor",
     "codebuild:UpdateFleet": "smithy-rpc-v2-cbor",
     "codebuild:UpdateProject": "smithy-rpc-v2-cbor",
     "codebuild:UpdateProjectVisibility": "smithy-rpc-v2-cbor",
+    "codebuild:UpdateReportGroup": "smithy-rpc-v2-cbor",
     "codebuild:UpdateWebhook": "smithy-rpc-v2-cbor",
     "comprehend:DescribeFlywheelIteration": "smithy-rpc-v2-cbor",
     "connect:AssociatePhoneNumberContactFlow": "rest-json",
@@ -6635,6 +8730,7 @@
     "eks:AssociateIdentityProviderConfig": "rest-json",
     "eks:CreateAccessEntry": "rest-json",
     "eks:CreateCluster": "rest-json",
+    "eks:DisassociateAccessPolicy": "rest-json",
     "eks:UpdateClusterConfig": "rest-json",
     "elasticache:CopySnapshot": "query",
     "elasticache:CreateCacheParameterGroup": "query",
@@ -6664,6 +8760,14 @@
     "identitystore:UpdateIdentityStore": "json",
     "inspector2:CreateFindingsReport": "rest-json",
     "inspector2:CreateSbomExport": "rest-json",
+    "iot:CloseTunnel": "json",
+    "iot:CreateDomainConfiguration": "rest-json",
+    "iot:GetConnection": "rest-json",
+    "iot:GetThingConnectivityData": "rest-json",
+    "iot:RotateTunnelAccessToken": "json",
+    "iot:SendDirectMessage": "rest-json",
+    "iotjobsdata:DescribeJobExecution": "rest-json",
+    "iotjobsdata:UpdateJobExecution": "rest-json",
     "kms:CreateGrant": "json",
     "kms:CreateKey": "json",
     "kms:Decapsulate": "json",
@@ -6672,6 +8776,10 @@
     "kms:EnableKeyRotation": "json",
     "kms:Encapsulate": "json",
     "kms:Encrypt": "json",
+    "kms:GenerateDataKey": "json",
+    "kms:GenerateDataKeyPair": "json",
+    "kms:GenerateDataKeyPairWithoutPlaintext": "json",
+    "kms:GenerateDataKeyWithoutPlaintext": "json",
     "kms:GenerateMac": "json",
     "kms:GetKeyPolicy": "json",
     "kms:GetParametersForImport": "json",
@@ -6685,11 +8793,13 @@
     "lambda:AddPermission": "rest-json",
     "lambda:CreateCapacityProvider": "rest-json",
     "lambda:CreateFunction": "rest-json",
+    "lambda:CreateFunctionUrlConfig": "rest-json",
     "lambda:CreateNetworkConnector": "rest-json",
     "lambda:CreateWebFunction": "rest-json",
     "lambda:CreateWebFunctionEndpoint": "rest-json",
     "lambda:PutFunctionCodeSigningConfig": "rest-json",
     "lambda:UpdateFunctionConfiguration": "rest-json",
+    "lambda:UpdateFunctionUrlConfig": "rest-json",
     "lambda:UpdateWebFunctionEndpoint": "rest-json",
     "memorydb:CreateCluster": "smithy-rpc-v2-cbor",
     "memorydb:CreateMultiRegionCluster": "smithy-rpc-v2-cbor",
@@ -6745,12 +8855,26 @@
     "s3:CreateBucket": "rest-xml",
     "s3tables:CreateTable": "rest-json",
     "s3tables:CreateTableBucket": "rest-json",
+    "s3tables:DeleteNamespace": "rest-json",
+    "s3tables:DeleteTable": "rest-json",
+    "s3tables:DeleteTablePolicy": "rest-json",
+    "s3tables:GetNamespace": "rest-json",
     "s3tables:GetTable": "rest-json",
+    "s3tables:GetTableEncryption": "rest-json",
+    "s3tables:GetTableMaintenanceConfiguration": "rest-json",
+    "s3tables:GetTableMaintenanceJobStatus": "rest-json",
+    "s3tables:GetTableMetadataLocation": "rest-json",
+    "s3tables:GetTablePolicy": "rest-json",
+    "s3tables:GetTableStorageClass": "rest-json",
     "s3tables:ListTableMigrations": "rest-json",
     "s3tables:ListTables": "rest-json",
     "s3tables:PutTableBucketEncryption": "rest-json",
     "s3tables:PutTableBucketStorageClass": "rest-json",
+    "s3tables:PutTableMaintenanceConfiguration": "rest-json",
+    "s3tables:PutTablePolicy": "rest-json",
+    "s3tables:RenameTable": "rest-json",
     "s3tables:StartTableMigration": "rest-json",
+    "s3tables:UpdateTableMetadataLocation": "rest-json",
     "s3vectors:CreateIndex": "rest-json",
     "s3vectors:CreateVectorBucket": "rest-json",
     "sagemaker:CreateCluster": "json",
@@ -6768,6 +8892,7 @@
     "sagemaker:CreateSpace": "json",
     "sagemaker:CreateTrainingJob": "json",
     "sagemaker:DescribePipeline": "json",
+    "sagemaker:InvokeEndpoint": "rest-json",
     "sagemaker:ListPipelineExecutions": "json",
     "sagemaker:StartPipelineExecution": "json",
     "sagemaker:UpdateCluster": "json",

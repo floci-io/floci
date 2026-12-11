@@ -13,6 +13,82 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class TrinoSqlCompatibilityTest {
 
     @Test
+    void dateParseBecomesStrptimeWithTheFormatInDuckDbSpecifiers() {
+        assertEquals("SELECT date_trunc('millisecond', strptime(d, '%Y-%m-%d %H:%M:%S'))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(d, '%Y-%m-%d %H:%i:%s')"));
+        assertEquals("SELECT date_trunc('millisecond', strptime('June 3', '%B %-d'))",
+                TrinoSqlCompatibility.translate("SELECT DATE_PARSE('June 3', '%M %e')"));
+        assertEquals("SELECT date_trunc('millisecond', strptime(x, '%I:%M:%S %p %H:%M:%S %A %%'))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(x, '%r %T %W %%')"));
+    }
+
+    @Test
+    void dateParseTranslatesItsArgumentAndLeavesAComputedFormatAlone() {
+        assertEquals("SELECT date_trunc('millisecond', strptime(CAST(x AS VARCHAR), '%Y'))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(CAST(x AS VARCHAR), '%Y')"));
+        assertEquals("SELECT date_parse(x, fmt)", TrinoSqlCompatibility.translate("SELECT date_parse(x, fmt)"));
+        assertEquals("SELECT 'date_parse(x, ''%i'')'", TrinoSqlCompatibility.translate("SELECT 'date_parse(x, ''%i'')'"));
+        assertEquals("SELECT my_date_parse(x, '%i')", TrinoSqlCompatibility.translate("SELECT my_date_parse(x, '%i')"));
+    }
+
+    @Test
+    void dateParseReadsUpToNineFractionDigitsAndIsoWeekDates() {
+        assertEquals("SELECT list_transform([x], lambda floci_s: coalesce(date_trunc('millisecond',"
+                        + " try_strptime(floci_s, '%Y-%m-%d %H:%M:%S.%f')), date_trunc('millisecond',"
+                        + " strptime(floci_s, '%Y-%m-%d %H:%M:%S.%n'))))[1]",
+                TrinoSqlCompatibility.translate("SELECT date_parse(x, '%Y-%m-%d %H:%i:%s.%f')"));
+        assertEquals("SELECT date_trunc('millisecond', strptime(x, '%G-%V-%a'))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(x, '%x-%v-%a')"));
+    }
+
+    @Test
+    void dateParseWritesItsArgumentOnceSoNestedCallsGrowLinearly() {
+        String sql = "x";
+        for (int depth = 0; depth < 20; depth++) {
+            sql = "CAST(date_parse(" + sql + ", '%y %H:%i:%s.%f') AS VARCHAR)";
+        }
+
+        assertTrue(TrinoSqlCompatibility.translate("SELECT " + sql).length() < 400 * 20);
+    }
+
+    @Test
+    void dateParseTakesAnUnknownSpecifierAsItsLetter() {
+        assertEquals("SELECT date_trunc('millisecond', strptime(x, '%Yz n G q A B - %%'))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(x, '%Y%z %n %G %q %A %B %- %%')"));
+        assertEquals("SELECT date_trunc('millisecond', strptime(x, '%Y'))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(x, '%Y%')"));
+        assertEquals("SELECT date_trunc('millisecond', strptime(x, '%Y%%f'))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(x, '%Y%%f')"));
+    }
+
+    @Test
+    void dateParseRefusesTheWeekSpecifiersTrinoRefuses() {
+        for (char specifier : "wUuVXD".toCharArray()) {
+            assertEquals("SELECT CASE WHEN (x) IS NULL THEN NULL ELSE CAST(error('INVALID_FUNCTION_ARGUMENT: %"
+                            + specifier + " not supported in date format string') AS TIMESTAMP) END",
+                    TrinoSqlCompatibility.translate("SELECT date_parse(x, '%Y-%" + specifier + "')"));
+        }
+    }
+
+    @Test
+    void dateParsePutsATwoDigitYearInTrinosCenturyAndATimeOnUnixEpochDay() {
+        assertEquals("SELECT floci_two_digit_year(date_trunc('millisecond', strptime(x, '%y-%m-%d')))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(x, '%y-%m-%d')"));
+        assertEquals("SELECT (date_trunc('millisecond', strptime(x, '%H:%M')) + INTERVAL 70 YEAR)",
+                TrinoSqlCompatibility.translate("SELECT date_parse(x, '%H:%i')"));
+        assertEquals("SELECT (date_trunc('millisecond', strptime(x, '%%Y%%%H')) + INTERVAL 70 YEAR)",
+                TrinoSqlCompatibility.translate("SELECT date_parse(x, '%%Y%%%H')"));
+    }
+
+    @Test
+    void dateParseReadsAFormatWithACommentBesideIt() {
+        assertEquals("SELECT date_trunc('millisecond', strptime(x, '%Y-%m-%d'))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(x, /* format (iso) */ '%Y-%m-%d' -- day\n)"));
+        assertEquals("SELECT date_trunc('millisecond', strptime(x -- input\n, '%Y'))",
+                TrinoSqlCompatibility.translate("SELECT date_parse(x -- input\n, '%Y')"));
+    }
+
+    @Test
     void castToATrinoArrayTypeBecomesADuckDbList() {
         assertEquals("SELECT CAST(json_parse(col) AS JSON[]) FROM t",
                 TrinoSqlCompatibility.translate("SELECT CAST(json_parse(col) AS ARRAY<JSON>) FROM t"));
@@ -181,6 +257,124 @@ class TrinoSqlCompatibilityTest {
                         + "CROSS JOIN LATERAL (SELECT unnest(c), unnest(d)) AS v (p, q)",
                 TrinoSqlCompatibility.translate("SELECT * FROM t CROSS JOIN UNNEST(a, b) AS u (x, y) "
                         + "CROSS JOIN UNNEST(c, d) AS v (p, q)"));
+    }
+
+    @Test
+    void toIso8601OfAValueWrittenWithItsZoneIsGivenTheZone() {
+        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(created, 'Asia/Tokyo'), 'Asia/Tokyo') FROM t",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(with_timezone(created, 'Asia/Tokyo')) FROM t"));
+        assertEquals("SELECT floci_to_iso8601_zoned(WITH_TIMEZONE (created, t.zone), t.zone) FROM t",
+                TrinoSqlCompatibility.translate("SELECT TO_ISO8601 (WITH_TIMEZONE (created, t.zone)) FROM t"));
+        assertEquals("SELECT floci_to_iso8601_zoned(from_iso8601_timestamp(s), floci_iso8601_zone(s)) FROM t",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(from_iso8601_timestamp(s)) FROM t"));
+        assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(created, 'UTC'), 'Asia/Tokyo') FROM t",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(at_timezone(created, 'Asia/Tokyo')) FROM t"));
+    }
+
+    @Test
+    void toIso8601OfAnAtTimeZoneIsGivenItsOperandInUtcAndTheZone() {
+        assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(created, 'UTC'), 'Asia/Tokyo') FROM t",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(created AT TIME ZONE 'Asia/Tokyo') FROM t"));
+        assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(TIMESTAMP '2026-12-02 20:00:00', 'UTC'), t.\"zone\")",
+                TrinoSqlCompatibility.translate(
+                        "SELECT to_iso8601(TIMESTAMP '2026-12-02 20:00:00' at  time\nzone t.\"zone\")"));
+        assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(created AT TIME ZONE 'UTC', 'UTC'), 'Asia/Tokyo')",
+                TrinoSqlCompatibility.translate(
+                        "SELECT to_iso8601(created AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Tokyo')"));
+        assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(with_timezone(created, 'UTC'), 'UTC'), 'Asia/Tokyo')",
+                TrinoSqlCompatibility.translate(
+                        "SELECT to_iso8601(with_timezone(created, 'UTC') AT TIME ZONE 'Asia/Tokyo')"));
+        assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(created[1], 'UTC'), zones['a, b'])",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(created[1] AT TIME ZONE zones['a, b'])"));
+        assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(ARRAY[a, b][1], 'UTC'), 'Asia/Tokyo')",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(ARRAY[a, b][1] AT TIME ZONE 'Asia/Tokyo')"));
+    }
+
+    @Test
+    void commentsAndParenthesesAroundAZonedArgumentAreDropped() {
+        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(created, 'Asia/Tokyo'), 'Asia/Tokyo')",
+                TrinoSqlCompatibility.translate(
+                        "SELECT to_iso8601 /* iso */ ( ( with_timezone(created, 'Asia/Tokyo') ) )"));
+        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(created  ,   'Asia/Tokyo'), 'Asia/Tokyo')",
+                TrinoSqlCompatibility.translate(
+                        "SELECT to_iso8601(with_timezone(created -- the wall time\n, /* zone */ 'Asia/Tokyo'))"));
+    }
+
+    @Test
+    void theArgumentsOfAZonedToIso8601AreTranslatedThemselves() {
+        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(CAST(a AS TIMESTAMP[])[1], "
+                        + "json_extract_scalar(j, '/zone')), json_extract_scalar(j, '/zone'))",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(with_timezone(CAST(a AS ARRAY<TIMESTAMP>)[1], "
+                        + "json_extract_scalar(j, '$.zone')))"));
+    }
+
+    @Test
+    void toIso8601OfAnyOtherArgumentIsLeftAsWritten() {
+        for (String sql : List.of(
+                "SELECT to_iso8601(created) FROM t",
+                "WITH z AS (SELECT with_timezone(created, 'Asia/Tokyo') AS at FROM t) SELECT to_iso8601(at) FROM z",
+                "SELECT to_iso8601((SELECT with_timezone(created, 'Asia/Tokyo') FROM t))",
+                "SELECT to_iso8601(with_timezone(created, 'Asia/Tokyo') + INTERVAL '1' DAY)",
+                "SELECT to_iso8601(date_trunc('day', with_timezone(created, 'Asia/Tokyo')))",
+                "SELECT to_iso8601(a + b AT TIME ZONE 'Asia/Tokyo')",
+                "SELECT to_iso8601(created AT TIME ZONE 'Asia/' || city)",
+                "SELECT to_iso8601(CASE WHEN c THEN a ELSE b AT TIME ZONE 'Asia/Tokyo' END)",
+                "SELECT to_iso8601(with_timezone(created))",
+                "SELECT to_iso8601(with_timezone(created, ))",
+                "SELECT to_iso8601(from_iso8601_timestamp(s, 'x'))",
+                "SELECT my_to_iso8601(with_timezone(created, 'Asia/Tokyo'))",
+                "SELECT s.to_iso8601(with_timezone(created, 'Asia/Tokyo'))",
+                "SELECT to_iso8601(with_timezone(created, 'Asia/Tokyo')",
+                "SELECT 'to_iso8601(with_timezone(created, ''UTC''))', \"to_iso8601(at_timezone(a, b))\"",
+                "SELECT 1 -- to_iso8601(with_timezone(created, 'UTC'))")) {
+            assertEquals(sql, TrinoSqlCompatibility.translate(sql));
+        }
+    }
+
+    /** DuckDB lets a grouped query name no column outside its grouping expressions, which the argument may be. */
+    @Test
+    void inAGroupedQueryOnlyARewriteNamingNoOtherColumnIsMade() {
+        assertEquals("SELECT floci_to_iso8601_zoned(with_timezone(created, 'Asia/Tokyo'), 'Asia/Tokyo'), "
+                        + "floci_to_iso8601_zoned(from_iso8601_timestamp('2026-12-02T08:22+09:00'), "
+                        + "floci_iso8601_zone('2026-12-02T08:22+09:00')) FROM t GROUP BY with_timezone(created, 'Asia/Tokyo')",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(with_timezone(created, 'Asia/Tokyo')), "
+                        + "to_iso8601(from_iso8601_timestamp('2026-12-02T08:22+09:00')) "
+                        + "FROM t GROUP BY with_timezone(created, 'Asia/Tokyo')"));
+        for (String sql : List.of(
+                "SELECT to_iso8601(with_timezone(created, zone)) FROM t GROUP BY with_timezone(created, zone)",
+                "SELECT to_iso8601(from_iso8601_timestamp(s)) FROM t GROUP BY from_iso8601_timestamp(s)",
+                "SELECT to_iso8601(created AT TIME ZONE 'Asia/Tokyo') FROM t group  by created AT TIME ZONE 'Asia/Tokyo'",
+                "SELECT to_iso8601(at_timezone(created, 'Asia/Tokyo')) FROM t GROUP /* key */ BY 1",
+                "SELECT CAST(to_iso8601(created AT TIME ZONE 'Asia/Tokyo') AS varchar) FROM t GROUP BY created")) {
+            assertEquals(sql, TrinoSqlCompatibility.translate(sql));
+        }
+        assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(created, 'UTC'), 'Asia/Tokyo') AS \"group by\" FROM grouped_by",
+                TrinoSqlCompatibility.translate(
+                        "SELECT to_iso8601(created AT TIME ZONE 'Asia/Tokyo') AS \"group by\" FROM grouped_by"));
+    }
+
+    /** A GROUP BY restricts the query it is written in and the subqueries of that query, and no other. */
+    @Test
+    void aGroupByBesideOrBelowACallLeavesItsRewriteWhole() {
+        assertEquals("WITH keys AS (SELECT k FROM t GROUP BY k) "
+                        + "SELECT floci_to_iso8601_zoned(with_timezone(created, zone), zone) FROM u",
+                TrinoSqlCompatibility.translate("WITH keys AS (SELECT k FROM t GROUP BY k) "
+                        + "SELECT to_iso8601(with_timezone(created, zone)) FROM u"));
+        assertEquals("SELECT floci_to_iso8601_zoned(at_timezone(created, 'UTC'), zone), (SELECT max(k) FROM t GROUP BY g) "
+                        + "FROM (SELECT created, zone FROM u GROUP BY created, zone) AS grouped",
+                TrinoSqlCompatibility.translate("SELECT to_iso8601(created AT TIME ZONE zone), (SELECT max(k) FROM t GROUP BY g) "
+                        + "FROM (SELECT created, zone FROM u GROUP BY created, zone) AS grouped"));
+        for (String sql : List.of(
+                "SELECT v FROM (SELECT to_iso8601(with_timezone(created, zone)) AS v FROM t GROUP BY 1) AS grouped",
+                "SELECT (SELECT to_iso8601(with_timezone(t.created, t.zone))) FROM t GROUP BY with_timezone(t.created, t.zone)",
+                "SELECT to_iso8601(with_timezone((SELECT max(created) FROM u), zone)) FROM t GROUP BY zone")) {
+            assertEquals(sql, TrinoSqlCompatibility.translate(sql));
+        }
+        assertEquals("SELECT v FROM (SELECT to_iso8601(with_timezone(created, zone)) AS v FROM t GROUP BY 1) AS grouped "
+                        + "WHERE v <> floci_to_iso8601_zoned(with_timezone(created, zone), zone)",
+                TrinoSqlCompatibility.translate(
+                        "SELECT v FROM (SELECT to_iso8601(with_timezone(created, zone)) AS v FROM t GROUP BY 1) AS grouped "
+                                + "WHERE v <> to_iso8601(with_timezone(created, zone))"));
     }
 
     /** Brackets count when splitting arguments, so a JSON function given an array element still gets its path. */

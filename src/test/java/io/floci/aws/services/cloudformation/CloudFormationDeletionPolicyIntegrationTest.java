@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -36,6 +37,7 @@ import static org.junit.jupiter.api.Assertions.fail;
 @QuarkusTest
 class CloudFormationDeletionPolicyIntegrationTest {
 
+    private static final Duration NESTED_ROLLBACK_TIMEOUT = Duration.ofSeconds(15);
     private static final String CUSTOM_AUTH =
             "AWS4-HMAC-SHA256 Credential=111122223333/20260205/eu-west-1/cloudformation/aws4_request";
     /** CUSTOM_AUTH signs for eu-west-1, whose S3 endpoint requires a matching LocationConstraint, as on AWS. */
@@ -46,7 +48,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     @Test
-    void deletingNestedStacksDoesNotExhaustOperationWorkers() throws InterruptedException {
+    void deletingNestedStacksDoesNotExhaustOperationWorkers() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String childTemplateKey = "child-delete-workers-" + suffix + ".json";
         given().when().put("/nested-stack-templates").then().statusCode(200);
@@ -66,7 +68,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
             String template = "{\"Resources\":{\"Child\":{\"Type\":\"AWS::CloudFormation::Stack\","
                     + "\"Properties\":{\"TemplateURL\":\"" + childUrl + "\"}}}}";
             String stackId = createStack(stackName, template);
-            awaitStackStatus(stackId, "CREATE_COMPLETE");
+            CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
             stackNames.add(stackName);
             stackIds.add(stackId);
         }
@@ -78,12 +80,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
                         .toList();
                 CompletableFuture.allOf(deletes.toArray(CompletableFuture[]::new)).join();
                 for (String stackId : stackIds) {
-                    try {
-                        awaitStackStatus(stackId, "DELETE_COMPLETE");
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        throw new AssertionError("Interrupted while waiting for nested stack deletion", e);
-                    }
+                    CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
                 }
             }
         });
@@ -95,7 +92,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void retainKeepsANonEmptyBucketAndTheStackStillCompletesTheDelete() throws InterruptedException {
+    void retainKeepsANonEmptyBucketAndTheStackStillCompletesTheDelete() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-retain-bucket-" + suffix;
         String stackName = "cfn-retain-stack-" + suffix;
@@ -114,6 +111,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String stackId = createStack(stackName, template);
         cleanup.register(() -> deleteBucket(bucket, "object.txt"));
+        CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
 
         given()
             .contentType("text/plain")
@@ -123,11 +121,11 @@ class CloudFormationDeletionPolicyIntegrationTest {
         .then()
             .statusCode(200);
 
-        deleteStack(stackName);
+        CfnStackWaits.deleteStack(stackName);
 
         // A deleted bucket would have failed on its objects instead (issue #1539), so reaching
         // DELETE_COMPLETE is itself evidence that the bucket was never touched.
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
 
         given()
         .when()
@@ -141,7 +139,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void retainExceptOnCreateKeepsTheBucketWhenTheStackIsDeleted() throws InterruptedException {
+    void retainExceptOnCreateKeepsTheBucketWhenTheStackIsDeleted() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cfn-reoc-delete-bucket-" + suffix;
         String stackName = "cfn-reoc-delete-stack-" + suffix;
@@ -160,14 +158,15 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String stackId = createStack(stackName, template);
         cleanup.register(() -> deleteBucket(bucket));
-        deleteStack(stackName);
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
+        CfnStackWaits.deleteStack(stackName);
+        CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
 
         assertBucketExists(bucket);
     }
 
     @Test
-    void rollingBackAFailedCreateDeletesRetainExceptOnCreateButKeepsRetain() throws InterruptedException {
+    void rollingBackAFailedCreateDeletesRetainExceptOnCreateButKeepsRetain() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String keptBucket = "cfn-rollback-retain-bucket-" + suffix;
         String rolledBackBucket = "cfn-rollback-reoc-bucket-" + suffix;
@@ -206,13 +205,13 @@ class CloudFormationDeletionPolicyIntegrationTest {
         cleanup.register(() -> deleteBucket(keptBucket));
         cleanup.register(() -> deleteStack(stackName));
 
-        awaitStackStatus(stackId, "ROLLBACK_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "ROLLBACK_COMPLETE");
         assertBucketExists(keptBucket);
         assertBucketDeleted(rolledBackBucket);
     }
 
     @Test
-    void bucketsWithoutARetainingPolicyAreStillDeleted() throws InterruptedException {
+    void bucketsWithoutARetainingPolicyAreStillDeleted() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String defaulted = "cfn-policy-default-bucket-" + suffix;
         String explicitDelete = "cfn-policy-delete-bucket-" + suffix;
@@ -241,8 +240,9 @@ class CloudFormationDeletionPolicyIntegrationTest {
             """.formatted(defaulted, explicitDelete, unrecognized);
 
         String stackId = createStack(stackName, template);
-        deleteStack(stackName);
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
+        CfnStackWaits.deleteStack(stackName);
+        CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
 
         assertBucketDeleted(defaulted);
         assertBucketDeleted(explicitDelete);
@@ -250,7 +250,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void retainKeepsResourceWhenRemovedFromTemplateOnUpdate() throws InterruptedException {
+    void retainKeepsResourceWhenRemovedFromTemplateOnUpdate() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket1 = "cfn-update-remove-bucket1-" + suffix;
         String bucket2 = "cfn-update-remove-bucket2-" + suffix;
@@ -275,7 +275,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
         String stackId = createStack(stackName, template1);
         cleanup.register(() -> deleteBucket(bucket1));
         cleanup.register(() -> deleteStack(stackName));
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
 
         String template2 = """
             {
@@ -285,7 +285,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
             """;
 
         updateStack(stackName, template2);
-        awaitStackStatus(stackId, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "UPDATE_COMPLETE");
 
         assertBucketExists(bucket1);
         assertBucketDeleted(bucket2);
@@ -299,7 +299,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void retainExceptOnCreateKeepsResourceWhenRemovedFromTemplateOnUpdate() throws InterruptedException {
+    void retainExceptOnCreateKeepsResourceWhenRemovedFromTemplateOnUpdate() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket1 = "cfn-reoc-update-bucket1-" + suffix;
         String bucket2 = "cfn-reoc-update-bucket2-" + suffix;
@@ -323,7 +323,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String stackId = createStack(stackName, template1);
         try {
-            awaitStackStatus(stackId, "CREATE_COMPLETE");
+            CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
 
             String template2 = """
                 {
@@ -333,7 +333,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
                 """;
 
             updateStack(stackName, template2);
-            awaitStackStatus(stackId, "UPDATE_COMPLETE");
+            CfnStackWaits.awaitStatus(stackId, "UPDATE_COMPLETE");
 
             assertBucketExists(bucket1);
             assertBucketDeleted(bucket2);
@@ -351,7 +351,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void nestedStackIsPhysicallyDeletedWhenRemovedFromTemplateOnUpdate() throws InterruptedException {
+    void nestedStackIsPhysicallyDeletedWhenRemovedFromTemplateOnUpdate() {
         given().header("Authorization", CUSTOM_AUTH).contentType("application/xml").body(EU_WEST_1_BUCKET)
                 .when().put("/nested-stack-templates").then().statusCode(200);
         String childTemplate = "{\"Resources\": {\"Queue\": {\"Type\": \"AWS::SQS::Queue\"}}}";
@@ -378,7 +378,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String parentStackId = createStack(stackName, template1, CUSTOM_AUTH);
         try {
-            awaitStackStatus(parentStackId, "CREATE_COMPLETE", CUSTOM_AUTH);
+            CfnStackWaits.awaitStatus(parentStackId, "CREATE_COMPLETE", CUSTOM_AUTH);
 
             String nestedStackId = getNestedStackId(parentStackId, "ChildStack", CUSTOM_AUTH);
             assertThat(nestedStackId, containsString("111122223333"));
@@ -386,16 +386,16 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
             String template2 = "{\"Resources\": {}}";
             updateStack(stackName, template2, CUSTOM_AUTH);
-            awaitStackStatus(parentStackId, "UPDATE_COMPLETE", CUSTOM_AUTH);
+            CfnStackWaits.awaitStatus(parentStackId, "UPDATE_COMPLETE", CUSTOM_AUTH);
 
-            awaitStackStatus(nestedStackId, "DELETE_COMPLETE", CUSTOM_AUTH);
+            CfnStackWaits.awaitStatus(nestedStackId, "DELETE_COMPLETE", CUSTOM_AUTH);
         } finally {
             deleteStack(stackName);
         }
     }
 
     @Test
-    void nestedStackIsRetainedWhenRemovedFromTemplateOnUpdateWithRetainPolicy() throws InterruptedException {
+    void nestedStackIsRetainedWhenRemovedFromTemplateOnUpdateWithRetainPolicy() {
         given().when().put("/nested-stack-templates").then().statusCode(200);
         String childTemplate = "{\"Resources\": {\"Queue\": {\"Type\": \"AWS::SQS::Queue\"}}}";
         given().contentType("application/json").body(childTemplate).when().put("/nested-stack-templates/child-retain.json");
@@ -416,14 +416,14 @@ class CloudFormationDeletionPolicyIntegrationTest {
         String parentStackId = createStack(stackName, template1, null);
         String nestedStackId = null;
         try {
-            awaitStackStatus(parentStackId, "CREATE_COMPLETE", null);
+            CfnStackWaits.awaitStatus(parentStackId, "CREATE_COMPLETE");
             nestedStackId = getNestedStackId(parentStackId, "ChildStack", null);
 
             String template2 = "{\"Resources\": {}}";
             updateStack(stackName, template2, null);
-            awaitStackStatus(parentStackId, "UPDATE_COMPLETE", null);
+            CfnStackWaits.awaitStatus(parentStackId, "UPDATE_COMPLETE");
 
-            awaitStackStatus(nestedStackId, "CREATE_COMPLETE", null);
+            CfnStackWaits.awaitStatus(nestedStackId, "CREATE_COMPLETE");
 
             String resXml = cfnQuery("DescribeStackResources", stackName, null).then().statusCode(200).extract().asString();
             assertThat(resXml, not(containsString("<LogicalResourceId>ChildStack</LogicalResourceId>")));
@@ -436,7 +436,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void updateNestedStackReusesChildStackAndUpdatesNamedLambda() throws InterruptedException {
+    void updateNestedStackReusesChildStackAndUpdatesNamedLambda() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String functionName = "cfn-nested-update-func-" + suffix;
         String bucketName = "nested-stack-templates-" + suffix;
@@ -460,14 +460,14 @@ class CloudFormationDeletionPolicyIntegrationTest {
                 .when().put("/" + templateUrl).then().statusCode(200);
         String parentStackId = createStack(stackName, parentTemplate, CUSTOM_AUTH);
         try {
-            awaitStackStatus(parentStackId, "CREATE_COMPLETE", CUSTOM_AUTH);
+            CfnStackWaits.awaitStatus(parentStackId, "CREATE_COMPLETE", CUSTOM_AUTH);
             String childStackId = getNestedStackId(parentStackId, "ChildStack", CUSTOM_AUTH);
 
             given().header("Authorization", CUSTOM_AUTH)
                     .contentType("application/json").body(nestedLambdaTemplate(functionName, 9))
                     .when().put("/" + templateUrl).then().statusCode(200);
             updateStack(stackName, parentTemplate, CUSTOM_AUTH);
-            awaitStackStatus(parentStackId, "UPDATE_COMPLETE", CUSTOM_AUTH);
+            CfnStackWaits.awaitStatus(parentStackId, "UPDATE_COMPLETE", CUSTOM_AUTH);
 
             assertThat(getNestedStackId(parentStackId, "ChildStack", CUSTOM_AUTH), equalTo(childStackId));
             given().header("Authorization", CUSTOM_AUTH)
@@ -480,7 +480,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void updateParentStackRollsBackWhenUnchangedChildTemplateUrlIsUnavailable() throws InterruptedException {
+    void updateParentStackRollsBackWhenUnchangedChildTemplateUrlIsUnavailable() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String functionName = "cfn-nested-keep-func-" + suffix;
         String bucketName = "nested-stack-templates-" + suffix;
@@ -517,7 +517,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
                 .when().put("/" + templateUrl).then().statusCode(200);
         String parentStackId = createStack(stackName, initialParentTemplate, CUSTOM_AUTH);
         try {
-            awaitStackStatus(parentStackId, "CREATE_COMPLETE", CUSTOM_AUTH);
+            CfnStackWaits.awaitStatus(parentStackId, "CREATE_COMPLETE", CUSTOM_AUTH);
 
             String childStackId = getNestedStackId(parentStackId, "ChildStack", CUSTOM_AUTH);
 
@@ -527,7 +527,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
             // Every update re-reads the child template, including output-only parent updates.
             updateStack(stackName, updatedParentTemplate, CUSTOM_AUTH);
-            awaitStackStatus(parentStackId, "UPDATE_ROLLBACK_COMPLETE", CUSTOM_AUTH);
+            CfnStackWaits.awaitStatus(parentStackId, "UPDATE_ROLLBACK_COMPLETE", CUSTOM_AUTH);
             assertThat(getNestedStackId(parentStackId, "ChildStack", CUSTOM_AUTH), equalTo(childStackId));
             given().header("Authorization", CUSTOM_AUTH)
                     .when().get("/2015-03-31/functions/" + functionName)
@@ -544,7 +544,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void nestedStackWithNonEmptyBucketFailsDeletionOnUpdate_leavesChildAsDeleteFailedAndTracksInParent() throws InterruptedException {
+    void nestedStackWithNonEmptyBucketFailsDeletionOnUpdate_leavesChildAsDeleteFailedAndTracksInParent() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucketName = "cfn-nested-orphan-" + suffix;
         given().when().put("/nested-stack-templates").then().statusCode(200);
@@ -574,7 +574,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String parentStackId = createStack(stackName, template1);
         try {
-            awaitStackStatus(parentStackId, "CREATE_COMPLETE");
+            CfnStackWaits.awaitStatus(parentStackId, "CREATE_COMPLETE");
             String nestedStackId = getNestedStackId(parentStackId, "ChildStack", null);
 
             // Put an object in the nested bucket so nested stack deletion will fail
@@ -582,7 +582,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
             String template2 = "{\"Resources\": {}}";
             updateStack(stackName, template2);
-            awaitStackStatus(parentStackId, "UPDATE_COMPLETE");
+            CfnStackWaits.awaitStatus(parentStackId, "UPDATE_COMPLETE");
             assertThat(describeStacks(parentStackId), containsString("could not be deleted during update cleanup"));
 
             // Nested stack resource stays in parent as DELETE_FAILED
@@ -591,13 +591,13 @@ class CloudFormationDeletionPolicyIntegrationTest {
             assertThat(resXml, containsString("<ResourceStatus>DELETE_FAILED</ResourceStatus>"));
 
             // Child stack itself is DELETE_FAILED
-            awaitStackStatus(nestedStackId, "DELETE_FAILED");
+            CfnStackWaits.awaitStatus(nestedStackId, "DELETE_FAILED");
 
             // Clean up bucket and delete parent stack to verify clean recovery
             given().when().delete("/" + bucketName + "/object.txt").then().statusCode(204);
             deleteStack(stackName);
-            awaitStackStatus(parentStackId, "DELETE_COMPLETE");
-            awaitStackStatus(nestedStackId, "DELETE_COMPLETE");
+            CfnStackWaits.awaitStatus(parentStackId, "DELETE_COMPLETE");
+            CfnStackWaits.awaitStatus(nestedStackId, "DELETE_COMPLETE");
             assertBucketDeleted(bucketName);
         } finally {
             given().when().delete("/" + bucketName + "/object.txt");
@@ -606,7 +606,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void deleteStack_withNestedStack_deletesChildStackAndPhysicalResources() throws InterruptedException {
+    void deleteStack_withNestedStack_deletesChildStackAndPhysicalResources() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucketName = "cfn-nested-del-" + suffix;
         given().when().put("/nested-stack-templates").then().statusCode(200);
@@ -636,13 +636,13 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String parentStackId = createStack(stackName, template);
         try {
-            awaitStackStatus(parentStackId, "CREATE_COMPLETE");
+            CfnStackWaits.awaitStatus(parentStackId, "CREATE_COMPLETE");
             String nestedStackId = getNestedStackId(parentStackId, "ChildStack", null);
             assertBucketExists(bucketName);
 
             deleteStack(stackName);
-            awaitStackStatus(parentStackId, "DELETE_COMPLETE");
-            awaitStackStatus(nestedStackId, "DELETE_COMPLETE");
+            CfnStackWaits.awaitStatus(parentStackId, "DELETE_COMPLETE");
+            CfnStackWaits.awaitStatus(nestedStackId, "DELETE_COMPLETE");
             assertBucketDeleted(bucketName);
         } finally {
             deleteStack(stackName);
@@ -650,7 +650,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void deleteStack_withNestedStackContainingNonEmptyBucket_failsAndLeavesBothStacksInDeleteFailed() throws InterruptedException {
+    void deleteStack_withNestedStackContainingNonEmptyBucket_failsAndLeavesBothStacksInDeleteFailed() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucketName = "cfn-nested-delfail-" + suffix;
         given().when().put("/nested-stack-templates").then().statusCode(200);
@@ -680,22 +680,22 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String parentStackId = createStack(stackName, template);
         try {
-            awaitStackStatus(parentStackId, "CREATE_COMPLETE");
+            CfnStackWaits.awaitStatus(parentStackId, "CREATE_COMPLETE");
             String nestedStackId = getNestedStackId(parentStackId, "ChildStack", null);
 
             // Put object in child bucket
             given().contentType("text/plain").body("blocker").when().put("/" + bucketName + "/object.txt").then().statusCode(200);
 
             deleteStack(stackName);
-            awaitStackStatus(parentStackId, "DELETE_FAILED");
-            awaitStackStatus(nestedStackId, "DELETE_FAILED");
+            CfnStackWaits.awaitStatus(parentStackId, "DELETE_FAILED");
+            CfnStackWaits.awaitStatus(nestedStackId, "DELETE_FAILED");
             assertBucketExists(bucketName);
 
             // Clean up object and retry DeleteStack
             given().when().delete("/" + bucketName + "/object.txt").then().statusCode(204);
             deleteStack(stackName);
-            awaitStackStatus(parentStackId, "DELETE_COMPLETE");
-            awaitStackStatus(nestedStackId, "DELETE_COMPLETE");
+            CfnStackWaits.awaitStatus(parentStackId, "DELETE_COMPLETE");
+            CfnStackWaits.awaitStatus(nestedStackId, "DELETE_COMPLETE");
             assertBucketDeleted(bucketName);
         } finally {
             given().when().delete("/" + bucketName + "/object.txt");
@@ -704,7 +704,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void createStack_rollbackWithNestedStack_deletesChildStackAndResources() throws InterruptedException {
+    void createStack_rollbackWithNestedStack_deletesChildStackAndResources() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucketName = "cfn-nested-createrb-" + suffix;
         given().when().put("/nested-stack-templates").then().statusCode(200);
@@ -743,7 +743,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String parentStackId = createStack(stackName, template);
         try {
-            awaitStackStatus(parentStackId, "ROLLBACK_COMPLETE");
+            CfnStackWaits.awaitStatus(parentStackId, "ROLLBACK_COMPLETE");
             assertBucketDeleted(bucketName);
         } finally {
             deleteStack(stackName);
@@ -770,8 +770,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
      * downstream GetAtt consumer, and the whole parent rolls back.
      */
     @Test
-    void createStack_nestedStackResourceFailsInternally_parentRollsBackBeforeConsumingItsOutputs()
-            throws InterruptedException {
+    void createStack_nestedStackResourceFailsInternally_parentRollsBackBeforeConsumingItsOutputs() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucketName = "cfn-nested-outputfail-" + suffix;
         String paramName = "/test/consumer-bucket-name-" + suffix;
@@ -824,7 +823,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String parentStackId = createStack(stackName, template);
         try {
-            awaitStackStatus(parentStackId, "ROLLBACK_COMPLETE");
+            CfnStackWaits.awaitStatus(parentStackId, "ROLLBACK_COMPLETE");
             assertBucketDeleted(bucketName);
             // The child this create made goes with the parent's rollback instead of outliving it.
             cfnQuery("DescribeStacks", stackName + "-ChildStack").then().statusCode(400);
@@ -854,7 +853,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
      * it does when a root rolls back, while Retain keeps its resource.
      */
     @Test
-    void rollingBackAFailedNestedCreateDeletesRetainExceptOnCreateButKeepsRetain() throws InterruptedException {
+    void rollingBackAFailedNestedCreateDeletesRetainExceptOnCreateButKeepsRetain() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String keptBucket = "cfn-nested-rollback-retain-" + suffix;
         String rolledBackBucket = "cfn-nested-rollback-reoc-" + suffix;
@@ -903,7 +902,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
         String parentStackId = createStack(stackName, template);
         cleanup.register(() -> deleteBucket(keptBucket));
         try {
-            awaitStackStatus(parentStackId, "ROLLBACK_COMPLETE");
+            CfnStackWaits.awaitStatus(parentStackId, "ROLLBACK_COMPLETE");
             cfnQuery("DescribeStacks", stackName + "-ChildStack").then().statusCode(400);
             assertBucketExists(keptBucket);
             assertBucketDeleted(rolledBackBucket);
@@ -913,7 +912,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void createChangeSet_nestedStackPreExistingLogGroup_rollsBackParentStack() throws Exception {
+    void createChangeSet_nestedStackPreExistingLogGroup_rollsBackParentStack() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String logGroupName = "/aws/lambda/demo-fn-" + suffix;
         String bucketName = "nested-stack-templates-" + suffix;
@@ -971,23 +970,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
                     .formParam("ChangeSetName", changeSetName)
                     .when().post("/").then().statusCode(200);
 
-            // Await parent stack terminal status
-            long deadline = System.currentTimeMillis() + 15_000;
-            String parentStatus = "";
-            while (System.currentTimeMillis() < deadline) {
-                String xml = describeStacks(stackName);
-                int start = xml.indexOf("<StackStatus>") + "<StackStatus>".length();
-                int end = xml.indexOf("</StackStatus>", start);
-                if (start > "<StackStatus>".length() && end > start) {
-                    parentStatus = xml.substring(start, end);
-                    if (!parentStatus.endsWith("_IN_PROGRESS")) {
-                        break;
-                    }
-                }
-                Thread.sleep(100);
-            }
-
-            assertThat(parentStatus, equalTo("ROLLBACK_COMPLETE"));
+            CfnStackWaits.awaitStatusWithin(stackName, "ROLLBACK_COMPLETE", NESTED_ROLLBACK_TIMEOUT);
 
             String events = describeStackEvents(stackName);
             assertThat(events, containsString("<LogicalResourceId>ChildStack</LogicalResourceId>"));
@@ -1001,7 +984,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void updateChangeSet_nestedStackUpdateFails_rollsBackParentStack() throws Exception {
+    void updateChangeSet_nestedStackUpdateFails_rollsBackParentStack() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucketName = "nested-stack-templates-" + suffix;
         String templateUrl = bucketName + "/child-update-" + suffix + ".json";
@@ -1052,7 +1035,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
                     .formParam("ChangeSetName", changeSetName1)
                     .when().post("/").then().statusCode(200);
 
-            awaitStackStatus(stackName, "CREATE_COMPLETE");
+            CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
             // Now update child template with an unprovisionable/failing resource placed first
             String badSecretName = "bad-secret-" + suffix;
@@ -1094,23 +1077,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
                     .formParam("ChangeSetName", changeSetName2)
                     .when().post("/").then().statusCode(200);
 
-            // Await parent stack terminal status
-            long deadline = System.currentTimeMillis() + 15_000;
-            String parentStatus = "";
-            while (System.currentTimeMillis() < deadline) {
-                String xml = describeStacks(stackName);
-                int start = xml.indexOf("<StackStatus>") + "<StackStatus>".length();
-                int end = xml.indexOf("</StackStatus>", start);
-                if (start > "<StackStatus>".length() && end > start) {
-                    parentStatus = xml.substring(start, end);
-                    if (!parentStatus.endsWith("_IN_PROGRESS")) {
-                        break;
-                    }
-                }
-                Thread.sleep(100);
-            }
-
-            assertThat(parentStatus, equalTo("UPDATE_ROLLBACK_COMPLETE"));
+            CfnStackWaits.awaitStatusWithin(stackName, "UPDATE_ROLLBACK_COMPLETE", NESTED_ROLLBACK_TIMEOUT);
 
             String events = describeStackEvents(stackName);
             assertThat(events, containsString("<LogicalResourceId>ChildStack</LogicalResourceId>"));
@@ -1123,7 +1090,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void updateStack_rollbackWithNestedStack_deletesNewlyAddedChildStack() throws InterruptedException {
+    void updateStack_rollbackWithNestedStack_deletesNewlyAddedChildStack() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucketName = "cfn-nested-updaterb-" + suffix;
         given().when().put("/nested-stack-templates").then().statusCode(200);
@@ -1158,7 +1125,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String parentStackId = createStack(stackName, initialTemplate);
         try {
-            awaitStackStatus(parentStackId, "CREATE_COMPLETE");
+            CfnStackWaits.awaitStatus(parentStackId, "CREATE_COMPLETE");
 
             String failingUpdateTemplate = """
                 {
@@ -1189,7 +1156,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
                 """.formatted(sfnName, suffix, suffix);
 
             updateStack(stackName, failingUpdateTemplate);
-            awaitStackStatus(parentStackId, "UPDATE_ROLLBACK_COMPLETE");
+            CfnStackWaits.awaitStatus(parentStackId, "UPDATE_ROLLBACK_COMPLETE");
             assertBucketDeleted(bucketName);
 
             String resXml = cfnQuery("DescribeStackResources", stackName, null).then().statusCode(200).extract().asString();
@@ -1198,14 +1165,14 @@ class CloudFormationDeletionPolicyIntegrationTest {
             assertThat(resXml, not(containsString("<LogicalResourceId>BadSecret</LogicalResourceId>")));
 
             deleteStack(stackName);
-            awaitStackStatus(parentStackId, "DELETE_COMPLETE");
+            CfnStackWaits.awaitStatus(parentStackId, "DELETE_COMPLETE");
         } finally {
             deleteStack(stackName);
         }
     }
 
     @Test
-    void nestedStackWithMultiLevelHierarchy_deletesRecursivelyOnUpdate() throws InterruptedException {
+    void nestedStackWithMultiLevelHierarchy_deletesRecursivelyOnUpdate() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucketName = "cfn-nested3-del-" + suffix;
         given().when().put("/nested-stack-templates").then().statusCode(200);
@@ -1248,17 +1215,17 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String rootStackId = createStack(rootStackName, rootTemplate);
         try {
-            awaitStackStatus(rootStackId, "CREATE_COMPLETE");
+            CfnStackWaits.awaitStatus(rootStackId, "CREATE_COMPLETE");
             String childStackId = getNestedStackId(rootStackId, "ChildStack", null);
             String grandchildStackId = getNestedStackId(childStackId, "GrandchildStack", null);
             assertBucketExists(bucketName);
 
             String updatedRootTemplate = "{\"Resources\": {}}";
             updateStack(rootStackName, updatedRootTemplate);
-            awaitStackStatus(rootStackId, "UPDATE_COMPLETE");
+            CfnStackWaits.awaitStatus(rootStackId, "UPDATE_COMPLETE");
 
-            awaitStackStatus(childStackId, "DELETE_COMPLETE");
-            awaitStackStatus(grandchildStackId, "DELETE_COMPLETE");
+            CfnStackWaits.awaitStatus(childStackId, "DELETE_COMPLETE");
+            CfnStackWaits.awaitStatus(grandchildStackId, "DELETE_COMPLETE");
             assertBucketDeleted(bucketName);
         } finally {
             deleteStack(rootStackName);
@@ -1266,7 +1233,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void nestedStackWithMultiLevelHierarchy_propagatesDeleteFailedOnUpdate() throws InterruptedException {
+    void nestedStackWithMultiLevelHierarchy_propagatesDeleteFailedOnUpdate() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucketName = "cfn-nested3-fail-" + suffix;
         given().when().put("/nested-stack-templates").then().statusCode(200);
@@ -1309,7 +1276,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String rootStackId = createStack(rootStackName, rootTemplate);
         try {
-            awaitStackStatus(rootStackId, "CREATE_COMPLETE");
+            CfnStackWaits.awaitStatus(rootStackId, "CREATE_COMPLETE");
             String childStackId = getNestedStackId(rootStackId, "ChildStack", null);
             String grandchildStackId = getNestedStackId(childStackId, "GrandchildStack", null);
 
@@ -1318,18 +1285,18 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
             String updatedRootTemplate = "{\"Resources\": {}}";
             updateStack(rootStackName, updatedRootTemplate);
-            awaitStackStatus(rootStackId, "UPDATE_COMPLETE");
+            CfnStackWaits.awaitStatus(rootStackId, "UPDATE_COMPLETE");
             assertThat(describeStacks(rootStackId), containsString("could not be deleted during update cleanup"));
 
-            awaitStackStatus(grandchildStackId, "DELETE_FAILED");
-            awaitStackStatus(childStackId, "DELETE_FAILED");
+            CfnStackWaits.awaitStatus(grandchildStackId, "DELETE_FAILED");
+            CfnStackWaits.awaitStatus(childStackId, "DELETE_FAILED");
 
             // Clean up blocker and delete root stack
             given().when().delete("/" + bucketName + "/blocker.txt").then().statusCode(204);
             deleteStack(rootStackName);
-            awaitStackStatus(rootStackId, "DELETE_COMPLETE");
-            awaitStackStatus(childStackId, "DELETE_COMPLETE");
-            awaitStackStatus(grandchildStackId, "DELETE_COMPLETE");
+            CfnStackWaits.awaitStatus(rootStackId, "DELETE_COMPLETE");
+            CfnStackWaits.awaitStatus(childStackId, "DELETE_COMPLETE");
+            CfnStackWaits.awaitStatus(grandchildStackId, "DELETE_COMPLETE");
             assertBucketDeleted(bucketName);
         } finally {
             given().when().delete("/" + bucketName + "/blocker.txt");
@@ -1338,7 +1305,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
     }
 
     @Test
-    void updateStack_rollbackPreservesRemovedResourcesWhenNewResourceFails() throws InterruptedException {
+    void updateStack_rollbackPreservesRemovedResourcesWhenNewResourceFails() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucketA = "cfn-rb-keep-a-" + suffix;
         String sfnName = "cfn-rb-sfn-" + suffix;
@@ -1365,7 +1332,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
 
         String stackId = createStack(stackName, initialTemplate);
         try {
-            awaitStackStatus(stackId, "CREATE_COMPLETE");
+            CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
             assertBucketExists(bucketA);
 
             // Update template: omits BucketA, updates InitialStateMachine, and adds a resource that fails creation
@@ -1393,7 +1360,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
                 """.formatted(sfnName, suffix);
 
             updateStack(stackName, failingUpdateTemplate);
-            awaitStackStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
+            CfnStackWaits.awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE");
 
             // BucketA was removed in the failing update template, but rollback must preserve it!
             assertBucketExists(bucketA);
@@ -1404,7 +1371,7 @@ class CloudFormationDeletionPolicyIntegrationTest {
             assertThat(resXml, not(containsString("<LogicalResourceId>BadSecret</LogicalResourceId>")));
         } finally {
             deleteStack(stackName);
-            awaitStackStatus(stackId, "DELETE_COMPLETE");
+            CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
             assertBucketDeleted(bucketA);
         }
     }
@@ -1491,33 +1458,8 @@ class CloudFormationDeletionPolicyIntegrationTest {
             .statusCode(200);
     }
 
-    /**
-     * CreateStack, UpdateStack and DeleteStack answer before their execution ends, and a deleted stack
-     * stays describable by its stack ID.
-     */
-    private static void awaitStackStatus(String stackId, String status) throws InterruptedException {
-        awaitStackStatus(stackId, status, null);
-    }
-
-    private static void awaitStackStatus(String stackId, String status, String auth) throws InterruptedException {
-        String xml = "";
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            xml = describeStacks(stackId, auth);
-            if (xml.contains("<StackStatus>" + status + "</StackStatus>")) {
-                return;
-            }
-            Thread.sleep(50);
-        }
-        fail("stack " + stackId + " never reached " + status + ": " + xml);
-    }
-
     private static String describeStacks(String stackId) {
-        return describeStacks(stackId, null);
-    }
-
-    private static String describeStacks(String stackId, String auth) {
-        return cfnQuery("DescribeStacks", stackId, auth).then().statusCode(200).extract().asString();
+        return cfnQuery("DescribeStacks", stackId).then().statusCode(200).extract().asString();
     }
 
     private static String describeStackEvents(String stackId) {

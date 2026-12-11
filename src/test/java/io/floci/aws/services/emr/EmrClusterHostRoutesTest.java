@@ -39,7 +39,7 @@ class EmrClusterHostRoutesTest {
             (clusterId, port) -> {
                 asked.add(clusterId + ":" + port);
                 return Optional.ofNullable(reached.get(clusterId + ":" + port));
-            }, clusters, clock);
+            }, clusters::startPrimaryNode, clock);
 
     @Test
     void anApplicationOfItsOwnHasHostsOfItsLabelAlone() {

@@ -28,8 +28,10 @@ import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.NetworkSettings;
+import com.github.dockerjava.api.model.Statistics;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -66,6 +68,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -849,6 +852,140 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void aWaitForTheNodesGoneEndsOnceTheNodesAResizeNoLongerWantsHaveGone() throws InterruptedException {
+        List<Runnable> queued = new ArrayList<>();
+        EmrClusterStorage queuing = queuingDecommissions(queued, Duration.ofMillis(10));
+        nodesStart(coreName, taskName);
+        queuing.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
+                NOT_STOPPED);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "running", IMAGE, TASK_HOST, false));
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
+        clearInvocations(lifecycle);
+        queuing.resize("j-1", () -> CORE_ONLY);
+        Thread waiting = Thread.ofPlatform().daemon().start(() -> queuing.awaitNodesGone("j-1"));
+        // Still waiting while the task node is decommissioned.
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            while (waiting.getState() != Thread.State.TIMED_WAITING) {
+                Thread.onSpinWait();
+            }
+        });
+
+        queued.get(0).run();
+
+        assertTrue(waiting.join(Duration.ofSeconds(20)));
+        verify(lifecycle).removeIfExistsStrict(taskName);
+    }
+
+    @Test
+    void aWaitForTheNodesGoneEndsAtOnceForANodeWantedAgainOrAClusterThatHasEnded() {
+        List<Runnable> queued = new ArrayList<>();
+        EmrClusterStorage queuing = queuingDecommissions(queued);
+        nodesStart(coreName, taskName);
+        queuing.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> TWO_NODES,
+                NOT_STOPPED);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "running", IMAGE, TASK_HOST, false));
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, "", "");
+        queuing.resize("j-1", () -> CORE_ONLY);
+        queuing.resize("j-1", () -> TWO_NODES);
+
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> queuing.awaitNodesGone("j-1"));
+
+        queuing.resize("j-1", () -> CORE_ONLY);
+        queuing.remove("j-1");
+
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> queuing.awaitNodesGone("j-1"));
+        assertEquals(1, queued.size());
+    }
+
+    @Test
+    void aResizeSaysWhetherTheNodesFollowedIt() {
+        // No step of this process has started the cluster's nodes, as after a restart: there are none to bring.
+        assertTrue(storage.resize("j-1", () -> TWO_NODES));
+        verify(lifecycle, never()).createAndStart(any());
+
+        nodesStart(coreName, taskName);
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null, () -> CORE_ONLY,
+                NOT_STOPPED);
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true));
+        when(lifecycle.createAndStart(any())).thenThrow(new RuntimeException("refused"));
+
+        assertFalse(storage.resize("j-1", () -> TWO_NODES));
+    }
+
+    /**
+     * What the nodes running the NodeManagers use is what Docker counts of each, as docker stats shows it, added up:
+     * its memory less its inactive page cache, under cgroup v2 and v1, and its CPU time over the machine's, times the
+     * machine's CPUs. A node that stopped since it was listed, refused or with an empty sample, is not counted.
+     */
+    @Test
+    void theNodesInUseAddUpWhatDockerCountsOfEachNodeStillRunning() {
+        Map<String, List<Statistics>> samples = Map.of(
+                // 3 GB in use with 1 GB inactive under cgroup v2, and two of the machine's 16 CPUs busy.
+                "node-1", List.of(stats(1_000_000_000L, 100_000_000_000L, "inactive_file", 3, 1),
+                        stats(3_000_000_000L, 116_000_000_000L, "inactive_file", 3, 1)),
+                // 1.5 GB in use with 0.5 GB inactive under cgroup v1, and half a CPU busy.
+                "node-2", List.of(stats(0, 100_000_000_000L, "total_inactive_file", 1.5, 0.5),
+                        stats(500_000_000L, 116_000_000_000L, "total_inactive_file", 1.5, 0.5)),
+                "node-stopped", List.of(stopped()));
+
+        ClusterStorage.NodesInUse inUse = EmrClusterStorage.nodesInUse(
+                List.of("node-1", "node-2", "node-stopped", "node-removed"), samples,
+                Set.of("node-1", "node-2")::contains);
+
+        assertEquals(new ClusterStorage.NodesInUse(2, 3072, 2.5), inUse);
+    }
+
+    /**
+     * A node still running whose second sample, or any, did not come in time leaves what they use unknown rather than
+     * left out of it, and so does a cluster none of whose nodes runs.
+     */
+    @Test
+    void aNodeStillRunningWithTooFewSamplesOrNoNodeLeavesWhatTheyUseUnknown() {
+        Map<String, List<Statistics>> samples = Map.of(
+                "node-1", List.of(stats(1_000_000_000L, 100_000_000_000L, "inactive_file", 3, 1),
+                        stats(3_000_000_000L, 116_000_000_000L, "inactive_file", 3, 1)),
+                "node-2", List.of(stats(0, 100_000_000_000L, "inactive_file", 1, 0)));
+
+        assertNull(EmrClusterStorage.nodesInUse(List.of("node-1", "node-2"), samples, node -> true));
+        assertNull(EmrClusterStorage.nodesInUse(List.of("node-1", "node-silent"), samples, node -> true));
+        assertNull(EmrClusterStorage.nodesInUse(List.of("node-stopped"), Map.of("node-stopped", List.of(stopped())),
+                node -> false));
+    }
+
+    /** The nodes running NodeManagers are the core and task nodes running, and the primary node too where it works. */
+    @Test
+    void theNodesRunningNodeManagersAreTheRunningNodesAndAWorkingPrimary() {
+        runningNodes(node(coreName, "running", IMAGE, CORE_HOST, true),
+                node(taskName, "exited", IMAGE, TASK_HOST, false));
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+
+        assertEquals(List.of(coreName, hdfsName), storage.nodeManagerNames("j-1", true));
+        assertEquals(List.of(coreName), storage.nodeManagerNames("j-1", false));
+    }
+
+    // A running container's stats sample, its memory in GB, with what is inactive under the key cgroup counts it as.
+    private static Statistics stats(long cpu, long machine, String inactiveKey, double memoryGb, double inactiveGb) {
+        return statistics(("{\"cpu_stats\":{\"cpu_usage\":{\"total_usage\":%d},\"system_cpu_usage\":%d,"
+                + "\"online_cpus\":16},\"memory_stats\":{\"usage\":%d,\"stats\":{\"%s\":%d}}}")
+                .formatted(cpu, machine, gigabytes(memoryGb), inactiveKey, gigabytes(inactiveGb)));
+    }
+
+    // A stopped container's stats sample, which Docker sends with no CPU or memory.
+    private static Statistics stopped() {
+        return statistics("{\"cpu_stats\":{\"cpu_usage\":{\"total_usage\":0}},\"memory_stats\":{}}");
+    }
+
+    private static long gigabytes(double gigabytes) {
+        return (long) (gigabytes * 1024 * 1024 * 1024);
+    }
+
+    private static Statistics statistics(String json) {
+        return JacksonConfig.jsonMapperBuilder().build().readValue(json, Statistics.class);
+    }
+
+    @Test
     void oneThreadDecommissionsACluster() {
         List<Runnable> queued = new ArrayList<>();
         EmrClusterStorage queuing = queuingDecommissions(queued);
@@ -905,7 +1042,7 @@ class EmrClusterStorageTest {
         when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
         List<List<String>> looks = ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, String.join("\n",
                 "yarn={\"clusterMetrics\":{\"appsSubmitted\":5,\"appsPending\":1,\"appsRunning\":2}}",
-                "hdfs={\"beans\":[{\"name\":\"Hadoop:service=NameNode,name=FSNamesystemState\","
+                "hdfs={\"beans\":[{\"name\":\"Hadoop:service=NameNode,name=FSNamesystem\","
                         + "\"CapacityTotal\":1000,\"CapacityUsed\":150}]}",
                 "now=1767225630", "isbusy=1767225600", ""), "");
 
@@ -916,7 +1053,7 @@ class EmrClusterStorageTest {
         assertTrue(script.contains("if [ -n \"$FLOCI_YARN_MEMORY_MB\" ]; then yarn=$(curl -sf -m 5 \"http://"), script);
         assertTrue(script.contains(":8088/ws/v1/cluster/metrics\") || exit 4; fi"), script);
         assertTrue(script.contains("if [ -z \"$FLOCI_NO_HDFS\" ]; then hdfs=$(curl -sf -m 5 \"http://"), script);
-        assertTrue(script.contains(":9870/jmx?qry=Hadoop:service=NameNode,name=FSNamesystemState\") || exit 5; fi"),
+        assertTrue(script.contains(":9870/jmx?qry=Hadoop:service=NameNode,name=FSNamesystem\") || exit 5; fi"),
                 script);
         // The isbusy file's time by the node's own clock.
         assertTrue(script.contains("\"$(date +%s)\" \"$(stat -c %Y /emr/metricscollector/isbusy 2>/dev/null)\""),
@@ -954,6 +1091,37 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void whatYarnAsksOfAClusterIsReadOnItsReadyPrimaryNode() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        List<List<String>> reads = ContainerExecStubs.completeEveryExec(docker, hdfsName, 0L, String.join("\n",
+                "yarn={\"clusterMetrics\":{\"appsPending\":1,\"appsRunning\":2,\"containersPending\":3,"
+                        + "\"pendingMB\":6144,\"totalMB\":8192,\"activeNodes\":2}}", ""), "");
+
+        assertEquals(new ClusterStorage.YarnDemand(1, 2, 3, 6144, 8192, 2), storage.yarnDemand("j-1"));
+        String script = reads.getFirst().get(2);
+        assertTrue(script.startsWith("test -f /tmp/floci-hdfs-ready || exit 3; "), script);
+        assertTrue(script.contains(":8088/ws/v1/cluster/metrics\") || exit 4; fi"), script);
+        // Only YARN is asked.
+        assertFalse(script.contains("hdfs="), script);
+
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 3L, "", "");
+        assertNull(storage.yarnDemand("j-1"));
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 4L, "", "curl: (7) Failed to connect");
+        assertThrows(IllegalStateException.class, () -> storage.yarnDemand("j-1"));
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        assertNull(storage.yarnDemand("j-1"));
+    }
+
+    @Test
+    void aNodeWithoutYarnAsksForNothingAndCannotSayWhenItsResourceManagerDoesNot() {
+        assertEquals(ClusterStorage.YarnDemand.NONE, EmrClusterStorage.readYarnDemand("yarn=\n"));
+        assertEquals(new ClusterStorage.YarnDemand(0, 1, 0, 0, 0, 0),
+                EmrClusterStorage.readYarnDemand("yarn={\"clusterMetrics\":{\"appsRunning\":1}}\n"));
+        assertThrows(IllegalStateException.class,
+                () -> EmrClusterStorage.readYarnDemand("yarn={\"RemoteException\":{}}\n"));
+    }
+
+    @Test
     void whatThePrimaryNodeLeavesOutCountsAsNoneAndWhatItCannotSayThrows() {
         assertEquals(ClusterStorage.OnClusterWork.NONE,
                 EmrClusterStorage.readOnClusterWork("yarn=\nhdfs=\nnow=1767225630\nisbusy=\n"));
@@ -970,6 +1138,123 @@ class EmrClusterStorageTest {
     }
 
     @Test
+    void thePrimaryNodesMetricsAreReadAsItsRestApisGiveThem() {
+        ClusterStorage.OnClusterMetrics read = EmrClusterStorage.readOnClusterMetrics(String.join("\n",
+                "yarn={\"clusterMetrics\":{\"appsRunning\":1,\"totalMB\":4096}}",
+                "submitted={\"apps\":{\"app\":[{\"id\":\"application_1_0002\",\"state\":\"RUNNING\"}]}}",
+                "ended={\"apps\":{\"app\":[{\"id\":\"application_1_0001\",\"state\":\"FINISHED\"},"
+                        + "{\"id\":\"application_1_0000\",\"state\":\"KILLED\"}]}}",
+                "jobs={\"jobs\":{\"job\":[{\"id\":\"job_1_0001\",\"finishTime\":1796568485541}]}}",
+                "hdfs={  \"beans\" : [ {    \"name\" : \"Hadoop:service=NameNode,name=FSNamesystem\","
+                        + "    \"MissingBlocks\" : 0  } ]}",
+                "counters={\"jobCounters\":{\"id\":\"job_1_0001\",\"counterGroup\":[]}}", ""));
+
+        assertEquals(4096, read.yarn().path("totalMB").asInt());
+        assertEquals(List.of("application_1_0002"), read.submitted().stream().map(app -> app.path("id").asString())
+                .toList());
+        assertEquals(List.of("FINISHED", "KILLED"), read.ended().stream().map(app -> app.path("state").asString())
+                .toList());
+        assertEquals(List.of("job_1_0001"), read.jobCounters().stream().map(job -> job.path("id").asString())
+                .toList());
+        assertEquals(0, read.hdfs().path("MissingBlocks").asInt());
+    }
+
+    @Test
+    void aNodeWithoutYarnOrHdfsSaysNoneOfThemAndWhatCannotBeReadThrows() {
+        ClusterStorage.OnClusterMetrics hdfsOnly = EmrClusterStorage.readOnClusterMetrics(
+                "yarn=\nsubmitted=\nended=\njobs=\nhdfs={\"beans\":[{\"MissingBlocks\":0}]}\n");
+        assertNull(hdfsOnly.yarn());
+        assertEquals(List.of(), hdfsOnly.submitted());
+        assertEquals(List.of(), hdfsOnly.jobCounters());
+        // An empty window lists no applications: {"apps":{}}.
+        ClusterStorage.OnClusterMetrics none = EmrClusterStorage.readOnClusterMetrics(
+                "yarn={\"clusterMetrics\":{}}\nsubmitted={\"apps\":{}}\nended={\"apps\":{}}\njobs={\"jobs\":{}}\n");
+        assertEquals(List.of(), none.ended());
+        assertNull(none.hdfs());
+        assertThrows(IllegalStateException.class, () -> EmrClusterStorage.readOnClusterMetrics(
+                "yarn={\"clusterMetrics\":{}}\nended={\"RemoteException\":{}}\n"));
+        assertThrows(IllegalStateException.class, () -> EmrClusterStorage.readOnClusterMetrics(
+                "yarn={\"clusterMetrics\":{}}\ncounters={\"RemoteException\":{}}\n"));
+        assertThrows(IllegalStateException.class,
+                () -> EmrClusterStorage.readOnClusterMetrics("hdfs={\"beans\":[]}\n"));
+    }
+
+    /** Counters the node could not all read leave the jobs' counters unknown, and the rest read as given. */
+    @Test
+    void jobCountersTheNodeMissedAreNotKnown() {
+        ClusterStorage.OnClusterMetrics read = EmrClusterStorage.readOnClusterMetrics(String.join("\n",
+                "yarn={\"clusterMetrics\":{\"totalMB\":4096}}", "submitted={\"apps\":{}}", "ended={\"apps\":{}}",
+                "jobs={\"jobs\":{\"job\":[{\"id\":\"job_1_0001\"},{\"id\":\"job_1_0002\"}]}}",
+                "hdfs={\"beans\":[{\"MissingBlocks\":0}]}",
+                "counters={\"jobCounters\":{\"id\":\"job_1_0001\",\"counterGroup\":[]}}", "missed=counters", ""));
+
+        assertNull(read.jobCounters());
+        assertEquals(4096, read.yarn().path("totalMB").asInt());
+        assertEquals(0, read.hdfs().path("MissingBlocks").asInt());
+    }
+
+    /**
+     * A node not running, or not ready, gives no metrics, as EMR reports none of a cluster it cannot reach; one whose
+     * daemons do not answer throws.
+     */
+    @Test
+    void aPrimaryNodeNotUpGivesNoMetricsAndOneNotAnsweringThrows() {
+        Instant from = Instant.parse("2026-12-06T15:00:00Z");
+        Instant to = Instant.parse("2026-12-06T15:05:00Z");
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        assertNull(storage.onClusterMetrics("j-1", from, to, true));
+        verify(docker, never()).execCreateCmd(anyString());
+
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.RUNNING);
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 3L, "", "");
+        assertNull(storage.onClusterMetrics("j-1", from, to, true));
+
+        ContainerExecStubs.completeEveryExec(docker, hdfsName, 4L, "", "");
+        assertThrows(IllegalStateException.class, () -> storage.onClusterMetrics("j-1", from, to, true));
+    }
+
+    /**
+     * The window's bounds go to the ResourceManager and the JobHistory server as inclusive milliseconds, the last a
+     * millisecond before the next window's first, and the NameNode is asked for its FSNamesystem, as the look at the
+     * cluster's work asks it too.
+     */
+    @Test
+    void theMetricsCommandAsksForTheWindowsApplicationsAndJobs() {
+        String command = EmrClusterStorage.onClusterMetricsCommand(Instant.parse("2026-12-06T15:00:00Z"),
+                Instant.parse("2026-12-06T15:05:00Z"), true);
+
+        assertTrue(command.contains("/ws/v1/cluster/apps?deSelects=resourceRequests"
+                + "&startedTimeBegin=1796569200000&startedTimeEnd=1796569499999\""), command);
+        assertTrue(command.contains("/ws/v1/cluster/apps?deSelects=resourceRequests"
+                + "&finishedTimeBegin=1796569200000&finishedTimeEnd=1796569499999\""), command);
+        assertTrue(command.contains(":19888/ws/v1/history/mapreduce/jobs"
+                + "?finishedTimeBegin=1796569200000&finishedTimeEnd=1796569499999\""), command);
+        assertTrue(command.contains("name=FSNamesystem\")"), command);
+        // Each job's counters until one fails or the read has taken 40 seconds, then a line saying some were missed.
+        assertTrue(command.contains("if [ \"$SECONDS\" -ge 40 ] || ! counters=$(curl -sf -m 5 \"http://"), command);
+        assertTrue(command.contains("/ws/v1/history/mapreduce/jobs/$job/counters\"); then printf 'missed=counters\\n';"
+                + " break; fi; "), command);
+    }
+
+    /**
+     * Without the job counters, the command asks the ResourceManager and the NameNode as before, but not the JobHistory
+     * server, and says the counters were missed, so the metrics leave out what MapReduce jobs read and wrote.
+     */
+    @Test
+    void theMetricsCommandWithoutJobCountersAsksNoJobHistoryServerAndSaysTheyWereMissed() {
+        String command = EmrClusterStorage.onClusterMetricsCommand(Instant.parse("2026-12-06T15:04:00Z"),
+                Instant.parse("2026-12-06T15:05:00Z"), false);
+
+        assertTrue(command.contains("/ws/v1/cluster/apps?deSelects=resourceRequests"
+                + "&finishedTimeBegin=1796569440000&finishedTimeEnd=1796569499999\""), command);
+        assertTrue(command.contains("name=FSNamesystem\")"), command);
+        assertFalse(command.contains(":19888"), command);
+        assertTrue(command.endsWith("printf 'missed=counters\\n'"), command);
+        assertNull(EmrClusterStorage.readOnClusterMetrics(
+                "yarn={\"clusterMetrics\":{\"totalMB\":4096}}\nmissed=counters\n").jobCounters());
+    }
+
+    @Test
     void aNodeDockerWillNotRemoveKeepsItsClustersEndGoing() {
         when(lifecycle.removeNetwork(any())).thenReturn(true);
         when(lifecycle.removeVolume(any())).thenReturn(true);
@@ -977,6 +1262,38 @@ class EmrClusterStorageTest {
         doThrow(new IllegalStateException("busy")).when(lifecycle).removeIfExistsStrict(coreName);
 
         assertFalse(storage.remove("j-1"));
+    }
+
+    @Test
+    void aClustersInstanceSessionIsMadeOnceAndGoesWithItsStorage() {
+        when(lifecycle.removeNetwork(any())).thenReturn(true);
+        String role = "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole";
+        Optional<SessionCreds> session = Optional.of(new SessionCreds("ASIAINSTANCE", "secret", "token"));
+        when(roleCredentials.forRole(role, "123456789012", hdfsName)).thenReturn(session);
+
+        // Each step on the cluster gets the same one, a session started by one step outliving it.
+        assertEquals(session, storage.instanceSession("j-1", role, "123456789012"));
+        assertEquals(session, storage.instanceSession("j-1", role, "123456789012"));
+        verify(roleCredentials, times(1)).forRole(role, "123456789012", hdfsName);
+        verify(roleCredentials, never()).unregister(anyString(), anyString());
+
+        assertTrue(storage.remove("j-1"));
+
+        verify(roleCredentials).unregister("123456789012", "ASIAINSTANCE");
+    }
+
+    @Test
+    void aClustersInstanceSessionGoesWhenFlocisContainersStop() {
+        String role = "arn:aws:iam::123456789012:role/EMR_EC2_DefaultRole";
+        when(roleCredentials.forRole(role, "123456789012", hdfsName))
+                .thenReturn(Optional.of(new SessionCreds("ASIAINSTANCE", "secret", "token")));
+        storage.instanceSession("j-1", role, "123456789012");
+
+        storage.stopManagedContainers();
+
+        verify(roleCredentials).unregister("123456789012", "ASIAINSTANCE");
+        // A cluster whose instance profile IAM does not hold has none.
+        assertEquals(Optional.empty(), storage.instanceSession("j-2", null, "123456789012"));
     }
 
     @Test
@@ -1933,6 +2250,59 @@ class EmrClusterStorageTest {
                     "until curl -sf -m 5 http://$(cat /tmp/floci-hdfs-bind):18080/api/v1/version");
             int ready = script.indexOf("touch /tmp/floci-hdfs-ready");
             return folders >= 0 && folders < made && made < launched && launched < answered && answered < ready;
+        }));
+    }
+
+    @Test
+    void aClusterWithFlocisFlinkHasItsPrimaryNodeRunFlinksHistoryServerOnItsCompletedJobs() {
+        when(lifecycle.probeContainer(hdfsName)).thenReturn(ContainerLiveness.NOT_RUNNING);
+        when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("c-7", Map.of()));
+        when(lifecycle.probeContainer("c-7")).thenReturn(ContainerLiveness.RUNNING);
+        when(lifecycle.resolveContainerNetworkIp("c-7", hdfsName)).thenReturn("172.18.0.8");
+        ContainerExecStubs.completeEveryExec(docker, "c-7", 0L, "", "");
+
+        storage.hdfs("j-1", "123456789012", "us-east-1", HOST, IMAGE, "floci-network", null,
+                () -> new ClusterStorage.Yarn(4096, 4).withFlinkHistory(new ClusterStorage.FlinkHistory(18082,
+                        Map.of("FLOCI_FLINK_LOG4J", "rootLogger.level = WARN"))), NOT_STOPPED);
+
+        // With the cluster's lines, on the port it takes, published on the host's loopback interface alone.
+        verify(spec).withEnv("FLOCI_FLINK_HISTORY", "18082");
+        verify(spec).withEnv("FLOCI_FLINK_LOG4J", "rootLogger.level = WARN");
+        verify(spec).withLoopbackPortBinding(18082, 0);
+        // The folder the JobManagers archive to, made in the HDFS with the others; the server started once it is
+        // there, on a copy of Flink's configuration that reads it, with the address and port it is published at after
+        // the cluster's lines, its console logging as its log4j.properties says, and waited for before the node is
+        // ready.
+        verify(spec).withEntrypoint(argThat(entrypoint -> {
+            String script = entrypoint.get(2);
+            int folders = script.indexOf("[ -z \"$FLOCI_FLINK_HISTORY\" ] || dirs=\"$dirs /completed-jobs/\"; ");
+            int made = script.indexOf("hdfs dfs -mkdir -p $dirs || exit 1; ");
+            // No single quote, which would end the one the node's daemons run in.
+            int copied = script.indexOf("if [ -n \"$FLOCI_FLINK_HISTORY\" ]; then"
+                    + " mkdir -p /tmp/floci-flink-history-conf;"
+                    + " cp -rL \"${FLINK_CONF_DIR:-/etc/flink/conf}/.\" /tmp/floci-flink-history-conf 2>/dev/null; "
+                    + "printf \"\\n%s\\n\""
+                    + " \"historyserver.archive.fs.dir: hdfs://$FLOCI_HDFS_HOST:8020/completed-jobs/\""
+                    + " >> /tmp/floci-flink-history-conf/flink-conf.yaml; ");
+            int lines = script.indexOf("flink_lines log4j-cli.properties \"${FLOCI_FLINK_LOG4J_CLI:-}\"; ");
+            int published = script.indexOf("printf \"\\n%s\\n\" \"historyserver.web.address: $FLOCI_HDFS_BIND\""
+                    + " \"historyserver.web.port: $FLOCI_FLINK_HISTORY\""
+                    + " >> /tmp/floci-flink-history-conf/flink-conf.yaml; ");
+            // What it logs, and its output, on the node's, which a node that ends shows.
+            int launched = script.indexOf("cp /tmp/floci-flink-history-conf/log4j.properties"
+                    + " /tmp/floci-flink-history-conf/log4j-console.properties; "
+                    + "printf \"\\n%s\\n\" \"rootLogger.appenderRef.floci.ref = FlociConsoleAppender\""
+                    + " \"appender.floci.name = FlociConsoleAppender\" \"appender.floci.type = Console\""
+                    + " \"appender.floci.layout.type = PatternLayout\""
+                    + " \"appender.floci.layout.pattern = %d{yyyy-MM-dd HH:mm:ss,SSS} %-5p %-60c %x - %m%n\""
+                    + " >> /tmp/floci-flink-history-conf/log4j-console.properties; "
+                    + "FLINK_CONF_DIR=/tmp/floci-flink-history-conf HADOOP_CLASSPATH=\"$(hadoop classpath)\""
+                    + " /usr/lib/flink/bin/historyserver.sh start-foreground & n=$((n + 1)); fi; ");
+            int answered = script.indexOf(
+                    "until curl -sf -m 5 http://$(cat /tmp/floci-hdfs-bind):$FLOCI_FLINK_HISTORY/config");
+            int ready = script.indexOf("touch /tmp/floci-hdfs-ready");
+            return folders >= 0 && folders < made && made < copied && copied < lines && lines < published
+                    && published < launched && launched < answered && answered < ready;
         }));
     }
 
@@ -4116,8 +4486,13 @@ class EmrClusterStorageTest {
     }
 
     private EmrClusterStorage queuingDecommissions(List<Runnable> queued) {
+        return queuingDecommissions(queued, Duration.ZERO);
+    }
+
+    // Its decommissioning queued on {@code queued}, each round {@code poll} after the one before.
+    private EmrClusterStorage queuingDecommissions(List<Runnable> queued, Duration poll) {
         return new EmrClusterStorage(lifecycle, containerBuilder, awsEnv, roleCredentials, currentContainer, config, s3,
-                Duration.ofSeconds(120), System::nanoTime, queued::add, Duration.ZERO);
+                Duration.ofSeconds(120), System::nanoTime, queued::add, poll);
     }
 
     // The files, by their paths in the archive, as Docker archives a folder.

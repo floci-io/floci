@@ -53,6 +53,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -553,24 +554,31 @@ class IamRequestResourceEnforcementIntegrationTest {
 
         user.policy(allowOn("events:PutEvents", bus));
         eventsV2(user, "PutEvents", putEventsV2(bus)).statusCode(200).body(not(containsString("ErrorCode")));
-        refusedCbor(eventsV2(user, "PutEvents", putEventsV2(other)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(other)), "events:PutEvents");
         user.policy(allowOn("events:PutEvents", EVENTS + "event-bus/default"));
-        refusedCbor(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
         user.policy(allowOn("events:PutEvents", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"events:PutEvents\","
                 + "\"Resource\":\"" + bus + "\"}");
-        refusedCbor(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
         eventsV2(user, "PutEvents", putEventsV2(other)).statusCode(200);
+
+        user.policy(allowOn("events:PutRawEvents", bus));
+        eventsV2(user, "PutRawEvents", putRawEventsV2(bus)).statusCode(200).body(not(containsString("ErrorCode")));
+        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(other)), "events:PutRawEvents");
+        refusedEventsV2(eventsV2(user, "PutEvents", putEventsV2(bus)), "events:PutEvents");
+        user.policy(allowOn("events:PutEvents", bus));
+        refusedEventsV2(eventsV2(user, "PutRawEvents", putRawEventsV2(bus)), "events:PutRawEvents");
 
         String subscriber = EVENTS + "subscriber/res-v2-sub/" + suffix();
         user.policy(allowOn("events:DescribeSubscriber", subscriber));
         eventsV2(user, "DescribeSubscriber", Map.of("SubscriberArn", subscriber)).statusCode(404)
                 .body(containsString("ResourceNotFoundException"));
-        refusedCbor(eventsV2(user, "DescribeSubscriber", Map.of("SubscriberArn", subscriber + "0")),
+        refusedEventsV2(eventsV2(user, "DescribeSubscriber", Map.of("SubscriberArn", subscriber + "0")),
                 "events:DescribeSubscriber");
 
         String created = "res-v2-new-" + suffix();
         user.policy(allowOn("events:CreateEventBus", EVENTS + "event-busv2/" + created + "/*"));
-        refusedCbor(eventsV2(user, "CreateEventBus", Map.of("Name", created + "-other", "ClientToken", suffix())),
+        refusedEventsV2(eventsV2(user, "CreateEventBus", Map.of("Name", created + "-other", "ClientToken", suffix())),
                 "events:CreateEventBus");
         String createdArn = CBOR_MAPPER.readTree(eventsV2(user, "CreateEventBus",
                 Map.of("Name", created, "ClientToken", suffix())).statusCode(200).extract().asByteArray())
@@ -594,7 +602,7 @@ class IamRequestResourceEnforcementIntegrationTest {
         user.policy(allowOn("iam:PassRole", role) + "," + allowOn("events:CreateSubscriber", bus) + ","
                 + allowOn("events:CreateSubscriber", EVENTS + "subscriber/*") + ","
                 + allowOn("events:TagResource", bus));
-        refusedCbor(eventsV2(user, "CreateSubscriber", Map.of("Name", tagged + "-other", "EventBusArn", bus,
+        refusedEventsV2(eventsV2(user, "CreateSubscriber", Map.of("Name", tagged + "-other", "EventBusArn", bus,
                 "InvokeConfiguration", subscriberRequest.get("InvokeConfiguration"), "Tags", Map.of("team", "orders"))),
                 "events:TagResource");
 
@@ -1231,6 +1239,37 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "ec2-instance-connect:SendSSHPublicKey");
         refusedJson(sendSshPublicKey(user, "SendSerialConsoleSSHPublicKey", "i-0000000000000000f"),
                 "ec2-instance-connect:SendSerialConsoleSSHPublicKey");
+    }
+
+    /**
+     * RunInstances is checked on each security group its {@code SecurityGroupId.N} names, or its primary network
+     * interface's {@code NetworkInterface.1.SecurityGroupId.N} does, so a deny on one holds against a grant on
+     * {@code *}. Its {@code Placement.GroupId} is the placement group's id, so a deny on a security group of the same
+     * id does not reach a launch naming it there.
+     */
+    @Test
+    void runInstancesIsCheckedOnItsSecurityGroupsAndNotOnItsPlacementGroupId() {
+        String group = admin("ec2").formParam("Action", "CreateSecurityGroup").formParam("Version", "2016-11-15")
+                .formParam("GroupName", "res-launch-" + suffix()).formParam("GroupDescription", "launch")
+                .post("/").then().statusCode(200).extract().path("CreateSecurityGroupResponse.groupId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteSecurityGroup").formParam("Version", "2016-11-15")
+                .formParam("GroupId", group).post("/").then().statusCode(200));
+
+        User user = user("res-run-instances");
+        user.policy(allowOn("ec2:RunInstances", "*") + ","
+                + denyOn("ec2:RunInstances", "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":security-group/" + group));
+        refused(runInstancesDryRun(user).formParam("SecurityGroupId.1", group).post("/").then(), "ec2:RunInstances");
+        refused(runInstancesDryRun(user).formParam("NetworkInterface.1.DeviceIndex", "0")
+                .formParam("NetworkInterface.1.SecurityGroupId.1", group).post("/").then(), "ec2:RunInstances");
+        runInstancesDryRun(user).formParam("Placement.GroupId", group).post("/").then().statusCode(412)
+                .body(containsString("DryRunOperation"));
+    }
+
+    /** A dry run of a RunInstances launching one instance, as {@code user}. */
+    private static RequestSpecification runInstancesDryRun(User user) {
+        return user.query("ec2", "RunInstances").formParam("Version", "2016-11-15")
+                .formParam("ImageId", "ami-0abcdef1234567890").formParam("InstanceType", "t3.micro")
+                .formParam("MinCount", "1").formParam("MaxCount", "1").formParam("DryRun", "true");
     }
 
     private static ValidatableResponse sendSshPublicKey(User user, String operation, String instanceId) {
@@ -2048,7 +2087,14 @@ class IamRequestResourceEnforcementIntegrationTest {
         trail(other, null);
 
         User user = user("res-trail");
-        user.policy(allowOn("cloudtrail:GetTrailStatus", arn) + "," + allowOn("cloudtrail:AddTags", arn));
+        user.policy(allowOn("cloudtrail:GetTrailStatus", arn) + "," + allowOn("cloudtrail:AddTags", arn)
+                + "," + allowOn("cloudtrail:GetTrail", arn));
+        send(user, "cloudtrail", "CloudTrail_20131101.GetTrail", "1.1", "{\"Name\":\"" + name + "\"}")
+                .statusCode(200);
+        send(user, "cloudtrail", "CloudTrail_20131101.GetTrail", "1.1", "{\"Name\":\"" + arn + "\"}")
+                .statusCode(200);
+        refusedJson(send(user, "cloudtrail", "CloudTrail_20131101.GetTrail", "1.1",
+                "{\"Name\":\"" + other + "\"}"), "cloudtrail:GetTrail");
         send(user, "cloudtrail", "CloudTrail_20131101.GetTrailStatus", "1.1", "{\"Name\":\"" + name + "\"}")
                 .statusCode(200);
         send(user, "cloudtrail", "CloudTrail_20131101.GetTrailStatus", "1.1", "{\"Name\":\"" + arn + "\"}")
@@ -4712,16 +4758,23 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "Detail", "{}")));
     }
 
+    /** One JSON event published raw to the EventBridge V2 bus. */
+    private static Map<String, Object> putRawEventsV2(String bus) {
+        return Map.of("EventBusArn", bus, "Entries", List.of(Map.of("Data", "{}".getBytes(StandardCharsets.UTF_8),
+                "SystemMetadata", Map.of("ContentType", "application/json"))));
+    }
+
     private static ValidatableResponse eventsV2(User user, String operation, Map<String, ?> body) throws IOException {
         return user.cbor("events").body(CBOR_MAPPER.writeValueAsBytes(body))
                 .post("/service/AWSEventsV2/operation/" + operation).then();
     }
 
-    /** An RPC v2 CBOR service refuses with {@code AccessDeniedException}, a 403, naming the missing permission. */
-    private static void refusedCbor(ValidatableResponse response, String action) throws IOException {
+    /** EventBridge V2 writes its modeled AccessDeniedException with a {@code Message} member and the full shape id. */
+    private static void refusedEventsV2(ValidatableResponse response, String action) throws IOException {
         JsonNode error = CBOR_MAPPER.readTree(response.statusCode(403).extract().asByteArray());
-        assertEquals("AccessDeniedException", error.path("__type").asString());
-        assertTrue(error.path("message").asString().contains(action), error.toString());
+        assertEquals("com.amazon.nexus.v20250515.exceptions#AccessDeniedException", error.path("__type").asString());
+        assertTrue(error.path("Message").asString().contains(action), error.toString());
+        assertFalse(error.has("message"), error.toString());
     }
 
     private static String publishVersion(String arn) {
@@ -4795,6 +4848,100 @@ class IamRequestResourceEnforcementIntegrationTest {
     private static ValidatableResponse describeRepositoriesWith(User user, String body) {
         return user.json("ecr", "AmazonEC2ContainerRegistry_V20150921.DescribeRepositories", "1.1")
                 .body(body).post("/").then();
+    }
+
+    /**
+     * An Elastic Beanstalk environment a request names by its name alone is checked under the ARN its application's
+     * name is part of, which Elastic Beanstalk finds, and an {@code aws:ResourceTag} condition reads the tags it keeps
+     * on the environment.
+     */
+    @Test
+    void anElasticBeanstalkEnvironmentNamedByItsNameIsCheckedUnderItsApplication() {
+        String application = beanstalkApplication();
+        String mine = beanstalkEnvironment(application, "data");
+        String other = beanstalkEnvironment(application, "web");
+
+        User user = user("res-eb");
+        user.policy(allowOn("elasticbeanstalk:UpdateEnvironment", "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT
+                + ":environment/" + application + "/" + mine));
+        updateEnvironment(user, mine).statusCode(200);
+        refused(updateEnvironment(user, other), "elasticbeanstalk:UpdateEnvironment");
+
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"elasticbeanstalk:UpdateEnvironment\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:ResourceTag/team\":\"data\"}}}");
+        updateEnvironment(user, mine).statusCode(200);
+        refused(updateEnvironment(user, other), "elasticbeanstalk:UpdateEnvironment");
+    }
+
+    /**
+     * An Elastic Beanstalk application, application version or configuration template is checked on its own ARN, which
+     * the members of the request naming it fill: the application's name, and the version's label or the template's
+     * name after it.
+     */
+    @Test
+    void anElasticBeanstalkApplicationVersionOrTemplateIsCheckedOnItsOwnArn() {
+        String application = beanstalkApplication();
+        String other = beanstalkApplication();
+        for (String label : List.of("v1", "v2")) {
+            admin("elasticbeanstalk").formParam("Action", "CreateApplicationVersion").formParam("Version", "2010-12-01")
+                    .formParam("ApplicationName", application).formParam("VersionLabel", label)
+                    .post("/").then().statusCode(200);
+        }
+        String arn = "arn:aws:elasticbeanstalk:" + REGION + ":" + ACCOUNT + ":";
+        User user = user("res-eb-app");
+
+        user.policy(allowOn("elasticbeanstalk:UpdateApplication", arn + "application/" + application));
+        beanstalk(user, "UpdateApplication").formParam("ApplicationName", application)
+                .formParam("Description", "checked").post("/").then().statusCode(200);
+        refused(beanstalk(user, "UpdateApplication").formParam("ApplicationName", other)
+                .formParam("Description", "checked").post("/").then(), "elasticbeanstalk:UpdateApplication");
+
+        user.policy(allowOn("elasticbeanstalk:DescribeConfigurationSettings",
+                arn + "configurationtemplate/" + application + "/mine"));
+        beanstalk(user, "DescribeConfigurationSettings").formParam("ApplicationName", application)
+                .formParam("TemplateName", "mine").post("/").then().statusCode(200);
+        refused(beanstalk(user, "DescribeConfigurationSettings").formParam("ApplicationName", application)
+                        .formParam("TemplateName", "theirs").post("/").then(),
+                "elasticbeanstalk:DescribeConfigurationSettings");
+
+        user.policy(allowOn("elasticbeanstalk:DeleteApplicationVersion",
+                arn + "applicationversion/" + application + "/v1"));
+        refused(beanstalk(user, "DeleteApplicationVersion").formParam("ApplicationName", application)
+                .formParam("VersionLabel", "v2").post("/").then(), "elasticbeanstalk:DeleteApplicationVersion");
+        beanstalk(user, "DeleteApplicationVersion").formParam("ApplicationName", application)
+                .formParam("VersionLabel", "v1").post("/").then().statusCode(200);
+    }
+
+    /** Creates an application as the admin, deleted with its environments after the test, and returns its name. */
+    private String beanstalkApplication() {
+        String application = "res-eb-" + suffix();
+        admin("elasticbeanstalk").formParam("Action", "CreateApplication").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", application).post("/").then().statusCode(200);
+        cleanup.register(() -> admin("elasticbeanstalk").formParam("Action", "DeleteApplication")
+                .formParam("Version", "2010-12-01").formParam("ApplicationName", application)
+                .formParam("TerminateEnvByForce", "true").post("/"));
+        return application;
+    }
+
+    /** An Elastic Beanstalk request of {@code action} as {@code user}, its members still to give. */
+    private static RequestSpecification beanstalk(User user, String action) {
+        return user.query("elasticbeanstalk", action).formParam("Version", "2010-12-01");
+    }
+
+    /** Creates an environment of the application as the admin, tagged with {@code team}, and returns its name. */
+    private static String beanstalkEnvironment(String application, String team) {
+        String name = "res-eb-" + suffix();
+        admin("elasticbeanstalk").formParam("Action", "CreateEnvironment").formParam("Version", "2010-12-01")
+                .formParam("ApplicationName", application).formParam("EnvironmentName", name)
+                .formParam("Tags.member.1.Key", "team").formParam("Tags.member.1.Value", team)
+                .post("/").then().statusCode(200);
+        return name;
+    }
+
+    /** An UpdateEnvironment naming the environment by its name alone, as {@code user}. */
+    private static ValidatableResponse updateEnvironment(User user, String name) {
+        return beanstalk(user, "UpdateEnvironment")
+                .formParam("EnvironmentName", name).formParam("Description", "checked").post("/").then();
     }
 
     /** A Query service refuses with {@code AccessDenied}, a 403, naming the permission that is missing. */

@@ -56,8 +56,10 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -535,13 +537,17 @@ class FirehoseServiceTest {
     }
 
     @Test
-    void timeBasedFlushKeepsBufferWhileDefaultIntervalHasNotElapsed() {
+    void timeBasedFlushMeasuresTheIntervalFromTheBufferedRecord() {
         firehoseService.createDeliveryStream("idle-stream", null);
+        Instant precedingTick = clock.instant();
+        clock.advance(Duration.ofMillis(500));
         putRecords("idle-stream", 2);
 
-        firehoseService.flushDueBuffers(clock.instant().plusSeconds(299));
-
+        firehoseService.flushDueBuffers(precedingTick.plusSeconds(300));
         verifyNothingDelivered();
+
+        firehoseService.flushDueBuffers(precedingTick.plusSeconds(310));
+        assertEquals("{\"n\":0}\n{\"n\":1}\n", delivered("floci-firehose-results").text());
     }
 
     @Test
@@ -552,6 +558,27 @@ class FirehoseServiceTest {
         firehoseService.flushDueBuffers(clock.instant().plusSeconds(300));
 
         assertEquals("{\"n\":0}\n{\"n\":1}\n", delivered("floci-firehose-results").text());
+    }
+
+    @Test
+    void nextTickDeliversDueRecordsAfterSourcePollingFails() {
+        AccountAwareStorageBackend<DeliveryStreamDescription> streams =
+                spy(AccountAwareStorageBackend.inMemory("000000000000"));
+        backends.put("firehose/streams.json", streams);
+        firehoseService = newService(0);
+        firehoseService.createDeliveryStream("retry-stream", null);
+        putRecords("retry-stream", 5);
+        clock.advance(Duration.ofMinutes(5));
+        doThrow(new IllegalStateException("stream storage unavailable")).doCallRealMethod()
+                .when(streams).scanAllAccountEntries(any());
+
+        firehoseService.tickSafely();
+        verify(streams).scanAllAccountEntries(any());
+        verifyNothingDelivered();
+
+        firehoseService.tickSafely();
+        verify(streams, times(2)).scanAllAccountEntries(any());
+        assertEquals(FIVE_RECORDS, delivered("floci-firehose-results").text());
     }
 
     @Test

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.testing.ClassFixturePort;
 import io.floci.aws.testing.QueryRequests;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -18,6 +19,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.services.ec2.Ec2QueryCalls.ec2;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -56,35 +58,39 @@ class Ec2VolumeDryRunIntegrationTest {
     /** Not attached, tagged team=storage. */
     private static String availableVolumeId;
 
-    /** The test port: RestAssured learns it only per test, and the fixture is built before the first one. */
-    private static int port;
+    /** RestAssured's port before {@link ClassFixturePort#pin}, put back once the class is done. */
+    private static int previousPort;
 
     @TestHTTPResource("/")
     URI baseUri;
 
     @BeforeAll
     void launchAnInstanceWithAnAttachedAndAnAvailableVolume() {
-        port = baseUri.getPort();
-        XmlPath launched = ec2("RunInstances", "ImageId", "ami-1234567890abcdef0", "InstanceType", "t3.micro",
+        previousPort = ClassFixturePort.pin(baseUri);
+        XmlPath launched = ec2(ACCOUNT, "RunInstances", "ImageId", "ami-1234567890abcdef0", "InstanceType", "t3.micro",
                 "MinCount", "1", "MaxCount", "1");
         instanceId = launched.getString("RunInstancesResponse.instancesSet.item.instanceId");
         zone = launched.getString("RunInstancesResponse.instancesSet.item.placement.availabilityZone");
         await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).untilAsserted(() ->
-                assertEquals("running", ec2("DescribeInstances", "InstanceId.1", instanceId)
+                assertEquals("running", ec2(ACCOUNT, "DescribeInstances", "InstanceId.1", instanceId)
                         .getString(INSTANCE + ".instanceState.name")));
 
         attachedVolumeId = createVolume();
-        ec2("AttachVolume", "VolumeId", attachedVolumeId, "InstanceId", instanceId, "Device", "/dev/xvdf");
+        ec2(ACCOUNT, "AttachVolume", "VolumeId", attachedVolumeId, "InstanceId", instanceId, "Device", "/dev/xvdf");
         availableVolumeId = createVolume();
-        ec2("CreateTags", "ResourceId.1", availableVolumeId, "Tag.1.Key", "team", "Tag.1.Value", "storage");
+        ec2(ACCOUNT, "CreateTags", "ResourceId.1", availableVolumeId, "Tag.1.Key", "team", "Tag.1.Value", "storage");
     }
 
     @AfterAll
     void deleteTheVolumesAndTerminateTheInstance() {
-        ec2("DetachVolume", "VolumeId", attachedVolumeId, "InstanceId", instanceId);
-        ec2("DeleteVolume", "VolumeId", attachedVolumeId);
-        ec2("DeleteVolume", "VolumeId", availableVolumeId);
-        ec2("TerminateInstances", "InstanceId.1", instanceId);
+        try {
+            ec2(ACCOUNT, "DetachVolume", "VolumeId", attachedVolumeId, "InstanceId", instanceId);
+            ec2(ACCOUNT, "DeleteVolume", "VolumeId", attachedVolumeId);
+            ec2(ACCOUNT, "DeleteVolume", "VolumeId", availableVolumeId);
+            ec2(ACCOUNT, "TerminateInstances", "InstanceId.1", instanceId);
+        } finally {
+            ClassFixturePort.restore(previousPort);
+        }
     }
 
     @ParameterizedTest
@@ -190,7 +196,7 @@ class Ec2VolumeDryRunIntegrationTest {
 
     /** Every volume of the account with its state, attachments and tags, ordered by volume id. */
     private List<String> volumes() {
-        XmlPath described = ec2("DescribeVolumes");
+        XmlPath described = ec2(ACCOUNT, "DescribeVolumes");
         List<String> volumes = new ArrayList<>();
         for (String volumeId : described.getList(VOLUME + ".volumeId", String.class)) {
             String volume = VOLUME + ".find { it.volumeId == '" + volumeId + "' }";
@@ -205,15 +211,11 @@ class Ec2VolumeDryRunIntegrationTest {
     }
 
     private static String createVolume() {
-        return ec2("CreateVolume", "AvailabilityZone", zone, "Size", "1")
+        return ec2(ACCOUNT, "CreateVolume", "AvailabilityZone", zone, "Size", "1")
                 .getString("CreateVolumeResponse.volumeId");
     }
 
-    private static XmlPath ec2(String action, String... params) {
-        return request(action, params).post("/").then().statusCode(200).extract().xmlPath();
-    }
-
     private static RequestSpecification request(String action, String... params) {
-        return QueryRequests.request(ACCOUNT, "ec2", action, params).port(port);
+        return QueryRequests.request(ACCOUNT, "ec2", action, params);
     }
 }

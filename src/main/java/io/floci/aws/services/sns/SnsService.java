@@ -71,6 +71,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -168,7 +169,6 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final int LARGE_PAYLOAD_SUBSCRIPTION_LIMIT = 100;
     private static final String MAXIMUM_MESSAGE_SIZE = "MaximumMessageSize";
     private static final int PUSH_CAPTURE_LIMIT = 1000;
-    private static final int MAX_SUBJECT_LENGTH = 100;
     private static final String CONTROL_TOWER_AGGREGATE_SECURITY_TOPIC =
             "aws-controltower-AggregateSecurityNotifications";
     private static final List<String> PENDING_CONFIRMATION_PROTOCOLS =
@@ -178,6 +178,9 @@ public class SnsService implements Resettable, ResourceProvider {
             "APNS", "APNS_SANDBOX", "GCM", "FCM");
     private static final Pattern PLATFORM_APP_NAME_PATTERN =
             Pattern.compile("[a-zA-Z0-9_.\\-]{1,256}");
+
+    /** The most levels a body policy can descend, Jackson's limit on how deep a parsed body nests. */
+    private static final int MAX_BODY_POLICY_DEPTH = 1000;
 
     /**
      * Operator names that may not appear as a field name inside a {@code $or} array; their
@@ -643,8 +646,16 @@ public class SnsService implements Resettable, ResourceProvider {
         }
     }
 
+    /**
+     * Whether {@code Publish} can text the number: an E.164 number only. A service that sends SMS through
+     * this one checks its destination with it before publishing, so both apply the same rule.
+     */
+    public static boolean isPublishablePhoneNumber(String phoneNumber) {
+        return phoneNumber != null && E164_PHONE_NUMBER.matcher(phoneNumber).matches();
+    }
+
     private static void requirePublishablePhoneNumber(String phoneNumber) {
-        if (!E164_PHONE_NUMBER.matcher(phoneNumber).matches()) {
+        if (!isPublishablePhoneNumber(phoneNumber)) {
             throw new AwsException("InvalidParameter",
                     "Invalid parameter: PhoneNumber Reason: " + phoneNumber + " is not valid to publish to", 400);
         }
@@ -1329,32 +1340,26 @@ public class SnsService implements Resettable, ResourceProvider {
                           String subject, String messageStructure,
                           Map<String, MessageAttributeValue> messageAttributes,
                           String messageGroupId, String messageDeduplicationId, String region) {
-        int messageBytes = message == null ? 0 : message.getBytes(StandardCharsets.UTF_8).length;
-        // The limit is a per-topic attribute, so it cannot be applied until the topic is in
-        // hand. SMS and mobile-push publishes never reach a topic and keep the AWS default.
-        int payloadSize = computePublishSize(messageBytes, messageAttributes);
-        validateSubject(subject);
+        if (topicArn == null && targetArn == null && phoneNumber == null) {
+            throw new AwsException("InvalidParameter", "TopicArn or TargetArn is required.", 400);
+        }
+        SnsPublishChecks.requireMembers(message, messageAttributes);
+        int payloadSize = computePublishSize(message.getBytes(StandardCharsets.UTF_8).length, messageAttributes);
 
-        // Send SMS
         if (phoneNumber != null) {
             requirePublishablePhoneNumber(phoneNumber);
+        }
+        SnsPublishChecks.rejectSurrogates(messageAttributes);
+        if (phoneNumber != null) {
+            checkContent(message, subject, messageAttributes);
             requireWithinMaxMessageSize(payloadSize, DEFAULT_MAX_MESSAGE_SIZE);
             return recordSms(phoneNumber, message, subject, region);
         }
 
-        // Send a message to topic or directly to a target ARN
         String effectiveArn = topicArn != null ? topicArn : targetArn;
-        if (effectiveArn == null) {
-            throw new AwsException("InvalidParameter", "TopicArn or TargetArn is required.", 400);
-        }
-        if (message == null || message.isBlank()) {
-            throw new AwsException("InvalidParameter", "Message is required.", 400);
-        }
-
         if (isEndpointArn(effectiveArn)) {
-            requireWithinMaxMessageSize(payloadSize, DEFAULT_MAX_MESSAGE_SIZE);
             return publishToEndpoint(effectiveArn, message, subject, messageStructure,
-                    messageAttributes, region);
+                    messageAttributes, payloadSize, region);
         }
         if (isPlatformApplicationArn(effectiveArn)) {
             throw new AwsException("InvalidParameter",
@@ -1366,6 +1371,13 @@ public class SnsService implements Resettable, ResourceProvider {
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
         return asTopicOwner(effectiveArn, () -> publishToTopic(topic, effectiveArn, payloadSize, message, subject,
                 messageStructure, messageAttributes, messageGroupId, messageDeduplicationId, region));
+    }
+
+    private static void checkContent(String message, String subject,
+                                     Map<String, MessageAttributeValue> messageAttributes) {
+        SnsPublishChecks.checkAttributes(messageAttributes);
+        SnsPublishChecks.checkEmptyMessage(message);
+        SnsPublishChecks.checkSubject(subject);
     }
 
     /**
@@ -1385,25 +1397,18 @@ public class SnsService implements Resettable, ResourceProvider {
                                   String subject, String messageStructure,
                                   Map<String, MessageAttributeValue> messageAttributes,
                                   String messageGroupId, String messageDeduplicationId, String region) {
-        requireWithinMaxMessageSize(payloadSize, maxMessageSize(topic));
-
+        checkContent(message, subject, messageAttributes);
         validateTopicMessageStructure(message, messageStructure);
 
         boolean isFifo = "true".equals(topic.getAttributes().get("FifoTopic"));
-        String dedupId = messageDeduplicationId;
-        if (isFifo) {
-            if (messageGroupId == null || messageGroupId.isBlank()) {
-                throw new AwsException("InvalidParameter",
-                        "MessageGroupId is required for FIFO topics.", 400);
-            }
-            if (dedupId == null && "true".equals(topic.getAttributes().get("ContentBasedDeduplication"))) {
-                dedupId = Digests.sha256Hex(message);
-            }
-            if (dedupId != null && isDuplicate(effectiveArn, messageGroupId, dedupId,
-                    isGroupScopedDeduplication(topic))) {
-                LOG.debugv("FIFO dedup: skipping duplicate for topic {0}, dedupId {1}", effectiveArn, dedupId);
-                return UUID.randomUUID().toString();
-            }
+        boolean contentBased = "true".equals(topic.getAttributes().get("ContentBasedDeduplication"));
+        SnsPublishChecks.checkGroupAndDeduplication(isFifo, contentBased, messageGroupId, messageDeduplicationId);
+        requireWithinMaxMessageSize(payloadSize, maxMessageSize(topic));
+
+        String dedupId = deduplicationId(message, messageDeduplicationId, isFifo && contentBased);
+        if (isFifo && isDuplicate(effectiveArn, messageGroupId, dedupId, isGroupScopedDeduplication(topic))) {
+            LOG.debugv("FIFO dedup: skipping duplicate for topic {0}, dedupId {1}", effectiveArn, dedupId);
+            return UUID.randomUUID().toString();
         }
 
         String messageId = UUID.randomUUID().toString();
@@ -1428,6 +1433,11 @@ public class SnsService implements Resettable, ResourceProvider {
         }
         LOG.debugv("Published message {0} to topic {1}", messageId, effectiveArn);
         return messageId;
+    }
+
+    private static String deduplicationId(String message, String requestedId, boolean contentBased) {
+        boolean requested = requestedId != null && !requestedId.isEmpty();
+        return contentBased && !requested ? Digests.sha256Hex(message) : requestedId;
     }
 
     // --- Mobile push (iOS / Android) ---
@@ -1604,7 +1614,7 @@ public class SnsService implements Resettable, ResourceProvider {
     private String publishToEndpoint(String endpointArn, String message, String subject,
                                      String messageStructure,
                                      Map<String, MessageAttributeValue> messageAttributes,
-                                     String region) {
+                                     int payloadSize, String region) {
         PlatformEndpoint endpoint = platformEndpointStore.get(endpointKey(region, endpointArn))
                 .orElseThrow(() -> new AwsException("NotFound", "Endpoint does not exist.", 404));
         if (!"true".equalsIgnoreCase(endpoint.getAttributes().getOrDefault("Enabled", "true"))) {
@@ -1618,6 +1628,8 @@ public class SnsService implements Resettable, ResourceProvider {
             throw new AwsException("PlatformApplicationDisabled",
                     "Platform application is disabled.", 400);
         }
+        checkContent(message, subject, messageAttributes);
+        requireWithinMaxMessageSize(payloadSize, DEFAULT_MAX_MESSAGE_SIZE);
         return capturePushForEndpoint(endpoint, app, message, subject, messageStructure, messageAttributes);
     }
 
@@ -1648,82 +1660,30 @@ public class SnsService implements Resettable, ResourceProvider {
      * Otherwise return the raw message.
      */
     private String resolveProtocolPayload(String protocol, String message, String messageStructure) {
-        if (messageStructure == null || !"json".equals(messageStructure)) {
+        if (!"json".equals(messageStructure)) {
             return message;
         }
-        JsonNode root;
-        try {
-            root = objectMapper.readTree(message);
-        } catch (Exception e) {
-            throw new AwsException("InvalidParameter",
-                    "Invalid parameter: Message Reason: Message is not valid JSON.", 400);
+        Map<String, String> entries = SnsStructuredMessage.read(objectMapper, message);
+        String payload = entries.get(protocol);
+        if (payload == null) {
+            payload = entries.get("default");
         }
-        if (!root.isObject()) {
+        if (payload == null) {
             throw new AwsException("InvalidParameter",
-                    "Invalid parameter: Message Reason: Messages must be a JSON object.",
+                    "Invalid parameter: Message Reason: Messages must have a '" + protocol
+                            + "' or 'default' key.",
                     400);
         }
-        // Real SNS ignores a key whose value isn't a string ("Non-string values will cause the
-        // key to be ignored"), falling through to default rather than stringifying it.
-        JsonNode protocolValue = root.get(protocol);
-        if (protocolValue != null && protocolValue.isString()) {
-            return JsonNodes.asText(protocolValue);
-        }
-        JsonNode defaultValue = root.get("default");
-        if (defaultValue != null && defaultValue.isString()) {
-            return JsonNodes.asText(defaultValue);
-        }
-        throw new AwsException("InvalidParameter",
-                "Invalid parameter: Message Reason: Messages must have a '" + protocol
-                        + "' or 'default' key.",
-                400);
+        return payload;
     }
 
-    /**
-     * Validates {@code MessageStructure="json"} on a topic {@code Publish} the way the real SNS
-     * API does: synchronously, before any fan-out. The message must be a JSON object carrying a
-     * top-level {@code default} entry. Validating here (rather than lazily inside per-subscriber
-     * delivery) means a malformed envelope surfaces to the caller as {@code InvalidParameter}
-     * instead of being silently swallowed while the {@code publish} call still reports success.
-     * {@code PublishBatch} runs the same check per entry, reporting a bad envelope as that entry's
-     * {@code BatchResultErrorEntry} rather than failing the whole batch.
-     */
     private void validateTopicMessageStructure(String message, String messageStructure) {
-        if (!"json".equals(messageStructure)) {
+        if (!"json".equalsIgnoreCase(messageStructure)) {
             return;
         }
-        JsonNode root;
-        try {
-            root = objectMapper.readTree(message);
-        } catch (Exception e) {
-            throw new AwsException("InvalidParameter",
-                    "Invalid parameter: Message Structure - JSON message body failed to parse", 400);
-        }
-        if (root == null || !root.isObject()) {
-            throw new AwsException("InvalidParameter",
-                    "Invalid parameter: Message Structure - JSON message body should be an object.", 400);
-        }
-        JsonNode defaultValue = root.get("default");
-        if (defaultValue == null || !defaultValue.isString()) {
+        if (!SnsStructuredMessage.read(objectMapper, message).containsKey("default")) {
             throw new AwsException("InvalidParameter",
                     "Invalid parameter: Message Structure - No default entry in JSON message body", 400);
-        }
-    }
-
-    /**
-     * Subjects must be UTF-8 text with no line breaks or control characters and at most 100
-     * characters long. A null or empty subject is the absent optional parameter and is accepted.
-     */
-    static void validateSubject(String subject) {
-        if (subject == null || subject.isEmpty()) {
-            return;
-        }
-        if (subject.length() > MAX_SUBJECT_LENGTH
-                || subject.chars().anyMatch(Character::isISOControl)) {
-            throw new AwsException("InvalidParameter",
-                    "Invalid parameter: Subject Reason: Subjects must be UTF-8 text with no line"
-                            + " breaks or control characters, and at most 100 characters long.",
-                    400);
         }
     }
 
@@ -1873,7 +1833,15 @@ public class SnsService implements Resettable, ResourceProvider {
     public record BatchPublishResult(List<String[]> successful, List<String[]> failed) {
     }
 
+    public void checkBatchMembers(List<Map<String, Object>> entries) {
+        SnsPublishChecks.requireBatchMembers(entries);
+        for (Map<String, Object> entry : entries) {
+            SnsPublishChecks.rejectSurrogates(SnsPublishChecks.attributesOf(entry));
+        }
+    }
+
     public BatchPublishResult publishBatch(String topicArn, List<Map<String, Object>> entries, String region) {
+        checkBatchMembers(entries);
         Topic topic = findTopic(topicArn, region)
                 .orElseThrow(() -> new AwsException("NotFound", "Topic does not exist.", 404));
         return asTopicOwner(topicArn, () -> publishBatchToTopic(topic, topicArn, entries, region));
@@ -1881,66 +1849,63 @@ public class SnsService implements Resettable, ResourceProvider {
 
     private BatchPublishResult publishBatchToTopic(Topic topic, String topicArn, List<Map<String, Object>> entries,
                                                    String region) {
+        SnsPublishChecks.checkBatchShape(entries);
         int batchSize = 0;
         for (Map<String, Object> entry : entries) {
             String message = (String) entry.get("Message");
-            @SuppressWarnings("unchecked")
-            Map<String, MessageAttributeValue> attrs =
-                    (Map<String, MessageAttributeValue>) entry.get("MessageAttributes");
-            int entryMessageBytes = message == null ? 0 : message.getBytes(StandardCharsets.UTF_8).length;
-            batchSize += computePublishSize(entryMessageBytes, attrs);
+            int entryMessageBytes = message.getBytes(StandardCharsets.UTF_8).length;
+            batchSize += computePublishSize(entryMessageBytes, SnsPublishChecks.attributesOf(entry));
         }
         if (batchSize > maxMessageSize(topic)) {
             throw new AwsException("BatchRequestTooLong",
                     "The length of all the messages put together is more than the limit.", 400);
         }
+        for (Map<String, Object> entry : entries) {
+            SnsPublishChecks.checkAttributes(SnsPublishChecks.attributesOf(entry));
+        }
 
         boolean isFifo = "true".equals(topic.getAttributes().get("FifoTopic"));
-        boolean groupScopedDedup = isGroupScopedDeduplication(topic);
+        boolean contentBased = "true".equals(topic.getAttributes().get("ContentBasedDeduplication"));
         List<String[]> successful = new ArrayList<>();
         List<String[]> failed = new ArrayList<>();
+        List<Map<String, Object>> accepted = new ArrayList<>();
+        for (Map<String, Object> entry : entries) {
+            try {
+                String message = (String) entry.get("Message");
+                SnsPublishChecks.checkEmptyMessage(message);
+                SnsPublishChecks.checkSubject((String) entry.get("Subject"));
+                validateTopicMessageStructure(message, (String) entry.get("MessageStructure"));
+                SnsPublishChecks.checkGroupAndDeduplication(isFifo, contentBased,
+                        (String) entry.get("MessageGroupId"), (String) entry.get("MessageDeduplicationId"));
+                accepted.add(entry);
+            } catch (AwsException e) {
+                if (isFifo) {
+                    throw e;
+                }
+                failed.add(new String[]{(String) entry.get("Id"), e.getErrorCode(), e.getMessage(), "true"});
+            }
+        }
+
+        boolean groupScopedDedup = isGroupScopedDeduplication(topic);
         String timestamp = MESSAGE_TIMESTAMP.format(Instant.now());
         String version = signatureVersion(topic);
         List<Subscription> subscriptions = subscriptionsByTopic(topicArn, region);
-        for (Map<String, Object> entry : entries) {
+        for (Map<String, Object> entry : accepted) {
             String id = (String) entry.get("Id");
             String message = (String) entry.get("Message");
-            if (message == null || message.isBlank()) {
-                failed.add(new String[]{id, "InvalidParameter", "Message is required.", "true"});
-                continue;
-            }
             String subject = (String) entry.get("Subject");
             String messageStructure = (String) entry.get("MessageStructure");
             String messageGroupId = (String) entry.get("MessageGroupId");
-            String messageDeduplicationId = (String) entry.get("MessageDeduplicationId");
-
-            try {
-                validateSubject(subject);
-                validateTopicMessageStructure(message, messageStructure);
-            } catch (AwsException e) {
-                failed.add(new String[]{id, e.getErrorCode(), e.getMessage(), "true"});
-                continue;
-            }
-
-            if (isFifo && (messageGroupId == null || messageGroupId.isBlank())) {
-                failed.add(new String[]{id, "InvalidParameter",
-                        "MessageGroupId is required for FIFO topics.", "true"});
-                continue;
-            }
-            // Derive deduplication ID if ContentBasedDeduplication is enabled and not provided
-            if (isFifo && messageDeduplicationId == null && "true".equals(topic.getAttributes().get("ContentBasedDeduplication"))) {
-                messageDeduplicationId = Digests.sha256Hex(message);
-            }
-            if (isFifo && messageDeduplicationId != null && isDuplicate(topicArn, messageGroupId,
-                    messageDeduplicationId, groupScopedDedup)) {
+            String messageDeduplicationId = deduplicationId(message, (String) entry.get("MessageDeduplicationId"),
+                    isFifo && contentBased);
+            if (isFifo && isDuplicate(topicArn, messageGroupId, messageDeduplicationId, groupScopedDedup)) {
                 successful.add(new String[]{id, UUID.randomUUID().toString()});
                 continue;
             }
 
             String messageId = UUID.randomUUID().toString();
             Notification notification = new Notification(messageId, timestamp, version, new HashMap<>());
-            @SuppressWarnings("unchecked")
-            Map<String, MessageAttributeValue> attrs = (Map<String, MessageAttributeValue>) entry.get("MessageAttributes");
+            Map<String, MessageAttributeValue> attrs = SnsPublishChecks.attributesOf(entry);
             JsonNode parsedBody = null;
             boolean bodyParseAttempted = false;
             for (Subscription sub : subscriptions) {
@@ -2108,47 +2073,176 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     /**
-     * Evaluates a filter policy object against a parsed JSON body. Each policy key must
-     * match (AND); a key's value is either a rule array (terminal) or an object (nested
-     * descent into the body at the same key).
+     * Evaluates a filter policy object against a parsed JSON body. AWS matches a body policy on
+     * dot-joined paths, so a dot in a policy key names a nested path: {@code {"a.b": [...]}} is the
+     * rule {@code {"a": {"b": [...]}}}. A nested policy that meets an array matches when one element
+     * satisfies all of it, however the policy spells its keys.
      */
     private boolean matchesBodyPolicy(JsonNode policy, JsonNode body) {
         if (!policy.isObject()) {
             return false;
         }
+        BodyPolicy compiled = BodyPolicy.compile(policy, 0);
+        return compiled != null && matchesBodyPolicy(compiled, body, new IdentityHashMap<>());
+    }
+
+    /**
+     * A body policy with its dotted keys split into levels: on each field, the rule arrays that must
+     * all hold and the nested policy, and the {@code $or} groups, each needing one clause to hold.
+     */
+    private record BodyPolicy(Map<String, List<JsonNode>> rules, Map<String, BodyPolicy> nested,
+                              List<List<BodyPolicy>> anyOf) {
+
+        private static BodyPolicy empty() {
+            return new BodyPolicy(new LinkedHashMap<>(), new LinkedHashMap<>(), new ArrayList<>());
+        }
+
+        /**
+         * The policy compiled {@code depth} levels into the body, or null when a value in it is
+         * neither a rule array nor an object, or its keys name a path deeper than a JSON body can be.
+         */
+        static BodyPolicy compile(JsonNode policy, int depth) {
+            BodyPolicy compiled = empty();
+            return compiled.add(policy, depth) ? compiled : null;
+        }
+
+        private boolean add(JsonNode policy, int depth) {
+            for (Map.Entry<String, JsonNode> entry : policy.properties()) {
+                JsonNode value = entry.getValue();
+                if (isOrOperator(entry.getKey(), value)) {
+                    List<BodyPolicy> clauses = new ArrayList<>();
+                    for (JsonNode clause : value) {
+                        BodyPolicy compiled = compile(clause, depth);
+                        if (compiled != null) {
+                            clauses.add(compiled);
+                        }
+                    }
+                    anyOf.add(clauses);
+                    continue;
+                }
+                List<String> path = pathSegments(entry.getKey());
+                if (depth + path.size() > MAX_BODY_POLICY_DEPTH) {
+                    return false;
+                }
+                BodyPolicy level = this;
+                for (String segment : path.subList(0, path.size() - 1)) {
+                    level = level.nested.computeIfAbsent(segment, field -> empty());
+                }
+                String field = path.getLast();
+                if (value.isArray()) {
+                    level.rules.computeIfAbsent(field, name -> new ArrayList<>()).add(value);
+                } else if (!value.isObject()
+                        || !level.nested.computeIfAbsent(field, name -> empty()).add(value, depth + path.size())) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    /**
+     * Whether {@code body} satisfies the compiled policy. {@code dottedObjects} remembers, for each
+     * body object met, whether it has a key with a dot, so each object's keys are read once.
+     */
+    private boolean matchesBodyPolicy(BodyPolicy policy, JsonNode body, Map<JsonNode, Boolean> dottedObjects) {
         if (body != null && body.isArray()) {
             for (JsonNode element : body) {
-                if (matchesBodyPolicy(policy, element)) {
+                if (matchesBodyPolicy(policy, element, dottedObjects)) {
                     return true;
                 }
             }
             return false;
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = policy.properties().iterator();
-        while (fields.hasNext()) {
-            Map.Entry<String, JsonNode> entry = fields.next();
-            String key = entry.getKey();
-            JsonNode ruleOrNested = entry.getValue();
-            if (isOrOperator(key, ruleOrNested)) {
-                if (!anyClauseMatches(ruleOrNested, clause -> matchesBodyPolicy(clause, body))) {
+        for (Map.Entry<String, List<JsonNode>> field : policy.rules().entrySet()) {
+            JsonNode value = (body != null && body.isObject()) ? body.get(field.getKey()) : null;
+            for (JsonNode rules : field.getValue()) {
+                if (!matchesBodyRules(value, rules)) {
                     return false;
                 }
-                continue;
             }
-            JsonNode bodyValue = (body != null && body.isObject()) ? body.get(key) : null;
-            if (ruleOrNested.isArray()) {
-                if (!matchesBodyRules(bodyValue, ruleOrNested)) {
-                    return false;
-                }
-            } else if (ruleOrNested.isObject()) {
-                if (!matchesBodyPolicy(ruleOrNested, bodyValue)) {
-                    return false;
-                }
-            } else {
+        }
+        for (Map.Entry<String, BodyPolicy> field : policy.nested().entrySet()) {
+            JsonNode value = nestedBodyValue(body, field.getKey(), dottedObjects);
+            if (!matchesBodyPolicy(field.getValue(), value, dottedObjects)) {
+                return false;
+            }
+        }
+        for (List<BodyPolicy> clauses : policy.anyOf()) {
+            if (clauses.stream().noneMatch(clause -> matchesBodyPolicy(clause, body, dottedObjects))) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * The value a nested policy under {@code field} reads. A body key with a dot names a nested path
+     * as a policy key does, so the {@code "field.rest"} keys make an object of their {@code rest}s.
+     * That object adds the fields an object at {@code field} lacks, is one more element beside an
+     * array's, and stands for the field when it holds neither. The field's own value is never
+     * changed, so a rule on {@code field} itself still reads it as sent.
+     */
+    private JsonNode nestedBodyValue(JsonNode body, String field, Map<JsonNode, Boolean> dottedObjects) {
+        if (body == null || !body.isObject()) {
+            return null;
+        }
+        JsonNode value = body.get(field);
+        if (!dottedObjects.computeIfAbsent(body, SnsService::hasDottedKey)) {
+            return value;
+        }
+        String prefix = field + ".";
+        ObjectNode dotted = null;
+        for (Map.Entry<String, JsonNode> entry : body.properties()) {
+            String key = entry.getKey();
+            if (key.length() > prefix.length() && key.startsWith(prefix)) {
+                if (dotted == null) {
+                    dotted = objectMapper.createObjectNode();
+                }
+                dotted.set(key.substring(prefix.length()), entry.getValue());
+            }
+        }
+        if (dotted == null) {
+            return value;
+        }
+        if (value instanceof ArrayNode elements) {
+            ArrayNode withDotted = objectMapper.createArrayNode();
+            withDotted.addAll(elements);
+            return withDotted.add(dotted);
+        }
+        if (value instanceof ObjectNode object) {
+            ObjectNode view = objectMapper.createObjectNode();
+            view.setAll(object);
+            for (Map.Entry<String, JsonNode> entry : dotted.properties()) {
+                if (!view.has(entry.getKey())) {
+                    view.set(entry.getKey(), entry.getValue());
+                }
+            }
+            return view;
+        }
+        return dotted;
+    }
+
+    private static boolean hasDottedKey(JsonNode object) {
+        for (String key : object.propertyNames()) {
+            if (key.indexOf('.') >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The segments of a dot-joined key. A key with an empty segment is kept whole. */
+    private static List<String> pathSegments(String key) {
+        if (key.indexOf('.') < 0) {
+            return List.of(key);
+        }
+        String[] segments = key.split("\\.", -1);
+        for (String segment : segments) {
+            if (segment.isEmpty()) {
+                return List.of(key);
+            }
+        }
+        return List.of(segments);
     }
 
     /**

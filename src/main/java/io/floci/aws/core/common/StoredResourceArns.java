@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,7 +79,10 @@ import java.util.Optional;
  * configuration recorder or conformance pack a name names, whose id it minted; Transcribe, for the tags of a
  * transcription job or a vocabulary; Amazon MSK, for the tags of a cluster; Amazon MWAA, for the tags of an
  * environment; CloudWatch RUM, for the tags of an app monitor; Amazon AppIntegrations, for the data integration a
- * name names, whose id it minted, and the tags of an event integration or a data integration); looked up lazily
+ * name names, whose id it minted, and the tags of an event integration or a data integration; AWS IoT, for the tags
+ * of a policy, a topic rule, an authorizer, a domain configuration, a package or a package version, and the domain
+ * configuration a name names, whose id it minted; AWS Marketplace, for the tags of a catalog entity, a change set or
+ * a deployment parameter); looked up lazily
  * by {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>}
  * for the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *
@@ -130,6 +134,20 @@ public interface StoredResourceArns {
      */
     default Optional<String> recorded(String arn, String member) {
         return Optional.empty();
+    }
+
+    /**
+     * As {@link #recorded}, for several members of one resource, each of which may hold a list of values (an EKS
+     * access entry's {@code kubernetesGroups}): each value the resource records in each member, in its order, by
+     * member, a member it records nothing in left out. A service reads the resource once for all of them, so the
+     * values are of one version of it; by default what {@link #recorded} gives each member.
+     */
+    default Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        for (String member : members) {
+            recorded(arn, member).ifPresent(value -> found.put(member, List.of(value)));
+        }
+        return found;
     }
 
     /**

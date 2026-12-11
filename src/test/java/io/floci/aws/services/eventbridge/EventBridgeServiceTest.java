@@ -1537,6 +1537,42 @@ class EventBridgeServiceTest {
     }
 
     @Test
+    void testEventPatternMatchesEnvelopeTimeIdAndVersion() {
+        String event = "{\"version\":\"0\",\"id\":\"7bf73129-1428-4cd3-a780-95db273d1602\","
+                + "\"detail-type\":\"EC2 Instance State-change Notification\",\"source\":\"aws.ec2\","
+                + "\"account\":\"123456789012\",\"time\":\"2017-10-02T18:43:48Z\",\"region\":\"us-east-1\","
+                + "\"resources\":[],\"detail\":{\"state\":\"pending\"}}";
+
+        assertTrue(service.testEventPattern("{\"time\":[{\"prefix\":\"2017-10-02\"}]}", event));
+        assertFalse(service.testEventPattern("{\"time\":[{\"prefix\":\"2017-10-03\"}]}", event));
+        assertTrue(service.testEventPattern("{\"id\":[\"7bf73129-1428-4cd3-a780-95db273d1602\"]}", event));
+        assertFalse(service.testEventPattern("{\"id\":[\"another-id\"]}", event));
+        assertTrue(service.testEventPattern("{\"version\":[\"0\"]}", event));
+        assertFalse(service.testEventPattern("{\"version\":[\"1\"]}", event));
+    }
+
+    @Test
+    void putEventsDispatchesOnlyWhenEventTimeMatches() {
+        Rule rule = service.putRule("time-rule", null,
+                "{\"time\":[{\"prefix\":\"2026-01-02\"}],\"id\":[{\"exists\":true}],\"version\":[\"0\"]}", null,
+                RuleState.ENABLED, null, null, null, REGION);
+        Target target = new Target("t1", "arn:aws:sns:us-east-1:000000000000:alerts", null, null);
+        service.putTargets("time-rule", null, List.of(target), REGION);
+
+        service.putEvents(List.of(
+                Map.of("Source", "example.test", "DetailType", "Example", "Detail", "{}",
+                        "Time", Instant.parse("2026-01-02T03:04:05.678Z")),
+                Map.of("Source", "example.test", "DetailType", "Example", "Detail", "{}",
+                        "Time", Instant.parse("2026-01-03T03:04:05Z"))), REGION);
+
+        verify(dispatcherMock, Mockito.times(1))
+                .dispatch(eq(rule.getArn()), eq(target), contains("\"time\":\"2026-01-02T03:04:05Z\""),
+                        eq(REGION), any());
+        verify(dispatcherMock, Mockito.times(1))
+                .dispatch(eq(rule.getArn()), eq(target), anyString(), eq(REGION), any());
+    }
+
+    @Test
     void matchesPatternByResources() {
      Map<String, Object> event = Map.of(
         "Source", "my.app",
@@ -1718,6 +1754,50 @@ class EventBridgeServiceTest {
     void matchesPatternBySuffix_noMatch() {
         Map<String, Object> event = Map.of("Source", "my.app", "DetailType", "order.xml");
         assertFalse(service.matchesPattern(event, "{\"detail-type\":[{\"suffix\":\".json\"}]}"));
+    }
+
+    @Test
+    void matchesPatternByPrefixEqualsIgnoreCase_matchesTheAffixInAnyCase() {
+        String pattern = "{\"source\":[{\"prefix\":{\"equals-ignore-case\":\"EventB\"}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "EventBridge", "DetailType", "Order"), pattern));
+        assertTrue(service.matchesPattern(Map.of("Source", "eventbridge", "DetailType", "Order"), pattern));
+    }
+
+    @Test
+    void matchesPatternByPrefixEqualsIgnoreCase_noMatch() {
+        String pattern = "{\"source\":[{\"prefix\":{\"equals-ignore-case\":\"EventB\"}}]}";
+        assertFalse(service.matchesPattern(Map.of("Source", "lambda", "DetailType", "Order"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "event", "DetailType", "Order"), pattern));
+    }
+
+    @Test
+    void matchesPatternBySuffixEqualsIgnoreCase_matchesTheAffixInAnyCase() {
+        String pattern = "{\"detail-type\":[{\"suffix\":{\"equals-ignore-case\":\".png\"}}]}";
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "photo.PNG"), pattern));
+        assertTrue(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "photo.png"), pattern));
+    }
+
+    @Test
+    void matchesPatternBySuffixEqualsIgnoreCase_noMatch() {
+        String pattern = "{\"detail-type\":[{\"suffix\":{\"equals-ignore-case\":\".png\"}}]}";
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "a.jpg"), pattern));
+        assertFalse(service.matchesPattern(Map.of("Source", "my.app", "DetailType", "PNG"), pattern));
+    }
+
+    @Test
+    void matchesPatternByAffixObjectWithoutEqualsIgnoreCase_matchesNothing() {
+        Map<String, Object> event = Map.of("Source", "my.app", "DetailType", "order.json");
+        assertFalse(service.matchesPattern(event, "{\"source\":[{\"prefix\":{\"anything\":\"my\"}}]}"));
+        assertFalse(service.matchesPattern(event, "{\"detail-type\":[{\"suffix\":{}}]}"));
+    }
+
+    @Test
+    void matchesPatternByAffixEqualsIgnoreCaseWithAnotherKey_matchesNothing() {
+        Map<String, Object> event = Map.of("Source", "my.app", "DetailType", "order.json");
+        assertFalse(service.matchesPattern(event,
+                "{\"source\":[{\"prefix\":{\"equals-ignore-case\":\"MY\",\"extra\":1}}]}"));
+        assertFalse(service.matchesPattern(event,
+                "{\"detail-type\":[{\"suffix\":{\"equals-ignore-case\":\".JSON\",\"extra\":1}}]}"));
     }
 
     @Test

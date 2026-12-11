@@ -97,6 +97,10 @@ table of that name, the one DynamoDB acts on.
 | `ImportTable` | Create a table and load DynamoDB JSON from S3 into it |
 | `DescribeImport` | Get import status and metadata |
 | `ListImports` | List imports, optionally filtered by table ARN |
+| `StartBulkPutItems` | Write DynamoDB JSON records from S3 into an existing table, each with an optional condition |
+| `DescribeBulkOperation` | Get bulk operation status, progress counters and failure details |
+| `ListBulkOperations` | List the bulk operations of the last 90 days, most recent first |
+| `CancelBulkOperation` | Stop a running bulk operation; items already written stay |
 
 `CreateTable` and `UpdateTable` store the `WarmThroughput` of a table and of its global secondary indexes, and DescribeTable reports it. Pre-warming finishes at once, so DescribeTable always shows `ACTIVE`.
 
@@ -637,9 +641,69 @@ aws dynamodb describe-import \
 aws dynamodb list-imports --endpoint-url $AWS_ENDPOINT_URL
 ```
 
-The import reads every object under the key prefix. Point it at the `data/` prefix of an export with `--input-compression-type GZIP` to load an export back. Floci does not evaluate bucket policies, so an `S3BucketOwner` that is not the caller's account fails the import with `S3AccessDenied`, as AWS does without a policy grant. The table stays in `CREATING` until the import finishes, then becomes `ACTIVE`. `DeleteTable` and `UpdateTable` return `ResourceInUseException` while the table is `CREATING`. Item calls such as `GetItem`, `PutItem`, `Query` and `Scan` return `ResourceNotFoundException` until the table is `ACTIVE`, as on AWS. A line that is not valid DynamoDB JSON or does not match the key schema is skipped and counted in `ErrorCount`. An object that cannot be read, for example a plain file under a `GZIP` import, is skipped and counted as one error. A missing bucket or an empty prefix ends the import as `FAILED` with a `FailureCode`. A reused `ClientToken` with different parameters returns `ImportConflictException`.
+The import reads every object under the key prefix. Point it at the `data/` prefix of an export with `--input-compression-type GZIP` to load an export back. Floci does not evaluate bucket policies, so a bucket another account owns, or an `S3BucketOwner` that is not the bucket's owner, fails the import with `S3AccessDenied`, as AWS does without a policy grant. The table stays in `CREATING` until the import finishes, then becomes `ACTIVE`. `DeleteTable` and `UpdateTable` return `ResourceInUseException` while the table is `CREATING`. Item calls such as `GetItem`, `PutItem`, `Query` and `Scan` return `ResourceNotFoundException` until the table is `ACTIVE`, as on AWS. A line that is not valid DynamoDB JSON, is not valid UTF-8, or does not match the key schema is skipped and counted in `ErrorCount`. An object that cannot be read, for example a plain file under a `GZIP` import, an archived or SSE-C object, or one with a line longer than 2,097,152 bytes, is skipped and counted as one error. Keys ending in `/` are skipped. A missing bucket or an empty prefix ends the import as `FAILED` with a `FailureCode`. A reused `ClientToken` with different parameters returns `ImportConflictException`.
 
 Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionType` `NONE` or `GZIP` is accepted. `CSV`, `ION` and `ZSTD` are rejected with a `ValidationException`.
+
+## Bulk put items from S3
+
+Load newline-delimited DynamoDB JSON from S3 into an existing table. Each line is `{"Item": {...}}`, optionally with
+`ConditionExpression`, `ExpressionAttributeNames` and `ExpressionAttributeValues`, and is written as `PutItem` would
+write it:
+
+```bash
+printf '%s\n' \
+  '{"Item":{"userId":{"S":"u1"}},"ConditionExpression":"attribute_not_exists(userId)"}' \
+  '{"Item":{"userId":{"S":"u2"}}}' > data.json
+aws s3 cp data.json s3://my-input/daily/data.json --endpoint-url $AWS_ENDPOINT_URL
+
+BULK_ARN=$(aws dynamodb start-bulk-put-items \
+  --table-name Users \
+  --input-s3-configuration '{"S3Bucket":"my-input","S3KeyPrefix":"daily/","InputFormat":"DYNAMODB_JSON"}' \
+  --output-s3-configuration '{"S3Bucket":"my-output","S3KeyPrefix":"bulk/","OutputType":["ERROR","CONDITION_CHECK_FAILURE"]}' \
+  --query BulkOperationDescription.BulkOperationArn --output text \
+  --endpoint-url $AWS_ENDPOINT_URL)
+
+aws dynamodb describe-bulk-operation --bulk-operation-arn $BULK_ARN --endpoint-url $AWS_ENDPOINT_URL
+```
+
+The operation reads every object under the input prefix (keys ending in `/` are skipped) and ends `COMPLETED`, or
+`COMPLETED_WITH_ERRORS` when `FailedItemCount` is above 0. A record that fails validation, such as a missing key
+attribute or an item or condition `PutItem` would refuse, is counted in `FailedItemCount` and reported as `ERROR`; the
+object's other records are still written. A line that is not a record (invalid JSON, content after the record, an
+unknown top-level field, no `Item`, malformed UTF-8, or a line longer than Floci's bound of 2,097,152 bytes) stops its object, which the
+manifest marks `PARTIALLY_PROCESSED` with the records before that line as its processed range, and the next object is
+read. An object S3 would not serve without extra headers (an archived object not yet restored, or one encrypted with a
+customer-provided key, which this API has no member for), or one deleted after it was listed, is reported as `ERROR`
+and marked `NOT_PROCESSED`. Each object is read from one snapshot, so the manifest's `etag` is the generation whose
+records were written, and `ProcessedInputBytes` counts what was read of an object that stopped early.
+
+A record whose condition is false is skipped without counting as a failure and is reported as `CONDITION_CHECK_FAILURE` with its `newImage` and the stored `oldImage`. Writes produce
+stream records and reach Kinesis destinations; a skipped record produces none.
+
+Output goes to `<prefix>/AWSDynamoDB/BulkOperation/<account>:<operation id>/manifest-files.json`, with one JSON line per
+input object (`inputSourceArn`, `fileProcessingStatus`, `processedRanges` of record indexes, `etag`). Requested reports are
+gzipped JSON Lines under `<account>:<operation id>-0/output/errors/` and `.../condition-check-failures/`, written only
+when they hold a record.
+
+A table takes one operation at a time (`ResourceInUseException`), and an account runs at most five per performance
+tier in a Region (`LimitExceededException`). A `ClientToken` reused within 8 hours returns the same operation, or
+`IdempotentParameterMismatchException` with other parameters. `CancelBulkOperation` answers `CANCELLING`; the
+operation stops before its next record and ends `CANCELLED` with `FailureCode` `RequestCancelled`. Cancelling an
+operation that already ended returns the status it ended in. A missing input bucket fails the operation with
+`S3NoSuchBucket`, an empty prefix with `ValidationException`, and a table deleted (or deleted and created again under
+the same name) with `DynamoDBResourceNotFoundException`. An input or output bucket another account owns, or an
+`S3BucketOwner` other than the bucket's owner, fails it with `S3AccessDenied`: AWS reads and writes another account's
+bucket only when its bucket policy grants it, and Floci keeps no bucket policies. An emulator reset stops running
+operations before it clears them.
+
+Deviations from AWS: only `InputFormat` `DYNAMODB_JSON` with `InputCompressionType` `NONE` or `GZIP` is accepted;
+`ION` and `ZSTD` are rejected with a `ValidationException`. `MaxWriteRequestUnits` and `PerformanceTier` are stored
+and reported but do not change how fast Floci writes. `BulkOperationUsage` is not reported. The object count, object
+size and total size quotas are not enforced, and global tables are not refused. With IAM enforcement on, the caller's
+own `s3:GetObject`, `s3:ListBucket` and `s3:PutObject` permissions are not checked, as `ImportTable` does not check
+them. Reports are written once, when the
+operation ends, instead of while it runs.
 
 ## On-demand backups
 

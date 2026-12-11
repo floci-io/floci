@@ -8,6 +8,7 @@ import io.floci.aws.core.common.MemoizedSupplier;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -21,6 +22,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elasticache.ElastiCacheTagResourceArn.TagResourceRef;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerHandle;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
+import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
 import io.floci.aws.services.elasticache.container.ValkeyClusterFormation;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
@@ -82,7 +84,7 @@ import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount
  * Creates Valkey containers and auth proxies on group creation.
  */
 @ApplicationScoped
-public class ElastiCacheService implements ResourceProvider {
+public class ElastiCacheService implements ResourceProvider, Resettable {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheService.class);
 
@@ -106,6 +108,7 @@ public class ElastiCacheService implements ResourceProvider {
     /** RDB archives, base64 encoded, keyed like the snapshot records they belong to. */
     private final AccountAwareStorageBackend<String> snapshotArchives;
     private final ElastiCacheContainerManager containerManager;
+    private final ElastiCacheMemcachedContainerManager memcachedContainerManager;
     private final ElastiCacheProxyManager proxyManager;
     private final ValkeyClusterFormation clusterFormation;
     private final EmulatorConfig config;
@@ -171,6 +174,7 @@ public class ElastiCacheService implements ResourceProvider {
 
     @Inject
     public ElastiCacheService(ElastiCacheContainerManager containerManager,
+                              ElastiCacheMemcachedContainerManager memcachedContainerManager,
                               ElastiCacheProxyManager proxyManager,
                               ValkeyClusterFormation clusterFormation,
                               StorageFactory storageFactory,
@@ -186,6 +190,7 @@ public class ElastiCacheService implements ResourceProvider {
         this.logsService = logsService;
         this.provisioningIds = provisioningIds;
         this.containerManager = containerManager;
+        this.memcachedContainerManager = memcachedContainerManager;
         this.proxyManager = proxyManager;
         this.clusterFormation = clusterFormation;
         this.config = config;
@@ -807,6 +812,20 @@ public class ElastiCacheService implements ResourceProvider {
         for (int port : proxyPorts) {
             releaseProxyPort(port);
         }
+    }
+
+    @Override
+    public void beforeReset() {
+        proxyManager.stopAllForReset();
+        containerManager.stopAllForReset();
+        memcachedContainerManager.stopAllForReset();
+    }
+
+    @Override
+    public void clear() {
+        usedPorts.clear();
+        recordsHoldingTheirPort.clear();
+        securedClusterReplication.clear();
     }
 
     /**
@@ -2128,6 +2147,15 @@ public class ElastiCacheService implements ResourceProvider {
             public String ownerAccountId() {
                 return account;
             }
+
+            // The serverless cache's ARN as ElastiCacheServerlessService mints it, in the cache's account and Region.
+            @Override
+            public List<String> connectResources(String username) {
+                CacheCluster cluster = cacheClusters.getForAccount(account, id).orElse(null);
+                return ElastiCacheService.this.connectResources(account, cluster == null ? null : regionResolver.buildArn(
+                        "elasticache", cluster.getRegion(), account,
+                        "serverlesscache:" + cluster.getServerlessCacheName()), member(username, true));
+            }
         };
     }
 
@@ -3405,6 +3433,12 @@ public class ElastiCacheService implements ResourceProvider {
     }
 
     private AuthMode memberAuthMode(String accountId, String groupId, String username) {
+        ElastiCacheUser member = groupMember(accountId, groupId, username);
+        return member == null ? null : member.getAuthMode();
+    }
+
+    /** The enabled user of the group that {@code username} names, {@code default} for a blank name; null for none. */
+    private ElastiCacheUser groupMember(String accountId, String groupId, String username) {
         ReplicationGroup group = groups.getForAccount(accountId, groupId).orElse(null);
         if (group == null) {
             return null;
@@ -3413,9 +3447,34 @@ public class ElastiCacheService implements ResourceProvider {
         return effectiveUserIds(accountId, group).stream()
                 .map(id -> users.getForAccount(accountId, id).orElse(null))
                 .filter(u -> u != null && target.equals(u.getUserName()) && u.isEnabled())
-                .map(ElastiCacheUser::getAuthMode)
                 .findFirst()
                 .orElse(null);
+    }
+
+    /**
+     * The resources an IAM authentication token connects to, on each of which its signer needs the connect action:
+     * "The IAM identity needs an associated policy to grant the elasticache:Connect action to the ElastiCache cache
+     * and ElastiCache user". The user is named by the ARN it is reported with. None when the cache or the user is
+     * missing, so under IAM enforcement such a token signs in nowhere: a group persisted as IAM before IAM sign-in
+     * needed an IAM user holds none.
+     */
+    private List<String> connectResources(String accountId, String cache, ElastiCacheUser member) {
+        if (cache == null || member == null) {
+            return List.of();
+        }
+        return List.of(cache, userArn(accountId, member));
+    }
+
+    /**
+     * The ARN {@code user} of {@code accountId} is reported with: the one stored at CreateUser. A user persisted before
+     * it was stored keeps the default-Region ARN it was always reported with, so its identity stays stable.
+     */
+    public String userArn(String accountId, ElastiCacheUser user) {
+        if (user.getArn() != null) {
+            return user.getArn();
+        }
+        return AwsArnUtils.Arn.of("elasticache", regionResolver.getDefaultRegion(), accountId,
+                "user:" + user.getUserId()).toString();
     }
 
     /**
@@ -3477,6 +3536,13 @@ public class ElastiCacheService implements ResourceProvider {
             @Override
             public String ownerAccountId() {
                 return accountId;
+            }
+
+            @Override
+            public List<String> connectResources(String username) {
+                return ElastiCacheService.this.connectResources(accountId,
+                        groups.getForAccount(accountId, groupId).map(ReplicationGroup::getArn).orElse(null),
+                        groupMember(accountId, groupId, username));
             }
         };
     }

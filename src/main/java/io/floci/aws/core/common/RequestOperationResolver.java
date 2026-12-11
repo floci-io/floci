@@ -3,10 +3,14 @@ package io.floci.aws.core.common;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ResourceArnBuilder;
+import io.floci.aws.services.s3.S3ControlController;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
+
+import java.util.List;
+import java.util.stream.Stream;
 
 /**
  * Works out which service a request reaches, the operation it calls there and the IAM action that operation is
@@ -61,8 +65,9 @@ public class RequestOperationResolver {
             String servingScope = catalog.byExternalKey(service)
                     .map(descriptor -> iamServiceScope(descriptor, claimedScope))
                     .orElseGet(() -> catalog.canonicalCredentialScope(service));
-            return new ResolvedOperation(servingScope,
-                    IamAuthorizedActions.actionFor(servingScope, queryAction), servingScope + ":" + queryAction);
+            String action = IamAuthorizedActions.actionFor(servingScope, queryAction);
+            return new ResolvedOperation(servingScope, action,
+                    IamActionRegistry.operationOf(servingScope, queryAction, action));
         }
 
         // Read from the route rather than the claim: a path the claim filter takes for RPC v2 can
@@ -73,12 +78,12 @@ public class RequestOperationResolver {
                 return new ResolvedOperation(claimedScope, null); // no service: the endpoint answers 404
             }
             String servingScope = iamServiceScope(rpcV2Route.service(), claimedScope);
-            return new ResolvedOperation(servingScope,
-                    actionRegistry.resolveOperation(servingScope, rpcV2Route.operation(), ctx),
-                    servingScope + ":" + rpcV2Route.operation());
+            String action = actionRegistry.resolveOperation(servingScope, rpcV2Route.operation(), ctx);
+            return new ResolvedOperation(servingScope, action,
+                    IamActionRegistry.operationOf(servingScope, rpcV2Route.operation(), action));
         }
 
-        ResolvedOperation routeOperation = restRoute(ctx, resourceInfo);
+        ResolvedOperation routeOperation = restRoute(ctx, resourceInfo, claimedScope);
         if (routeOperation != null) {
             return routeOperation;
         }
@@ -92,7 +97,8 @@ public class RequestOperationResolver {
         String targetOperation = IamActionRegistry.targetOperation(ctx);
         String action = actionRegistry.resolve(servingScope, ctx);
         return targetOperation == null ? new ResolvedOperation(servingScope, action)
-                : new ResolvedOperation(servingScope, action, servingScope + ":" + targetOperation);
+                : new ResolvedOperation(servingScope, action,
+                        IamActionRegistry.operationOf(servingScope, targetOperation, action));
     }
 
     /**
@@ -112,6 +118,17 @@ public class RequestOperationResolver {
      * other request, and for a route that maps no action.
      */
     ResolvedOperation restRoute(ContainerRequestContext ctx, ResourceInfo resourceInfo) {
+        return restRoute(ctx, resourceInfo, null);
+    }
+
+    /**
+     * As {@link #restRoute(ContainerRequestContext, ResourceInfo)}, read first under {@code claimedScope}, the
+     * namespace the request is signed for, when its service is signed for it: a service serving two APIs on one path
+     * serves the one the caller signed for. IoT serves its control plane's DescribeJobExecution and its Jobs data
+     * plane's on {@code GET /things/{thingName}/jobs/{jobId}}, authorized as {@code iot:DescribeJobExecution} and
+     * {@code iotjobsdata:DescribeJobExecution}.
+     */
+    ResolvedOperation restRoute(ContainerRequestContext ctx, ResourceInfo resourceInfo, String claimedScope) {
         if (!(ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim)
                 || claim.protocol() != WireProtocol.REST
                 || resourceInfo == null || resourceInfo.getResourceClass() == null) {
@@ -121,8 +138,11 @@ public class RequestOperationResolver {
         if (SharedTagsController.class.equals(resourceClass) || V1TagsController.class.equals(resourceClass)) {
             return taggedServiceOperation(ctx, resourceInfo);
         }
+        if (S3ControlController.class.equals(resourceClass)) {
+            return s3ControlOperation(ctx, resourceInfo);
+        }
         return catalog.byResourceClass(resourceClass)
-                .map(descriptor -> restOperation(descriptor, ctx, resourceInfo))
+                .map(descriptor -> restOperation(descriptor, ctx, resourceInfo, claimedScope))
                 .orElse(null);
     }
 
@@ -140,7 +160,7 @@ public class RequestOperationResolver {
         String service = AwsArnUtils.parse(arn).service();
         return catalog.byCredentialScope(service)
                 .map(descriptor -> {
-                    ResolvedOperation operation = restOperation(descriptor, ctx, resourceInfo);
+                    ResolvedOperation operation = restOperation(descriptor, ctx, resourceInfo, null);
                     return operation != null
                             ? operation
                             : new ResolvedOperation(catalog.canonicalCredentialScope(service), null);
@@ -148,13 +168,26 @@ public class RequestOperationResolver {
                 .orElse(null);
     }
 
+    /**
+     * S3 Control's routes are the {@code s3control} model's, signed for {@code s3} as S3's are, though its controller
+     * belongs to no service's descriptor, since S3 Control answers in an error envelope of its own.
+     */
+    private ResolvedOperation s3ControlOperation(ContainerRequestContext ctx, ResourceInfo resourceInfo) {
+        ResolvedOperation operation = operationForRoute("s3", ctx, resourceInfo);
+        return operation.action() != null ? operation : null;
+    }
+
     private ResolvedOperation restOperation(ServiceDescriptor descriptor, ContainerRequestContext ctx,
-                                            ResourceInfo resourceInfo) {
-        return descriptor.credentialScopes().stream()
+                                            ResourceInfo resourceInfo, String claimedScope) {
+        List<String> scopes = descriptor.routeScopes().stream()
                 .map(catalog::canonicalCredentialScope)
                 .map(actionRegistry::routedScope)
                 .distinct()
                 .sorted()
+                .toList();
+        String signedFor = claimedScope == null ? null : actionRegistry.routedScope(claimedScope);
+        return Stream.concat(Stream.ofNullable(signedFor).filter(scopes::contains), scopes.stream())
+                .distinct()
                 .map(scope -> operationForRoute(scope, ctx, resourceInfo))
                 .filter(operation -> operation.action() != null)
                 .findFirst()
@@ -195,9 +228,13 @@ public class RequestOperationResolver {
         return claimedScope;
     }
 
-    /** The descriptor's own scope, keeping {@code claimedScope} when the descriptor accepts it. */
+    /**
+     * The descriptor's own namespace, keeping {@code claimedScope}, a namespace, when the descriptor accepts a scope
+     * of that namespace: Cloud Control signs {@code cloudcontrolapi}, authorized under {@code cloudformation}.
+     */
     private String iamServiceScope(ServiceDescriptor descriptor, String claimedScope) {
-        if (descriptor.credentialScopes().contains(claimedScope)) {
+        if (descriptor.credentialScopes().stream().map(catalog::canonicalCredentialScope)
+                .anyMatch(scope -> scope.equals(claimedScope))) {
             return claimedScope;
         }
         // The service's own key, not just any scope it signs under: pricing accepts both
@@ -211,7 +248,8 @@ public class RequestOperationResolver {
                 .filter(scope -> scope.equals(catalog.canonicalCredentialScope(scope)))
                 .sorted()
                 .findFirst()
-                .orElse(catalog.canonicalCredentialScope(descriptor.externalKey()));
+                .orElse(descriptor.credentialScopes().stream().map(catalog::canonicalCredentialScope).sorted()
+                        .findFirst().orElse(catalog.canonicalCredentialScope(descriptor.externalKey())));
     }
 
     /**

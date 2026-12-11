@@ -21,13 +21,13 @@ import static io.floci.aws.services.paymentcryptography.PaymentCryptographyAttri
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyAttributes.text;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.material;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.materialHex;
+import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireEitherFamily;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireEnabled;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireFamily;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireMode;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyKeyRules.requireUsage;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyMembers.members;
 import static io.floci.aws.services.paymentcryptography.PaymentCryptographyService.isAes;
-import static io.floci.aws.services.paymentcryptography.PaymentCryptographyService.isTdes;
 
 /**
  * The data plane's encryption and its MACs: the operations that use a key to protect data.
@@ -74,8 +74,11 @@ public class PaymentCryptographyCryptoHandler {
     /** The longest MAC the ISO 9797 algorithms give, in bytes. */
     private static final int LONGEST_MAC = 8;
 
-    /** The longest MAC the CMAC gives, in bytes: a whole AES block. */
+    /** The longest MAC the CMAC gives over an AES key, in bytes: a whole AES block. */
     private static final int LONGEST_CMAC = 16;
+
+    /** The longest MAC the CMAC gives over a Triple DES key, in bytes: a whole TDES block. */
+    private static final int LONGEST_CMAC_TDES = 8;
 
     private final PaymentCryptographyService service;
 
@@ -98,7 +101,7 @@ public class PaymentCryptographyCryptoHandler {
         PaymentCryptographyKey key = requiredKey(request, region, "KeyIdentifier");
         requireMode(key, "Encrypt", "encrypt");
         Encryption encryption = encryptionAttributes(request.get("EncryptionAttributes"));
-        requireCipherFamily(key, "encrypt");
+        requireEitherFamily(key, "encrypting");
         requireUsage(key, DATA_ENCRYPTION_USAGES, "encrypt data");
         byte[] plaintext = blob(request, "PlainText");
         requireModeOfCipher(encryption, key, "encrypting");
@@ -118,7 +121,7 @@ public class PaymentCryptographyCryptoHandler {
         PaymentCryptographyKey key = requiredKey(request, region, "KeyIdentifier");
         requireMode(key, "Decrypt", "decrypt");
         Encryption encryption = encryptionAttributes(request.get("DecryptionAttributes"));
-        requireCipherFamily(key, "decrypt");
+        requireEitherFamily(key, "decrypting");
         requireUsage(key, DATA_ENCRYPTION_USAGES, "decrypt data");
         byte[] ciphertext = blob(request, "CipherText");
         requireModeOfCipher(encryption, key, "decrypting");
@@ -144,8 +147,8 @@ public class PaymentCryptographyCryptoHandler {
                 encryptionAttributes(request.get("IncomingEncryptionAttributes"));
         Encryption outgoingEncryption =
                 encryptionAttributes(request.get("OutgoingEncryptionAttributes"));
-        requireCipherFamily(incoming, "decrypt");
-        requireCipherFamily(outgoing, "encrypt");
+        requireEitherFamily(incoming, "decrypting");
+        requireEitherFamily(outgoing, "encrypting");
         requireUsage(incoming, DATA_ENCRYPTION_USAGES, "decrypt data");
         requireUsage(outgoing, DATA_ENCRYPTION_USAGES, "encrypt data");
         byte[] ciphertext = blob(request, "CipherText");
@@ -356,25 +359,6 @@ public class PaymentCryptographyCryptoHandler {
     }
 
     /**
-     * The family a key's algorithm belongs to.
-     *
-     * <p>The cipher runs under the key's own algorithm: an AES key is encrypted with AES and
-     * a Triple DES one with Triple DES. A key whose algorithm this service does not cipher
-     * with is refused rather than run through the cipher it does have.
-     *
-     * @param key the key the cipher runs under
-     * @param what the operation that is refused, for the message
-     */
-    private static void requireCipherFamily(PaymentCryptographyKey key, String what) {
-        if (!isAes(key) && !isTdes(key)) {
-            throw new AwsException("ValidationException",
-                    "the key " + key.getArn() + " is a " + key.getKeyAlgorithm()
-                            + " key, and this service does not cipher with that algorithm to "
-                            + what, 400);
-        }
-    }
-
-    /**
      * The ciphertext of a plaintext under the key, in the cipher the key's family runs.
      *
      * @param key the key's material
@@ -557,13 +541,17 @@ public class PaymentCryptographyCryptoHandler {
                 return hmacLeg(algorithm, key, mode, what);
             }
             if ("CMAC".equals(algorithm)) {
-                // The CMAC is the AES-CMAC of RFC 4493, which is a whole block
-                // wide, so it is cut to a length the caller asks for.
+                // The CMAC is the CMAC of RFC 4493 over the block of the cipher the key is
+                // for, which is a whole block wide, so it is cut to a length the caller
+                // asks for. The guide lets the key of the CMAC usage be a Triple DES one
+                // or an AES one.
                 requireMode(key, mode, what);
                 requireUsage(key, CMAC_USAGES, what);
-                // The CMAC is defined over AES, so the key is one.
-                requireFamily(key, true, what);
-                return new MacLeg(PaymentCryptographyCrypto::cmac, material(key), LONGEST_CMAC);
+                requireEitherFamily(key, what);
+                boolean aes = PaymentCryptographyService.isAes(key);
+                return new MacLeg(aes ? PaymentCryptographyCrypto::cmac
+                        : PaymentCryptographyCrypto::cmacTdes, material(key),
+                        aes ? LONGEST_CMAC : LONGEST_CMAC_TDES);
             }
             throw new AwsException("ValidationException",
                     "Algorithm '" + algorithm + "' not supported by this service "
@@ -659,6 +647,11 @@ public class PaymentCryptographyCryptoHandler {
      * <p>The keyed hash ignores the length: "The mac-length parameter has no effect for
      * HMAC. The output MAC is always the full hash output".
      *
+     * <p>A request that names no length carries a mac whose length is the one the algorithm
+     * gives, and a mac of another length is refused: the service compares the mac it
+     * computes with the mac the caller sends, so a mac that is a part of the right one would
+     * pass if only the part of it the caller sent were compared.
+     *
      * @param request the request, whose MacLength member may be absent
      * @param leg the algorithm the mac is computed with
      * @param fallback the length to use when the request names none
@@ -667,7 +660,7 @@ public class PaymentCryptographyCryptoHandler {
     private static int macLength(JsonNode request, MacLeg leg, int fallback) {
         JsonNode declared = request.get("MacLength");
         if (declared == null || declared.isNull() || leg.ignoresLength) {
-            return fallback;
+            return macLengthOf(leg, fallback);
         }
         int characters = JsonNodes.asInt(declared, -1);
         if (characters < 0) {
@@ -678,15 +671,34 @@ public class PaymentCryptographyCryptoHandler {
                     "MacLength is a number of hexadecimal characters, so it is a whole number "
                             + "of bytes", 400);
         }
-        int bytes = characters / 2;
+        return macLengthOf(leg, characters / 2);
+    }
+
+    /**
+     * The length of a mac the algorithm gives, in bytes.
+     *
+     * @param leg the algorithm the mac is computed with
+     * @param bytes the length of the mac, in bytes
+     * @return the length of the mac, in bytes
+     */
+    private static int macLengthOf(MacLeg leg, int bytes) {
+        if (leg.ignoresLength) {
+            // The keyed hash gives the whole hash, so the mac of one is the whole hash.
+            if (bytes != leg.longest) {
+                throw new AwsException("ValidationException",
+                        "The mac of a keyed hash is the whole hash, so it is " + (leg.longest * 2)
+                                + " hexadecimal characters", 400);
+            }
+            return bytes;
+        }
         if (bytes < SHORTEST_MAC || bytes > leg.longest) {
             throw new AwsException("ValidationException",
-                    "MacLength must be between " + (SHORTEST_MAC * 2) + " and "
+                    "The mac must be between " + (SHORTEST_MAC * 2) + " and "
                             + (leg.longest * 2) + " hexadecimal characters", 400);
         }
         if (bytes != 4 && bytes != 8 && bytes != 16) {
             throw new AwsException("ValidationException",
-                    "MacLength must be 8, 16 or 32 hexadecimal characters", 400);
+                    "The mac must be 8, 16 or 32 hexadecimal characters", 400);
         }
         return bytes;
     }

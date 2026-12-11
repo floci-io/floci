@@ -52,6 +52,16 @@ public final class EcsLinuxParameters {
             "rslave", "relatime", "norelatime", "strictatime", "nostrictatime", "mode", "uid", "gid",
             "nr_inodes", "nr_blocks", "mpol");
 
+    /**
+     * The capabilities a container may add without {@code allow-privileged-containers}: Docker's
+     * default set, which adding leaves unchanged, and the one Fargate allows. Anything else, and
+     * {@code ALL}, widens what the container can do on the host.
+     */
+    private static final Set<String> UNPRIVILEGED_CAPABILITIES = Set.of(
+            "AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "MKNOD",
+            "NET_BIND_SERVICE", "NET_RAW", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT",
+            FARGATE_CAPABILITY);
+
     private static final Set<String> DEVICE_PERMISSIONS = Set.of("read", "write", "mknod");
 
     private static final Set<String> INTEGER_MEMBERS = Set.of("sharedMemorySize", "maxSwap", "swappiness");
@@ -222,6 +232,23 @@ public final class EcsLinuxParameters {
             unparsed.put("linuxParameters", stored);
             def.setUnparsed(unparsed);
         }
+    }
+
+    /**
+     * The capabilities the definition adds beyond {@link #UNPRIVILEGED_CAPABILITIES}, as written,
+     * which only a deployment that allows privileged containers runs.
+     */
+    static List<String> privilegedCapabilities(ContainerDefinition def) {
+        Map<?, ?> parameters = of(def);
+        List<String> privileged = new ArrayList<>();
+        if (parameters != null) {
+            for (String capability : capabilities(parameters, "add")) {
+                if (!UNPRIVILEGED_CAPABILITIES.contains(capability.toUpperCase(Locale.ROOT))) {
+                    privileged.add(capability);
+                }
+            }
+        }
+        return privileged;
     }
 
     /** The host path of each device the definition asks for, which {@link HostVolumePolicy} checks. */

@@ -70,7 +70,7 @@ class RedshiftDataSessionIamEnforcementIntegrationTest {
         String url = "jdbc:h2:mem:" + UUID.randomUUID();
         when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
         when(resolver.find(eq("workgroup"), eq(List.of("analytics")), eq("us-east-1"))).thenReturn(Optional.of(WORKGROUP));
-        when(resolver.resolve(any(), any())).thenAnswer(invocation -> {
+        when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
             JsonNode request = invocation.getArgument(0);
             return new RedshiftDataResourceResolver.DatabaseTarget(request.has("WorkgroupName") ? WORKGROUP : CLUSTER,
                     "localhost", 5439, "dev", "admin", "password");

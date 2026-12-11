@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * What a step runs in the {@code docker} runner mode, in a container of the release's EMR Serverless image.
@@ -37,6 +38,11 @@ final class EmrSparkSteps {
     // No source gives AWS's wording for these; they are Floci's.
     static final String NOT_RUN = "Floci does not run this step: Pig is not in the image steps run in."
             + " floci.services.emr.pig.enabled adds Apache Pig to it.";
+    static final String FLINK_NOT_RUN = "Floci does not run this step: Flink is not in the image steps run in."
+            + " floci.services.emr.flink.enabled adds EMR's Flink to a cluster of release emr-6.13.0 or later"
+            + " that runs YARN.";
+    static final String SQOOP_NOT_RUN = "Floci does not run this step: Sqoop is not in the image steps run in."
+            + " floci.services.emr.sqoop.enabled adds Apache Sqoop to a cluster that runs YARN.";
     static final String INTERRUPTED = "Floci stopped while the step was running.";
 
     private static final String COMMAND_RUNNER = "command-runner.jar";
@@ -83,6 +89,17 @@ final class EmrSparkSteps {
     private static final String PIG_LOG4J = "pig-log4j";
     private static final String PIG_ENV = "pig-env";
     private static final String TEZ_SITE = "tez-site";
+    private static final String FLINK = "flink";
+    private static final String FLINK_YARN_SESSION = "flink-yarn-session";
+    private static final Set<String> SQOOP_COMMANDS = Set.of(SqoopDistribution.NAME,
+            SqoopDistribution.COMMAND_FOLDER + "/" + SqoopDistribution.NAME,
+            SqoopDistribution.HOME + "/bin/" + SqoopDistribution.NAME);
+    private static final String SQOOP_APPLICATION = "Sqoop";
+    // The release pages' Flink classifications, each of which "Restarts Flink history server".
+    private static final String FLINK_CONF = "flink-conf";
+    private static final String FLINK_LOG4J = "flink-log4j";
+    private static final String FLINK_LOG4J_SESSION = "flink-log4j-session";
+    private static final String FLINK_LOG4J_CLI = "flink-log4j-cli";
     private static final String PIG_EXECTYPE = "exectype";
     private static final String PIG_TEZ = "tez";
     // Pig's setting for the log4j.properties it reads, which then is the one the cluster's pig-log4j changes.
@@ -196,6 +213,21 @@ final class EmrSparkSteps {
             return command;
         }
         return null;
+    }
+
+    /**
+     * Whether a step runs EMR's Flink: a {@code command-runner.jar} step running {@code flink} or
+     * {@code flink-yarn-session}, as the Release Guide's Flink steps do.
+     */
+    static boolean runsFlink(EmrStep step) {
+        return runsCommand(step, command -> named(command, FLINK) || named(command, FLINK_YARN_SESSION));
+    }
+
+    // Whether a step is a command-runner.jar step whose command, its first argument, is one the test takes.
+    private static boolean runsCommand(EmrStep step, Predicate<String> test) {
+        List<String> args = step.getArgs();
+        return step.getJar() != null && named(step.getJar(), COMMAND_RUNNER) && args != null && !args.isEmpty()
+                && test.test(args.getFirst());
     }
 
     /**
@@ -406,6 +438,114 @@ final class EmrSparkSteps {
      */
     static Map<String, String> phoenixLog4j2(String configurations, ObjectMapper objectMapper) {
         return properties(configurations, objectMapper, "phoenix-log4j2");
+    }
+
+    /**
+     * Whether a cluster installs Livy: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Apache Spark, whose Spark's Scala Floci's Livy does not run on ({@link LivyDistribution}).
+     */
+    static boolean installsLivy(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrLivy.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster installs Flink: its {@code Applications} name it, unless its release is of the AWS runtime for
+     * Apache Spark, whose applications do not include it.
+     */
+    static boolean installsFlink(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, EmrFlink.APPLICATION);
+    }
+
+    /**
+     * Whether a cluster installs Sqoop: its {@code Applications} name it, on a release that has it. A release Floci
+     * lists says which of its applications it has; for one it does not list, the Release Guide's "The last release to
+     * include Apache Sqoop was Amazon EMR Release 7.4" says.
+     */
+    static boolean installsSqoop(String releaseLabel, String applications, ObjectMapper objectMapper) {
+        return installs(releaseLabel, applications, objectMapper, SQOOP_APPLICATION)
+                && EmrReleaseCatalog.release(releaseLabel).map(release -> release.applications().stream()
+                        .anyMatch(application -> SQOOP_APPLICATION.equals(application.name())))
+                        .orElseGet(() -> !EmrService.releaseAtLeast(releaseLabel, 7, 5, 0));
+    }
+
+    /**
+     * Whether a step runs EMR's Sqoop: a {@code command-runner.jar} step running {@code sqoop}, by that name or by the
+     * path EMR has it at, {@code /usr/bin/sqoop} or {@code /usr/lib/sqoop/bin/sqoop}; a Sqoop at another path, as a
+     * bootstrap action may install one, is the step's own.
+     */
+    static boolean runsSqoop(EmrStep step) {
+        return runsCommand(step, SQOOP_COMMANDS::contains);
+    }
+
+    /**
+     * The variables a step's command gets on a cluster with EMR's Flink: that its image has it, which gives the step
+     * Floci's lines for Flink ({@link EmrServerlessSparkRunner#FLINK_VARIABLE}), then those its Flink configuration
+     * takes after them: the release pages' {@code flink-conf}, which will "Change flink-conf.yaml settings", as that
+     * file's {@code key: value} lines, and {@code flink-log4j}, {@code flink-log4j-session} and
+     * {@code flink-log4j-cli}, which change Flink's {@code log4j.properties}, {@code log4j-session.properties} and
+     * {@code log4j-cli.properties}.
+     */
+    static Map<String, String> flinkEnvironment(String configurations, ObjectMapper objectMapper) {
+        Map<String, String> variables = new LinkedHashMap<>();
+        variables.put(EmrServerlessSparkRunner.FLINK_VARIABLE, "1");
+        List<String> conf = new ArrayList<>();
+        properties(configurations, objectMapper, FLINK_CONF).forEach((key, value) -> conf.add(key + ": " + value));
+        if (!conf.isEmpty()) {
+            variables.put(EmrServerlessSparkRunner.FLINK_CONF_VARIABLE, String.join("\n", conf));
+        }
+        flinkLog4j(variables, EmrServerlessSparkRunner.FLINK_LOG4J_VARIABLE,
+                properties(configurations, objectMapper, FLINK_LOG4J));
+        flinkLog4j(variables, EmrServerlessSparkRunner.FLINK_LOG4J_SESSION_VARIABLE,
+                properties(configurations, objectMapper, FLINK_LOG4J_SESSION));
+        flinkLog4j(variables, EmrServerlessSparkRunner.FLINK_LOG4J_CLI_VARIABLE,
+                properties(configurations, objectMapper, FLINK_LOG4J_CLI));
+        return variables;
+    }
+
+    // A Log4j file's lines in variable, unless the classification sets none.
+    private static void flinkLog4j(Map<String, String> variables, String variable, Map<String, String> properties) {
+        if (!properties.isEmpty()) {
+            variables.put(variable, EmrServerlessSparkRunner.propertiesLines(properties));
+        }
+    }
+
+    /** The properties of a cluster's {@code flink-conf}, which change Flink's {@code flink-conf.yaml}. */
+    static Map<String, String> flinkConf(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, FLINK_CONF);
+    }
+
+    /**
+     * The port a classification's property names, {@code otherwise} where it names none, or a value that is no port,
+     * such as -1, which turns a web interface off.
+     */
+    static int port(String value, int otherwise) {
+        try {
+            int port = value != null ? Integer.parseInt(value.trim()) : otherwise;
+            return port > 0 && port <= 65535 ? port : otherwise;
+        } catch (NumberFormatException e) {
+            return otherwise;
+        }
+    }
+
+    /** The properties of a cluster's {@code livy-conf}, which "Change values in Livy's livy.conf file". */
+    static Map<String, String> livyConf(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "livy-conf");
+    }
+
+    /**
+     * The variables a cluster's {@code livy-env} exports, its nested {@code export} classification's properties, as
+     * "If any classification ends in env, use the export sub-classification", which Livy's {@code livy-env.sh} gets.
+     */
+    static Map<String, String> livyEnvironment(String configurations, ObjectMapper objectMapper) {
+        return exports(configurations, objectMapper, "livy-env");
+    }
+
+    /**
+     * The properties of a cluster's {@code livy-log4j}, which "Change Livy log4j.properties settings" on releases
+     * before 6.8.0, and which Floci's Livy, logging through Log4j 1, reads on any.
+     */
+    static Map<String, String> livyLog4j(String configurations, ObjectMapper objectMapper) {
+        return properties(configurations, objectMapper, "livy-log4j");
     }
 
     /**

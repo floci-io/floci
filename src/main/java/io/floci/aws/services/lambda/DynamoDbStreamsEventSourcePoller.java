@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.services.dynamodb.DynamoDbStreamService;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
@@ -343,6 +344,21 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
 
         long now = clock.getAsLong();
         if (now < retryNotBefore.getOrDefault(batchKey, 0L)) {
+            return;
+        }
+        Instant nowInstant = Instant.ofEpochMilli(now);
+        int gone = DynamoDbStreamService.leadingRecordsWritten(
+                records.stream().map(DynamoDbStreamReader.Record::awsRecord).toList(),
+                created -> DynamoDbStreamService.pastRetention(created, nowInstant));
+        if (gone > 0) {
+            // On AWS a record past the stream's 24 hours has left it. Floci's stream still holds it while its
+            // retention is off, so the mapping skips it as if the stream had trimmed it, and the next poll reads a
+            // new batch with fresh retries.
+            LOG.warnv("DynamoDB Streams ESM {0}: {1} record(s) from {2} on {3} are older than the 24 hours a "
+                            + "stream keeps a record; they were skipped undelivered",
+                    esm.getUuid(), gone, records.get(0).sequenceNumber(), shardId);
+            clearBatchState(batchKey);
+            advanceCheckpoint(esm, shardId, records.get(gone - 1).sequenceNumber());
             return;
         }
 

@@ -82,6 +82,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -955,6 +956,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     public LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request) {
+        // Read before the lookup: AWS refuses a DryRun that isn't a boolean ahead of an unknown function.
+        booleanMember(request, "DryRun");
         LambdaFunction fn = getFunction(region, functionName);
         // publishVersion copies roughly thirty fields off this same live object. Without the
         // updaters holding the lock it copies under, an update landing mid-copy yields a snapshot
@@ -979,6 +982,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         validateS3CodeLocation(s3Bucket, s3Key);
 
         requireMatchingRevisionId(fn, request);
+        if (booleanMember(request, "DryRun")) {
+            // A dry run changes nothing and publishes no version; AWS looks the function up first (measured in
+            // us-east-1). The code it names must still be one the update could take, short of unpacking it.
+            checkCodeSource(zipFileBase64, s3Bucket, s3Key);
+            return fn;
+        }
 
         if (zipFileBase64 != null) {
             extractZipCode(fn, zipFileBase64, region);
@@ -1013,6 +1022,27 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return publishVersion(region, functionName, null);
         }
         return fn;
+    }
+
+    /**
+     * A JSON boolean member. AWS reads the strings {@code "true"} and {@code "false"} as booleans and refuses any
+     * other value with {@code SerializationException} (measured in us-east-1 on {@code UpdateFunctionCode}).
+     */
+    static boolean booleanMember(Map<String, Object> request, String member) {
+        Object raw = request.get(member);
+        if (raw == null) {
+            return false;
+        }
+        if (raw instanceof Boolean b) {
+            return b;
+        }
+        if ("true".equals(raw) || "false".equals(raw)) {
+            return Boolean.parseBoolean((String) raw);
+        }
+        String kind = raw instanceof String ? "STRING_VALUE can not be converted to an Boolean"
+                : raw instanceof Number ? "NUMBER_VALUE can not be converted to a Boolean"
+                : member + " can not be converted to a Boolean";
+        throw new AwsException("SerializationException", kind, 400);
     }
 
     /**
@@ -3588,6 +3618,26 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LOG.infov("Deleted alias {0} for function {1}", aliasName, canonical);
     }
 
+    /** PutProvisionedConcurrencyConfig for a version or alias in the caller's account. */
+    public ProvisionedConcurrencyPool.Status putProvisionedConcurrency(String region, String functionName,
+                                                                       String qualifier, int executions) {
+        return warmPool.putProvisioned(region, canonicalFunctionName(region, functionName), qualifier, executions,
+                regionResolver.getAccountId());
+    }
+
+    /** GetProvisionedConcurrencyConfig for a version or alias in the caller's account. */
+    public ProvisionedConcurrencyPool.Status getProvisionedConcurrency(String region, String functionName,
+                                                                       String qualifier) {
+        return warmPool.getProvisioned(region, canonicalFunctionName(region, functionName), qualifier,
+                regionResolver.getAccountId());
+    }
+
+    /** DeleteProvisionedConcurrencyConfig for a version or alias in the caller's account. */
+    public void deleteProvisionedConcurrency(String region, String functionName, String qualifier) {
+        warmPool.deleteProvisioned(region, canonicalFunctionName(region, functionName), qualifier,
+                regionResolver.getAccountId());
+    }
+
     // ──────────────────────────── Function URL Config ────────────────────────────
 
     /** The partitions where AWS documents Lambda function URLs as not available. */
@@ -3615,7 +3665,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
         functionName = ref.name();
         qualifier = ref.qualifier();
-        Object authType = request.getOrDefault("AuthType", "NONE");
+        // AuthType is required, so a URL never takes an auth type its creator did not name, and an IAM condition on
+        // lambda:FunctionUrlAuthType always sees the one the URL gets.
+        Object authType = request.get("AuthType");
+        if (authType == null) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("authType"));
+        }
         validateEnum(authType, "authType", FUNCTION_URL_AUTH_TYPE_VALUES);
         Object invokeMode = request.get("InvokeMode");
         validateEnum(invokeMode, "invokeMode", INVOKE_MODE_VALUES);
@@ -3745,15 +3800,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
         // urlConfig is the live object nested in the stored function or alias, so both enums are
         // validated before either is applied: a rejected request must leave the config unchanged.
+        // A null AuthType is an absent one, which keeps the URL's auth type: no update leaves a URL without one.
         Object authType = request.get("AuthType");
         Object invokeMode = request.get("InvokeMode");
-        if (request.containsKey("AuthType")) {
+        if (authType != null) {
             validateEnum(authType, "authType", FUNCTION_URL_AUTH_TYPE_VALUES);
         }
         if (request.containsKey("InvokeMode")) {
             validateEnum(invokeMode, "invokeMode", INVOKE_MODE_VALUES);
         }
-        if (request.containsKey("AuthType")) {
+        if (authType != null) {
             urlConfig.setAuthType((String) authType);
         }
         if (request.containsKey("InvokeMode")) {
@@ -4023,9 +4079,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     // An upload over the limit is refused from its Base64 length, before it is decoded, so it takes no more memory
     // than it came in.
     private void extractZipCode(LambdaFunction fn, String zipFileBase64, String region) {
-        if (decodedLength(zipFileBase64) > ZipExtractor.DIRECT_UPLOAD_MAX_COMPRESSED_BYTES) {
-            throw tooLargeUpload();
-        }
+        requireDirectUploadSize(zipFileBase64);
         byte[] zipBytes = Base64.getDecoder().decode(zipFileBase64);
         if (zipBytes.length > ZipExtractor.DIRECT_UPLOAD_MAX_COMPRESSED_BYTES) {
             throw tooLargeUpload();
@@ -4037,6 +4091,13 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     static long decodedLength(String base64) {
         int padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
         return (long) (base64.length() - padding) * 3 / 4;
+    }
+
+    /** Refuses inline code whose Base64 text decodes to more than a direct upload may hold, before decoding it. */
+    private static void requireDirectUploadSize(String zipFileBase64) {
+        if (decodedLength(zipFileBase64) > ZipExtractor.DIRECT_UPLOAD_MAX_COMPRESSED_BYTES) {
+            throw tooLargeUpload();
+        }
     }
 
     private static AwsException tooLargeUpload() {
@@ -4143,22 +4204,28 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private void extractZipCodeFromS3(LambdaFunction fn, String s3Bucket, String s3Key, String region) {
-        if (s3Service == null) {
-            throw new AwsException("ServiceUnavailableException", "S3 service not available", 503);
-        }
-
-        DeploymentPackage zip;
-        try {
-            zip = readS3Package(fn, s3Bucket, s3Key, region);
-        } catch (Exception e) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Unable to fetch code from s3://" + s3Bucket + "/" + s3Key + ": " + e.getMessage(), 400);
-        }
+        DeploymentPackage zip = fetchCode(s3Bucket, s3Key, () -> readS3Package(fn, s3Bucket, s3Key, region));
         try (zip) {
             extractZipCodePackage(fn, zip, region);
         }
         fn.setS3Bucket(s3Bucket);
         fn.setS3Key(s3Key);
+    }
+
+    /**
+     * Reads the code at {@code s3://s3Bucket/s3Key} with {@code read}, refusing it as {@code UpdateFunctionCode} does
+     * when S3 isn't available or the object can't be read.
+     */
+    private <T> T fetchCode(String s3Bucket, String s3Key, Callable<T> read) {
+        if (s3Service == null) {
+            throw new AwsException("ServiceUnavailableException", "S3 service not available", 503);
+        }
+        try {
+            return read.call();
+        } catch (Exception e) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Unable to fetch code from s3://" + s3Bucket + "/" + s3Key + ": " + e.getMessage(), 400);
+        }
     }
 
     /** Staged beside the function's code directory, where the extractor stages too. */
@@ -4168,7 +4235,37 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 codeStore.getCodePath(ownerAccount(fn), region, fn.getFunctionName()).getParent());
     }
 
+    /**
+     * The checks {@code UpdateFunctionCode} makes on the code it names before unpacking it: an inline ZIP's size,
+     * a hot-reload path, and an S3 object that can be read.
+     */
+    private void checkCodeSource(String zipFileBase64, String s3Bucket, String s3Key) {
+        if (zipFileBase64 != null) {
+            requireDirectUploadSize(zipFileBase64);
+        }
+        if (s3Bucket == null || s3Key == null) {
+            return;
+        }
+        if ("hot-reload".equals(s3Bucket)) {
+            hotReloadHostPath(s3Key);
+            return;
+        }
+        fetchCode(s3Bucket, s3Key, () -> s3Service.headObject(s3Bucket, s3Key));
+    }
+
     private void applyHotReload(LambdaFunction fn, String hostPath) {
+        String resolvedHostPath = hotReloadHostPath(hostPath);
+        fn.setHotReloadHostPath(resolvedHostPath);
+        fn.setCodeLocalPath(null);
+        fn.setS3Bucket(null);
+        fn.setS3Key(null);
+        fn.setCodeSizeBytes(0);
+        fn.setCodeSha256("");
+        LOG.infov("Hot-reload configured for function {0}: bind-mounting {1}", fn.getFunctionName(), resolvedHostPath);
+    }
+
+    /** The Docker host path a hot-reload {@code S3Key} mounts, once hot reload is on and the path may be mounted. */
+    private String hotReloadHostPath(String hostPath) {
         if (config == null || !config.services().lambda().hotReload().enabled()) {
             throw new AwsException("InvalidParameterValueException",
                     "Hot-reload is disabled. Set FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED=true to enable it.", 400);
@@ -4199,14 +4296,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                     "Path '" + hostPath + "' can expose the Docker socket. Set "
                             + "FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS to mount it.", 400);
         }
-        String resolvedHostPath = toDockerHostPath(normalized);
-        fn.setHotReloadHostPath(resolvedHostPath);
-        fn.setCodeLocalPath(null);
-        fn.setS3Bucket(null);
-        fn.setS3Key(null);
-        fn.setCodeSizeBytes(0);
-        fn.setCodeSha256("");
-        LOG.infov("Hot-reload configured for function {0}: bind-mounting {1}", fn.getFunctionName(), resolvedHostPath);
+        return toDockerHostPath(normalized);
     }
 
     /**

@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
+import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
@@ -570,7 +571,12 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         if (inst == null) {
             return;
         }
-        Optional<SessionCredential> result = credentials.get(inst, ctx.pathParam("role"), Instant.now());
+        // A request resolved to an instance with a token presented one that is valid: any other token
+        // was refused above, so the token's presence is what tells IMDSv2 from IMDSv1.
+        String token = ctx.request().getHeader("x-aws-ec2-metadata-token");
+        RoleDelivery delivery = token != null && !token.isBlank()
+                ? RoleDelivery.IMDS_V2 : RoleDelivery.IMDS_V1;
+        Optional<SessionCredential> result = credentials.get(inst, ctx.pathParam("role"), delivery, Instant.now());
         if (result.isEmpty()) {
             ctx.response().setStatusCode(404).end();
             return;

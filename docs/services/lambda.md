@@ -13,7 +13,7 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `GetFunction` | Get function details and download URL |
 | `GetFunctionConfiguration` | Get runtime configuration |
 | `ListFunctions` | List all functions |
-| `UpdateFunctionCode` | Upload new code |
+| `UpdateFunctionCode` | Upload new code; with `DryRun`, answers with the function as it is, changing nothing and publishing no version, once the function, its `RevisionId`, the architectures and the code source pass the real call's checks: an inline ZIP's size, an S3 object that can be read, a hot-reload path that may be mounted. A ZIP's contents are read only by the real call |
 | `UpdateFunctionConfiguration` | Update runtime, handler, memory, timeout, environment, architectures, tracing, layers, and more |
 | `DeleteFunction` | Remove a function |
 | `Invoke` | Invoke a function synchronously or asynchronously. A durable function starts a durable execution |
@@ -155,6 +155,25 @@ part in authorizing calls to the function:
   authorized against the function as its name gives it, as the Service Reference lists the function
   alone for those actions.
 - A statement conditioned on `InvokedViaFunctionUrl` does not admit a direct `Invoke`.
+- A function URL checks its caller before it invokes the function, as Lambda's guide to function URL
+  access control says. Under `AWS_IAM` the request has to be signed for `lambda`, and the caller,
+  the one `Credential` the signature names, needs `lambda:InvokeFunctionUrl` and
+  `lambda:InvokeFunction` on the function the URL invokes (the alias, for an alias's URL), from its
+  identity policy or the function policy within one account, and from both across accounts. An
+  account's root key is that account's root here too: another account's root needs the function
+  policy to allow it. Under `NONE` no credential counts, so an `Authorization` header reaches the
+  function as it came, and the function policy has to grant both actions to `*`, as `AddPermission`
+  with `FunctionUrlAuthType` `NONE` and with `InvokedViaFunctionUrl` writes them. The invocation
+  carries `lambda:FunctionUrlAuthType`, the URL's auth type, and `lambda:FunctionArn` for
+  `lambda:InvokeFunctionUrl`, and `lambda:InvokedViaFunctionUrl`, `true`, for
+  `lambda:InvokeFunction`. A refused invocation is answered with `403`, `x-amzn-ErrorType:
+  AccessDeniedException` and `{"Message": "Forbidden. For troubleshooting Function URL authorization
+  issues, see: https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html"}`. A CORS preflight the
+  URL answers itself invokes nothing and is not checked; this was not measured on AWS.
+  `CreateFunctionUrlConfig` and `UpdateFunctionUrlConfig` carry the `AuthType` they set as
+  `lambda:FunctionUrlAuthType`, so a policy can allow or deny configuring URLs of one auth type, as
+  the guide's examples do. `CreateFunctionUrlConfig` requires `AuthType`, as the Lambda API models
+  it, and a null `AuthType` on `UpdateFunctionUrlConfig` keeps the URL's.
 - An API Gateway REST API whose `AWS_PROXY` or `AWS` integration names the function invokes it on
   its own behalf. The function policy has to allow `lambda:InvokeFunction` to
   `apigateway.amazonaws.com`, as `AddPermission --principal apigateway.amazonaws.com` writes it,
@@ -687,6 +706,15 @@ and region. Name, full ARN and partial ARN references use the same configuration
 An alias and its resolved published version cannot both have configurations. Different
 aliases of the same provisioned version also conflict; other versions remain independent.
 `LastModified` uses Lambda's UTC `+0000` form.
+
+An `AWS::Lambda::Alias` in a CloudFormation or SAM template that declares
+`ProvisionedConcurrencyConfig` puts that allocation on the alias when the stack creates or
+updates it, and an update that removes the property deletes the allocation. As in
+CloudFormation, the resource completes once the allocation is `READY`. It fails with the
+initialization error when the allocation turns `FAILED`, when it is not `READY` within ten
+minutes, and when Put would, for example on the ephemeral executor or beyond the local
+warm-pool capacity.
+`ProvisionedConcurrencyConfig` on `AWS::Lambda::Version` is still ignored.
 
 Each environment runs the real function initialization. `READY` requires the runtime and
 every discovered extension to send their first Runtime API `Next` request. Provisioning
@@ -1489,7 +1517,7 @@ aws lambda update-function-code \
 
 Connect Lambda to SQS, Kinesis, or DynamoDB Streams. Self-managed Apache Kafka event source mappings are accepted, validated, persisted, and returned on the wire, but Floci does not run an active Kafka consumer poller:
 
-For DynamoDB Streams mappings, Floci retries failed batches with exponential backoff, honors `MaximumRetryAttempts` and `MaximumRecordAgeInSeconds`, and sends discarded batches to configured SQS, SNS, or S3 `DestinationConfig.OnFailure` destinations. With `BisectBatchOnFunctionError`, a batch that fails with a function error is split in half and retried, narrowing it down to the failing record, which then follows the normal retry and record age rules. Splits do not count as retry attempts, and only function errors split: throttles do not, and a partial batch response retries from the reported record. If the OnFailure destination refuses a discarded batch, Floci logs the failure, drops the batch and advances past it.
+For DynamoDB Streams mappings, Floci retries failed batches with exponential backoff, honors `MaximumRetryAttempts` and `MaximumRecordAgeInSeconds`, and sends discarded batches to configured SQS, SNS, or S3 `DestinationConfig.OnFailure` destinations. With `BisectBatchOnFunctionError`, a batch that fails with a function error is split in half and retried, narrowing it down to the failing record, which then follows the normal retry and record age rules. Splits do not count as retry attempts, and only function errors split: throttles do not, and a partial batch response retries from the reported record. If the OnFailure destination refuses a discarded batch, Floci logs the failure, drops the batch and advances past it. Whatever `FLOCI_SERVICES_DYNAMODB_STREAM_RETENTION_ENABLED` says, a mapping never delivers a stream record more than 24 hours old, as on AWS, where the stream has dropped it by then. Such records at the head of a batch are skipped without an OnFailure record, when a batch is first read and when its retry is due, and the records after them follow as a new batch with fresh retries. With the defaults (`-1` or unset), a record that keeps failing holds its shard back until it is 24 hours old, plus at most one retry backoff.
 
 For Kinesis mappings, a function error leaves the shard checkpoint in place and the same batch is retried with exponential backoff. With `FunctionResponseTypes: ["ReportBatchItemFailures"]`, a partial batch response moves the checkpoint up to the lowest reported record and retries from there, and a malformed response retries the whole batch. Each of these retries counts toward `MaximumRetryAttempts`; when a partial batch response moves the checkpoint forward, the attempts count again from the new checkpoint, as they do for DynamoDB Streams. When the attempts run out, or a failed batch is older than `MaximumRecordAgeInSeconds`, Floci discards the batch: it sends one invocation record with a `KinesisBatchInfo` block to the SQS, SNS, or S3 `DestinationConfig.OnFailure` destination, if one is set, moves the checkpoint past the batch and goes on with the next records of the shard. If the destination refuses the record, Floci logs the failure and discards the batch all the same. With the defaults (`-1` or unset) a failing batch is retried until it succeeds. A throttle leaves the checkpoint in place, without a backoff and without using an attempt, until the batch is older than `MaximumRecordAgeInSeconds`: then it is discarded the same way, with an `approximateInvokeCount` of the invocations that ran. The record age is checked only when an invoke fails or is throttled, so records are not dropped before their first invoke. With `BisectBatchOnFunctionError`, a batch that fails with a function error is split in half and retried, as for DynamoDB Streams, narrowing it down to the failing record, which then follows the normal retry and record age rules. Splits do not count as retry attempts, and a batch already older than `MaximumRecordAgeInSeconds` is discarded rather than split. `FunctionResponseTypes` can be set or cleared on an existing mapping with `UpdateEventSourceMapping`.
 

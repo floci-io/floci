@@ -366,7 +366,7 @@ jobs:
             "$EKS_IMAGE" rancher/k3s:v1.29.14-k3s1 registry:2 \
             public.ecr.aws/lambda/python:3.12 public.ecr.aws/lambda/python:3.14 \
             public.ecr.aws/lambda/nodejs:20 public.ecr.aws/lambda/provided:al2023 \
-            floci/floci-duck:0.4.3 floci/floci-sidecar-cedar:1.1.0 floci/floci-sidecar-graphql:0.2.0 \
+            floci/floci-duck:0.4.3 floci/floci-sidecar-cedar:1.1.0 floci/floci-sidecar-graphql:0.2.1 \
             nginx:alpine nginx:latest alpine:3 alpine:latest busybox:stable busybox:latest; do
             [ -n "$image" ] || continue
             nohup bash -c '

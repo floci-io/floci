@@ -63,7 +63,11 @@ class AutoScalingIntegrationTest {
                 .statusCode(200)
                 .body(containsString("my-lc"))
                 .body(containsString("ami-12345678"))
-                .body(containsString("t3.micro"));
+                .body(containsString("t3.micro"))
+                // AWS gives a launch configuration an id it mints before its name.
+                .body(matchesPattern("(?s).*<LaunchConfigurationARN>arn:aws:autoscaling:us-east-1:000000000000:"
+                        + "launchConfiguration:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:"
+                        + "launchConfigurationName/my-lc</LaunchConfigurationARN>.*"));
     }
 
     // AWS always returns InstanceMonitoring and BlockDeviceMappings from

@@ -95,12 +95,7 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
         if (blank(request.serverCertificateArn())) {
             throw missing("ServerCertificateArn");
         }
-        if (request.authentication() == null || request.authentication().isEmpty()) {
-            throw missing("Authentication");
-        }
-        if (request.connectionLogEnabled() == null) {
-            throw missing("ConnectionLogOptions.Enabled");
-        }
+        requireAuthenticationAndConnectionLog(request);
         String transport = Objects.requireNonNullElse(request.transportProtocol(), "udp");
         if (!transport.equals("udp") && !transport.equals("tcp")) {
             throw invalid("TransportProtocol must be udp or tcp.");
@@ -602,6 +597,19 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
 
     private static AwsException invalid(String message) {
         return new AwsException("InvalidParameterValue", message, 400);
+    }
+
+    /**
+     * The options CreateClientVpnEndpoint refuses a request without, dry run or not: AWS checks them before it
+     * answers a dry run (measured in us-east-1), while it answers one without a client CIDR block.
+     */
+    static void requireAuthenticationAndConnectionLog(EndpointRequest request) {
+        if (request.authentication() == null || request.authentication().isEmpty()) {
+            throw missing("Authentication");
+        }
+        if (request.connectionLogEnabled() == null) {
+            throw missing("ConnectionLogOptions.Enabled");
+        }
     }
 
     private static AwsException missing(String member) {

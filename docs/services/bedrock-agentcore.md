@@ -181,6 +181,18 @@ The `harnessArn` is not resolved against the [harnesses](#harnesses) created thr
 plane, so an application can invoke a harness it never created here. Tool execution, skills and multi-turn iteration are not emulated, so no tool-use
 block is ever produced even when a request supplies `tools`.
 
+## Inbound auth
+
+A runtime or harness is invoked with a SigV4 signature, or with a JWT bearer token when it is configured
+with a `customJWTAuthorizer`: "An AgentCore Runtime can support either IAM SigV4 or JWT Bearer Token based
+inbound auth, but not both simultaneously". With IAM enforcement on, a bearer token invoking such a target
+runs as the account and in the Region its ARN names, and is left to it; one invoking a target that takes
+SigV4 is refused, as is an unsigned invocation. A runtime's authorizer is the one of the version the
+invocation's `qualifier` endpoint serves, the newest for `DEFAULT`. A harness's is its current version's,
+served through `DEFAULT`, the only harness endpoint Floci serves, so a bearer token naming another
+`qualifier` is refused. The token is not validated against the
+authorizer's discovery URL (see [IAM](iam.md#unsigned-requests)).
+
 ## Configuration
 
 | Variable | Default | Description |
@@ -250,7 +262,7 @@ API's camelCase shape, so `GetAgentRuntime` returns what the template declared; 
 string `ProtocolConfiguration` becomes the API's `{"serverProtocol": …}`, and an omitted
 `NetworkConfiguration` defaults to `PUBLIC`.
 
-An update that keeps the create-only properties (the runtime's `AgentRuntimeName`, the endpoint's
+An update that keeps the create-only properties (the runtime's `AgentRuntimeName` and `CpuConfigurations`, the endpoint's
 `AgentRuntimeId` and `Name`, the memory's `Name` and `EncryptionKeyArn`) is applied in place with a
 tag diff; a runtime whose declared configuration did not change keeps its version. The template is
 the whole declared configuration: an optional property it no longer carries (a `Description`, the
@@ -260,12 +272,14 @@ memory's `MemoryExecutionRoleArn`) is cleared on the resource. A member whose `F
 stack update, an in-place change is rolled back onto the resource (a runtime as a further
 version, as on AWS), and a provision that fails after its own change undoes it before the failure
 propagates. Changing a create-only property creates a replacement and deletes the displaced
-resource once the stack update commits, as on AWS. Deleting the stack deletes the resources.
+resource once the stack update commits, as on AWS. A runtime always has a custom name, so changing
+its `CpuConfigurations` without a new `AgentRuntimeName` fails the update and rolls it back, as AWS
+does for any custom-named resource that would need replacing. Deleting the stack deletes the resources.
 
-Properties the emulated control plane has no model for are accepted and logged once at `WARN`
-rather than failing the stack: the runtime's `CapacityProviderConfiguration`,
-`FilesystemConfigurations`, `LifecycleConfiguration`, `PlatformVersion` and
-`RequestHeaderConfiguration`; and the memory's `MemoryStrategies`,
+Properties the emulated control plane has no model for are accepted rather than failing the stack,
+logged at `WARN` and named in the resource's stack event: the runtime's `CapacityProviderConfiguration`, `CpuConfigurations`,
+`FilesystemConfigurations`, `HooksConfiguration`, `LifecycleConfiguration`, `PlatformVersion`,
+`RequestHeaderConfiguration`, `ResourceConfigurations` and `WorkloadIdentityTemplateArn`; and the memory's `MemoryStrategies`,
 `IndexedKeys`, `NamespaceKeys` and `StreamDeliveryResources`.
 
 ## Examples

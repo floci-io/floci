@@ -100,6 +100,12 @@ EBS-only storage, and one network card supporting 3 interfaces and 10 IPv4 addre
 interface, following the [AWS R5 specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
 `DescribeInstanceTypes` and `DescribeInstanceTypeOfferings` use this same entry.
 
+The catalog includes the memory-optimized Graviton2 types `r6g.large`, `r6g.xlarge` and `r6gd.large`.
+The two `large` sizes have 2 vCPUs and 16 GiB of memory. The `xlarge` has
+4 vCPUs and 32 GiB. Both R6g sizes use EBS only. The R6gd size has 118 GB of
+local storage, reported as one NVMe SSD. Spot price history excludes both Windows
+product descriptions for Graviton types. See the [AWS memory optimized specifications](https://docs.aws.amazon.com/ec2/latest/instancetypes/mo.html).
+
 The catalog also includes `i4i.large`: 2 vCPUs, 16 GiB of memory, Intel x86_64
 processors, 468 GB of local NVMe SSD storage, and one network card supporting
 3 interfaces and 10 IPv4 addresses per interface, following the
@@ -113,8 +119,8 @@ instance types. For Graviton, T2, T3, M5, R5 and `t3a.nano`, the values were
 captured from AWS in `us-east-1` on 2026-11-04: `AWS` for Graviton, `Intel` for
 T2, T3, M5 and R5, and `AMD` for `t3a.nano`.
 
-The `i4i.large` value, `Intel`, comes from the AWS storage optimized specifications
-linked above. It was not part of that API capture.
+For the three R6g and R6gd sizes, the catalog reports `AWS`. For `i4i.large`,
+it reports `Intel`. Both values come from the instance specifications linked above.
 
 The catalog stores these values explicitly; architecture alone
 cannot distinguish Intel from AMD. See the AWS
@@ -165,6 +171,55 @@ and [general-purpose specifications](https://docs.aws.amazon.com/ec2/latest/inst
 This is a bounded metadata catalog, not a live regional-availability feed.
 Offerings retain Floci's synthetic region/availability-zone behavior; a catalog
 entry does not establish that AWS offers the type in every region or zone.
+
+## GPU instance types
+
+On AWS, `InstanceType` *is* the hardware: `g5.xlarge` provisions a machine that physically has one A10G. Floci has one host with whatever cards it has, so a GPU instance type is served by attaching a local device to the instance's container. That substitution is off by default, and the `RunInstances` request is unchanged either way.
+
+How many GPUs each type carries is a property of AWS, so it ships with Floci in `src/main/resources/ec2/instance-type-gpus.yaml`: the NVIDIA GPU sizes of the `g2`, `g3`, `g3s`, `g4dn`, `g5`, `g6`, `g6e`, `gr6`, `p2`, `p3`, `p3dn`, `p4d`, `p4de`, `p5`, `p5e`, `p5en` and `p6-b200` families. This table changes no API response; `DescribeInstanceTypes` is unaffected. Configuration covers only the local decision of which of this machine's devices may be handed out, with the same settings as [SageMaker training](sagemaker.md#gpu-backed-training):
+
+```yaml
+floci:
+  services:
+    ec2:
+      gpu:
+        enabled: true
+        mode: cdi            # cdi | device-ids | count
+        devices:
+          - nvidia.com/gpu=GPU-0e1f2a3b
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `enabled` | Off by default. While off, every instance container is CPU-only, exactly as before, whatever its type. |
+| `mode` | How the request reaches the daemon. `cdi` names [Container Device Interface](https://github.com/cncf-tags/container-device-interface) devices, `device-ids` uses daemon device ids, and `count` asks for a number and lets the daemon choose. |
+| `devices` | The devices Floci may use, for `cdi` and `device-ids`, each one device: a device listed twice counts once, and `all` or a CDI name ending `=all` is refused. Unset allows none, so a shared machine does not hand over every GPU by default. Ignored by `count`. |
+
+`mode` defaults to `cdi` because daemons differ: Podman resolves only CDI and will accept a count request while attaching no device ([containers/podman#22645](https://github.com/containers/podman/issues/22645)). Floci does not detect this: against Podman, `count` or `device-ids` can start an instance with no GPU. Choosing CDI means a misconfiguration fails the launch rather than quietly running on CPU. Use `count` or `device-ids` against Docker only.
+
+With the feature on, `RunInstances` refuses the request before any instance exists, rather than launching an instance without the GPU it asked for, when:
+
+- the instance type belongs to an accelerated family (`g*`, `gr*`, `p*`, `inf*`, `trn*`) but the table does not list it: `Unsupported`. AMD (`g4ad`), fractional GPU (`g6f`, `gr6f`) and Arm (`g5g`) types are among these, as are all Inferentia and Trainium types, which Floci has no device for; this matches SageMaker's `ml.inf*` and `ml.trn*`. The Arm types are left out because RunInstances can check an AMI's architecture only against the full instance type catalog, which does not list them.
+- fewer devices are allowed than the instance type needs, `cdi` or `device-ids` is selected with no `devices` configured, or `devices` lists an all-devices selector: `InsufficientInstanceCapacity`
+- no Docker daemon is reachable: `InsufficientInstanceCapacity`. An ordinary instance still runs as metadata only in that case, but a GPU instance would run without its GPU. A daemon lost during the launch fails the GPU instance (it ends `terminated`) for the same reason.
+
+In mock mode (`floci.services.ec2.mock`) no instance has a container, so the GPU settings are not consulted at all.
+
+The device is part of the instance's container, so it stays with the instance through `StopInstances`, `StartInstances` and `RebootInstances`. Docker cannot change it afterwards, so with the feature on, `ModifyInstanceAttribute` refuses an `InstanceType` change that would change the instance's GPU count (a CPU type to a GPU type, a GPU type to a CPU type, or one GPU count to another) with `UnsupportedOperation`; launch a new instance of the type instead. A change between sizes with the same count, such as `g5.xlarge` to `g5.2xlarge`, is allowed, and keeps the container's CPU and memory limits as they were, as for any type change. Each instance of a launch with `MaxCount` above one is its own container with its own device request. Floci does not reserve configured devices across instances: in `cdi` and `device-ids` modes, each instance takes the first devices it needs from the allowlist, so two running one-GPU instances can target the same local card and contend for its memory. The allowlist chooses what is requested, not what a guest can reach: an instance container runs privileged unless security-group enforcement is on, and a privileged container can open every device node on the host.
+
+Any glibc-based AMI works, which is every catalog image but `ami-alpine`, because the NVIDIA container runtime injects the driver: `nvidia-smi` and the driver libraries appear in the guest alongside the device, whichever `mode` requested it. A workload that needs the CUDA toolkit itself can run on a CUDA image, mapped to an AMI id with an [image catalog overlay](#external-image-catalog):
+
+```yaml
+images:
+  - imageId: ami-cuda
+    dockerImage: docker.io/nvidia/cuda:12.8.1-base-ubuntu24.04
+    name: cuda-12.8-ubuntu24.04
+    description: CUDA base image for GPU instances
+    architecture: x86_64
+    creationDate: '2026-01-01T00:00:00.000Z'
+```
+
+Only the GPU is added. CPU and memory limits follow [Instance Resource Limits](#instance-resource-limits) as before, and apply only to types the full instance type catalog lists.
 
 ## Standard On-Demand admission
 
@@ -280,7 +335,7 @@ The Java metadata-driven builder lives at `io.floci.aws.tools.ami.AmiImageTool`.
 
 ## SSH Key Injection
 
-If `KeyName` is specified at launch, Floci looks up the stored key pair's public key (generated by `CreateKeyPair` or supplied to `ImportKeyPair`) and copies it into `/root/.ssh/authorized_keys` inside the container at boot. It then attempts to start `sshd` if present, except in a `systemd` guest, whose init starts `sshd` from the image's own unit as on EC2. The SSH port (container port 22) is mapped to a host port from the configured range (default 2200–2299).
+If `KeyName` is specified at launch, Floci looks up the stored key pair's public key (generated by `CreateKeyPair` or supplied to `ImportKeyPair`) and copies it into `/root/.ssh/authorized_keys` inside the container at boot. It then attempts to start `sshd` if present, except in a `systemd` guest, whose init starts `sshd` from the image's own unit as on EC2. As an AMI's init does on every boot, Floci starts `sshd` again each time the container comes back up: after `StartInstances`, `RebootInstances`, and the restart Floci gives a running instance whose container stopped while Floci was down. The SSH port (container port 22) is mapped to a host port from the configured range (default 2200–2299).
 
 Key pairs created with `CreateKeyPair` return real RSA or ED25519 private key material (see [Key Pairs](#key-pairs)), and the matching public key is injected at launch, so either a created or an imported key pair works for SSH.
 
@@ -404,7 +459,7 @@ IAM credentials are served when the instance has an `IamInstanceProfile.Arn` tha
 
 Instance identity credentials are served for every instance, with or without an instance profile, under `identity-credentials/ec2/`, with directory listings at each level. They are a session of the instance identity role, `arn:<partition>:sts::<account>:assumed-role/aws:ec2-instance/<instance-id>` to `GetCallerIdentity`, where `<account>` is the account that launched the instance. As on AWS, no identity policy applies to that role, so with IAM enforcement on they are granted nothing beyond what needs no permission, such as `sts:GetCallerIdentity`. They follow the same lifetime, refresh and revocation rules as role credentials. The SSM Agent requests them first when it registers.
 
-Each registered instance receives its own temporary IAM session. Credentials last one hour and refresh on retrieval during the final five minutes; the previous generation remains valid until expiration. Floci revokes tracked sessions when the instance is unregistered or IMDS shuts down, and discards persisted EC2 sessions when Floci restarts. Restored guests obtain fresh credentials after metadata registration is rebuilt.
+Each registered instance receives its own temporary IAM session. Credentials last one hour and refresh on retrieval during the final five minutes; the previous generation remains valid until expiration. Role credentials fetched with an IMDSv2 token and without one are different sessions, and CloudTrail records each with the version that delivered it (`ec2RoleDelivery`). Floci revokes tracked sessions when the instance is unregistered or IMDS shuts down, and discards persisted EC2 sessions when Floci restarts. Restored guests obtain fresh credentials after metadata registration is rebuilt.
 
 Guests with an instance profile receive endpoint and region settings without Floci's static `test` credentials, allowing the standard SDK credential chain to reach IMDS. Guests without an instance profile retain the existing local `test` credential environment. Custom images can still override the SDK chain with their own credentials. This does not add EKS access-entry authorization or change Floci's global IAM enforcement configuration.
 
@@ -472,17 +527,17 @@ naming different VPCs find nothing.
 
 | Action | Description |
 |--------|-------------|
-| RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. |
+| RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. A retry with the same `ClientToken` and the same request returns the first call's reservation, its instances as they are now, and launches nothing; the same token with any other parameter, compared as sent (a launch template by name and version, not its contents), fails with `IdempotentParameterMismatch`. `Placement.AvailabilityZone` without a subnet launches in that zone's default subnet. With a `SubnetId` or `Placement.AvailabilityZone` the token is zonal, so another Availability Zone launches there. `DryRun` does not use a token up, and a call that fails does not record it. |
 | CreateFleet | Creates an instant local fleet from launch-template configurations and on-demand or spot overrides. DryRun returns the AWS-compatible `DryRunOperation` error without launching instances. |
-| DescribeInstances | Lists or returns stored EC2 instances. |
+| DescribeInstances | Lists or returns stored EC2 instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | TerminateInstances | Terminates instances and updates their stored lifecycle state. |
 | StartInstances | Starts stopped instances and their local runtime when applicable. |
 | StopInstances | Stops running instances and updates their stored lifecycle state. |
 | RebootInstances | Reboots instances through the local EC2 service model. |
-| DescribeInstanceStatus | Returns status records for stored instances. |
+| DescribeInstanceStatus | Returns status records for stored instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | GetConsoleOutput | Returns a console log carrying the guest's SSH host keys between the `-----BEGIN SSH HOST KEY KEYS-----` and `-----END SSH HOST KEY KEYS-----` markers cloud-init prints, read from the running instance container. An instance that is not running, or whose container cannot be read, returns an empty log, as a just-launched one does on AWS. An instance in another region is `InvalidInstanceID.NotFound`. `DryRun=true` returns `DryRunOperation` before the instance is looked up, as on AWS. |
 | DescribeInstanceCreditSpecifications | Returns the CPU credit option of burstable performance instances. A named instance id reports the option the instance acquired at launch, either the explicit `CreditSpecification.CpuCredits` or the family default, `standard` for t2 and `unlimited` for t3, t3a and t4g. An id that is not a burstable performance instance reports `standard`, and only an unknown id is an error. Naming no id returns the instances on the unlimited option, including one that kept `unlimited` after a resize onto a non-burstable type. `Filter.N` supports the modeled `instance-id` and narrows whichever set the request selected. `MaxResults` accepts 5 through 1000 and cannot be combined with instance ids. `DryRun=true` returns `DryRunOperation`. |
-| DescribeInstanceAttribute | Returns a supported attribute for an instance. `ebsOptimized` reports what `RunInstances` (or its launch template) set; instances launched by CloudFormation, Auto Scaling or Fleet report `false`. |
+| DescribeInstanceAttribute | Returns a supported attribute for an instance. `ebsOptimized` reports what `RunInstances` (or its launch template) set; instances launched by CloudFormation, Auto Scaling or Fleet report `false`. `DryRun=true` is answered with `DryRunOperation` once `InstanceId` and `Attribute` are given, before anything is looked up, as AWS answers it. |
 | ModifyInstanceAttribute | Updates supported mutable attributes for an instance. `UserData.Value` (base64) needs the instance stopped, as on AWS, and answers `IncorrectInstanceState` otherwise. A group or `SourceDestCheck` change on an instance with more than one network interface answers `InvalidInstanceID` ("There are multiple interfaces attached to instance..."), as on AWS; change each interface with `ModifyNetworkInterfaceAttribute` instead. |
 | ModifyInstanceMetadataOptions | Updates an instance's IMDS options, changing only the fields the request names. An EKS cluster node is refused with `OperationNotPermitted`. |
 
@@ -491,26 +546,26 @@ naming different VPCs find nothing.
 | Action | Description |
 |--------|-------------|
 | CreateVpc | Creates a VPC with the requested CIDR block. `InstanceTenancy` accepts `default` or `dedicated`; `host` is rejected with `InvalidParameterValue`, as on AWS. `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error keeps its own error; the CIDR block and the tenancy are checked only without `DryRun`. |
-| DescribeVpcs | Lists or returns stored VPCs. |
+| DescribeVpcs | Lists or returns stored VPCs. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteVpc | Deletes a VPC from the local EC2 store, together with its default security group and rules, main route table and default network ACL. Docker network cleanup waits for an in-flight creation and prevents queued attaches from recreating the deleted network. Fails with `DependencyViolation` while the VPC still has a subnet, a security group, route table or network ACL other than those defaults, a VPC endpoint, an attached internet gateway or egress-only internet gateway, a transit gateway attachment, an Elastic Load Balancing v2 load balancer, or anything still holding a network interface in one of its subnets: an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone network interface, an interface endpoint, or a Lambda function or published version configured in the VPC. |
 | ModifyVpcAttribute | Updates supported VPC attributes. |
-| DescribeVpcAttribute | Returns a supported VPC attribute. |
+| DescribeVpcAttribute | Returns a supported VPC attribute. `DryRun=true` is answered with `DryRunOperation` once `VpcId` and `Attribute` are given, before anything is looked up, as AWS answers it. |
 | CreateDhcpOptions | Creates a DHCP options set with the supplied configurations and optional tags. |
-| DescribeDhcpOptions | Lists DHCP options sets by ID or filters, with paginated results. |
+| DescribeDhcpOptions | Lists DHCP options sets by ID or filters, with paginated results. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | AssociateDhcpOptions | Associates an options set with a VPC; `default` leaves the VPC with no DHCP options. |
 | DeleteDhcpOptions | Deletes an unassociated DHCP options set. |
 | DescribeVpcEndpointServices | Lists common AWS interface endpoint services, and S3 and DynamoDB (gateway and interface), in every availability zone, named per partition (see [Partitions](../configuration/partitions.md)). A `ServiceName` filter is echoed back as asked. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. The account's own endpoint services are listed too, to that account only. |
-| CreateVpcEndpoint | Creates a VPC endpoint record, including its `PolicyDocument` and the per-subnet IPv4 and IPv6 addresses named by `SubnetConfiguration.N`. `IpAddressType` defaults to `ipv4`. Interface and gateway address types are stored as metadata. Synthesized endpoint interfaces still carry IPv4 only; IPv6 networking is not emulated. An `Ipv4` value outside the named subnet's CIDR, or among the first four or the last address AWS reserves in it, is rejected with `InvalidParameterValue`. |
-| DescribeVpcEndpoints | Lists or returns stored VPC endpoints, including their IP address type. |
-| ModifyVpcEndpoint | Associates or disassociates route tables, subnets and security groups, sets or resets the endpoint policy, and updates stored `IpAddressType` metadata. Omitting the type preserves its current value; malformed types are rejected before changes are applied. `SubnetConfiguration.N` replaces the addresses pinned for a subnet, under the same address validation as CreateVpcEndpoint. `DnsOptions` is accepted and ignored. |
-| DeleteVpcEndpoints | Deletes VPC endpoint records. |
+| CreateVpcEndpoint | Creates a VPC endpoint record, including its `PolicyDocument` and the per-subnet IPv4 and IPv6 addresses named by `SubnetConfiguration.N`. `IpAddressType` defaults to `ipv4`. Interface and gateway address types are stored as metadata. Synthesized endpoint interfaces still carry IPv4 only; IPv6 networking is not emulated. An `Ipv4` value outside the named subnet's CIDR, or among the first four or the last address AWS reserves in it, is rejected with `InvalidParameterValue`. `DryRun=true` is answered with `DryRunOperation` once the VPC and every route table, subnet and security group the request names pass the checks the real call makes, as AWS answers it after refusing an unknown VPC or route table, and nothing is created. |
+| DescribeVpcEndpoints | Lists or returns stored VPC endpoints, including their IP address type. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| ModifyVpcEndpoint | Associates or disassociates route tables, subnets and security groups, sets or resets the endpoint policy, and updates stored `IpAddressType` metadata. Omitting the type preserves its current value; malformed types are rejected before changes are applied. `SubnetConfiguration.N` replaces the addresses pinned for a subnet, under the same address validation as CreateVpcEndpoint. `DnsOptions` is accepted and ignored. `DryRun=true` is answered with `DryRunOperation` once the endpoint and every ID the request adds pass the checks the real call makes, as AWS answers it after refusing an unknown endpoint, and nothing changes. |
+| DeleteVpcEndpoints | Deletes VPC endpoint records. An endpoint that does not exist is listed under `unsuccessful` with `InvalidVpcEndpoint.NotFound` and the message `user <account> does not own a resource <id>`, naming the caller's account, while the others named are deleted, as AWS answers it. A request without an endpoint ID fails with `InvalidParameter` (`vpc_endpoint_id is a required member`), dry run or not, as AWS answers it. `DryRun=true` is answered with `DryRunOperation` before any endpoint is looked up, as AWS answers it: an unknown or malformed one still gets it, and the endpoints stay. |
 | CreateVpcEndpointServiceConfiguration | Creates a PrivateLink endpoint service backed by existing network or gateway load balancers, `Available` at once, with `ClientToken` replay and `vpc-endpoint-service` tags. `AcceptanceRequired` defaults to `true`. A `PrivateDnsName` is reported `pendingVerification`; no verification runs. |
 | DescribeVpcEndpointServiceConfigurations | Lists the account's endpoint services in the region, filtered by `service-id`, `service-name`, `service-state`, `supported-ip-address-types` or tags, with pagination. |
 | ModifyVpcEndpointServiceConfiguration | Changes acceptance, private DNS name, load balancers, IP address types and supported regions. |
 | DeleteVpcEndpointServiceConfigurations | Deletes endpoint services and their tags, listing unknown IDs under `unsuccessful`. |
 | DescribeVpcEndpointServicePermissions | Lists the principals recorded as allowed on an endpoint service. |
 | ModifyVpcEndpointServicePermissions | Records or removes allowed principals (`*`, or an account root, user, role or organizational unit ARN). They are not enforced. |
-| DescribeVpnGateways | Validates filters and returns empty discovery results; explicit IDs return not-found errors. |
+| DescribeVpnGateways | Validates filters and returns empty discovery results; explicit IDs return not-found errors. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | CreateDefaultVpc | Creates or returns the default VPC for the region. |
 | AssociateVpcCidrBlock | Adds a secondary CIDR block association to a VPC. |
 | DisassociateVpcCidrBlock | Removes a secondary CIDR block association from a VPC. |
@@ -528,7 +583,7 @@ not refused.
 | Action | Description |
 |--------|-------------|
 | CreateSubnet | Creates a subnet in a VPC. `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error or a missing `VpcId` or VPC keeps its own error; the CIDR block, zone, IPv6 block and overlap with other subnets are checked only without `DryRun`. |
-| DescribeSubnets | Lists or returns stored subnets. The `default-for-az` filter and its `defaultForAz` alias select default or non-default subnets; values are ORed and separate filters are ANDed. |
+| DescribeSubnets | Lists or returns stored subnets. The `default-for-az` filter and its `defaultForAz` alias select default or non-default subnets; values are ORed and separate filters are ANDed. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteSubnet | Deletes a subnet from the local EC2 store. Fails with `DependencyViolation` while the subnet still has a transit gateway attachment, an Elastic Load Balancing v2 load balancer, or anything holding a network interface in it: an instance that is not terminated, a NAT gateway that is not deleted or failed, a standalone network interface, an interface endpoint, or a Lambda function or published version whose `VpcConfig` names the subnet. |
 | ModifySubnetAttribute | Updates supported subnet attributes. |
 
@@ -539,14 +594,14 @@ New security groups in a VPC with an IPv6 CIDR block include the default `::/0` 
 | Action | Description |
 |--------|-------------|
 | CreateSecurityGroup | Creates a security group in a VPC, the default VPC when `VpcId` is absent or empty. `DryRun=true` is answered with `DryRunOperation` and creates nothing. A tag specification error or a missing `GroupName`, `GroupDescription` or VPC keeps its own error; a taken group name is checked only without `DryRun`. |
-| DescribeSecurityGroups | Lists or returns stored security groups. |
+| DescribeSecurityGroups | Lists or returns stored security groups. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteSecurityGroup | Deletes a group and its rules by ID, or by name within the account and region's default VPC. Name lookup reports `VPCIdNotSpecified` when no default VPC exists. Default groups cannot be deleted. Existing network-interface, active-instance and other same-VPC group references report `DependencyViolation`; self-references do not prevent deletion. `DryRun` reports `DryRunOperation` without deleting the group or rules. Blank or malformed boolean values are rejected before deletion. |
 | AuthorizeSecurityGroupIngress | Adds inbound permissions. Sources may be IPv4 ranges, IPv6 ranges, or another security group (`UserIdGroupPairs`, sent on the wire as `Groups`); prefix list sources are not stored. One rule is stored per source, each carrying its own description. |
 | AuthorizeSecurityGroupEgress | Adds outbound permissions, with the same source types as the inbound call. |
 | RevokeSecurityGroupIngress | Removes inbound permissions. Matches on protocol and port range only, so it removes every permission on that port regardless of source. Protocol numbers and names match each other (`6` is `tcp`), and an all-traffic (`-1`) permission matches whatever ports the request names, as on AWS (Terraform revokes the default egress rule as `-1` with ports `0`). |
 | RevokeSecurityGroupEgress | Removes outbound permissions, matched the same way as the inbound call. |
-| GetSecurityGroupsForVpc | Lists the security groups belonging to one VPC, with the same filters as the describe call. |
-| DescribeSecurityGroupRules | Lists stored security group rules. |
+| GetSecurityGroupsForVpc | Lists the security groups belonging to one VPC, with the same filters as the describe call. `DryRun=true` is answered with `DryRunOperation` once the VPC is found, as AWS looks it up first. |
+| DescribeSecurityGroupRules | Lists stored security group rules. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | ModifySecurityGroupRules | Applies only the nested `SecurityGroupRule.Description` field; other rule fields are ignored. Updates both rule and group views. Every rule must belong to the requested group before any update is applied. |
 | UpdateSecurityGroupRuleDescriptionsIngress | Updates descriptions on matching inbound security group rules. |
 | UpdateSecurityGroupRuleDescriptionsEgress | Updates descriptions on matching outbound security group rules. |
@@ -591,9 +646,9 @@ and `sk-ecdsa-sha2-nistp256@openssh.com`.
 | Action | Description |
 |--------|-------------|
 | CreateKeyPair | Creates an RSA or ED25519 key pair and returns its private key as PEM or as a PuTTY `.ppk` file, with `key-pair` tags from `TagSpecification` returned in `tagSet`. |
-| DescribeKeyPairs | Lists or returns stored key pairs. |
+| DescribeKeyPairs | Lists or returns stored key pairs. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteKeyPair | Deletes a key pair from the local EC2 store. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
-| ImportKeyPair | Imports a public key as a local key pair, with `key-pair` tags from `TagSpecification` returned in `tagSet`. |
+| ImportKeyPair | Imports a public key as a local key pair, with `key-pair` tags from `TagSpecification` returned in `tagSet`. `DryRun=true` is answered with `DryRunOperation` and changes nothing once the tags are valid; as on AWS, base64 material that isn't a key is answered `DryRunOperation`. A request without `PublicKeyMaterial`, or with material that isn't base64, is still refused. |
 
 `CreateKeyPair` creates a 2048-bit RSA key unless `KeyType=ed25519` asks for an ED25519 key, and
 returns its private key as PEM unless `KeyFormat=ppk` asks for a PuTTY key file, in the forms AWS
@@ -609,10 +664,10 @@ with `DryRunOperation` before any of these checks, and creates nothing either.
 
 | Action | Description |
 |--------|-------------|
-| DescribeImages | Returns AMI metadata known to the local EC2 service. |
-| CreateImage | Captures an instance as a new AMI. Reboots the source unless `NoReboot=true`. Applies `image` and `snapshot` tags from `TagSpecification` to the AMI and its new snapshots. |
-| RegisterImage | Registers an AMI from supplied metadata and block device mappings, with `image` tags from `TagSpecification`. |
-| CopyImage | Copies an AMI from `SourceRegion` into the request's region as a new AMI the caller owns, applying `image` and `snapshot` tags from `TagSpecification` to the copy and its new snapshots. By default the source's tags are not copied. With `CopyImageTags=true` the copy also gets the caller's tags on the source AMI's own id, without its `aws:` system tags; tags put on a catalog alias such as `ami-amazonlinux2` stay behind. When a `TagSpecification` tag has the same key as a copied one, Floci keeps the `TagSpecification` value, and the copied and specified tags together may not exceed 50 (`TagLimitExceeded`, and nothing is created). |
+| DescribeImages | Returns AMI metadata known to the local EC2 service. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| CreateImage | Captures an instance as a new AMI. Reboots the source unless `NoReboot=true`; a request without a `Name`, or with one another image holds, is refused before the reboot, so the instance keeps running. If another `CreateImage`, `RegisterImage` or `CopyImage` takes the name after that check, `CreateImage` itself still fails with `InvalidAMIName.Duplicate`, after the reboot. Applies `image` and `snapshot` tags from `TagSpecification` to the AMI and its new snapshots. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `InstanceId` and `Name` are given and the tags are valid; as on AWS, the instance isn't looked up first. |
+| RegisterImage | Registers an AMI from supplied metadata and block device mappings, with `image` tags from `TagSpecification`. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `Name` is given; as on AWS, nothing else is checked first. |
+| CopyImage | Copies an AMI from `SourceRegion` into the request's region as a new AMI the caller owns, applying `image` and `snapshot` tags from `TagSpecification` to the copy and its new snapshots. By default the source's tags are not copied. With `CopyImageTags=true` the copy also gets the caller's tags on the source AMI's own id, without its `aws:` system tags; tags put on a catalog alias such as `ami-amazonlinux2` stay behind. When a `TagSpecification` tag has the same key as a copied one, Floci keeps the `TagSpecification` value, and the copied and specified tags together may not exceed 50 (`TagLimitExceeded`, and nothing is created). `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `Name`, `SourceImageId` and `SourceRegion` are given; as on AWS, the source image isn't looked up first. |
 | DeregisterImage | Deregisters an AMI. Its snapshots are kept unless `DeleteAssociatedSnapshots=true`, and a snapshot another AMI still uses is kept either way. |
 
 Every resource EC2 creates is owned by the account the request resolves to, the same account
@@ -639,7 +694,7 @@ as `image-id` does.
 |--------|-------------|
 | CreateTags | Adds tags to supported EC2 resources. |
 | DeleteTags | Removes tags from supported EC2 resources. |
-| DescribeTags | Lists tags stored for EC2 resources. |
+| DescribeTags | Lists tags stored for EC2 resources. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 
 Tags are regional, like the resources they label: `DescribeTags` lists only the tags of resources
 in the request's region, and a tag set in one region is not visible from another. Each result
@@ -684,13 +739,13 @@ Nested launch-template tags follow AWS's case-sensitive check: `aws:` is rejecte
 | Action | Description |
 |--------|-------------|
 | CreateInternetGateway | Creates an internet gateway. |
-| DescribeInternetGateways | Lists or returns stored internet gateways. |
-| DeleteInternetGateway | Deletes an internet gateway. |
+| DescribeInternetGateways | Lists or returns stored internet gateways. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DeleteInternetGateway | Deletes an internet gateway. Fails with `DependencyViolation` while the gateway is still attached to a VPC; detach it first. |
 | AttachInternetGateway | Attaches an internet gateway to a VPC. |
 | DetachInternetGateway | Detaches an internet gateway from a VPC. |
-| CreateEgressOnlyInternetGateway | Creates an egress-only internet gateway attached to an existing VPC (`InvalidVpcID.NotFound` otherwise). Tags are validated before the gateway is created, so a rejected tag leaves nothing behind. A retry with the same `ClientToken` returns the gateway the first call created, unchanged; the same token with a different `VpcId` or different `TagSpecification` tags fails with `IdempotentParameterMismatch`. |
-| DescribeEgressOnlyInternetGateways | Lists stored egress-only internet gateways, filtered by ID and by the `egress-only-internet-gateway-id`, `attachment.vpc-id`, `attachment.state` and tag filters. An unknown ID returns an empty set, as AWS does. `MaxResults` (5 to 255) pages the results, ordered by ID, with `NextToken`. |
-| DeleteEgressOnlyInternetGateway | Deletes an egress-only internet gateway; an unknown ID fails with `InvalidGatewayID.NotFound`. Routes that targeted it stay in their route tables with state `blackhole`. |
+| CreateEgressOnlyInternetGateway | Creates an egress-only internet gateway attached to an existing VPC (`InvalidVpcID.NotFound` otherwise). Tags are validated before the gateway is created, so a rejected tag leaves nothing behind. A retry with the same `ClientToken` returns the gateway the first call created, unchanged; the same token with a different `VpcId` or different `TagSpecification` tags fails with `IdempotentParameterMismatch`. `DryRun=true` is answered with `DryRunOperation` once the tags are valid, before the VPC is looked up, as AWS answers it: an unknown or empty `VpcId` still gets it, and nothing is created. |
+| DescribeEgressOnlyInternetGateways | Lists stored egress-only internet gateways, filtered by ID and by the `egress-only-internet-gateway-id`, `attachment.vpc-id`, `attachment.state` and tag filters. An unknown ID returns an empty set, as AWS does. `MaxResults` (5 to 255) pages the results, ordered by ID, with `NextToken`. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DeleteEgressOnlyInternetGateway | Deletes an egress-only internet gateway; an unknown ID fails with `InvalidGatewayID.NotFound`. Routes that targeted it stay in their route tables with state `blackhole`. `DryRun=true` is answered with `DryRunOperation` before the gateway is looked up, as AWS answers it: an unknown one still gets it, and the gateway stays. |
 
 ### Route Tables
 
@@ -701,30 +756,30 @@ Nested launch-template tags follow AWS's case-sensitive check: `aws:` is rejecte
 | DeleteRouteTable | Deletes a route table from the local EC2 store. |
 | AssociateRouteTable | Associates a route table with a subnet. |
 | DisassociateRouteTable | Removes a route table association. |
-| CreateRoute | Adds a route to a route table. Accepts `InstanceId`, `NetworkInterfaceId`, and `VpcPeeringConnectionId` as targets (alongside `GatewayId`/`NatGatewayId`/`EgressOnlyInternetGatewayId`) and reports them back on `DescribeRouteTables`. |
-| ReplaceRoute | Replaces the target of an existing route, accepting `InstanceId`, `NetworkInterfaceId`, and `VpcPeeringConnectionId`. |
+| CreateRoute | Adds a route to a route table. Accepts `InstanceId`, `NetworkInterfaceId`, `VpcPeeringConnectionId` and `TransitGatewayId` as targets (alongside `GatewayId`/`NatGatewayId`/`EgressOnlyInternetGatewayId`) and reports them back on `DescribeRouteTables`, which filters on `route.transit-gateway-id`. A route takes one target: an instance, a network interface, a peering connection, an egress-only internet gateway, a transit gateway, or a target Floci doesn't model (`VpcEndpointId`, `CarrierGatewayId`, `LocalGatewayId`, `CoreNetworkArn`, `OdbNetworkArn`) with another target is refused with `InvalidParameterCombination`, in AWS's wording; `GatewayId` with `NatGatewayId` alone is still accepted, as it was before (AWS refuses it). A transit gateway is accepted only while it has an `available` attachment in the route table's VPC; any other id, unknown, not attached to the VPC or with its attachment deleted, gets `InvalidTransitGatewayID.NotFound`, and a blank one `InvalidTransitGatewayID.Malformed`, as on AWS. A route to a transit gateway is `active` while that attachment is available and a `blackhole` once it is deleted, the route kept. |
+| ReplaceRoute | Replaces the target of an existing route, accepting `InstanceId`, `NetworkInterfaceId`, `VpcPeeringConnectionId` and `TransitGatewayId`, the transit gateway checked as `CreateRoute` checks it, after a dry run's `DryRunOperation`. Outside a dry run, a request naming no target, or several (`LocalTarget` and the targets it can't set counted), gets `MissingParameter` or `InvalidParameterCombination` in AWS's wording; a target it can't set (`VpcEndpointId`, `CarrierGatewayId`, `LocalGatewayId`, `CoreNetworkArn`, `OdbNetworkArn`, `EgressOnlyInternetGatewayId`), named alone, gets `UnsupportedOperation`, a dry run included. |
 | DeleteRoute | Removes a route from a route table. Refuses the route to the VPC CIDR that `CreateRouteTable` seeds with `InvalidParameterValue`, and reports a destination with no route as `InvalidRoute.NotFound`. |
 
 #### Routes inside instances
 
-With `floci.services.ec2.vpc-route-programming` on (`FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, `true` by default), a running instance gets the routes of its subnet's route table (the table associated with the subnet, or the VPC's main table) whose target is an instance (`InstanceId`) or a network interface (`NetworkInterfaceId`), in its network namespace, as an EKS cluster's server container does ([EKS: VPC route table programming](eks.md#vpc-route-table-programming)):
+With `floci.services.ec2.vpc-route-programming` on (`FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, `true` by default), a running instance gets the routes of its subnet's route table (the table associated with the subnet, or the VPC's main table) whose target is an instance (`InstanceId`), a network interface (`NetworkInterfaceId`) or a VPC peering connection (`VpcPeeringConnectionId`, see [Traffic between peered VPCs](#traffic-between-peered-vpcs)), in its network namespace, as an EKS cluster's server container does ([EKS: VPC route table programming](eks.md#vpc-route-table-programming)):
 
-- **When**: at launch, before user data runs; when the instance starts again or reboots; when Floci restarts; when an instance of the VPC, which a route may go through, starts, stops or terminates, or a network interface is attached or detached; and whenever `CreateRoute`, `ReplaceRoute`, `DeleteRoute`, `AssociateRouteTable` or `DisassociateRouteTable` changes a table of its VPC. A route the table no longer has is removed.
+- **When**: at launch, before user data runs; when the instance starts again or reboots; when Floci restarts; when an instance of the VPC, which a route may go through, starts, stops or terminates, or a network interface is attached or detached; when a peering connection a route goes to is accepted or deleted; and whenever `CreateRoute`, `ReplaceRoute`, `DeleteRoute`, `AssociateRouteTable` or `DisassociateRouteTable` changes a table of its VPC. A route the table no longer has is removed.
 - **How**: a short-lived container of the network helper image (`floci.network.security-group-enforcement.helper-image`) joins the instance's namespace, or its firewall helper's when security groups are enforced, with `CAP_NET_ADMIN`, and runs `ip route replace <destination> via <target address> proto 252`. Nothing is needed from the instance's image. Floci's routes carry protocol 252, so routes the guest sets itself are left alone.
 - **Through a target that can't take the traffic**: a route whose target instance is pending, stopping, stopped or terminated, or whose network interface is detached or gone, is programmed as a blackhole (`ip route replace <destination> blackhole proto 252`), as AWS keeps it: the traffic is dropped, not sent around a stopped firewall or NAT instance by another route. It goes through the instance's address again once it runs.
 - **Floci's own addresses**: a route whose destination covers an address the instance reaches Floci at (its metadata endpoint, its AWS endpoint, as the instance resolves their names) or its default gateway, or that is link-local, is never programmed: it would send the instance's metadata and AWS requests, role credentials among them, elsewhere. If one of those names doesn't resolve in the instance, Floci's routes through a gateway are removed and no route is set; its blackholes, which only drop traffic, are kept.
-- **Each program reconciles**: it reads the instance's routes as they are then and brings its namespace to them. Instances of a VPC that has had no route to an instance or a network interface since Floci started are left alone.
-- **Not programmed**: the default route (`0.0.0.0/0`), which stays the instance's way out through Docker; routes to internet, NAT and egress-only gateways, which Docker's networking already covers; a route whose target is the instance itself; and VPC peering connections, transit gateways and prefix lists, which are kept as route table data only.
+- **Each program reconciles**: it reads the instance's routes as they are then and brings its namespace to them. Instances of a VPC that has had no route to an instance, a network interface or a peering connection since Floci started are left alone.
+- **Not programmed**: the default route (`0.0.0.0/0`), which stays the instance's way out through Docker; routes to internet, NAT and egress-only gateways, which Docker's networking already covers; a route whose target is the instance itself; and transit gateways (no transit gateway forwards packets yet) and prefix lists, which are kept as route table data only.
 
 ### VPC Peering Connections
 
 | Action | Description |
 |--------|-------------|
-| CreateVpcPeeringConnection | Creates a peering connection between the local VPC and a peer VPC, in status `pending-acceptance`. |
-| AcceptVpcPeeringConnection | Transitions a `pending-acceptance` connection to `active`. |
-| DescribeVpcPeeringConnections | Lists or returns stored peering connections. |
-| ModifyVpcPeeringConnectionOptions | Sets `allow_remote_vpc_dns_resolution` independently per side. |
-| DeleteVpcPeeringConnection | Deletes a peering connection from the local EC2 store. |
+| CreateVpcPeeringConnection | Creates a peering connection between the local VPC and a peer VPC, in status `pending-acceptance`. `DryRun=true` is answered with `DryRunOperation` before either VPC is looked up, as AWS answers it: an unknown or malformed VPC, the same VPC twice, or an unknown Region still gets it, and nothing is created. |
+| AcceptVpcPeeringConnection | Transitions a `pending-acceptance` connection to `active`, and gives it a router ([Traffic between peered VPCs](#traffic-between-peered-vpcs)). `DryRun=true` is answered with `DryRunOperation` once the connection is one the caller could accept, as AWS answers it after refusing an unknown connection, and it stays `pending-acceptance`. |
+| DescribeVpcPeeringConnections | Lists or returns stored peering connections. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| ModifyVpcPeeringConnectionOptions | Sets `allow_remote_vpc_dns_resolution` independently per side. `DryRun=true` is answered with `DryRunOperation` before the connection is looked up, as AWS answers it: an unknown or malformed connection still gets it, and nothing changes. |
+| DeleteVpcPeeringConnection | Deletes a peering connection from the local EC2 store, and removes its router. `DryRun=true` is answered with `DryRunOperation` once the connection is one the caller sees, as AWS answers it after refusing an unknown connection, and it stays. |
 
 Real AWS never auto-accepts a connection, same-account or not: every `CreateVpcPeeringConnection`
 starts `pending-acceptance` and stays there until an explicit `AcceptVpcPeeringConnection`. The
@@ -750,28 +805,39 @@ RAM-shared IPAM resources. `AcceptVpcPeeringConnection` additionally enforces th
 connection's accepter — reporting a connection it cannot see as absent, not as a permission error,
 matching how AWS itself responds.
 
+#### Traffic between peered VPCs
+
+With VPC networks (`floci.services.ec2.vpc-networks.enabled`) and `floci.services.ec2.vpc-route-programming` on, an `active` peering connection carries traffic between its two VPCs, across accounts and Regions alike, as every VPC is a network of one Docker daemon:
+
+- **The router**: accepting a connection starts a router for it, a container of the network helper image (`floci.network.security-group-enforcement.helper-image`) with `CAP_NET_ADMIN`, named after the connection and joined to both VPCs' Docker networks, at an address no instance of either VPC is given. Deleting the connection removes it. A restarted Floci adopts the routers of the connections still active, at the same addresses, and removes the others.
+- **Routes**: a route to the connection goes, in each instance and EKS cluster container of a subnet whose table has it ([Routes inside instances](#routes-inside-instances)), to the router's address on its VPC's network, through an IP-in-IP device (`flp` and the router's address in hex) that carries the container's own address. The router forwards only from one VPC's tunnel to the other's, and only between the two VPCs' CIDR blocks: no transitive peering, no edge-to-edge routing, and a VPC whose table has no route back gets no reply, as on AWS. Nothing is translated, so each side sees the other's own addresses.
+- **Without a router**: while a connection is pending, or once it is deleted, a route to it is a blackhole in an instance, and left out in an EKS cluster container.
+- **Why IP-in-IP**: Docker drops a frame bound for a container of another network, even one addressed to the router, and masquerades a VPC's traffic leaving its network, so a plain routed hop would neither arrive nor keep its source. Through the tunnels every packet on a VPC's network is between two addresses of that network, which Docker leaves alone. The Docker host needs the `ipip` kernel module, which Linux loads when the first tunnel is made.
+- **Not routed**: a connection whose VPCs' CIDR blocks overlap, or one of whose VPCs has a Docker network with another CIDR block than it declares (another network had it; Floci logs the substitution); a VPC's secondary CIDR blocks; IPv6. Instances under security group enforcement aren't supported yet: their firewall would check the tunnel's packets, which come from the router's address, against their security groups, so their routes to a connection are blackholes, and logged; traffic from the peer VPC toward them is dropped too.
+- **Not checked**: the router forwards a packet from the VPC's block whichever subnet sent it, so a guest that sets up its own tunnel to the router reaches the peer without its table's route, as a guest that sets a source address of another instance is not stopped either.
+
 ### Network ACLs
 
 | Action | Description |
 |--------|-------------|
-| CreateNetworkAcl | Creates a network ACL in a VPC, with `network-acl` tags from `TagSpecification`. |
+| CreateNetworkAcl | Creates a network ACL in a VPC, with `network-acl` tags from `TagSpecification`. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `VpcId` is given; as on AWS, the VPC isn't looked up first. |
 | DescribeNetworkAcls | Lists or returns stored network ACLs. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| DeleteNetworkAcl | Deletes a network ACL from the local EC2 store. |
-| CreateNetworkAclEntry | Adds an entry to a network ACL. The entry keeps whichever of `CidrBlock` or `Ipv6CidrBlock` was supplied, and `DescribeNetworkAcls` returns it under the same name. `IcmpTypeCode` is kept for ICMP (`1`) and ICMPv6 (`58`) entries only. |
-| ReplaceNetworkAclEntry | Replaces an entry in a network ACL, including its `CidrBlock` or `Ipv6CidrBlock` and, for ICMP and ICMPv6 entries, its `IcmpTypeCode`. |
-| DeleteNetworkAclEntry | Removes an entry from a network ACL. |
-| ReplaceNetworkAclAssociation | Replaces the network ACL associated with a subnet. |
+| DeleteNetworkAcl | Deletes a network ACL from the local EC2 store. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once the network ACL is found, as AWS looks it up first (the default ACL included); AWS refuses an unknown or malformed one as `InvalidNetworkAclId.Malformed`, where Floci keeps `InvalidNetworkAclID.NotFound`. |
+| CreateNetworkAclEntry | Adds an entry to a network ACL. The entry keeps whichever of `CidrBlock` or `Ipv6CidrBlock` was supplied, and `DescribeNetworkAcls` returns it under the same name. `IcmpTypeCode` is kept for ICMP (`1`) and ICMPv6 (`58`) entries only. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once the members its model requires are given and its numbers parse; as on AWS, the network ACL isn't looked up and the rule number's range and the CIDR block aren't checked first. |
+| ReplaceNetworkAclEntry | Replaces an entry in a network ACL, including its `CidrBlock` or `Ipv6CidrBlock` and, for ICMP and ICMPv6 entries, its `IcmpTypeCode`. `DryRun=true` is answered with `DryRunOperation` and changes nothing, as `CreateNetworkAclEntry`'s. |
+| DeleteNetworkAclEntry | Removes an entry from a network ACL. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once the network ACL is found, as AWS looks it up first; AWS refuses an unknown or malformed one as `InvalidNetworkAclId.Malformed`, where Floci keeps `InvalidNetworkAclID.NotFound`. |
+| ReplaceNetworkAclAssociation | Replaces the network ACL associated with a subnet. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once both IDs are given; as on AWS, neither is looked up first. |
 
 ### Prefix Lists
 
 | Action | Description |
 |--------|-------------|
 | DescribePrefixLists | Returns prefix lists known to the local EC2 service. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| CreateManagedPrefixList | Creates a customer-managed prefix list with its initial entries. |
+| CreateManagedPrefixList | Creates a customer-managed prefix list with its initial entries. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once its required members are given and its numbers parse; as on AWS, the address family and entries aren't checked first. |
 | DescribeManagedPrefixLists | Lists customer-managed and AWS-managed prefix lists. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| GetManagedPrefixListEntries | Returns the entries of a prefix list, optionally at an earlier version. |
-| ModifyManagedPrefixList | Adds or removes entries, renames the list, or raises its entry limit. |
-| DeleteManagedPrefixList | Deletes a customer-managed prefix list. |
+| GetManagedPrefixListEntries | Returns the entries of a prefix list, optionally at an earlier version. `DryRun=true` is answered with `DryRunOperation` once `PrefixListId` is given, before anything is looked up, as AWS answers it. |
+| ModifyManagedPrefixList | Adds or removes entries, renames the list, or raises its entry limit. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `PrefixListId` is given and its numbers parse; as on AWS, the prefix list isn't looked up first. |
+| DeleteManagedPrefixList | Deletes a customer-managed prefix list. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `PrefixListId` is given; as on AWS, the prefix list isn't looked up first. |
 
 Two AWS-managed prefix lists exist in every region without being created —
 `com.amazonaws.<region>.s3` (`pl-63a5400a`) and `com.amazonaws.<region>.dynamodb`
@@ -860,13 +926,15 @@ checks for local setups that intentionally exceed that limit.
 
 | Action | Description |
 |--------|-------------|
-| CreateTransitGateway | Creates a transit gateway, applying AWS's option defaults and minting its default route table. |
+| CreateTransitGateway | Creates a transit gateway, applying AWS's option defaults and minting its default route table. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once its options parse; as on AWS, their values (an Amazon side ASN out of range) aren't checked first. |
 | DescribeTransitGateways | Lists or returns stored transit gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| ModifyTransitGateway | Updates a transit gateway's description, options and CIDR blocks. |
+| ModifyTransitGateway | Updates a transit gateway's description, options and CIDR blocks. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayId` is given and its options parse; as on AWS, the gateway isn't looked up first. |
 | DeleteTransitGateway | Deletes a transit gateway and the default route table created with it. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 
-Transit gateway metadata only: nothing routes packets, and the value is in ids that later
-resources can reference and describes that round-trip so plans converge.
+With VPC route programming on, a transit gateway routes packets between its attached VPCs
+([Traffic through a transit gateway](#traffic-through-a-transit-gateway)); otherwise it is metadata
+only, and the value is in ids that later resources can reference and describes that round-trip so
+plans converge.
 
 DescribeTransitGateways also returns a gateway owned by another account once that account has shared
 the gateway ARN through AWS RAM and the caller has accepted the invitation. A pending invitation does
@@ -897,12 +965,12 @@ and `DescribeTransitGateways` include it.
 
 | Action | Description |
 |--------|-------------|
-| CreateTransitGatewayVpcAttachment | Attaches a VPC to a transit gateway through one subnet per availability zone. |
+| CreateTransitGatewayVpcAttachment | Attaches a VPC to a transit gateway through one subnet per availability zone. As on AWS, a missing `SubnetIds`, `TransitGatewayId` or `VpcId` is refused first (`MissingParameter`, naming each, in AWS's words: "The request must include the SubnetIds parameter. ..." for one, "The request must include the following parameters: ..." for several), then a subnet that doesn't exist, a malformed id among them (`InvalidSubnetID.NotFound`), before the gateway and the VPC are looked up. `DryRun=true` is answered with `DryRunOperation` and changes nothing after every check the real call makes, as AWS looks the subnets up before it answers. |
 | DescribeTransitGatewayVpcAttachments | Lists or returns VPC attachments with their subnets and options. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | DescribeTransitGatewayAttachments | Returns the same attachments in the resource-agnostic shape, including the route table association. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | DescribeTransitGatewayConnects | Always returns an empty list, since Connect attachments cannot be created yet; requested ids are still validated. `DryRun=true` is answered with `DryRunOperation` before that validation. |
-| ModifyTransitGatewayVpcAttachment | Adds or removes attachment subnets and updates its options. |
-| DeleteTransitGatewayVpcAttachment | Deletes a VPC attachment. |
+| ModifyTransitGatewayVpcAttachment | Adds or removes attachment subnets and updates its options. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
+| DeleteTransitGatewayVpcAttachment | Deletes a VPC attachment. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
 
 An attachment's option defaults are its own rather than the gateway's: `dnsSupport` and
 `securityGroupReferencingSupport` enabled, `ipv6Support` and `applianceModeSupport` disabled. Note
@@ -938,10 +1006,10 @@ real AWS rejects; Floci does not model subnet IPv6 allocation.
 
 | Action | Description |
 |--------|-------------|
-| CreateTransitGatewayPeeringAttachment | Requests a peering between a local transit gateway and a peer one, pending acceptance. |
+| CreateTransitGatewayPeeringAttachment | Requests a peering between a local transit gateway and a peer one, pending acceptance. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once its four required members are given and `TransitGatewayId` is well formed; as on AWS, the gateways aren't looked up first. |
 | DescribeTransitGatewayPeeringAttachments | Lists or returns peering attachments, from either side's region. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | AcceptTransitGatewayPeeringAttachment | Accepts a pending peering attachment from the accepter's region. `DryRun=true` is answered with `DryRunOperation` before the attachment is looked up, and accepts nothing. |
-| DeleteTransitGatewayPeeringAttachment | Deletes a peering attachment from either side. |
+| DeleteTransitGatewayPeeringAttachment | Deletes a peering attachment from either side. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
 
 The requester's gateway must exist; the peer gateway is recorded as given and not resolved, since
 it may belong to an account this emulator cannot see. One attachment id serves both sides, so a
@@ -959,19 +1027,19 @@ that rejects the peering instead. Peering attachments do not yet appear in
 
 | Action | Description |
 |--------|-------------|
-| CreateTransitGatewayRouteTable | Creates a route table on a transit gateway. |
+| CreateTransitGatewayRouteTable | Creates a route table on a transit gateway. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayId` is given and well formed; as on AWS, the gateway isn't looked up first. |
 | DescribeTransitGatewayRouteTables | Lists or returns stored transit gateway route tables. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| DeleteTransitGatewayRouteTable | Deletes a route table, along with its propagations and static routes. |
+| DeleteTransitGatewayRouteTable | Deletes a route table, along with its propagations and static routes. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` is given; as on AWS, the route table isn't looked up first. |
 | AssociateTransitGatewayRouteTable | Associates an attachment with a route table. `DryRun=true` is answered with `DryRunOperation` and associates nothing. |
-| DisassociateTransitGatewayRouteTable | Removes an attachment's association. |
-| GetTransitGatewayRouteTableAssociations | Lists the attachments associated with a route table. |
-| EnableTransitGatewayRouteTablePropagation | Propagates an attachment's routes into a route table. |
+| DisassociateTransitGatewayRouteTable | Removes an attachment's association. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once both IDs are given; as on AWS, neither is looked up first. |
+| GetTransitGatewayRouteTableAssociations | Lists the attachments associated with a route table. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` is given, before anything is looked up, as AWS answers it. |
+| EnableTransitGatewayRouteTablePropagation | Propagates an attachment's routes into a route table. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` is given; as on AWS, the route table and attachment aren't looked up first. |
 | DisableTransitGatewayRouteTablePropagation | Stops an attachment propagating into a route table. `DryRun=true` is answered with `DryRunOperation` and leaves the propagation enabled. |
-| GetTransitGatewayRouteTablePropagations | Lists the propagations into a route table. |
+| GetTransitGatewayRouteTablePropagations | Lists the propagations into a route table. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` is given, before anything is looked up, as AWS answers it. |
 | CreateTransitGatewayRoute | Adds a static or blackhole route to a route table. `DryRun=true` is answered with `DryRunOperation` and writes no route. |
-| DeleteTransitGatewayRoute | Removes a static route. |
-| ReplaceTransitGatewayRoute | Points an existing route at a different target, or writes it if absent. |
-| SearchTransitGatewayRoutes | Returns a route table's routes, static and propagated, filtered. |
+| DeleteTransitGatewayRoute | Removes a static route. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
+| ReplaceTransitGatewayRoute | Points an existing route at a different target, or writes it if absent. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
+| SearchTransitGatewayRoutes | Returns a route table's routes, static and propagated, filtered. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` and a filter are given, before anything is looked up, as AWS answers it. |
 | ExportTransitGatewayRoutes | Reports the S3 object a route-table export would be written to. `DryRun=true` is answered with `DryRunOperation`. |
 
 A route table asked for by name is never a default one; only the table a gateway mints for itself
@@ -1003,18 +1071,35 @@ attachment. Propagated routes are derived when searched, from each enabled propa
 the attached VPC's CIDR blocks, so a VPC's CIDRs changing cannot leave a stale route behind. A
 route table's own listings drop the route table id that the mutating calls include, matching AWS.
 
+The owner of a gateway shared through AWS RAM sees a consumer's attachment in its own route tables:
+the association and propagation its creation made (`GetTransitGatewayRouteTableAssociations`,
+`GetTransitGatewayRouteTablePropagations`, and the propagated route in `SearchTransitGatewayRoutes`).
+The owner can disassociate, associate, disable or enable them and route to the attachment; the
+consumer's account keeps storing the attachment and its propagations. A consumer deleting its
+attachment ends its propagations and static routes in the owner's tables too.
+
 Route table ids follow the live API's own inconsistency: an id that does not exist is
 `InvalidRouteTableID.NotFound`, while one of the wrong shape is `InvalidRouteTableId.Malformed`.
 
 `ExportTransitGatewayRoutes` validates the route table and requires `S3Bucket`, then returns the `s3://` object key the export would occupy. No object is written and nothing is uploaded — the value is a caller that needs the call to succeed and the key to look right, not a readable export.
 
+#### Traffic through a transit gateway
+
+With `floci.services.ec2.vpc-route-programming` on and VPC networks enabled, a transit gateway with two or more VPC attachments carries traffic between them, the same way a [peering connection](#traffic-between-peered-vpcs) does.
+
+- **The router**: a gateway gets one router, a container of the network helper image named after the gateway and joined to the Docker network of every VPC with an `available` attachment, at an address no instance of that VPC is given. Attaching, detaching, associating, propagating and changing a static route bring it up to date; a gateway left with fewer than two attachments to route between has none. A restarted Floci adopts the routers of the gateways still attached, and removes the others.
+- **Routes in the VPCs**: a VPC route to the gateway goes, in each instance and EKS cluster container of a subnet whose table has it, to the router's address on that VPC's network, through the same IP-in-IP device a route to a peering connection takes. While the gateway has no available attachment in the VPC the route is a `blackhole`, as `DescribeRouteTables` shows it.
+- **Route tables**: what comes out of an attachment's tunnel is routed by the route table it is associated with, and only that one: its static routes, into the named attachment's tunnel or dropped for a blackhole, and the CIDR block of each attachment propagating into it. The longest prefix wins, and a static route beats a propagated one to the same destination. A tunnel reaches its own VPC's CIDR block only, so a static route to an attachment goes into its tunnel for the part of its destination that block covers (unless a more specific route of the table covering the block takes it, as on AWS), and drops the rest (a `0.0.0.0/0` route to an attachment reaches that VPC's block alone; an appliance VPC forwarding on to the internet isn't modelled). An attachment with no association routes nothing. The router forwards from one tunnel to another only, from the sending attachment's block, and translates nothing, so security groups see the sender's own address.
+- **Across accounts**: a consumer's attachment to a gateway shared through AWS RAM is routed like the owner's own, by the owner's route table it is associated with.
+- **Not modelled**: the Availability Zones of an attachment's subnets (an attachment reaches its whole VPC, whichever subnets it names), appliance mode, peering attachments to another gateway as route targets, Connect, VPN and Direct Connect attachments, and multicast. A VPC route `0.0.0.0/0` to the gateway isn't programmed, as no default route of a VPC is: the default route is a container's way to Floci and the internet, so a VPC that reaches the gateway only through its default route reaches nothing through it; give it a route to each block it reaches. As for peering: an attachment whose VPC's CIDR block overlaps one routed already, or whose VPC has a Docker network with another block than it declares, is left out and logged (the attachments the router routes already keep their place, so a new overlapping one waits; after a restart, those are the ones whose networks the router is on); a VPC's secondary CIDR blocks, IPv6, and instances under security group enforcement aren't routed.
+
 ### NAT Gateways
 
 | Action | Description |
 |--------|-------------|
-| CreateNatGateway | Creates a NAT gateway record. |
+| CreateNatGateway | Creates a NAT gateway record. `DryRun=true` is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet), and nothing is created. |
 | DescribeNatGateways | Lists or returns stored NAT gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| DeleteNatGateway | Deletes the gateway. `DescribeRouteTables` shows routes to it as `blackhole` until you replace or delete them. Each route keeps its destination and gateway ID. |
+| DeleteNatGateway | Deletes the gateway. `DescribeRouteTables` shows routes to it as `blackhole` until you replace or delete them. Each route keeps its destination and gateway ID. `DryRun=true` is answered with `DryRunOperation` before the gateway is looked up, as AWS answers it: an unknown one still gets it, and the gateway stays. |
 
 Floci also accepts a NAT gateway ID that does not exist in `CreateRoute` and `ReplaceRoute`.
 `DescribeRouteTables` reports those routes as `blackhole`, including routes loaded from storage.
@@ -1061,15 +1146,17 @@ A repeated `ClientToken` returns the endpoint the first call created (`Idempoten
 
 | Action | Description |
 |--------|-------------|
-| CreateCapacityReservation | Reserves EC2 instance capacity in a specific Availability Zone. |
+| CreateCapacityReservation | Reserves EC2 instance capacity in a specific Availability Zone. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once its required members are given and its numbers and dates parse; as on AWS, the instance type, count and Availability Zone aren't checked first. |
 | DescribeCapacityReservations | Lists or returns stored Capacity Reservations. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | ModifyCapacityReservation | Updates `InstanceCount`, `EndDate`, `EndDateType` or `InstanceMatchCriteria` in place. `DryRun=true` is answered with `DryRunOperation` and changes nothing. |
-| CancelCapacityReservation | Marks a Capacity Reservation `cancelled` and its available count `0`, matching real AWS's retain-but-cancel behaviour rather than deleting the record. |
+| CancelCapacityReservation | Marks a Capacity Reservation `cancelled` and its available count `0`, matching real AWS's retain-but-cancel behaviour rather than deleting the record. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `CapacityReservationId` is given; as on AWS, the reservation isn't looked up first. |
 
 `InstanceType`, `InstancePlatform` and `InstanceCount` are required, matching the AWS API, and
 one of `AvailabilityZone` or `AvailabilityZoneId` must be given; a request missing any of
 these is rejected with `MissingParameter`. `InstanceCount` must be greater than `0` on create
-and on modify, otherwise `InvalidParameterValue`. `InstanceMatchCriteria` defaults to `open`,
+and on modify, otherwise `InvalidParameterValue`. A dry run of `CreateCapacityReservation`
+checks only that the three are given and that its numbers and dates parse: as on AWS, a missing
+Availability Zone or a count of `0` is answered with `DryRunOperation`. `InstanceMatchCriteria` defaults to `open`,
 `Tenancy` defaults to `default` and `EndDateType` defaults to `unlimited`. Creation is
 synchronous: the reservation comes back `active` on the create response rather than passing
 through `payment-pending`/`assessing`. `DescribeCapacityReservations` supports the
@@ -1149,8 +1236,8 @@ fixed socket/core/vCPU shape rather than one derived from the instance family.
 | Action | Description |
 |--------|-------------|
 | AllocateAddress | Allocates an Elastic IP address record. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: it allocates and tags nothing; only a tag specification Floci refuses is refused first. |
-| DescribeAddresses | Lists or returns stored Elastic IP address records. |
-| DescribeAddressesAttribute | Returns allocation ID and public IP attributes for Elastic IP addresses. |
+| DescribeAddresses | Lists or returns stored Elastic IP address records. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeAddressesAttribute | Returns allocation ID and public IP attributes for Elastic IP addresses. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | AssociateAddress | Associates an Elastic IP address with a resource. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown address or target still gets it, and nothing moves. |
 | DisassociateAddress | Removes an Elastic IP address association. `DryRun=true` is answered with `DryRunOperation` and leaves the address associated. |
 | ReleaseAddress | Releases an Elastic IP address record. `DryRun=true` is answered with `DryRunOperation` before any resource is looked up, as AWS answers it: an unknown address or one in use still gets it, and the address stays. |
@@ -1208,7 +1295,7 @@ allocated address.
 
 | Action | Description |
 |--------|-------------|
-| DescribeAvailabilityZones | Returns the configured local availability zones. |
+| DescribeAvailabilityZones | Returns the configured local availability zones. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DescribeRegions | Returns the regions known to the local EC2 service. `DryRun=true` is answered with `DryRunOperation`. |
 | DescribeAccountAttributes | Returns local account-level EC2 attributes. `DryRun=true` is answered with `DryRunOperation`. |
 
@@ -1227,16 +1314,16 @@ regions, for which AWS publishes no zone id, keep the whole region as the prefix
 | Action | Description |
 |--------|-------------|
 | DescribeInstanceTypes | Returns instance type metadata known to the local EC2 service, including `burstablePerformanceSupported` for the T families. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
-| DescribeInstanceTypeOfferings | Returns instance type offerings for the requested location filters. An `instance-type` filter value may hold `*` and `?` wildcards, such as `t3.*`. |
+| DescribeInstanceTypeOfferings | Returns instance type offerings for the requested location filters. An `instance-type` filter value may hold `*` and `?` wildcards, such as `t3.*`. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 
 ### Launch Templates
 
 | Action | Description |
 |--------|-------------|
-| CreateLaunchTemplate | Creates a launch template with an initial version. |
-| CreateLaunchTemplateVersion | Creates a new launch template version, optionally from a source version. |
-| DescribeLaunchTemplates | Lists or returns stored launch templates. |
-| DescribeLaunchTemplateVersions | Lists versions stored for a launch template. |
+| CreateLaunchTemplate | Creates a launch template with an initial version. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `LaunchTemplateName` is given and the tags and numbers are valid; as on AWS, the template data and the name aren't checked further first. |
+| CreateLaunchTemplateVersion | Creates a new launch template version, optionally from a source version. `DryRun=true` is answered with `DryRunOperation` and changes nothing after every check the real call makes: an unknown template keeps the real call's error, as AWS refuses it on a dry run. |
+| DescribeLaunchTemplates | Lists or returns stored launch templates. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
+| DescribeLaunchTemplateVersions | Lists versions stored for a launch template. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | ModifyLaunchTemplate | Updates launch template metadata such as the default version. |
 | DeleteLaunchTemplate | Deletes a launch template and its versions. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 | DeleteLaunchTemplateVersions | Deletes up to 200 numbered versions by template ID or name, with separate success and error items. The default version is retained, and `DryRun` leaves all versions unchanged. |
@@ -1501,7 +1588,7 @@ missing. `DescribeNetworkInterfaces` and `DescribeNetworkInterfacePermissions` r
 | Action | Description |
 |--------|-------------|
 | CreateVolume | Creates an EBS volume record. |
-| DescribeVolumes | Lists or returns stored EBS volume records. |
+| DescribeVolumes | Lists or returns stored EBS volume records. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteVolume | Deletes an EBS volume record. |
 | ModifyVolume | Modifies size, type, IOPS, throughput, or multi-attach settings of an EBS volume record. |
 | DescribeVolumesModifications | Reports the current modification state for EBS volumes, filterable by volume ID and state. |
@@ -1528,7 +1615,7 @@ Validation matches AWS behavior:
 
 | Action | Description |
 |--------|-------------|
-| DescribeSnapshots | Lists or returns stored snapshots, filterable by id and owner. |
+| DescribeSnapshots | Lists or returns stored snapshots, filterable by id and owner. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | CreateSnapshot | Snapshots a volume. The snapshot takes the volume's size and encryption, is owned by the caller and accepts `snapshot` tags from `TagSpecification`. |
 | DeleteSnapshot | Deletes a snapshot and its tags. A snapshot a registered AMI still uses fails with `InvalidSnapshot.InUse`. |
 | CopySnapshot | Copies a snapshot from `SourceRegion` into the request's region as a new snapshot the caller owns. |
@@ -1539,8 +1626,8 @@ Validation matches AWS behavior:
 
 | Action | Description |
 |--------|-------------|
-| CreateFlowLogs | Creates flow logs for the given resources; returns one flow log id per resource. A `vpc-flow-log` `TagSpecification` tags each one, and `DescribeFlowLogs` returns the tags. `DestinationOptions` (`FileFormat`, `HiveCompatiblePartitions`, `PerHourPartition`) are stored and returned by `DescribeFlowLogs`; an `s3` flow log created without them reports `plain-text`, `false`, `false`, and a `cloud-watch-logs` flow log omits the element. A partition flag that is not a boolean is refused. |
-| DescribeFlowLogs | Lists stored flow logs, optionally filtered by id. |
+| CreateFlowLogs | Creates flow logs for the given resources; returns one flow log id per resource. A `vpc-flow-log` `TagSpecification` tags each one, and `DescribeFlowLogs` returns the tags. `DestinationOptions` (`FileFormat`, `HiveCompatiblePartitions`, `PerHourPartition`) are stored and returned by `DescribeFlowLogs`; an `s3` flow log created without them reports `plain-text`, `false`, `false`, and a `cloud-watch-logs` flow log omits the element. A partition flag that is not a boolean is refused. A request naming a VPC, subnet, network interface, transit gateway or transit gateway attachment that does not exist is refused whole (`InvalidVpcId.NotFound`, `InvalidSubnetId.NotFound`, `InvalidNetworkInterfaceId.NotFound`, `InvalidTransitGatewayID.NotFound`, `InvalidTransitGatewayAttachmentID.NotFound`), dry run or not, and nothing is created, as AWS answers it. `DryRun=true` is answered with `DryRunOperation` once the request is one Floci would carry out, and nothing is created. |
+| DescribeFlowLogs | Lists stored flow logs, optionally filtered by id. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | DeleteFlowLogs | Deletes the named flow logs. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 
 For `AWS::EC2::FlowLog`, set `LogGroupName` to the log group name or a `Ref` to
@@ -1554,7 +1641,7 @@ Floci currently reports as a `ValidationError`.
 | Action | Description |
 |--------|-------------|
 | RequestSpotInstances | Requests spot instances from a launch specification; returns the created spot instance requests. |
-| DescribeSpotInstanceRequests | Lists spot instance requests, optionally filtered by id. |
+| DescribeSpotInstanceRequests | Lists spot instance requests, optionally filtered by id. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | CancelSpotInstanceRequests | Cancels the named spot instance requests, returning each id with its new state. |
 | DescribeSpotPriceHistory | Returns synthetic spot price history for known instance types across modeled availability zones. |
 
@@ -1573,22 +1660,34 @@ Spot prices returned by `DescribeSpotPriceHistory` are synthetic and derived det
 |--------|-------------|
 | DescribeVpnGateways | Returns an empty gateway set (no stored gateways). |
 
+### Customer Gateways
+
+| Action | Description |
+|--------|-------------|
+| CreateCustomerGateway | Creates an `ipsec.1` customer gateway, `available` at once, from `IpAddress` (or the deprecated `PublicIp`), `BgpAsn` or `BgpAsnExtended`, `CertificateArn` and `DeviceName`; a `customer-gateway` `TagSpecification` tags it, and one for another resource type is refused with `InvalidParameterValue`. A blank `CertificateArn` is treated as absent. With neither ASN given, `BgpAsn` is 65000. An identical request returns the existing gateway, unless that gateway is deleted. A `BgpAsn` below 1 is refused with `InvalidParameterValue`. |
+| DescribeCustomerGateways | Lists the region's customer gateways, deleted ones included, or the named ones, with `certificatePinning` `false`, filtered by `bgp-asn`, `customer-gateway-id`, `ip-address`, `state`, `type`, `tag:<key>` and `tag-key`. |
+| DeleteCustomerGateway | Moves a customer gateway to the `deleted` state and removes its tags. Describe still answers it, without tags, and deleting it again succeeds. `CreateTags` on its id answers `InvalidCustomerGatewayID.NotFound`. |
+
+A gateway returns `bgpAsn` or `bgpAsnExtended`, whichever it was created with, never both. VPN
+connections are not modelled, so deleting a customer gateway is never refused. AWS drops a deleted
+gateway from Describe after a while; Floci keeps it until the emulator is reset.
+
 ### Client VPN
 
 | Action | Description |
 |--------|-------------|
-| CreateClientVpnEndpoint | Creates an endpoint; a `client-vpn-endpoint` `TagSpecification` tags it. |
+| CreateClientVpnEndpoint | Creates an endpoint; a `client-vpn-endpoint` `TagSpecification` tags it. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `ServerCertificateArn`, `Authentication` and `ConnectionLogOptions.Enabled` are given; as on AWS, the certificate, VPC and client CIDR block aren't checked first. |
 | DescribeClientVpnEndpoints | Lists endpoints, or the ones `ClientVpnEndpointId.N` names. `DryRun=true` is answered with `DryRunOperation`. |
 | ModifyClientVpnEndpoint | Changes the members the request gives. `DryRun=true` is answered with `DryRunOperation` and changes nothing. |
 | DeleteClientVpnEndpoint | Deletes an endpoint with no associated target networks. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
-| AssociateClientVpnTargetNetwork | Associates a subnet and adds the route to its VPC through it. |
+| AssociateClientVpnTargetNetwork | Associates a subnet and adds the route to its VPC through it. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `ClientVpnEndpointId` is given; as on AWS, the endpoint and subnet aren't looked up first. |
 | DescribeClientVpnTargetNetworks | Lists an endpoint's associations. `DryRun=true` is answered with `DryRunOperation`. |
 | DisassociateClientVpnTargetNetwork | Removes an association and the routes through its subnet. `DryRun=true` checks the endpoint and the association first, so an unknown one is refused as for the real call, and is otherwise answered with `DryRunOperation` and disassociates nothing. |
 | ApplySecurityGroupsToClientVpnTargetNetwork | Sets the security groups the endpoint applies in its VPC. `DryRun=true` is answered with `DryRunOperation` before the endpoint is looked up, and applies nothing. |
 | AuthorizeClientVpnIngress | Adds an authorization rule for a network, for one group or all. `DryRun=true` is answered with `DryRunOperation` and adds no rule. |
 | DescribeClientVpnAuthorizationRules | Lists an endpoint's authorization rules. `DryRun=true` is answered with `DryRunOperation`. |
-| RevokeClientVpnIngress | Removes an authorization rule. |
-| CreateClientVpnRoute | Adds a route through an associated subnet. |
+| RevokeClientVpnIngress | Removes an authorization rule. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `ClientVpnEndpointId` and `TargetNetworkCidr` are given; as on AWS, the rule isn't looked up first. |
+| CreateClientVpnRoute | Adds a route through an associated subnet. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `ClientVpnEndpointId` and `DestinationCidrBlock` are given; as on AWS, the endpoint and subnet aren't looked up first. |
 | DescribeClientVpnRoutes | Lists an endpoint's routes, the ones associations added included. `DryRun=true` is answered with `DryRunOperation`. |
 | DeleteClientVpnRoute | Removes a route the endpoint was given. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 | ExportClientVpnClientConfiguration | Returns the OpenVPN client configuration for the endpoint. `DryRun=true` looks the endpoint up first, so an unknown one is refused as for the real call, and is otherwise answered with `DryRunOperation`. |
@@ -1672,8 +1771,8 @@ All three actions honor `DryRun`. A request that would otherwise succeed returns
 
 | Action | Description |
 |--------|-------------|
-| EnableIpamOrganizationAdminAccount | Delegates IPAM administration to a member account. |
-| DisableIpamOrganizationAdminAccount | Removes the IPAM delegated administrator. |
+| EnableIpamOrganizationAdminAccount | Delegates IPAM administration to a member account. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `DelegatedAdminAccountId` is given, as AWS answers it. |
+| DisableIpamOrganizationAdminAccount | Removes the IPAM delegated administrator. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `DelegatedAdminAccountId` is given, as AWS answers it. |
 | CreateIpam | Creates an IPAM with its default private and public scopes. |
 | DescribeIpams | Lists or returns stored IPAMs. |
 | ModifyIpam | Updates an IPAM's description, tier, metered account and operating regions. |
@@ -1682,11 +1781,11 @@ All three actions honor `DryRun`. A request that would otherwise succeed returns
 | DescribeIpamPools | Lists or returns stored pools. |
 | ModifyIpamPool | Updates a pool's description, auto-import flag and netmask-length bounds. |
 | DeleteIpamPool | Deletes a pool. |
-| ProvisionIpamPoolCidr | Provisions a CIDR onto a pool, validated against its source pool. |
-| GetIpamPoolCidrs | Returns a pool's provisioned CIDRs. |
-| AllocateIpamPoolCidr | Allocates a CIDR from a pool, by explicit CIDR or by netmask length. An `ipam-pool-allocation` `TagSpecification` tags the allocation. |
-| ReleaseIpamPoolAllocation | Releases an allocation, returning its space to the pool. |
-| GetIpamPoolAllocations | Returns a pool's live allocations. |
+| ProvisionIpamPoolCidr | Provisions a CIDR onto a pool, validated against its source pool. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId` is given; as on AWS, the pool isn't looked up first. |
+| GetIpamPoolCidrs | Returns a pool's provisioned CIDRs. `DryRun=true` is answered with `DryRunOperation` once `IpamPoolId` is given, before anything is looked up, as AWS answers it. |
+| AllocateIpamPoolCidr | Allocates a CIDR from a pool, by explicit CIDR or by netmask length. An `ipam-pool-allocation` `TagSpecification` tags the allocation. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId` is given and `NetmaskLength` parses; as on AWS, the pool isn't looked up first. |
+| ReleaseIpamPoolAllocation | Releases an allocation, returning its space to the pool. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `IpamPoolId`, `Cidr` and `IpamPoolAllocationId` are given; as on AWS, the allocation isn't looked up first. |
+| GetIpamPoolAllocations | Returns a pool's live allocations. `DryRun=true` is answered with `DryRunOperation` once `IpamPoolId` is given, before anything is looked up, as AWS answers it. |
 | AssociateIpamByoasn | Associates a BYOASN with a CIDR. |
 | DisassociateIpamByoasn | Removes a BYOASN association. |
 | DescribeIpamByoasn | Lists BYOASN associations in the region. |
@@ -1722,6 +1821,9 @@ State is reported settled rather than transitional, as elsewhere in this service
 | `FLOCI_SERVICES_EC2_MOCK` | `false` | Skip Docker; instances jump directly to final state (useful for tests) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` | `none` | Automatic public IPv4 address of a mock instance: `none`, `documentation` (from `203.0.113.0/24`, which routes nowhere) or `fixed` (see below). Instances with containers always report their reachable address (see [Public IPv4 addresses](#public-ipv4-addresses)) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS` | `127.0.0.1` | The address every mock instance due one gets when `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` is `fixed`, for example this host's own address; an Elastic IP associated with its primary private address shows it too |
+| `FLOCI_SERVICES_EC2_GPU_ENABLED` | `false` | Attach local GPUs to the containers of GPU instance types (see [GPU instance types](#gpu-instance-types)) |
+| `FLOCI_SERVICES_EC2_GPU_MODE` | `cdi` | How the GPU request reaches the daemon: `cdi`, `device-ids` or `count` |
+| `FLOCI_SERVICES_EC2_GPU_DEVICES` | unset | Comma-separated devices Floci may hand out in `cdi` and `device-ids` modes; unset allows none |
 | `FLOCI_SERVICES_EC2_AWS_FAITHFUL_PRIVATE_IP` | `false` | Report the CFN/subnet-allocated private IP instead of the container bridge IP; routing and IMDS are unaffected |
 | `FLOCI_SERVICES_EC2_CONTAINER_IPS_ROUTABLE` | auto-detect | Whether an instance's container IP is reachable from the machines consuming Floci's API (Terraform, Terratest, your shell). When it is, DescribeInstances and DescribeAddresses report the container IP, so port 22 really is port 22; when it is not, they report `127.0.0.1` and reachability goes through the published high host ports. Detected by a throwaway TCP connect; set explicitly when Floci itself runs as a container |
 | `FLOCI_SERVICES_EC2_PUBLIC_IP_FROM_SERVICE_NETWORK` | `false` | When Floci itself runs as a container, report an instance's address on Floci's own Docker network as its public IP, so clients on that network (an orchestrator, a worker running Ansible) reach the guest's real ports, port 22 included |

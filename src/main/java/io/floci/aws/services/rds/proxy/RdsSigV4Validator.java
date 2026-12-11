@@ -1,19 +1,17 @@
 package io.floci.aws.services.rds.proxy;
 
-import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
-import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.model.CallerContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.net.URI;
-import java.util.Map;
-import java.util.function.BooleanSupplier;
+import java.util.List;
+import java.util.Optional;
 
 /**
  * Validates RDS IAM auth tokens (SigV4 presigned URLs).
@@ -29,26 +27,15 @@ public class RdsSigV4Validator {
 
     private static final Logger LOG = Logger.getLogger(RdsSigV4Validator.class);
 
-    private static final IamPolicyEvaluator POLICY_EVALUATOR = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
-
     private final IamService iamService;
     private final SigV4RequestValidator requestValidator;
-    private final BooleanSupplier enforcementEnabled;
+    private final IamAuthTokenAuthorizer authorizer;
 
     @Inject
-    public RdsSigV4Validator(IamService iamService, EmulatorConfig config) {
-        this(iamService, () -> config.services().iam().enforcementEnabled());
-    }
-
-    /** Signature-only validation, for callers that run without IAM enforcement. */
-    public RdsSigV4Validator(IamService iamService) {
-        this(iamService, () -> false);
-    }
-
-    RdsSigV4Validator(IamService iamService, BooleanSupplier enforcementEnabled) {
+    public RdsSigV4Validator(IamService iamService, IamAuthTokenAuthorizer authorizer) {
         this.iamService = iamService;
         this.requestValidator = new SigV4RequestValidator(iamService);
-        this.enforcementEnabled = enforcementEnabled;
+        this.authorizer = authorizer;
     }
 
     /**
@@ -61,9 +48,10 @@ public class RdsSigV4Validator {
      *                       must match the {@code DBUser} in the token
      * @param binding what the proxy the token arrived at publishes; a token without one is
      *                refused, since there is nothing to check it against
-     * @return true if the token signature is valid, the DBUser matches, the token is not expired,
-     *         it names the bound endpoint when the binding requires that, and with IAM
-     *         enforcement on its principal is allowed {@code rds-db:connect} on the DBUser
+     * @return true if the token signature is valid, by a key of the database's account, the DBUser
+     *         matches, the token is not expired, it names the bound endpoint when the binding
+     *         requires that, and with IAM enforcement on its principal is allowed
+     *         {@code rds-db:connect} on the DBUser
      */
     public boolean validate(String token, String clientUsername, RdsProxyBinding binding) {
         if (binding == null) {
@@ -96,11 +84,11 @@ public class RdsSigV4Validator {
                 return false;
             }
 
-            if (!requestValidator.validate(rawQuery, authority, "DBUser", true, clientUsername, "RDS IAM token")) {
+            if (!requestValidator.validate(rawQuery, authority, "DBUser", true, clientUsername, "RDS IAM token",
+                    binding.accountId())) {
                 return false;
             }
-            return !enforcementEnabled.getAsBoolean()
-                    || isAllowedToConnect(credential[0], clientUsername, binding);
+            return isAllowedToConnect(rawQuery, credential[0], clientUsername, binding);
         } catch (Exception e) {
             LOG.debugv("RDS IAM token validation error: {0}",
                     SigV4RequestValidator.sanitizeForLog(e.getMessage()));
@@ -109,25 +97,23 @@ public class RdsSigV4Validator {
     }
 
     /**
-     * The {@code rds-db:connect} check AWS runs after the token signature is verified: the
-     * token's principal must be allowed to connect as {@code dbUser} to the bound database.
-     * An access key that IAM does not know is bypassed, as {@code IamEnforcementFilter} does.
+     * The check AWS runs after the token signature is verified: the token's principal must be allowed to connect as
+     * {@code dbUser} to the bound database, the shared check of an IAM authentication token ({@link
+     * IamAuthTokenAuthorizer}) with the action the RDS guide names ("Specify rds-db:connect to allow connections to the
+     * DB instance") on the database user's ARN. A refusal is logged in RDS's words, with the reason the check gives:
+     * a service control policy, a permissions boundary or a session policy refuses it as the caller's own policy does.
      */
-    private boolean isAllowedToConnect(String accessKeyId, String dbUser, RdsProxyBinding binding) {
-        CallerContext caller = iamService.resolveCallerContext(accessKeyId);
-        if (caller == null) {
-            return true;
-        }
+    private boolean isAllowedToConnect(String rawQuery, String accessKeyId, String dbUser, RdsProxyBinding binding) {
         String resource = AwsArnUtils.Arn.of("rds-db", binding.region(), binding.accountId(),
                 "dbuser:" + binding.resourceId() + "/" + dbUser).toString();
-        IamPolicyEvaluator.SimulationDecision decision =
-                POLICY_EVALUATOR.simulatePrincipalPolicy(caller, "rds-db:connect", resource, Map.of());
-        if (decision != IamPolicyEvaluator.SimulationDecision.ALLOWED) {
+        Optional<String> refusal = authorizer.refusal(rawQuery, dbUser, List.of(resource), null);
+        if (refusal.isPresent()) {
             LOG.warnv("Failed to authorize the connection request for user {0} because the IAM policy "
-                            + "assumed by the caller ''{1}'' is not authorized to perform rds-db:connect on {2}",
+                            + "assumed by the caller ''{1}'' is not authorized to perform {2} on {3}: {4}",
                     SigV4RequestValidator.sanitizeForLog(dbUser),
                     iamService.resolveCallerArn(accessKeyId).orElse(SigV4RequestValidator.sanitizeForLog(accessKeyId)),
-                    SigV4RequestValidator.sanitizeForLog(resource));
+                    IamAuthorizedActions.authTokenAction("rds-db", dbUser),
+                    SigV4RequestValidator.sanitizeForLog(resource), SigV4RequestValidator.sanitizeForLog(refusal.get()));
             return false;
         }
         return true;

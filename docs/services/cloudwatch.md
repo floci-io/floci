@@ -583,7 +583,8 @@ Metric streams are stored as definitions with their `running` or `stopped` state
 delivers metrics to the Firehose delivery stream a metric stream names.
 
 SQS publishes its queue metrics under `AWS/SQS` once a minute; see
-[SQS CloudWatch Metrics](sqs.md#cloudwatch-metrics).
+[SQS CloudWatch Metrics](sqs.md#cloudwatch-metrics). EMR publishes its cluster metrics under
+`AWS/ElasticMapReduce` every five minutes; see [EMR CloudWatch metrics](emr.md#cloudwatch-metrics).
 
 Composite alarms support boolean rules over alarm states. Request `AlarmTypes` containing
 `CompositeAlarm` when describing them; the default describes metric alarms. Composite
@@ -597,7 +598,8 @@ whole: about 500 bytes of JSON each in `cwmetrics.json`. Services that publish t
 fill it without a `PutMetricData` call: an active SQS queue adds 8 to 11 datapoints a minute.
 
 Floci therefore keeps at most 100,000 datapoints per account in each namespace it publishes
-itself, `AWS/SQS` and `AWS/Redshift` (`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
+itself, `AWS/SQS`, `AWS/Redshift` and `AWS/ElasticMapReduce`
+(`FLOCI_SERVICES_CLOUDWATCHMETRICS_MAX_STORED_DATAPOINTS`).
 Once a minute, an account holding more than that in one of those namespaces loses its oldest
 datapoints there, by datapoint timestamp and whichever metrics they belong to, until nine tenths
 of the ceiling are left. A store loaded from disk above the ceiling is cut back the same way a
@@ -1118,6 +1120,20 @@ Scaling action retries remain independent.
 Failures are logged per target without blocking other targets. Notifications include a
 single-metric `Trigger`; durable retries, FIFO topics, and metric-math payloads are not covered.
 PromQL alarms notify at contributor level instead (see [PromQL alarms](#promql-alarms)).
+
+### Percentile alarms
+
+The alarm evaluator evaluates a single-metric alarm whose `ExtendedStatistic` is a percentile,
+`p0` to `p100` with up to ten decimal places, on the percentile of each period's samples (the
+nearest-rank value). As in AWS, a period has no percentile when one of its values is negative, or
+when it holds a statistic set whose samples cannot be recovered: only a set whose `Minimum` equals
+its `Maximum` and whose `Sum` is `Minimum` times `SampleCount` counts, as raw values and
+`Values`/`Counts` do. Such a period is missing data. With `EvaluateLowSampleCountPercentile` set to
+`ignore`, the alarm keeps its state while an evaluated period has fewer than 10/(1-p) samples,
+with p the percentile as a fraction (1000 samples for `p99`), or 10/p below `p50`. Other extended
+statistics, such as `tm99` or `PR(:300)`, are stored and returned but not evaluated. Both protocols
+and `AWS::CloudWatch::Alarm` keep `EvaluateLowSampleCountPercentile`, and an SNS notification for a
+percentile alarm names it with `StatisticType` `ExtendedStatistic`.
 
 ### Metric-math alarm definitions
 

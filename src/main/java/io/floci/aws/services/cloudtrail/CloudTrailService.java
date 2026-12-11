@@ -283,6 +283,18 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         return results;
     }
 
+    /**
+     * The settings of the one trail {@code GetTrail} names: by name in the caller's Region, or by ARN
+     * in any Region of the account. A request naming none is refused before the lookup, where a null
+     * name would read the key of a trail called {@code null}.
+     */
+    public Trail describeTrail(String region, String trailNameOrArn) {
+        if (trailNameOrArn == null || trailNameOrArn.isEmpty()) {
+            throw new AwsException("InvalidTrailNameException", "Trail name is required.", 400);
+        }
+        return findTrailOrThrow(region, trailNameOrArn);
+    }
+
     public List<EventSelector> putEventSelectors(String region, String trailNameOrArn, List<EventSelector> selectors) {
         Trail trail = findTrailOrThrow(region, trailNameOrArn);
         List<EventSelector> normalized = selectors == null ? List.of() : List.copyOf(selectors);
@@ -501,18 +513,32 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * leader Region" (botocore's CloudTrail model, {@code IncludeGlobalServiceEvents}).
      * {@code userIdentity} is the caller as {@link #userIdentity} read it before the call ran, for a call
      * that can remove the key it was signed with; when null it is read from {@code accessKeyId} here.
+     * {@code additionalEventData} and {@code resources} are left out of the record when null.
      */
     public record ManagementEventInput(String eventSource, String eventName, String region, String accessKeyId,
                                        ObjectNode requestParameters, ObjectNode responseElements,
                                        boolean readOnly, String sourceIp, String userAgent, String requestId,
                                        String errorCode, String errorMessage, boolean globalService,
-                                       ObjectNode userIdentity) {
+                                       ObjectNode userIdentity, ObjectNode additionalEventData,
+                                       ArrayNode resources) {
+
+        /**
+         * A call to a Regional service, read as its caller's when it is recorded, whose record carries no
+         * {@code additionalEventData} or {@code resources}.
+         */
+        public ManagementEventInput(String eventSource, String eventName, String region, String accessKeyId,
+                                    ObjectNode requestParameters, ObjectNode responseElements, boolean readOnly,
+                                    String sourceIp, String userAgent, String requestId, String errorCode,
+                                    String errorMessage) {
+            this(eventSource, eventName, region, accessKeyId, requestParameters, responseElements, readOnly,
+                    sourceIp, userAgent, requestId, errorCode, errorMessage, false, null, null, null);
+        }
 
         /** A successful write, from a caller whose address and agent are not known. */
         public ManagementEventInput(String eventSource, String eventName, String region, String accessKeyId,
                                     ObjectNode requestParameters, ObjectNode responseElements) {
             this(eventSource, eventName, region, accessKeyId, requestParameters, responseElements, false,
-                    null, null, null, null, null, false, null);
+                    null, null, null, null, null);
         }
     }
 
@@ -556,6 +582,12 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                     ? mapper.nullNode() : in.requestParameters().deepCopy());
             record.set("responseElements", in.responseElements() == null
                     ? mapper.nullNode() : in.responseElements().deepCopy());
+            if (in.additionalEventData() != null) {
+                record.set("additionalEventData", in.additionalEventData().deepCopy());
+            }
+            if (in.resources() != null) {
+                record.set("resources", in.resources().deepCopy());
+            }
             eventHistory.record(regionResolver.getAccountId(), region, eventTime, record);
             List<MatchedTrail> matched = trailsMatching(region, entry ->
                     (!in.globalService() || entry.trail().includeGlobalServiceEvents())
@@ -1106,15 +1138,23 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         if (in.bucketName() != null) reqParams.put("bucketName", in.bucketName());
         reqParams.put("Host", s3Host);
         if (in.key() != null) reqParams.put("key", in.key());
+        // The bucket, host and key the request was served for stand, whatever its query names.
+        in.queryParameters().forEach((name, value) -> {
+            if (!reqParams.has(name)) {
+                reqParams.put(name, value);
+            }
+        });
+        if (in.requestHeaders() != null) {
+            reqParams.setAll(in.requestHeaders().deepCopy());
+        }
         record.set("requestParameters", reqParams);
-        record.set("responseElements", mapper.nullNode());
+        record.set("responseElements", in.responseElements() == null
+                ? mapper.nullNode() : in.responseElements().deepCopy());
 
-        ObjectNode addl = mapper.createObjectNode();
-        addl.put("SignatureVersion", "SigV4");
-        addl.put("CipherSuite", "TLS_AES_128_GCM_SHA256");
-        addl.put("bytesTransferredIn", in.bytesIn());
-        addl.put("AuthenticationMethod", "AuthHeader");
-        addl.put("bytesTransferredOut", in.bytesOut());
+        ObjectNode addl = s3AdditionalEventData(in.bytesIn(), in.bytesOut());
+        if (in.objectRetentionInfo() != null) {
+            addl.set("objectRetentionInfo", in.objectRetentionInfo().deepCopy());
+        }
         record.set("additionalEventData", addl);
 
         record.put("requestID", UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase());
@@ -1155,6 +1195,17 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         return buildUserIdentity(accessKeyId);
     }
 
+    /** The {@code additionalEventData} S3 records carry for a request signed in its header. */
+    public ObjectNode s3AdditionalEventData(long bytesIn, long bytesOut) {
+        ObjectNode addl = mapper.createObjectNode();
+        addl.put("SignatureVersion", "SigV4");
+        addl.put("CipherSuite", "TLS_AES_128_GCM_SHA256");
+        addl.put("bytesTransferredIn", bytesIn);
+        addl.put("AuthenticationMethod", "AuthHeader");
+        addl.put("bytesTransferredOut", bytesOut);
+        return addl;
+    }
+
     /**
      * The caller as CloudTrail's {@code userIdentity} element describes one
      * (https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html):
@@ -1190,14 +1241,14 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             switch (caller.principalType()) {
                 case IamService.CallerArns.TYPE_ACCOUNT -> {
                     rootIdentity(identity, callerAccount, accessKeyId);
-                    sessionContext(identity, caller, null);
+                    sessionContext(identity, caller, origin, null);
                     return identity;
                 }
                 case IamService.CallerArns.TYPE_USER -> {
                     principal(identity, "IAMUser", caller.userId(), caller.callerArn(), callerAccount,
                             accessKeyId);
                     identity.put("userName", caller.userName());
-                    sessionContext(identity, caller, null);
+                    sessionContext(identity, caller, origin, null);
                     return identity;
                 }
                 case IamService.CallerArns.TYPE_ASSUMED_ROLE -> {
@@ -1210,7 +1261,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                     issuer.put("arn", caller.principalArn());
                     issuer.put("accountId", AwsArnUtils.accountOrDefault(caller.principalArn(), callerAccount));
                     issuer.put("userName", caller.principalArn().substring(caller.principalArn().lastIndexOf('/') + 1));
-                    ObjectNode sessionContext = sessionContext(identity, caller, issuer);
+                    ObjectNode sessionContext = sessionContext(identity, caller, origin, issuer);
                     if (sessionContext != null && origin != null && origin.webIdentityProvider() != null) {
                         ObjectNode federation = sessionContext.putObject("webIdFederationData");
                         federation.put("federatedProvider", origin.webIdentityProvider());
@@ -1221,7 +1272,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                 case IamService.CallerArns.TYPE_FEDERATED_USER -> {
                     principal(identity, "FederatedUser", caller.userId(), caller.callerArn(), callerAccount,
                             accessKeyId);
-                    sessionContext(identity, caller, origin == null ? null : federationIssuer(origin));
+                    sessionContext(identity, caller, origin, origin == null ? null : federationIssuer(origin));
                     return identity;
                 }
                 default -> {
@@ -1295,9 +1346,17 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * {@code attributes}, and the source identity it was minted with, which "in service API events
      * ... is found in the sessionContext block". {@code mfaAuthenticated} is "true if the root user or
      * IAM user who used their credentials for the request also authenticated with an MFA device;
-     * otherwise, false".
+     * otherwise, false", which a role session assumed with MFA is too: "If the IAM user assumes an IAM
+     * role, CloudTrail will also log mfaAuthenticated: true in the sessionContext attributes for
+     * actions performed using the assumed role"
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_mfa_configure-api-require.html).
+     * An instance's role credentials name the metadata service version that delivered them in
+     * {@code ec2RoleDelivery}: "The value is 1.0 if the credentials were provided by Amazon EC2
+     * Instance Metadata Service Version 1 (IMDSv1). The value is 2.0 if the credentials were provided
+     * using the new IMDS scheme."
      */
-    private ObjectNode sessionContext(ObjectNode identity, IamService.CallerArns caller, ObjectNode issuer) {
+    private ObjectNode sessionContext(ObjectNode identity, IamService.CallerArns caller,
+                                      IamService.SessionOrigin origin, ObjectNode issuer) {
         if (caller.tokenIssueTime() == null && issuer == null) {
             return null;
         }
@@ -1310,11 +1369,14 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             attributes.put("creationDate", DateTimeFormatter.ISO_INSTANT.format(
                     caller.tokenIssueTime().truncatedTo(ChronoUnit.SECONDS)));
         }
-        attributes.put("mfaAuthenticated",
-                String.valueOf(caller.sessionMfa() != null && caller.sessionMfa().present()));
+        attributes.put("mfaAuthenticated", String.valueOf(caller.sessionMfa() != null && caller.sessionMfa().present()
+                || origin != null && origin.assumedWithMfa()));
         String sourceIdentity = caller.carriedKeys().get(SOURCE_IDENTITY_KEY);
         if (sourceIdentity != null) {
             sessionContext.put("sourceIdentity", sourceIdentity);
+        }
+        if (origin != null && origin.ec2RoleDelivery() != null) {
+            sessionContext.put("ec2RoleDelivery", origin.ec2RoleDelivery());
         }
         return sessionContext;
     }
@@ -1411,7 +1473,15 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             long bytesOut,
             String errorCode,
             String errorMessage,
-            long eventTimeMillis) {
+            long eventTimeMillis,
+            Map<String, String> queryParameters,
+            ObjectNode requestHeaders,
+            ObjectNode objectRetentionInfo,
+            ObjectNode responseElements) {
+
+        public S3EventInput {
+            queryParameters = queryParameters == null ? Map.of() : Map.copyOf(queryParameters);
+        }
 
         public static Builder builder() { return new Builder(); }
 
@@ -1428,6 +1498,10 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             private String errorCode;
             private String errorMessage;
             private long eventTimeMillis;
+            private Map<String, String> queryParameters;
+            private ObjectNode requestHeaders;
+            private ObjectNode objectRetentionInfo;
+            private ObjectNode responseElements;
 
             public Builder region(String v) { this.region = v; return this; }
             public Builder eventName(String v) { this.eventName = v; return this; }
@@ -1441,11 +1515,20 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             public Builder errorCode(String v) { this.errorCode = v; return this; }
             public Builder errorMessage(String v) { this.errorMessage = v; return this; }
             public Builder eventTimeMillis(long v) { this.eventTimeMillis = v; return this; }
+            /** The request's query parameters, which {@code requestParameters} carries, a sub-resource with an empty value. */
+            public Builder queryParameters(Map<String, String> v) { this.queryParameters = v; return this; }
+            /** The request headers {@code requestParameters} carries beside the query parameters; null for none. */
+            public Builder requestHeaders(ObjectNode v) { this.requestHeaders = v; return this; }
+            /** The retention and legal hold an Object Lock call left, carried in {@code additionalEventData}. */
+            public Builder objectRetentionInfo(ObjectNode v) { this.objectRetentionInfo = v; return this; }
+            /** What S3 answered that the record carries in {@code responseElements}; null for none. */
+            public Builder responseElements(ObjectNode v) { this.responseElements = v; return this; }
 
             public S3EventInput build() {
                 return new S3EventInput(region, eventName, bucketName, key, accessKeyId,
                         sourceIp, userAgent, bytesIn, bytesOut,
-                        errorCode, errorMessage, eventTimeMillis);
+                        errorCode, errorMessage, eventTimeMillis, queryParameters, requestHeaders,
+                        objectRetentionInfo, responseElements);
             }
         }
     }

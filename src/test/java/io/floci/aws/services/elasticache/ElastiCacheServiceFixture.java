@@ -9,6 +9,7 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerHandle;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
+import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
 import io.floci.aws.services.elasticache.container.ValkeyClusterFormation;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.kms.KmsService;
@@ -56,7 +57,8 @@ final class ElastiCacheServiceFixture {
         doNothing().when(proxyManager).startProxy(anyString(), any(), anyInt(), anyString(), anyInt(), any());
         KmsService kmsService = mock(KmsService.class);
         when(kmsService.describeKey(any(), any())).thenThrow(new AwsException("NotFoundException", "Key not found", 404));
-        service = new ElastiCacheService(containerManager, proxyManager, mock(ValkeyClusterFormation.class),
+        service = new ElastiCacheService(containerManager,
+                mock(ElastiCacheMemcachedContainerManager.class), proxyManager, mock(ValkeyClusterFormation.class),
                 storageFactory, config, mock(Ec2Service.class), new RegionResolver("us-east-1", "000000000000"),
                 kmsService, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds(), mock(Event.class));
     }

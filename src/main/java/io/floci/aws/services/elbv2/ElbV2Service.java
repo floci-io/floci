@@ -40,6 +40,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -87,6 +88,9 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
      */
     @Inject
     CertificateReferenceResolver certificateResolver;
+
+    @Inject
+    ElbV2AccessLogs accessLogs;
 
     /** Null for the unit tests that wire this service without load balancer addresses in the VPC. */
     private final ElbV2LoadBalancerAddresses addresses;
@@ -362,31 +366,71 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
                                            String type, String ipAddressType,
                                            List<String> subnets, List<String> securityGroups,
                                            Map<String, String> initialTags) {
+        return createLoadBalancer(region, name, scheme, type, ipAddressType, subnets, securityGroups,
+                initialTags, false);
+    }
+
+    /**
+     * CreateLoadBalancer as a client sends it. AWS documents the call as idempotent: a request
+     * naming an existing load balancer with the same type, scheme, IP address type, subnets,
+     * security groups and tags succeeds and returns that load balancer, so an SDK or Terraform
+     * retry after a lost response does not fail. A request that changes any of them gets
+     * DuplicateLoadBalancerName with the message AWS gives for different settings. Internal callers keep {@link #createLoadBalancer}, which always
+     * refuses a taken name, because CloudFormation tells a balancer it created from one it found
+     * by that error.
+     */
+    public LoadBalancer createLoadBalancerRequest(String region, String name, String scheme,
+                                                  String type, String ipAddressType,
+                                                  List<String> subnets, List<String> securityGroups,
+                                                  Map<String, String> initialTags) {
+        return createLoadBalancer(region, name, scheme, type, ipAddressType, subnets, securityGroups,
+                initialTags, true);
+    }
+
+    private LoadBalancer createLoadBalancer(String region, String name, String scheme,
+                                            String type, String ipAddressType,
+                                            List<String> subnets, List<String> securityGroups,
+                                            Map<String, String> initialTags, boolean returnMatching) {
         if (type != null && !LOAD_BALANCER_TYPES.contains(type)) {
             throw SmithyValidationErrors.validationError(SmithyValidationErrors.notInEnum(type, "type", LOAD_BALANCER_TYPES));
         }
+        AtomicBoolean existed = new AtomicBoolean();
         LoadBalancer lb = ec2Service.supplyWithSubnetReferencesHeld(region, () -> createLoadBalancerWithSubnetsHeld(
-                region, name, scheme, type, ipAddressType, subnets, securityGroups, initialTags));
-        serveNodes(region, lb.getLoadBalancerArn(), Set.of());
+                region, name, scheme, type, ipAddressType, subnets, securityGroups, initialTags,
+                returnMatching, existed));
+        if (!existed.get()) {
+            serveNodes(region, lb.getLoadBalancerArn(), Set.of());
+        }
         return lb;
     }
 
     private LoadBalancer createLoadBalancerWithSubnetsHeld(String region, String name, String scheme,
                                                            String type, String ipAddressType,
                                                            List<String> subnets, List<String> securityGroups,
-                                                           Map<String, String> initialTags) {
+                                                           Map<String, String> initialTags,
+                                                           boolean returnMatching, AtomicBoolean existed) {
         validateName(name, "load balancer");
         Map<String, LoadBalancer> regionLbs = loadBalancers.computeIfAbsent(region, k -> new ConcurrentHashMap<>());
-        boolean duplicate = regionLbs.values().stream()
-                .anyMatch(lb -> lb.getLoadBalancerName().equals(name));
-        if (duplicate) {
+        String lbType = type != null ? type : "application";
+        String lbScheme = scheme != null ? scheme : "internet-facing";
+        String ipType = ipAddressType != null ? ipAddressType : "ipv4";
+        LoadBalancer existing = regionLbs.values().stream()
+                .filter(lb -> lb.getLoadBalancerName().equals(name))
+                .findFirst()
+                .orElse(null);
+        if (existing != null) {
+            if (returnMatching) {
+                if (sameCreateSettings(existing, lbType, lbScheme, ipType, subnets, securityGroups, initialTags)) {
+                    existed.set(true);
+                    return existing;
+                }
+                throw new AwsException("DuplicateLoadBalancerName",
+                        "A load balancer with the same name '" + name + "' exists, but with different settings", 400);
+            }
             throw new AwsException("DuplicateLoadBalancerName",
                     "A load balancer with name '" + name + "' already exists.", 400);
         }
 
-        String lbType = type != null ? type : "application";
-        String lbScheme = scheme != null ? scheme : "internet-facing";
-        String ipType = ipAddressType != null ? ipAddressType : "ipv4";
         String typePrefix = lbTypePrefix(lbType);
         String id = randomHex16();
         String arn = AwsArnUtils.Arn.of("elasticloadbalancing", region, regionResolver.getAccountId(), "loadbalancer/" + typePrefix + "/" + name + "/" + id).toString();
@@ -418,6 +462,27 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         return lb;
     }
 
+    private boolean sameCreateSettings(LoadBalancer existing, String type, String scheme,
+                                       String ipAddressType, List<String> subnets,
+                                       List<String> securityGroups, Map<String, String> requestedTags) {
+        Set<String> existingSubnets = existing.getAvailabilityZones() == null ? Set.of()
+                : existing.getAvailabilityZones().stream().map(AvailabilityZone::getSubnetId)
+                        .collect(Collectors.toSet());
+        Set<String> existingGroups = existing.getSecurityGroups() == null ? Set.of()
+                : new HashSet<>(existing.getSecurityGroups());
+        List<String> requestedSubnets = subnets == null ? List.of() : subnets;
+        if (new HashSet<>(requestedSubnets).size() != requestedSubnets.size()) {
+            return false;
+        }
+        return type.equals(existing.getType())
+                && scheme.equals(existing.getScheme())
+                && ipAddressType.equals(existing.getIpAddressType())
+                && existingSubnets.equals(new HashSet<>(requestedSubnets))
+                && existingGroups.equals(securityGroups == null ? Set.of() : new HashSet<>(securityGroups))
+                && tags.getOrDefault(existing.getLoadBalancerArn(), Map.of())
+                        .equals(requestedTags == null ? Map.of() : requestedTags);
+    }
+
     /**
      * Every load balancer type takes {@code Subnets} or {@code SubnetMappings}, and an Application Load
      * Balancer takes at least two by default, so a CreateLoadBalancer with fewer is refused before anything is
@@ -443,7 +508,8 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         }
     }
 
-    private boolean requiresTwoAlbZones(String region) {
+    /** Whether Application Load Balancers require subnets in two zones in this region. */
+    public boolean requiresTwoAlbZones(String region) {
         EmulatorConfig.AlbZoneRule rule = EmulatorConfig.AlbZoneRule.AWS;
         if (config != null) {
             EmulatorConfig.ElbV2ServiceConfig settings = config.services().elbv2();
@@ -459,6 +525,12 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
             case AWS -> true;
             case ALLOW_SINGLE_ZONE -> false;
         };
+    }
+
+    /** Checks a replacement ALB subnet set before its existing load balancer is removed. */
+    public void validateAlbSubnets(String region, List<String> subnetIds) {
+        requireSubnets(region, "application", subnetIds);
+        resolveSubnetVpcId(region, "application", subnetIds);
     }
 
     /**
@@ -547,9 +619,42 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
     public void modifyLoadBalancerAttributes(String region, String arn, Map<String, String> newAttrs) {
         LoadBalancer lb = requireLoadBalancer(region, arn);
         requireValidAttributeValue(newAttrs, ElbV2ForwardedHeaders.XFF_MODE_ATTRIBUTE, ElbV2ForwardedHeaders.XFF_MODES);
-        requireValidAttributeValue(newAttrs, ElbV2ForwardedHeaders.XFF_CLIENT_PORT_ATTRIBUTE, Set.of("true", "false"));
+        requireBooleanAttribute(newAttrs, ElbV2ForwardedHeaders.XFF_CLIENT_PORT_ATTRIBUTE);
+        requireBooleanAttribute(newAttrs, ElbV2AccessLogs.ENABLED_ATTRIBUTE);
+        requireDeliverableAccessLogs(region, lb, newAttrs);
         lb.getAttributes().putAll(newAttrs);
         persistRegion(loadBalancers, region);
+    }
+
+    /**
+     * A change to a load balancer's access logs that leaves them on is refused when it names no bucket or a prefix in
+     * the {@code AWSLogs} folder, or, with delivery on, unless Elastic Load Balancing could deliver them, which it
+     * checks by writing its test file to the bucket; the attributes then stay as they were.
+     */
+    private void requireDeliverableAccessLogs(String region, LoadBalancer lb, Map<String, String> newAttrs) {
+        Map<String, String> defaults = ElbV2DefaultAttributes.forLoadBalancer(lb);
+        if (!defaults.containsKey(ElbV2AccessLogs.ENABLED_ATTRIBUTE)
+                || newAttrs.keySet().stream().noneMatch(ElbV2AccessLogs.ATTRIBUTES::contains)) {
+            return;
+        }
+        Map<String, String> after = ElbV2DefaultAttributes.merge(defaults, lb.getAttributes());
+        after.putAll(newAttrs);
+        ElbV2AccessLogs.requireValid(after);
+        if (!config.services().elbv2().accessLogsEnabled()) {
+            return;
+        }
+        String arn = lb.getLoadBalancerArn();
+        ElbV2AccessLogs.logOf(AwsArnUtils.parse(arn).accountId(), region, arn, after)
+                .ifPresent(accessLogs::requireDeliverable);
+    }
+
+    // As Elastic Load Balancing words its refusal of a value other than true or false for a switch attribute.
+    private static void requireBooleanAttribute(Map<String, String> attributes, String key) {
+        String value = attributes.get(key);
+        if (value != null && !"true".equals(value) && !"false".equals(value)) {
+            throw new AwsException("ValidationError",
+                    "The value of '" + key + "' must be 'true' or 'false', but was '" + value + "'", 400);
+        }
     }
 
     private static void requireValidAttributeValue(Map<String, String> attributes, String key, Set<String> allowed) {

@@ -1592,6 +1592,37 @@ class CognitoIntegrationTest {
     }
 
     @Test
+    void adminResetUserPasswordSendsAResetCodeThatConfirmForgotPasswordAccepts() throws Exception {
+        String pool = cognitoJson("CreateUserPool", """
+                {"PoolName": "AdminResetCodePool", "AutoVerifiedAttributes": ["email"]}
+                """).path("UserPool").path("Id").asString();
+        String client = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId": "%s", "ClientName": "admin-reset-code-client"}
+                """.formatted(pool)).path("UserPoolClient").path("ClientId").asString();
+        String email = "admin-reset+" + UUID.randomUUID() + "@example.com";
+        cognitoAction("AdminCreateUser", """
+                {"UserPoolId": "%s", "Username": "%s", "MessageAction": "SUPPRESS",
+                 "UserAttributes": [{"Name": "email", "Value": "%s"}, {"Name": "email_verified", "Value": "true"}]}
+                """.formatted(pool, email, email)).then().statusCode(200);
+        cognitoAction("AdminSetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s", "Password": "Example-Passw0rd-123!", "Permanent": true}
+                """.formatted(pool, email)).then().statusCode(200);
+        given().delete("/_aws/ses").then().statusCode(200);
+
+        cognitoAction("AdminResetUserPassword", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, email)).then().statusCode(200);
+
+        String code = fetchLatestSesVerificationCode(email);
+        cognitoAction("ConfirmForgotPassword", """
+                {"ClientId": "%s", "Username": "%s", "ConfirmationCode": "%s", "Password": "Replaced-Passw0rd-456!"}
+                """.formatted(client, email, code)).then().statusCode(200);
+        assertEquals("CONFIRMED", cognitoJson("AdminGetUser", """
+                {"UserPoolId": "%s", "Username": "%s"}
+                """.formatted(pool, email)).path("UserStatus").asString());
+    }
+
+    @Test
     void createUserPoolRejectsAdminOnlyCombinedWithAnotherRecoveryMechanism() {
         cognitoAction("CreateUserPool", """
                 {
@@ -2319,6 +2350,69 @@ class CognitoIntegrationTest {
                 { "UserPoolId": "%s", "PaginationToken": {} }
                 """.formatted(pagedPoolId))
                 .then().statusCode(400).body("__type", equalTo("SerializationException"));
+    }
+
+    @Test
+    @Order(64)
+    void listUsersStatusFiltersFollowTheEnabledFlagAndTheUserStatus() throws Exception {
+        String statusPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "StatusFilterPool" }
+                """).path("UserPool").path("Id").asString();
+        for (String name : List.of("active", "pending", "blocked")) {
+            cognitoJson("AdminCreateUser", """
+                    { "UserPoolId": "%s", "Username": "%s", "MessageAction": "SUPPRESS" }
+                    """.formatted(statusPoolId, name));
+        }
+        for (String name : List.of("active", "blocked")) {
+            setPermanentPassword(statusPoolId, name);
+        }
+        cognitoJson("AdminDisableUser", """
+                { "UserPoolId": "%s", "Username": "blocked" }
+                """.formatted(statusPoolId));
+
+        // status is the enabled flag, Enabled or Disabled, matched case-sensitively.
+        assertEquals(Set.of("blocked"), listUserNames(statusPoolId, "status = \\\"Disabled\\\""));
+        assertEquals(Set.of("active", "pending"), listUserNames(statusPoolId, "status = \\\"Enabled\\\""));
+        assertEquals(Set.of(), listUserNames(statusPoolId, "status = \\\"disabled\\\""));
+        // cognito:user_status is the user's status, matched case-insensitively.
+        assertEquals(Set.of("pending"),
+                listUserNames(statusPoolId, "cognito:user_status = \\\"FORCE_CHANGE_PASSWORD\\\""));
+        assertEquals(Set.of("pending"),
+                listUserNames(statusPoolId, "cognito:user_status = \\\"force_change_password\\\""));
+        assertEquals(Set.of("active", "blocked"),
+                listUserNames(statusPoolId, "cognito:user_status = \\\"CONFIRMED\\\""));
+        // The same rules hold for a prefix match.
+        assertEquals(Set.of("blocked"), listUserNames(statusPoolId, "status ^= \\\"Dis\\\""));
+        assertEquals(Set.of(), listUserNames(statusPoolId, "status ^= \\\"dis\\\""));
+        assertEquals(Set.of("pending"), listUserNames(statusPoolId, "cognito:user_status ^= \\\"force_\\\""));
+
+        setPermanentPassword(statusPoolId, "pending");
+        cognitoJson("AdminEnableUser", """
+                { "UserPoolId": "%s", "Username": "blocked" }
+                """.formatted(statusPoolId));
+
+        assertEquals(Set.of(), listUserNames(statusPoolId, "status = \\\"Disabled\\\""));
+        assertEquals(Set.of("active", "pending", "blocked"),
+                listUserNames(statusPoolId, "status = \\\"Enabled\\\""));
+        assertEquals(Set.of("active", "pending", "blocked"),
+                listUserNames(statusPoolId, "cognito:user_status = \\\"CONFIRMED\\\""));
+    }
+
+    private static void setPermanentPassword(String poolId, String username) throws Exception {
+        cognitoJson("AdminSetUserPassword", """
+                { "UserPoolId": "%s", "Username": "%s", "Password": "Perm4nent!Pass", "Permanent": true }
+                """.formatted(poolId, username));
+    }
+
+    private static Set<String> listUserNames(String poolId, String filter) throws Exception {
+        JsonNode users = cognitoJson("ListUsers", """
+                { "UserPoolId": "%s", "Filter": "%s" }
+                """.formatted(poolId, filter)).path("Users");
+        Set<String> names = new HashSet<>();
+        for (JsonNode user : users) {
+            names.add(user.path("Username").asString());
+        }
+        return names;
     }
 
     // ── Issue #234: GetTokensFromRefreshToken ────────────────────────────

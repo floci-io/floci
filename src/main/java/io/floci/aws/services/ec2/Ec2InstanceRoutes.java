@@ -16,12 +16,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
 /**
- * Gives each running EC2 instance the routes of its subnet's route table whose target is a running instance or a
- * network interface of one, programmed in the instance's network namespace, as EKS does for a cluster's server
- * container. A route through an instance that isn't running is left out, as AWS blackholes it.
+ * Gives each running EC2 instance the routes of its subnet's route table whose target is a running instance, a
+ * network interface of one, or an active VPC peering connection (through its {@link VpcPeeringRouters router}),
+ * programmed in the instance's network namespace, as EKS does for a cluster's server container. A route through an
+ * instance that isn't running, or to a connection without a router, is a blackhole, as AWS keeps it.
  *
  * <p>Each program reconciles: it reads the instance's routes as they are when it runs and brings the namespace to
  * them, deleting those of Floci's it no longer has, so programs need no record of what an earlier one did and converge
@@ -31,8 +33,8 @@ import java.util.function.BooleanSupplier;
  * when a route or an association of the VPC changes, or when an instance of it, which a route may go through, comes
  * up or goes.
  *
- * <p>Instances of a VPC none of whose tables has had a route to an instance or a network interface since Floci
- * started are left alone: their namespaces hold none of Floci's routes, so nothing runs for them.
+ * <p>Instances of a VPC none of whose tables has had a route to an instance, a network interface or a peering
+ * connection since Floci started are left alone: their namespaces hold none of Floci's routes, so nothing runs for them.
  */
 final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerManager.NamespaceListener {
 
@@ -54,6 +56,23 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     private final Set<String> queued = ConcurrentHashMap.newKeySet();
     /** Instances whose queued program runs even with no route due: restored ones, which may hold Floci's routes. */
     private final Set<String> reconcile = ConcurrentHashMap.newKeySet();
+    /** The instances and destinations told their route to a peering connection is a blackhole under enforcement. */
+    private final Set<String> warnedUnderEnforcement = ConcurrentHashMap.newKeySet();
+    /**
+     * The routes each running instance's namespace holds from Floci: those its last program that succeeded, since the
+     * namespace came up, reported it set, with the namespace they were set in. A program forgets them before it runs.
+     */
+    private final Map<String, Programmed> programmed = new ConcurrentHashMap<>();
+    /**
+     * The namespace each instance runs in now, numbered from {@link #namespaceNumbers}: a stop, a termination or a
+     * reboot numbers it again, so a program that ran in the namespace before, even one whose result comes back after,
+     * counts for none.
+     */
+    private final Map<String, Long> namespaces = new ConcurrentHashMap<>();
+    private final AtomicLong namespaceNumbers = new AtomicLong();
+
+    /** The routes a program reported it set in the namespace numbered {@code namespace}. */
+    private record Programmed(long namespace, List<VpcRoutes.Entry> routes) {}
     /** Started by the first update, so a service that never has one starts no thread. */
     private ExecutorService updates;
     private boolean closed;
@@ -80,13 +99,35 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     /** Programs the other instances of {@code instance}'s VPC, which no longer route through it. */
     @Override
     public void namespaceGone(Instance instance) {
+        newNamespace(instance);
         if (instance.getState() != null && "terminated".equals(instance.getState().getName())) {
             locks.remove(instance.getInstanceId());
+            namespaces.remove(instance.getInstanceId());
+            programmed.remove(instance.getInstanceId());
+            warnedUnderEnforcement.removeIf(key -> key.startsWith(instance.getInstanceId() + " "));
         }
         if (!enabled.getAsBoolean() || instance.getInstanceId() == null) {
             return;
         }
         updateVpc(instance.getOwnerId(), instance.getRegion(), instance.getVpcId(), instance.getInstanceId());
+    }
+
+    /** Forgets the routes {@code instance}'s namespace held, as its container restarts into a new one. */
+    @Override
+    public void namespaceRestarting(Instance instance) {
+        newNamespace(instance);
+    }
+
+    /** Numbers {@code instance}'s namespace again, as the one it ran in is gone, and forgets its routes. */
+    private void newNamespace(Instance instance) {
+        if (instance.getInstanceId() != null) {
+            namespaces.put(instance.getInstanceId(), namespaceNumbers.incrementAndGet());
+            programmed.remove(instance.getInstanceId());
+        }
+    }
+
+    private long namespaceOf(String instanceId) {
+        return namespaces.computeIfAbsent(instanceId, id -> namespaceNumbers.incrementAndGet());
     }
 
     /**
@@ -113,6 +154,9 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     /** Forgets the VPCs that had routes, as Floci's state is reset. */
     void clear() {
         routedVpcs.clear();
+        programmed.clear();
+        namespaces.clear();
+        warnedUnderEnforcement.clear();
     }
 
     /** Waits until the updates queued so far have run; for tests. */
@@ -202,6 +246,9 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
             if (instance.getState() == null || !"running".equals(instance.getState().getName())) {
                 return;
             }
+            // Until this run reports what it set, the namespace holds none of Floci's routes it can be sure of.
+            programmed.remove(instanceId);
+            long namespace = namespaceOf(instanceId);
             List<VpcRoutes.Entry> routes;
             try {
                 routes = RequestScopes.callAs(instance.getOwnerId(), instance.getRegion(), () -> routesOf(instance));
@@ -232,13 +279,31 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
                         result.get().timedOut() ? "timed out" : result.get().summary());
                 return;
             }
-            String output = (result.get().stdout() + "\n" + result.get().stderr()).trim();
+            String raw = result.get().stdout() + "\n" + result.get().stderr();
+            programmed.put(instanceId, new Programmed(namespace, VpcRoutes.setBy(routes, raw)));
+            String output = VpcRoutes.unsetReports(raw);
             if (!output.isEmpty()) {
                 // A destination with a route that isn't Floci's (the guest's, or a connected subnet's) is left as is.
                 LOG.infov("Programming the routes of EC2 instance {0}: {1}", instanceId, output);
             }
             LOG.debugv("Programmed {0} VPC route(s) for EC2 instance {1}", routes.size(), instanceId);
         }
+    }
+
+    /**
+     * The routes a running {@code instance}'s namespace holds from Floci: those its last program that succeeded, since
+     * the namespace came up, reported it set (none while a program runs, after one failed, or before the first). Not
+     * the routes its table gives it: one a program skipped, left out or kept as the guest's own isn't among them.
+     */
+    Optional<List<VpcRoutes.Entry>> programmedRoutesOf(Instance instance) {
+        if (!enabled.getAsBoolean() || instance.getInstanceId() == null || instance.getState() == null
+                || !"running".equals(instance.getState().getName())) {
+            return Optional.empty();
+        }
+        Programmed last = programmed.get(instance.getInstanceId());
+        Long namespace = namespaces.get(instance.getInstanceId());
+        return Optional.of(last != null && namespace != null && last.namespace() == namespace
+                ? last.routes() : List.of());
     }
 
     /**
@@ -263,7 +328,24 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
                 .map(entry -> entry.gatewayIp() == null || entry.targetInstanceId() == null
                         || isRunning(instance.getOwnerId(), entry.targetInstanceId())
                         ? entry : new VpcRoutes.Entry(entry.destinationCidrBlock(), null, entry.targetInstanceId()))
+                .map(entry -> entry.tunnel() && ec2.isSecurityGroupEnforcementEnabled()
+                        ? unsupportedUnderEnforcement(instance, entry) : entry)
                 .toList();
+    }
+
+    /**
+     * A route to a peering connection as a blackhole, for an instance whose security group firewall would check the
+     * tunnel's packets, from its router's address, against its groups: not supported yet, so dropped, and logged once.
+     */
+    private VpcRoutes.Entry unsupportedUnderEnforcement(Instance instance, VpcRoutes.Entry entry) {
+        if (warnedUnderEnforcement.add(instance.getInstanceId() + " " + entry.destinationCidrBlock() + " "
+                + entry.gatewayIp())) {
+            LOG.warnv("The route {0} of EC2 instance {1} to a VPC peering connection or a transit gateway (router "
+                    + "{2}) is a blackhole: their routers don't route to instances under security group enforcement "
+                    + "yet",
+                    entry.destinationCidrBlock(), instance.getInstanceId(), entry.gatewayIp());
+        }
+        return new VpcRoutes.Entry(entry.destinationCidrBlock(), null, null);
     }
 
     private boolean isRunning(String accountId, String instanceId) {

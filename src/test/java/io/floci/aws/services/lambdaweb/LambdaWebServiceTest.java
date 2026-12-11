@@ -792,6 +792,8 @@ class LambdaWebServiceTest {
                 "{\"StringEqualsIfExists\":{\"aws:PrincipalAccount\":\"000000000000\"}}",
                 "{\"ArnLike\":{\"aws:PrincipalArn\":\"arn:aws:iam::*:role/x\"}}",
                 "{\"StringLike\":{\"aws:PrincipalOrgID\":\"o-*\"}}",
+                "{\"Bool\":{\"aws:PrincipalIsAWSService\":\"false\"}}",
+                "{\"Bool\":{\"aws:PrincipalAccount\":\"000000000000\"}}",
                 "{\"StringEquals\":{\"aws:username\":\"alice\"}}")) {
             assertEquals(blocked, message(() -> service.putResourcePolicy(REGION, missing,
                     policy(conditioned(resource, condition)))), condition);

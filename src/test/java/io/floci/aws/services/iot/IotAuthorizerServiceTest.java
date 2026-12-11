@@ -449,6 +449,20 @@ class IotAuthorizerServiceTest {
         assertTrue(service.listAuthorizers(REGION, null, false, null, 250).items().isEmpty());
     }
 
+    /** IAM reads an authorizer's tags by its ARN, for its {@code aws:ResourceTag} keys, and nothing for any other. */
+    @Test
+    void iamReadsTheTagsOfTheAuthorizerAnArnNames() {
+        ObjectNode request = unsigned();
+        request.putArray("tags").addObject().put("Key", "team").put("Value", "data");
+        String arn = service.createAuthorizer("iam-tags", request, REGION).getAuthorizerArn();
+
+        assertEquals(Map.of("team", "data"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn.replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), service.storedTags(ARN_PREFIX + "absent"));
+        assertEquals(Map.of(), service.storedTags("arn:aws:iot:us-east-1:000000000000:policy/iam-tags"));
+        assertEquals(Map.of(), service.storedTags("arn:aws:sqs:us-east-1:000000000000:authorizer/iam-tags"));
+    }
+
     @Test
     void tagsAreSetAtCreateChangedByArnAndRefusedOnAMissingAuthorizer() {
         ObjectNode request = unsigned();

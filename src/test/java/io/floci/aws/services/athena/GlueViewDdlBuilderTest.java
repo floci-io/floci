@@ -537,6 +537,13 @@ class GlueViewDdlBuilderTest {
     }
 
     @Test
+    void aReferenceSpansACommentAroundItsDotsAndEndsAtOneBetweenTwoNames() {
+        assertEquals(List.of(List.of("lake", "orders"), List.of("lake", "items"), List.of("lake", "users"),
+                        List.of("a"), List.of("b")),
+                GlueViewDdlBuilder.references("lake./* c */orders lake /* c */ . items lake -- c\n.users a /* c */ b"));
+    }
+
+    @Test
     void testTwoDatabasesQualifiedViewsAndSchemaPerDb() {
         Database shopDb = createDatabase("shop");
         Database analyticsDb = createDatabase("analytics");

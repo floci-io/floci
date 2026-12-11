@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.OrganizationsFixture;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.SqsQueueAssertions;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
@@ -838,13 +839,8 @@ class CloudFormationServiceManagedStackSetsIntegrationTest {
     }
 
     private void assertQueueAbsent(String account, String queueName) {
-        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> given()
-                .header("Authorization", auth(account, "sqs"))
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "GetQueueUrl")
-                .formParam("QueueName", queueName)
-                .post("/").then().statusCode(400)
-                .body(containsString("AWS.SimpleQueueService.NonExistentQueue")));
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(
+                () -> SqsQueueAssertions.assertQueueAbsent(queueName, auth(account, "sqs")));
     }
 
     private static String queueTemplate(String queueName) {

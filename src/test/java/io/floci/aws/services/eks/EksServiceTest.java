@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
@@ -23,9 +24,13 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Vpc;
+import io.floci.aws.services.ec2.model.VpcPeeringConnection;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.eks.model.AccessConfig;
@@ -255,6 +260,117 @@ class EksServiceTest {
         clusterRequest.setName(name);
         clusterRequest.setRoleArn("arn:aws:iam::000000000000:role/eks-role");
         eksService.createCluster(clusterRequest);
+    }
+
+    /**
+     * A caller in a VPC peered with the cluster's is given the private endpoint only while the routes Floci programs
+     * carry its traffic to the node and back: the caller is an EC2 instance whose most specific route to the node goes
+     * to a peering connection's router, and the node's most specific route back, from the tables of every subnet of
+     * the cluster, goes to the same connection's router on the cluster's VPC network.
+     */
+    @Test
+    void aPeeredCallerReachesTheNodeOnlyWhileBothWaysRouteThroughTheSameConnection() {
+        String region = "us-east-1";
+        String account = "000000000000";
+        Ec2Service ec2 = spy(realEc2Service());
+        EksClusterManager nodes = mock(EksClusterManager.class);
+        EksService service = new EksService(storageFactory, testConfig(), regionResolver, nodes, ec2,
+                new EksOidcService(storageFactory, JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
+                mock(EksPodIdentityAssociationService.class));
+        Vpc clusterVpc = ec2.createVpc(region, "10.70.0.0/16", false);
+        Vpc callerVpc = ec2.createVpc(region, "10.71.0.0/16", false);
+        Subnet nodeSubnet = ec2.createSubnet(region, clusterVpc.getVpcId(), "10.70.1.0/24", "us-east-1a");
+        Subnet otherClusterSubnet = ec2.createSubnet(region, clusterVpc.getVpcId(), "10.70.2.0/24", "us-east-1b");
+        RouteTable nodeTable = ec2.createRouteTable(region, clusterVpc.getVpcId());
+        ec2.associateRouteTable(region, nodeTable.getRouteTableId(), nodeSubnet.getSubnetId());
+        RouteTable otherTable = ec2.createRouteTable(region, clusterVpc.getVpcId());
+        ec2.associateRouteTable(region, otherTable.getRouteTableId(), otherClusterSubnet.getSubnetId());
+        VpcPeeringConnection pcx = ec2.createVpcPeeringConnection(region, callerVpc.getVpcId(),
+                clusterVpc.getVpcId(), null, null, List.of());
+        String pcxId = pcx.getVpcPeeringConnectionId();
+        ec2.acceptVpcPeeringConnection(region, pcxId);
+        // The connection's router is a container; its address on each VPC's network is given here.
+        doReturn(Optional.of("10.71.255.2")).when(ec2)
+                .vpcPeeringRouterAddress(pcxId, account, region, callerVpc.getVpcId());
+        doReturn(Optional.of("10.70.255.2")).when(ec2)
+                .vpcPeeringRouterAddress(pcxId, account, region, clusterVpc.getVpcId());
+
+        Cluster cluster = new Cluster();
+        cluster.setName("peered");
+        cluster.setArn("arn:aws:eks:us-east-1:" + account + ":cluster/peered");
+        ResourcesVpcConfig vpcConfig = new ResourcesVpcConfig();
+        vpcConfig.setVpcId(clusterVpc.getVpcId());
+        vpcConfig.setSubnetIds(List.of(nodeSubnet.getSubnetId(), otherClusterSubnet.getSubnetId()));
+        cluster.setResourcesVpcConfig(vpcConfig);
+        cluster.setNodePrivateIp("10.70.1.10");
+        cluster.setNodeSubnetId(nodeSubnet.getSubnetId());
+        ClientVpc caller = new ClientVpc(account, region, callerVpc.getVpcId());
+        String callerAddress = "172.17.0.9";
+        VpcRoutes.Entry toTheCluster = new VpcRoutes.Entry("10.70.0.0/16", "10.71.255.2", null, true);
+
+        // The routes the node holds: none back to the caller's VPC yet.
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of()));
+        // No instance there: an ECS task or anything else Floci programs no routes for.
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+        // The instance calls Floci from its bridge address; over the tunnel the node sees its VPC address.
+        Instance instance = new Instance();
+        instance.setInstanceId("i-peered");
+        instance.setPrivateIpAddress("10.71.1.20");
+        doReturn(Optional.of(instance)).when(ec2).instanceAt(account, region, callerVpc.getVpcId(), callerAddress);
+        doReturn(Optional.of(List.of(toTheCluster))).when(ec2).programmedRoutesOf(instance);
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress), "no route back");
+
+        // A route back to the bridge address the instance called from wouldn't carry its traffic.
+        ec2.createRoute(region, otherTable.getRouteTableId(), "10.71.0.0/16", null, null, null, null, null, pcxId);
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("172.17.0.0/16", "10.70.255.2", true))));
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+        // Judged by the routes the node holds, not the tables: the node holds the route back.
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.71.0.0/16", "10.70.255.2", true))));
+        assertTrue(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+
+        // Not while the node holds no programmed routes (not programmed yet, or programming off).
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.empty());
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.71.0.0/16", "10.70.255.2", true))));
+
+        // A more specific route of the caller's to something else, or a blackhole, wins.
+        doReturn(Optional.of(List.of(toTheCluster, new VpcRoutes.Entry("10.70.1.0/24", "10.71.0.5", "i-nat"))))
+                .when(ec2).programmedRoutesOf(instance);
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+        doReturn(Optional.of(List.of(new VpcRoutes.Entry("10.70.0.0/16", null, null)))).when(ec2).programmedRoutesOf(instance);
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+
+        // A tunnel to a router that isn't this connection's on the caller's network.
+        doReturn(Optional.of(List.of(new VpcRoutes.Entry("10.70.0.0/16", "10.71.255.9", null, true)))).when(ec2).programmedRoutesOf(instance);
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+
+        // Another Region, or the cluster's own VPC, is not a peered caller.
+        doReturn(Optional.of(List.of(toTheCluster))).when(ec2).programmedRoutesOf(instance);
+        assertTrue(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+        assertFalse(service.reachesNodeThroughPeering(cluster,
+                new ClientVpc(account, "us-west-2", callerVpc.getVpcId()), callerAddress));
+        assertFalse(service.reachesNodeThroughPeering(cluster,
+                new ClientVpc(account, region, clusterVpc.getVpcId()), callerAddress));
+
+        // A connection whose router isn't on the cluster's network: the node's tunnel isn't to it.
+        doReturn(Optional.empty()).when(ec2).vpcPeeringRouterAddress(pcxId, account, region, clusterVpc.getVpcId());
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+        // A blackhole back.
+        doReturn(Optional.of("10.70.255.2")).when(ec2)
+                .vpcPeeringRouterAddress(pcxId, account, region, clusterVpc.getVpcId());
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.71.0.0/16", null, true))));
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+
+        // A connection deleted, whose router is still there until its removal runs: its tunnel is about to go.
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.71.0.0/16", "10.70.255.2", true))));
+        assertTrue(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
+        ec2.deleteVpcPeeringConnection(region, pcxId);
+        assertFalse(service.reachesNodeThroughPeering(cluster, caller, callerAddress));
     }
 
     /** A service whose requests are in {@code region}, sharing the EC2 service of {@link #eksService}. */
@@ -1366,6 +1482,28 @@ class EksServiceTest {
     }
 
     @Test
+    void listClustersAcceptsBlankAndLowercaseAllIncludeAndRefusesOtherValues() {
+        eksService.createCluster(clusterRequest("cluster-include"));
+
+        assertEquals(List.of("cluster-include"), eksService.listClusters(null, null, null).items());
+        assertEquals(List.of("cluster-include"), eksService.listClusters(null, null, List.of()).items());
+        assertEquals(List.of("cluster-include"), eksService.listClusters(null, null, List.of("")).items());
+        assertEquals(List.of("cluster-include"), eksService.listClusters(null, null, List.of("all")).items());
+
+        for (List<String> invalid : List.of(
+                List.of("ALL"),
+                List.of("All"),
+                List.of("external"),
+                List.of("all", "external"),
+                List.of(" "))) {
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> eksService.listClusters(null, null, invalid));
+            assertEquals("InvalidParameterException", ex.getErrorCode());
+            assertEquals(400, ex.getHttpStatus());
+        }
+    }
+
+    @Test
     void deleteCluster() {
         CreateClusterRequest req = new CreateClusterRequest();
         req.setName("to-delete");
@@ -1587,6 +1725,56 @@ class EksServiceTest {
                 EksService.withReportedDefaults(stored).getResourcesVpcConfig().getControlPlaneEgressMode());
         // Reporting must not write the default onto the live record a concurrent update may be changing.
         assertNull(eksService.describeCluster("egress-legacy").getResourcesVpcConfig().getControlPlaneEgressMode());
+    }
+
+    /**
+     * The running node and Floci's DNS follow a change of private access, from an update or a stack rollback, with
+     * the record as it was saved; an update or a rollback that leaves private access as it is doesn't reach them.
+     */
+    @Test
+    void theRunningNodeFollowsAChangeOfPrivateAccessOnly() {
+        AccountAwareStorageBackend<Cluster> clusterStore =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
+        Cluster running = new Cluster();
+        running.setName("private-running");
+        running.setArn("arn:aws:eks:us-east-1:000000000000:cluster/private-running");
+        running.setStatus(ClusterStatus.ACTIVE);
+        running.setContainerId("k3s-private-running");
+        running.setResourcesVpcConfig(endpointAccess(true, false));
+        clusterStore.putForAccount("000000000000", EksService.clusterKey("us-east-1", "private-running"), running);
+        EksClusterManager clusterManager = mock(EksClusterManager.class);
+        EksAddonService addons = mock(EksAddonService.class);
+        when(addons.recordUpdate(any(), anyString(), any(), any(), any()))
+                .thenReturn(new Update("u", "Successful", "EndpointAccessUpdate", List.of(), 0, List.of()));
+        EksService service = new EksService(fixedStorageFactory(clusterStore), testConfig(false),
+                new RegionResolver("us-east-1", "000000000000"), clusterManager, null,
+                new EksOidcService(fixedStorageFactory(new InMemoryStorage<String, ClusterOidcKey>()),
+                        JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
+                mock(EksPodIdentityAssociationService.class), addons);
+
+        service.updateClusterConfig("private-running", vpcUpdate(endpointAccess(true, true)));
+        verify(clusterManager).endpointAccessChanged(running);
+        assertEquals(Boolean.TRUE, running.getResourcesVpcConfig().getEndpointPrivateAccess());
+        service.updateClusterConfig("private-running", vpcUpdate(endpointAccess(false, true)));
+        verify(clusterManager, times(1)).endpointAccessChanged(any());
+
+        service.restoreClusterConfig("private-running", endpointAccess(true, false), null, null, null);
+        verify(clusterManager, times(2)).endpointAccessChanged(running);
+        assertEquals(Boolean.FALSE, running.getResourcesVpcConfig().getEndpointPrivateAccess());
+        service.restoreClusterConfig("private-running", endpointAccess(true, false), null, null, null);
+        verify(clusterManager, times(2)).endpointAccessChanged(any());
+        // A snapshot without private access names it off, as the stored FALSE does.
+        ResourcesVpcConfig unnamed = endpointAccess(true, false);
+        unnamed.setEndpointPrivateAccess(null);
+        service.restoreClusterConfig("private-running", unnamed, null, null, null);
+        verify(clusterManager, times(2)).endpointAccessChanged(any());
+    }
+
+    private static ResourcesVpcConfig endpointAccess(boolean publicAccess, boolean privateAccess) {
+        ResourcesVpcConfig vpc = new ResourcesVpcConfig();
+        vpc.setEndpointPublicAccess(publicAccess);
+        vpc.setEndpointPrivateAccess(privateAccess);
+        return vpc;
     }
 
     @Test

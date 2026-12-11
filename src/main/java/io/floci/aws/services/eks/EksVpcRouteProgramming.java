@@ -14,7 +14,17 @@ public final class EksVpcRouteProgramming {
 
     private EksVpcRouteProgramming() {}
 
-    public record VpcRouteEntry(String destinationCidrBlock, String gatewayIp) {}
+    /**
+     * A route through {@code gatewayIp}; with {@code tunnel}, a VPC peering connection's router, reached over IP-in-IP
+     * ({@link VpcRoutes.Entry#tunnel}).
+     */
+    public record VpcRouteEntry(String destinationCidrBlock, String gatewayIp, boolean tunnel) {
+
+        /** A route through an instance or a network interface. */
+        public VpcRouteEntry(String destinationCidrBlock, String gatewayIp) {
+            this(destinationCidrBlock, gatewayIp, false);
+        }
+    }
 
     public static boolean isValidIpv4Cidr(String cidr) {
         return VpcRoutes.isValidIpv4Cidr(cidr);
@@ -48,9 +58,14 @@ public final class EksVpcRouteProgramming {
             Cidr4.parse(destination.trim()).ifPresent(cidr -> script.append("ip route del ").append(cidr)
                     .append(" proto boot 2>/dev/null || true\n"));
         }
-        return script.append(VpcRoutes.script(routes.stream()
-                .map(route -> new VpcRoutes.Entry(route.destinationCidrBlock(), route.gatewayIp(), null))
-                .toList(), flociHosts, flociHostsIfResolvable)).toString();
+        return script.append(VpcRoutes.script(scriptEntries(routes), flociHosts, flociHostsIfResolvable)).toString();
+    }
+
+    /** {@code routes} as {@link VpcRoutes#script} takes them. */
+    static List<VpcRoutes.Entry> scriptEntries(List<VpcRouteEntry> routes) {
+        return routes.stream()
+                .map(route -> new VpcRoutes.Entry(route.destinationCidrBlock(), route.gatewayIp(), null, route.tunnel()))
+                .toList();
     }
 
     public static List<RouteTable> findApplicableRouteTables(String vpcId, List<String> subnetIds, List<RouteTable> vpcRouteTables) {
@@ -66,7 +81,7 @@ public final class EksVpcRouteProgramming {
         return VpcRoutes.resolve("EKS cluster " + cluster.getName(), clusterAccountId(cluster), region,
                         applicableTables, ec2Service).stream()
                 .filter(entry -> VpcRoutes.notLinkLocal("EKS cluster " + cluster.getName(), entry))
-                .map(entry -> new VpcRouteEntry(entry.destinationCidrBlock(), entry.gatewayIp()))
+                .map(entry -> new VpcRouteEntry(entry.destinationCidrBlock(), entry.gatewayIp(), entry.tunnel()))
                 .toList();
     }
 

@@ -6,6 +6,7 @@ setup() {
     ROLE_NAME="bats-test-role-$(unique_name)"
     POLICY_ARN=""
     ACCOUNT_ALIAS=""
+    OIDC_ARN=""
 }
 
 teardown() {
@@ -17,6 +18,9 @@ teardown() {
     # An account holds one alias, so a leaked one would fail every later create.
     if [ -n "$ACCOUNT_ALIAS" ]; then
         aws_cmd iam delete-account-alias --account-alias "$ACCOUNT_ALIAS" >/dev/null 2>&1 || true
+    fi
+    if [ -n "$OIDC_ARN" ]; then
+        aws_cmd iam delete-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN" >/dev/null 2>&1 || true
     fi
 }
 
@@ -164,6 +168,58 @@ create_oidc_provider() {
     [ "$thumb" = "1111111111111111111111111111111111111111" ]
 
     aws_cmd iam delete-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN" >/dev/null
+}
+
+@test "IAM: create, get and update OIDC provider trusted identity propagation" {
+    local url="https://oidc.bats.example.com/id/$(date +%s)-$$-tip"
+    local instance_arn="arn:aws:sso:::instance/ssoins-7223b02a5d9f7c8e"
+    local out
+
+    out=$(aws_cmd iam create-open-id-connect-provider \
+        --url "$url" \
+        --client-id-list sts.amazonaws.com \
+        --thumbprint-list 9e99a48a9960b14926bb7f3b02e22da2b0ab7280 \
+        --context-provider 'SubjectSourceKey=sub,SubjectTypeValue=user,KeyDefinitionList=[{SourceKey=dept,TargetKey=department}]' \
+        --identity-center-instance-arn "$instance_arn")
+    OIDC_ARN=$(json_get "$out" '.OpenIDConnectProviderArn')
+
+    run aws_cmd iam get-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN"
+    assert_success
+    [ "$(json_get "$output" '.ContextProvider.SubjectSourceKey')" = "sub" ]
+    [ "$(json_get "$output" '.ContextProvider.SubjectTypeValue')" = "user" ]
+    [ "$(json_get "$output" '.ContextProvider.KeyDefinitionList[0].SourceKey')" = "dept" ]
+    [ "$(json_get "$output" '.ContextProvider.KeyDefinitionList[0].TargetKey')" = "department" ]
+    [ "$(json_get "$output" '.IdentityCenterInstanceArn')" = "$instance_arn" ]
+    [ -n "$(json_get "$output" '.IdentityStoreArn')" ]
+
+    run aws_cmd iam update-open-id-connect-provider \
+        --open-id-connect-provider-arn "$OIDC_ARN" \
+        --remove-identity-center-instance
+    assert_success
+
+    run aws_cmd iam update-open-id-connect-provider \
+        --open-id-connect-provider-arn "$OIDC_ARN" \
+        --context-provider 'SubjectSourceKey=email,SubjectTypeSourceKey=kind'
+    assert_success
+
+    run aws_cmd iam get-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN"
+    assert_success
+    [ "$(json_get "$output" '.ContextProvider.SubjectSourceKey')" = "email" ]
+    [ "$(json_get "$output" '.ContextProvider.SubjectTypeSourceKey')" = "kind" ]
+    [ "$(echo "$output" | jq 'has("IdentityCenterInstanceArn")')" = "false" ]
+    [ "$(echo "$output" | jq 'has("IdentityStoreArn")')" = "false" ]
+
+    run aws_cmd iam update-open-id-connect-provider \
+        --open-id-connect-provider-arn "$OIDC_ARN" \
+        --remove-context-provider
+    assert_success
+
+    run aws_cmd iam get-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN"
+    assert_success
+    [ "$(echo "$output" | jq 'has("ContextProvider")')" = "false" ]
+
+    aws_cmd iam delete-open-id-connect-provider --open-id-connect-provider-arn "$OIDC_ARN" >/dev/null
+    OIDC_ARN=""
 }
 
 @test "IAM: delete OIDC provider" {

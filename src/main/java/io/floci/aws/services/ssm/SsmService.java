@@ -17,6 +17,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
+import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
@@ -58,11 +59,12 @@ import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 @ApplicationScoped
-public class SsmService implements ResourceProvider, StoredResourceArns {
+public class SsmService implements ResourceProvider, StoredResourceArns, PassedRoleLookup {
 
     private static final Logger LOG = Logger.getLogger(SsmService.class);
 
-    private static final String PUBLIC_PARAMETER_PREFIX = "/aws/service/";
+    private static final String PUBLIC_PARAMETER_PATH = "/aws/service";
+    private static final String PUBLIC_PARAMETER_PREFIX = PUBLIC_PARAMETER_PATH + "/";
     private static final String DOCUMENT_PREFIX = "document/";
     private static final String PARAMETER_PREFIX = "parameter/";
     private static final String ASSOCIATION_PREFIX = "association/";
@@ -101,14 +103,20 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
     /**
      * Account-default values for the service settings floci models. AWS rejects
-     * unknown setting ids with ServiceSettingNotFound; so do we.
+     * unknown setting ids with ServiceSettingNotFound; so do we. The Default Host Management
+     * Configuration's role is {@code $None} until an administrator names one, as AWS reads it while
+     * the configuration is off.
      */
     private static final Map<String, String> SERVICE_SETTING_DEFAULTS = Map.of(
             "/ssm/documents/console/public-sharing-permission", "Enable",
             "/ssm/parameter-store/default-parameter-tier", "Standard",
             "/ssm/parameter-store/high-throughput-enabled", "false",
-            "/ssm/managed-instance/activation-tier", "standard"
+            "/ssm/managed-instance/activation-tier", "standard",
+            "/ssm/managed-instance/default-ec2-instance-management-role", "$None"
     );
+
+    /** The resource part of a service setting ARN ahead of the setting id, which supplies the slash. */
+    private static final String SERVICE_SETTING_RESOURCE = "servicesetting";
 
     private final StorageBackend<String, Parameter> parameterStore;
     private final StorageBackend<String, List<ParameterHistory>> historyStore;
@@ -1537,6 +1545,10 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         if (AwsArnUtils.looksLikeArn(name)) {
             return false;
         }
+        return hasStoredParameterByName(name, region);
+    }
+
+    private boolean hasStoredParameterByName(String name, String region) {
         if (parameterStore.get(regionKey(region, name)).isPresent()) {
             return true;
         }
@@ -1597,12 +1609,22 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
             try {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(nameOrArn);
                 if ("ssm".equals(arn.service()) && arn.resource().startsWith("parameter")) {
-                    if (parameterRead && (!arn.resource().startsWith("parameter/")
-                            || arn.resource().startsWith("parameter" + SECRET_REFERENCE_PREFIX)
-                            || !arn.accountId().equals(regionResolver.getAccountId())
-                            || !arn.region().equals(region)
-                            || !arn.partition().equals(regionResolver.partitionForRegion(region)))) {
-                        return nameOrArn;
+                    if (parameterRead) {
+                        if (!arn.resource().startsWith("parameter/")
+                                || arn.resource().startsWith("parameter" + SECRET_REFERENCE_PREFIX)
+                                || !arn.region().equals(region)
+                                || !arn.partition().equals(regionResolver.partitionForRegion(region))) {
+                            return nameOrArn;
+                        }
+                        String candidate = arn.resource().substring("parameter".length());
+                        boolean publicParameter = candidate.startsWith(PUBLIC_PARAMETER_PREFIX)
+                                && !hasStoredParameterByName(candidate, region);
+                        boolean expectedAccount = publicParameter
+                                ? arn.accountId().isEmpty()
+                                : arn.accountId().equals(regionResolver.getAccountId());
+                        if (!expectedAccount) {
+                            return nameOrArn;
+                        }
                     }
                     String name = arn.resource().substring("parameter".length());
                     int separator = name.lastIndexOf(':');
@@ -1644,12 +1666,14 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
-     * The document an association runs: the caller's by its name or ARN, or, by its ARN, one another account shared
-     * with the caller. A document of another account not shared with the caller does not exist for it.
+     * The document an association runs: an AWS-managed Command document by its name, the caller's by its
+     * name or ARN, or, by its ARN, one another account shared with the caller. A document of another
+     * account not shared with the caller does not exist for it.
      */
     private SsmDocument associatedDocument(String nameOrArn, String region) {
         if (!AwsArnUtils.looksLikeArn(nameOrArn)) {
-            return requireOwnedDocument(nameOrArn, region);
+            return BuiltinAwsDocuments.findAssociable(nameOrArn)
+                    .orElseGet(() -> requireOwnedDocument(nameOrArn, region));
         }
         AwsArnUtils.Arn arn;
         try {
@@ -1680,11 +1704,36 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
     }
 
     public Optional<SsmDocument> findDocument(String name, String region) {
-        return BuiltinSessionDocuments.find(name).or(() -> findOwnedDocument(name, region));
+        return BuiltinAwsDocuments.find(name).or(() -> findOwnedDocument(name, region));
+    }
+
+    /**
+     * The content of the Automation runbook an automation runs, by the name or ARN its request gives, at the version it
+     * gives (the document's current one for none, {@code $DEFAULT} or {@code $LATEST}), for the {@code iam:PassRole}
+     * check of the role its {@code assumeRole} gives; empty for a document the caller cannot run, one of another type,
+     * or a version whose content Floci did not keep.
+     */
+    @Override
+    public Optional<String> runbook(String name, String version, String region) {
+        SsmDocument document;
+        try {
+            document = associatedDocument(name, region);
+        } catch (AwsException expected) {
+            // A runbook the caller cannot run passes no role: the operation refuses the request for it on its own.
+            return Optional.empty();
+        }
+        if (!"Automation".equals(document.getDocumentType())) {
+            return Optional.empty();
+        }
+        if (version == null || "$DEFAULT".equals(version) || "$LATEST".equals(version)
+                || version.equals(String.valueOf(document.getDocumentVersion()))) {
+            return Optional.ofNullable(document.getContent());
+        }
+        return Optional.ofNullable(document.getContentForVersion(version));
     }
 
     public static String documentArn(String region, String accountId, String name) {
-        String owner = BuiltinSessionDocuments.contains(name) ? "" : accountId;
+        String owner = BuiltinAwsDocuments.contains(name) ? "" : accountId;
         return AwsArnUtils.Arn.of("ssm", region, owner, DOCUMENT_PREFIX + name).toString();
     }
 
@@ -1712,7 +1761,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
     public synchronized SsmDocument createDocument(String name, String content, String documentType,
                                                    Map<String, String> tags, String region) {
         validateTagKeys(tags);
-        if (BuiltinSessionDocuments.contains(name)) {
+        if (BuiltinAwsDocuments.contains(name)) {
             throw new AwsException("InvalidDocumentName", "Document name " + name + " is reserved.", 400);
         }
         String storageKey = regionKey(region, name);
@@ -1794,7 +1843,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
                 d.setOwner(accountId);
             }
         }
-        docs.addAll(BuiltinSessionDocuments.list());
+        docs.addAll(BuiltinAwsDocuments.list());
         if (filters == null || filters.isEmpty()) {
             return docs;
         }
@@ -1822,7 +1871,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         return switch (filterValue.toLowerCase(Locale.ROOT)) {
             case "all" -> true;
             case "self", "private" -> accountId.equals(documentOwner);
-            case "amazon" -> BuiltinSessionDocuments.OWNER.equals(documentOwner);
+            case "amazon" -> BuiltinAwsDocuments.OWNER.equals(documentOwner);
             case "public", "thirdparty" -> false;
             default -> filterValue.equals(documentOwner);
         };
@@ -2129,13 +2178,28 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
      * Read a service setting for the calling account. Never-customized settings
      * report their account default with status "Default".
      */
-    public ServiceSetting getServiceSetting(String settingId, String region) {
+    public ServiceSetting getServiceSetting(String settingIdOrArn, String region) {
+        String settingId = resolveSettingId(settingIdOrArn, region);
         String defaultValue = requireKnownSetting(settingId);
         return serviceSettingStore.get(settingKey(region, settingId))
+                .map(stored -> withCurrentArn(stored, region))
                 .orElseGet(() -> defaultSetting(settingId, defaultValue, region));
     }
 
-    public void updateServiceSetting(String settingId, String settingValue, String region) {
+    /**
+     * A stored setting reports the ARN this request would mint, not the one saved with it: a record
+     * customized before ARNs followed the deployment's partition holds an {@code aws} ARN, which
+     * this request would then refuse as {@code SettingId}.
+     */
+    private ServiceSetting withCurrentArn(ServiceSetting stored, String region) {
+        ServiceSetting setting = new ServiceSetting(stored.getSettingId(), stored.getSettingValue(),
+                settingArn(stored.getSettingId(), region), stored.getStatus(), stored.getLastModifiedUser());
+        setting.setLastModifiedDate(stored.getLastModifiedDate());
+        return setting;
+    }
+
+    public void updateServiceSetting(String settingIdOrArn, String settingValue, String region) {
+        String settingId = resolveSettingId(settingIdOrArn, region);
         requireKnownSetting(settingId);
         ServiceSetting setting = new ServiceSetting(settingId, settingValue,
                 settingArn(settingId, region), "Customized",
@@ -2143,17 +2207,50 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         serviceSettingStore.put(settingKey(region, settingId), setting);
     }
 
-    public ServiceSetting resetServiceSetting(String settingId, String region) {
+    public ServiceSetting resetServiceSetting(String settingIdOrArn, String region) {
+        String settingId = resolveSettingId(settingIdOrArn, region);
         String defaultValue = requireKnownSetting(settingId);
         serviceSettingStore.delete(settingKey(region, settingId));
         return defaultSetting(settingId, defaultValue, region);
     }
 
+    /**
+     * AWS takes {@code SettingId} as either the bare id ({@code /ssm/parameter-store/...}) or the
+     * setting's full ARN, which is what the Terraform provider sends. An ARN resolves to its id
+     * only when it names this caller's partition, region and account; AWS answers every other
+     * ARN with a ValidationException, worded per failure as below and checked in this order.
+     */
+    private String resolveSettingId(String settingIdOrArn, String region) {
+        if (!AwsArnUtils.looksLikeArn(settingIdOrArn)) {
+            return settingIdOrArn;
+        }
+        if (!AwsArnUtils.isArn(settingIdOrArn)) {
+            throw new AwsException("ValidationException", "Invalid arn: " + settingIdOrArn, 400);
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(settingIdOrArn);
+        if (!arn.resource().startsWith(SERVICE_SETTING_RESOURCE)) {
+            throw new AwsException("ValidationException",
+                    "Invalid settingId in ARN format. Relative Id must start with \" servicesetting\" . ", 400);
+        }
+        boolean callersSetting = "ssm".equals(arn.service())
+                && arn.region().equals(region)
+                && arn.partition().equals(regionResolver.partitionForRegion(region))
+                && arn.accountId().equals(regionResolver.getAccountId());
+        if (!callersSetting) {
+            throw new AwsException("ValidationException", "Invalid settingId : " + settingIdOrArn + ".", 400);
+        }
+        String settingId = arn.resource().substring(SERVICE_SETTING_RESOURCE.length());
+        if (!settingId.startsWith("/")) {
+            throw new AwsException("ValidationException",
+                    "The setting id must have fully qualified setting path.", 400);
+        }
+        return settingId;
+    }
+
     private String requireKnownSetting(String settingId) {
         String defaultValue = SERVICE_SETTING_DEFAULTS.get(settingId);
         if (defaultValue == null) {
-            throw new AwsException("ServiceSettingNotFound",
-                    "The specified service setting was not found: " + settingId, 400);
+            throw new AwsException("ServiceSettingNotFound", null, 400);
         }
         return defaultValue;
     }
@@ -2173,7 +2270,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
 
     private String settingArn(String settingId, String region) {
         // Setting ids begin with "/", so concatenation yields .../servicesetting/ssm/...
-        return AwsArnUtils.Arn.of("ssm", region, regionResolver.getAccountId(), "servicesetting" + settingId).toString();
+        return regionResolver.buildArn("ssm", region, SERVICE_SETTING_RESOURCE + settingId);
     }
 
     private static String regionKey(String region, String name) {
@@ -2248,10 +2345,25 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
                         regionKey(parsed.region(), parsed.resource().substring(DOCUMENT_PREFIX.length()))).isPresent();
     }
 
+    private static boolean isPublicParameterPath(String path) {
+        return path != null && (path.equals(PUBLIC_PARAMETER_PATH) || path.startsWith(PUBLIC_PARAMETER_PREFIX));
+    }
+
+    private boolean hasPublicParametersUnderPath(String path, String region) {
+        if (imageCatalog == null || !isPublicParameterPath(path)) {
+            return false;
+        }
+        String normalizedPath = path.endsWith("/") ? path : path + "/";
+        return imageCatalog.publicParameterNames().stream()
+                .anyMatch(candidate -> candidate.startsWith(normalizedPath)
+                        && publicParameter(candidate, region).isPresent());
+    }
+
     /**
      * The {@code parameter/<name>} ARN a legacy {@code parameter<name>} ARN of the caller's partition, Region and
-     * account names, which the tagging operations act on as {@link #parameterTagName} reads it, or the ARN of an
-     * AWS-owned Session document. Other resource identifiers use their regular ARN template.
+     * account names, which the tagging operations act on as {@link #parameterTagName} reads it, the account-less ARN
+     * of a public image-catalog parameter or path under {@code /aws/service} that no stored parameter takes, or the ARN
+     * of an AWS-owned managed document. Other resource identifiers use their regular ARN template.
      */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
@@ -2259,7 +2371,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
             return Optional.empty();
         }
         String name = names.getFirst();
-        if ("document".equals(type) && BuiltinSessionDocuments.contains(name)) {
+        if ("document".equals(type) && BuiltinAwsDocuments.contains(name)) {
             return Optional.of(documentArn(region, regionResolver.getAccountId(), name));
         }
         if (!"parameter".equals(type)) {
@@ -2267,7 +2379,21 @@ public class SsmService implements ResourceProvider, StoredResourceArns {
         }
         String arn = withLegacyParameterSlash(name, regionResolver.partitionForRegion(region), region,
                 regionResolver.getAccountId());
-        return arn == null || arn.equals(name) ? Optional.empty() : Optional.of(arn);
+        if (arn != null && !arn.equals(name)) {
+            return Optional.of(arn);
+        }
+        String fullName = "/" + name;
+        if (isPublicParameterPath(fullName) && !hasStoredParameterByName(fullName, region)) {
+            Optional<Parameter> catalogParameter = publicParameter(fullName, region);
+            if (catalogParameter.isPresent()) {
+                return Optional.of(catalogParameter.get().getArn());
+            }
+            if (!hasStoredParametersUnderPath(fullName, region)
+                    && hasPublicParametersUnderPath(fullName, region)) {
+                return Optional.of(AwsArnUtils.Arn.of("ssm", region, "", parameterResource(fullName)).toString());
+            }
+        }
+        return Optional.empty();
     }
 
     @Override

@@ -63,19 +63,25 @@ public class LambdaUrlInvocationController {
 
     private static final Logger LOG = Logger.getLogger(LambdaUrlInvocationController.class);
     private static final int FUNCTION_ERROR_STATUS = 502;
+    /** What Lambda answers an invocation its checks refuse, whatever the auth type. */
+    private static final String FORBIDDEN_MESSAGE = "Forbidden. For troubleshooting Function URL authorization "
+            + "issues, see: https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html";
 
     private final LambdaService lambdaService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final RequestContext requestContext;
+    private final LambdaUrlAuthorizer urlAuthorizer;
 
     @Inject
     public LambdaUrlInvocationController(LambdaService lambdaService, RegionResolver regionResolver,
-                                         ObjectMapper objectMapper, RequestContext requestContext) {
+                                         ObjectMapper objectMapper, RequestContext requestContext,
+                                         LambdaUrlAuthorizer urlAuthorizer) {
         this.lambdaService = lambdaService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.requestContext = requestContext;
+        this.urlAuthorizer = urlAuthorizer;
     }
 
     @GET
@@ -155,6 +161,9 @@ public class LambdaUrlInvocationController {
                 && headers.getHeaderString("Origin") != null
                 && headers.getHeaderString("Access-Control-Request-Method") != null) {
             return withCors(Response.ok().build(), cors, headers);
+        }
+        if (!urlAuthorizer.allows(urlConfig, headers, uriInfo)) {
+            return withCors(forbidden(), cors, headers);
         }
 
         String requestId = UUID.randomUUID().toString();
@@ -375,6 +384,17 @@ public class LambdaUrlInvocationController {
      */
     private Response buildFunctionErrorResponse(InvokeResult result) {
         return Response.status(FUNCTION_ERROR_STATUS).build();
+    }
+
+    /**
+     * Lambda's answer to an invocation its checks refuse: "users get a 403 Forbidden error code when they try to
+     * invoke your function URL".
+     */
+    private Response forbidden() {
+        return Response.status(403).type(MediaType.APPLICATION_JSON)
+                .header("x-amzn-ErrorType", "AccessDeniedException")
+                .entity(objectMapper.createObjectNode().put("Message", FORBIDDEN_MESSAGE).toString())
+                .build();
     }
 
     private String jsonMessage(String message) {

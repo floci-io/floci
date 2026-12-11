@@ -17,6 +17,7 @@ import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -93,7 +94,16 @@ public final class CfnStackWaits {
     }
 
     public static StackState awaitStatus(String stackName, String expectedStatus, String authorization) {
-        long deadline = System.currentTimeMillis() + 10_000;
+        return awaitStatus(stackName, expectedStatus, authorization, Duration.ofSeconds(10));
+    }
+
+    /** Like {@link #awaitStatus(String, String)}, with a caller-supplied timeout. */
+    public static StackState awaitStatusWithin(String stackName, String expectedStatus, Duration timeout) {
+        return awaitStatus(stackName, expectedStatus, null, timeout);
+    }
+
+    private static StackState awaitStatus(String stackName, String expectedStatus, String authorization, Duration timeout) {
+        long deadline = System.currentTimeMillis() + timeout.toMillis();
         StackState last = new StackState(null, "");
         while (System.currentTimeMillis() < deadline) {
             RequestSpecification request = given()
@@ -121,7 +131,7 @@ public final class CfnStackWaits {
                 throw new AssertionError("Interrupted while waiting for stack " + stackName, e);
             }
         }
-        fail("Stack " + stackName + " did not reach " + expectedStatus + " within ten seconds, last: " + last);
+        fail("Stack " + stackName + " did not reach " + expectedStatus + " within " + timeout + ", last: " + last);
         return last;
     }
 
@@ -248,6 +258,14 @@ public final class CfnStackWaits {
     private static String text(Node event, String name) {
         Node child = event.getNode(name);
         return child == null ? "" : child.value();
+    }
+
+    /** Deletes an authenticated stack by name, waits for the name to disappear, and checks the retained stack by ID. */
+    public static void deleteStackAndVerifyStatus(String stackName, String stackId, String authorization) {
+        deleteStack(stackName, authorization);
+        XmlPath retained = CfnRequests.describe(stackId, authorization);
+        assertThat(retained.getString("DescribeStacksResponse.DescribeStacksResult.Stacks.member.StackStatus"),
+                equalTo("DELETE_COMPLETE"));
     }
 
     public static void deleteStack(String stackName) {

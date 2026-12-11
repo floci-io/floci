@@ -8,7 +8,6 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
-import software.amazon.awssdk.regions.RegionMetadata;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.apigatewayv2.model.ApiGatewayV2Exception;
 import software.amazon.awssdk.services.apigatewayv2.model.AuthorizerType;
@@ -128,10 +127,8 @@ class ApiGatewayV2ManagementTest {
         assertThat(apiId).isNotBlank();
         assertThat(response.name()).startsWith("http-api-");
         assertThat(response.protocolType()).isEqualTo(ProtocolType.HTTP);
-        RegionMetadata metadata = TestFixtures.region().metadata();
-        String dnsSuffix = metadata == null ? "amazonaws.com" : metadata.partition().dnsSuffix();
-        assertThat(response.apiEndpoint())
-                .contains(apiId + ".execute-api." + TestFixtures.region().id() + "." + dnsSuffix);
+        assertThat(response.apiEndpoint()).contains(
+                apiId + ".execute-api." + TestFixtures.region().id() + "." + TestFixtures.dnsSuffix());
         assertThat(response.createdDate()).isNotNull();
     }
 

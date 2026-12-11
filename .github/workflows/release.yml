@@ -161,7 +161,10 @@ jobs:
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline"
+        # Left to itself native-image takes 75% of the runner's 16 GB as heap, and the build has
+        # filled it and taken the runner down. With 10 GB it collects earlier, and a build that
+        # needs more fails with an OutOfMemoryError in the log.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=10g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline"
 
       - name: Check the x86-64 ISA level of the binary
         # The image and the release asset must run on x86-64-v2 CPUs. The runner's CPU has v3, so

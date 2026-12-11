@@ -173,7 +173,7 @@ public class PipesTargetInvoker {
         }
         // API destination, API Gateway and Step Functions Express enrichments are valid on AWS but
         // not emulated here. Fail rather than silently delivering the unenriched payload — the
-        // caller routes the batch to the pipe's dead-letter queue.
+        // caller fails the batch, which is retried or dead-lettered as its source handles failures.
         throw new AwsException("InternalException",
                 "Pipe " + pipe.getName() + " uses an unsupported enrichment type (only Lambda is "
                         + "emulated): " + enrichment, 500);
@@ -185,7 +185,7 @@ public class PipesTargetInvoker {
         InvokeResult result = lambdaService.invoke(
                 fnRegion, fnName, payload.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
         // A target Lambda that returns a FunctionError is a failed delivery, not a success — surface it
-        // so the caller routes the source record to the DLQ instead of silently consuming it.
+        // so the caller retries it or routes it to the DLQ instead of silently consuming it.
         if (result.getFunctionError() != null) {
             throw new AwsException("InternalException",
                     "Pipe target Lambda " + fnName + " returned an error: " + result.getFunctionError(), 500);
@@ -221,6 +221,11 @@ public class PipesTargetInvoker {
         String topicRegion = extractRegionFromArn(arn, region);
         snsService.publish(arn, null, payload, "Pipes", topicRegion);
         LOG.debugv("Pipe delivered to SNS: {0}", arn);
+    }
+
+    /** Publishes a stream source's dead-letter message to an SNS topic, without a subject, as AWS does. */
+    void publishDeadLetter(String arn, String message, String region) {
+        snsService.publish(arn, null, message, null, extractRegionFromArn(arn, region));
     }
 
     private void invokeKinesis(String arn, String payload, String region, JsonNode tp, String event) {

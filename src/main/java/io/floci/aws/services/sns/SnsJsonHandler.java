@@ -20,7 +20,6 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -335,30 +334,23 @@ public class SnsJsonHandler {
 
     private Response handlePublishBatch(JsonNode request, String region) {
         String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
-        List<Map<String, Object>> entries = new ArrayList<>();
-        List<String[]> entryAttributeFailures = new ArrayList<>();
+        List<Map<String, Object>> entries = null;
 
         JsonNode entriesNode = request.path("PublishBatchRequestEntries");
         if (entriesNode.isArray()) {
+            entries = new ArrayList<>();
             for (JsonNode entryNode : entriesNode) {
-                String id = JsonNodes.asText(entryNode.path("Id"), null);
                 Map<String, Object> entry = new HashMap<>();
-                entry.put("Id", id);
+                entry.put("Id", JsonNodes.asText(entryNode.path("Id"), null));
                 entry.put("Message", JsonNodes.asText(entryNode.path("Message"), null));
                 entry.put("Subject", JsonNodes.asText(entryNode.path("Subject"), null));
+                entry.put("MessageStructure", JsonNodes.asText(entryNode.path("MessageStructure"), null));
                 entry.put("MessageGroupId", JsonNodes.asText(entryNode.path("MessageGroupId"), null));
                 entry.put("MessageDeduplicationId", JsonNodes.asText(entryNode.path("MessageDeduplicationId"), null));
 
                 JsonNode attrsNode = entryNode.path("MessageAttributes");
                 if (attrsNode.isObject()) {
-                    try {
-                        entry.put("MessageAttributes", SnsMessageAttributes.parse(attrsNode));
-                    } catch (AwsException e) {
-                        // Real AWS SNS surfaces per-entry attribute errors as Failed entries
-                        // and keeps processing the rest of the batch, instead of aborting.
-                        entryAttributeFailures.add(new String[]{id, e.getErrorCode(), e.getMessage(), "true"});
-                        continue;
-                    }
+                    entry.put("MessageAttributes", SnsMessageAttributes.parse(attrsNode));
                 }
 
                 entries.add(entry);
@@ -376,9 +368,7 @@ public class SnsJsonHandler {
             successful.add(item);
         }
         ArrayNode failed = response.putArray("Failed");
-        List<String[]> allFailed = new ArrayList<>(result.failed());
-        allFailed.addAll(entryAttributeFailures);
-        for (String[] f : allFailed) {
+        for (String[] f : result.failed()) {
             ObjectNode item = objectMapper.createObjectNode();
             item.put("Id", f[0]);
             item.put("Code", f[1]);

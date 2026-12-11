@@ -29,8 +29,7 @@ public final class RequestChecks {
     /**
      * The checks a JSON request for {@code operation}, as {@code <namespace>:<Operation>}, needs in the partition,
      * Region and account given, {@code stored} finding what it names by name ({@link StoredResourceArns}); none for an
-     * operation the request-resource table does not read. A role given by name is the account's of that name. An
-     * operation passing roles read by hand, from a request of its own, is not read here, and fails, as does a tagged
+     * operation the request-resource table does not read. A role given by name is the account's of that name. A tagged
      * request whose tags need any one of several tagging actions ({@link TagOnCreate.Tagging#anyTagging}), which no
      * list of checks that must all pass can say.
      */
@@ -68,27 +67,36 @@ public final class RequestChecks {
         }
         checks.addAll(passedRoles(operation, body, partition, region, accountId, roles));
         for (String tagAction : tagging.map(TagOnCreate.Tagging::actions).orElse(List.of())) {
-            // A create tags the resource it makes, not the parent it makes it in, as the filter checks it.
-            List<String> created = RequestResources.created(operation, tagAction, body, partition, region, accountId);
-            List<String> made = created.isEmpty() ? resources : created;
-            for (TagOnCreate.TagSet set : tagging.get().checked()) {
-                Map<String, List<String>> context = TagOnCreate.conditionContext(tagging.get(), tagAction, set,
-                        operation);
-                for (String resource : TagOnCreate.resources(tagging.get(), operation, set, partition, region,
-                        accountId, made)) {
-                    checks.add(new Check(tagAction, resource, Map.copyOf(context)));
-                }
-            }
+            checks.addAll(tagChecks(operation, body, tagging.get(), tagAction, tagging.get().checked(), resources,
+                    partition, region, accountId));
+        }
+        // A member AWS checks a tagging action of its own for is checked for that action alone, as the filter does.
+        for (TagOnCreate.Scoped scoped : tagging.map(TagOnCreate.Tagging::scoped).orElse(List.of())) {
+            checks.addAll(tagChecks(operation, body, tagging.get(), scoped.action(), scoped.sets(), resources,
+                    partition, region, accountId));
         }
         return List.copyOf(checks);
+    }
+
+    /** {@code tagAction} for each of {@code sets}, on the resources each goes to. */
+    private static List<Check> tagChecks(String operation, JsonNode body, TagOnCreate.Tagging tagging,
+                                         String tagAction, List<TagOnCreate.TagSet> sets, List<String> resources,
+                                         String partition, String region, String accountId) {
+        List<String> created = RequestResources.created(operation, tagAction, body, partition, region, accountId);
+        List<Check> checks = new ArrayList<>();
+        for (TagOnCreate.TagCheck check : TagOnCreate.checks(tagging, operation, tagAction, sets, created, resources,
+                partition, region, accountId)) {
+            check.resources().forEach(resource -> checks.add(new Check(tagAction, resource,
+                    Map.copyOf(check.context()))));
+        }
+        return checks;
     }
 
     /**
      * {@code iam:PassRole} on each role a JSON request for {@code operation} passes (the table is keyed by operation,
      * as the Service Reference lists it, not by the action it is authorized as), with {@code iam:PassedToService} where AWS names the service ({@link PassedRoles}), the
      * roles found by {@code roles} in the partition, Region and account given; without it a role given by name is the
-     * account's of that name and a resource holding roles holds none. An operation passing roles read by hand from a
-     * request of its own, and not from a body, fails.
+     * account's of that name and a resource holding roles holds none.
      */
     public static List<Check> passedRoles(String operation, JsonNode body, String partition, String region,
                                           String accountId, PassedRoleLookups roles) {

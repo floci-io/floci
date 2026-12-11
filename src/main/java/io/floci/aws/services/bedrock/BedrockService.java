@@ -39,6 +39,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /**
  * Amazon Bedrock control plane (signing name {@code bedrock}). Guardrails are
@@ -505,6 +506,31 @@ public class BedrockService implements ResourceProvider {
 
     public String foundationModelArn(String modelId, String region) {
         return regionResolver.buildArn("bedrock", region, "", FOUNDATION_MODEL_PREFIX + modelId);
+    }
+
+    /**
+     * The ARNs of the inference target {@code modelId} names in the Region, by its id or its ARN: an inference
+     * profile Floci holds and the foundation model of each Region it routes to, which AWS checks a request naming the
+     * profile on as well; otherwise the model the runtime invokes, which takes any identifier: the ARN given, or the
+     * Region's foundation model of the id given, whether or not the catalog lists it.
+     */
+    public List<String> inferenceTargetArns(String modelId, String region) {
+        Optional<InferenceProfileView> profile = heldProfile(modelId, region);
+        if (profile.isPresent()) {
+            return Stream.concat(Stream.of(profile.get().inferenceProfileArn()), profile.get().models().stream())
+                    .distinct().toList();
+        }
+        return List.of(arnOf(modelId) != null ? modelId : foundationModelArn(modelId, region));
+    }
+
+    /** The inference profile Floci holds of an identifier, or empty for one naming none. */
+    private Optional<InferenceProfileView> heldProfile(String identifier, String region) {
+        try {
+            return Optional.of(getInferenceProfile(identifier, region));
+        } catch (AwsException expected) {
+            // The lookup refuses an identifier naming no profile Floci holds, which then names a model instead.
+            return Optional.empty();
+        }
     }
 
     private static InferenceProfileView applicationProfileView(ApplicationInferenceProfile profile) {

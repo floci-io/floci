@@ -42,6 +42,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -60,15 +61,18 @@ class RedshiftDataServiceTest {
     private SpectrumQueryPreparation preparation;
     private RedshiftDataExecutor executor;
     private RedshiftDataConnectionFactory factory;
+    private RedshiftDataResourceResolver resolver;
 
     @BeforeEach
     void setUp() throws Exception {
         jdbcUrl = "jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE";
 
-        RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        resolver = mock(RedshiftDataResourceResolver.class);
+        RedshiftDataResourceResolver.DatabaseTarget target = new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "127.0.0.1", 5439, "dev", "admin", "x",
-                new SpectrumSession("000000000000", "000000000000:wh", "dev", List.of(), false)));
+                new SpectrumSession("000000000000", "000000000000:wh", "dev", List.of(), false));
+        when(resolver.resolve(any(), any())).thenReturn(target);
+        when(resolver.resolve(any(), any(), any())).thenReturn(target);
 
         factory = mock(RedshiftDataConnectionFactory.class);
         when(factory.open(any())).thenAnswer(inv -> JdbcConnections.open(jdbcUrl, "sa", ""));
@@ -121,6 +125,20 @@ class RedshiftDataServiceTest {
             ObjectNode result = service.getStatementResult(idOf(id));
             assertEquals("saved_job", result.path("Records").get(0).get(1).path("stringValue").asString());
         }
+    }
+
+    @Test
+    void aStatementRunWithATargetsRoleResolvesItsDatabaseUserFromThatRole() {
+        String role = "arn:aws:iam::000000000000:role/TargetRole";
+        ObjectNode batch = req("unused");
+        batch.putArray("Sqls").add("SELECT 1");
+
+        service.executeStatement(req("SELECT 1"), REGION, role);
+        service.batchExecuteStatement(batch, REGION, role);
+        service.executeStatement(req("SELECT 1"), REGION);
+
+        verify(resolver, times(2)).resolve(any(), eq(REGION), eq(role));
+        verify(resolver).resolve(any(), eq(REGION), isNull());
     }
 
     @Test

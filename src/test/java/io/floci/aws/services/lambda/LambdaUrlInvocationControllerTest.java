@@ -47,7 +47,14 @@ class LambdaUrlInvocationControllerTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("100000000012");
         return new LambdaUrlInvocationController(
-                lambdaService, regionResolver, JacksonConfig.jsonMapper(), new RequestContext());
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), new RequestContext(), allowingAuthorizer());
+    }
+
+    /** Lets every invocation through, as with IAM enforcement off. */
+    private static LambdaUrlAuthorizer allowingAuthorizer() {
+        LambdaUrlAuthorizer authorizer = mock(LambdaUrlAuthorizer.class);
+        when(authorizer.allows(any(), any(), any())).thenReturn(true);
+        return authorizer;
     }
 
     private HttpHeaders headersWith(String contentType) {
@@ -97,7 +104,7 @@ class LambdaUrlInvocationControllerTest {
         when(regionResolver.getAccountId()).thenReturn(accountId);
         RequestContext requestContext = new RequestContext();
         LambdaUrlInvocationController controller = new LambdaUrlInvocationController(
-                lambdaService, regionResolver, JacksonConfig.jsonMapper(), requestContext);
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), requestContext, allowingAuthorizer());
 
         HttpHeaders headers = mock(HttpHeaders.class);
         when(headers.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());

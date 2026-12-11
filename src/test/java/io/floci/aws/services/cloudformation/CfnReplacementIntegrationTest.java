@@ -253,6 +253,11 @@ class CfnReplacementIntegrationTest {
                         DDB_KEYS + ", \"TableName\": \"repl-ddb-removed\"", DDB_KEYS, "True", false, null),
                 createOnlyRow("ECS cluster explicit ClusterName removed", "", "", "AWS::ECS::Cluster",
                         json("'ClusterName': 'repl-ecs-named'"), "", "True", false, null),
+                createOnlyRow("IAM instance profile explicit InstanceProfileName removed",
+                        json("'Role': {'Type': 'AWS::IAM::Role', 'Properties': {'AssumeRolePolicyDocument':"
+                                + " {'Version': '2012-10-17', 'Statement': []}}}"), "", "AWS::IAM::InstanceProfile",
+                        json("'InstanceProfileName': 'repl-iam-profile-named', 'Roles': [{'Ref': 'Role'}]"),
+                        json("'Roles': [{'Ref': 'Role'}]"), "True", false, null),
                 new Row("log group given a Properties block that sets its name",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\"}}}",
                         "{\"Resources\": {\"Subject\": {\"Type\": \"AWS::Logs::LogGroup\","

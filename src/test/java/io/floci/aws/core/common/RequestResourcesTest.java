@@ -53,6 +53,43 @@ class RequestResourcesTest {
     };
 
     @Test
+    void sqsGetQueueUrlNamesTheOwnerAndIgnoresAnUnrelatedQueueUrl() {
+        String request = """
+                {"QueueName":"orders","QueueUrl":"http://localhost/111122223333/decoy",
+                 "QueueOwnerAWSAccountId":"111122223333"}
+                """;
+        assertEquals(List.of("arn:aws:sqs:us-east-1:111122223333:orders"),
+                of("sqs:GetQueueUrl", json(request)));
+        assertEquals(List.of("arn:aws:sqs:us-east-1:000000000000:orders"),
+                of("sqs:CreateQueue", json(request)));
+        assertEquals(List.of("arn:aws:sqs:us-east-1:111122223333:orders"),
+                of("sqs:GetQueueUrl", form("QueueName=orders&QueueOwnerAWSAccountId=111122223333")));
+    }
+
+    @Test
+    void sqsQueueOwnerDefaultsToTheCallerAndKeepsTheRequestPartition() {
+        for (String request : List.of("{\"QueueName\":\"orders\"}",
+                "{\"QueueName\":\"orders\",\"QueueOwnerAWSAccountId\":\"\"}",
+                "{\"QueueName\":\"orders\",\"QueueOwnerAWSAccountId\":null}")) {
+            assertEquals(List.of("arn:aws:sqs:us-east-1:000000000000:orders"),
+                    of("sqs:GetQueueUrl", json(request)));
+        }
+        assertEquals(List.of("arn:aws-us-gov:sqs:us-gov-west-1:111122223333:orders"),
+                RequestResources.of("sqs:GetQueueUrl",
+                        form("QueueName=orders&QueueOwnerAWSAccountId=111122223333"),
+                        "aws-us-gov", "us-gov-west-1", "000000000000"));
+    }
+
+    @Test
+    void sqsMalformedOwnerNamesNoResourceForTheHandlerToUse() {
+        assertEquals(List.of(), of("sqs:GetQueueUrl",
+                form("QueueName=orders&QueueOwnerAWSAccountId=not-an-account")));
+        assertEquals(List.of(), of("sqs:GetQueueUrl",
+                json("{\"QueueName\":\"orders\",\"QueueOwnerAWSAccountId\":\"not-an-account\"}")));
+    }
+
+
+    @Test
     void detachFindsBothAttachmentEndpointsAndKeepsTypedMissingFallbacks() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
         StoredResourceArns stored = mock(StoredResourceArns.class);
@@ -203,6 +240,32 @@ class RequestResourcesTest {
         when(absentQuery.getUriInfo().getRequestUri()).thenReturn(URI.create("http://localhost/tags"));
         when(absentQuery.getUriInfo().getBaseUri()).thenReturn(URI.create("http://localhost/"));
         assertEquals(List.of(), of("controltower:ListTagsForResource", absentQuery));
+    }
+
+    /**
+     * A REST request on an older API version's route of an operation the latest has is read as the latest reads it,
+     * as the latest's handler serves it: Lambda's GetFunction on {@code /2014-11-13/} takes a partial ARN in its
+     * FunctionName as on {@code /2015-03-31/}.
+     */
+    @Test
+    void aRequestOnAnOlderRouteOfAnOperationTheLatestHasIsReadAsTheLatestReadsIt() {
+        String name = "111122223333:function:web";
+        for (String version : List.of("2015-03-31", "2014-11-13")) {
+            assertEquals(List.of("arn:aws:lambda:us-east-1:111122223333:function:web",
+                    "arn:aws:lambda:us-east-1:000000000000:function:web"), getFunction(version, name), version);
+            assertEquals(List.of("arn:aws:lambda:us-east-1:000000000000:function:web"), getFunction(version, "web"),
+                    version);
+        }
+    }
+
+    private static List<String> getFunction(String pathVersion, String name) {
+        ContainerRequestContext request = RequestResourceMembersTest.servedBy(rest("GET", null, Map.of()), "lambda",
+                WireProtocol.REST);
+        when(request.getUriInfo().getRequestUri())
+                .thenReturn(URI.create("http://localhost/" + pathVersion + "/functions/" + name));
+        when(request.getUriInfo().getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        return RequestResources.of("lambda:GetFunction", request, "aws", "us-east-1", "000000000000", null,
+                Map.of("FunctionName", name));
     }
 
     @Test
@@ -461,6 +524,26 @@ class RequestResourcesTest {
                 + "\"ACLName\":\"open-access\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"a\"}]}");
         assertEquals(List.of("arn:aws:memorydb:us-east-1:000000000000:cluster/cache"),
                 created("memorydb:CreateCluster", cluster));
+    }
+
+    /**
+     * A create tags what its tagging action takes of what it makes. Batch's RegisterJobDefinition makes a
+     * {@code job-definition}, and {@code batch:TagResource} takes the revision it registers, the type whose format
+     * lies within the definition's, its revision open, while the registration itself is checked on the definition;
+     * Marketplace's StartChangeSet tags the change set it makes in the catalog the request names.
+     */
+    @Test
+    void aCreateTagsWhatItsTaggingActionTakesOfWhatItMakes() {
+        ContainerRequestContext definition = json("{\"jobDefinitionName\":\"nightly\",\"type\":\"container\"}");
+        assertEquals(List.of("arn:aws:batch:us-east-1:000000000000:job-definition/nightly:*"),
+                RequestResources.created("batch:RegisterJobDefinition", "batch:TagResource", definition, "aws",
+                        "us-east-1", "000000000000", Map.of()));
+        assertEquals(List.of("arn:aws:batch:us-east-1:000000000000:job-definition/nightly"),
+                created("batch:RegisterJobDefinition", definition));
+        assertEquals(List.of("arn:aws:aws-marketplace:us-east-1:000000000000:AWSMarketplace/ChangeSet/*"),
+                RequestResources.created("aws-marketplace:StartChangeSet", "aws-marketplace:TagResource",
+                        json("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[]}"), "aws", "us-east-1",
+                        "000000000000", Map.of()));
     }
 
     /** A namespace's stored ARNs that find nothing, and act on the resource {@code arn} names in its own account. */
@@ -1463,6 +1546,26 @@ class RequestResourcesTest {
                 of("ecs:RunTask", json("{\"taskDefinition\":\"gone\"}"), ecs));
         assertEquals(List.of(prefix + "task-definition/web:3", prefix + "task-definition/*:*"),
                 of("ecs:DeleteTaskDefinitions", json("{\"taskDefinitions\":[\"web:3\",\"gone:1\"]}"), ecs));
+    }
+
+    /**
+     * An SSM service setting or OpsMetadata object given by its id names the ARN its service gives it, the id without
+     * its leading slash ({@code /ssm/x} is {@code servicesetting/ssm/x}), as botocore documents each; its ARN names
+     * itself.
+     */
+    @Test
+    void anSsmIdGivenWithItsLeadingSlashNamesTheArnItsServiceGivesIt() {
+        String setting = "arn:aws:ssm:us-east-1:000000000000:servicesetting/ssm/managed-instance/"
+                + "default-ec2-instance-management-role";
+        for (String id : List.of("/ssm/managed-instance/default-ec2-instance-management-role", setting)) {
+            assertEquals(List.of(setting), of("ssm:UpdateServiceSetting",
+                    json("{\"SettingId\":\"" + id + "\",\"SettingValue\":\"r\"}")), id);
+        }
+        String metadata = "arn:aws:ssm:us-east-1:000000000000:opsmetadata/aws/ssm/MyGroup/appmanager";
+        for (String id : List.of("/aws/ssm/MyGroup/appmanager", "aws/ssm/MyGroup/appmanager")) {
+            assertEquals(List.of(metadata), of("ssm:AddTagsToResource", json("{\"ResourceType\":\"OpsMetadata\","
+                    + "\"ResourceId\":\"" + id + "\",\"Tags\":[]}")), id);
+        }
     }
 
     /**
