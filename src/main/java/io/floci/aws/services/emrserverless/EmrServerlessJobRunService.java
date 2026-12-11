@@ -210,6 +210,8 @@ public class EmrServerlessJobRunService implements Resettable {
     private final boolean honourArchitectures;
     // Where each state a run enters is sent; null for a service that sends none.
     private final EmrServerlessEventPublisher events;
+    // The events of the changes the call holding this service has made, queued once it has written them.
+    private final List<EmrServerlessEventPublisher.Event> changes = new ArrayList<>();
     // Container runs a thread is running; one not here that has not ended was left by a restart.
     private final Set<String> executing = new HashSet<>();
     // Raised by each reset, so a run's thread from before it writes nothing back after the wipe.
@@ -323,18 +325,41 @@ public class EmrServerlessJobRunService implements Resettable {
     }
 
     /**
-     * Runs {@code body} holding this service, then publishes the state changes it queued once this thread no longer
+     * Runs {@code body} holding this service, then publishes the state changes it made once this thread no longer
      * holds it, so a rule's target that calls EMR Serverless never waits on the call that made the change.
      */
     private <T> T publishing(Supplier<T> body) {
         try {
-            synchronized (this) {
-                return body.get();
-            }
+            return queueing(body);
         } finally {
-            if (events != null && !Thread.holdsLock(this)) {
-                events.publishQueued();
+            if (!Thread.holdsLock(this)) {
+                publishQueuedEvents();
             }
+        }
+    }
+
+    /**
+     * Runs {@code body} holding this service, and queues the events of the state changes it made once it has written
+     * them, before letting go of the service. A change is written in memory as it is made, so even a call that then
+     * fails has made it.
+     */
+    private <T> T queueing(Supplier<T> body) {
+        synchronized (this) {
+            try {
+                return body.get();
+            } finally {
+                if (events != null && !changes.isEmpty()) {
+                    events.queue(changes);
+                }
+                changes.clear();
+            }
+        }
+    }
+
+    /** Publishes the queued events: for a caller that let go of its own lock after a call that only queues them. */
+    void publishQueuedEvents() {
+        if (events != null) {
+            events.publishQueued();
         }
     }
 
@@ -356,10 +381,10 @@ public class EmrServerlessJobRunService implements Resettable {
         }
     }
 
-    // Queues the event for the state the run is in, entered from previous: null for the first state it is given.
+    // Takes the event for the state the run is in, entered from previous: null for the first state it is given.
     private void stateEntered(JobRun run, String previous) {
         if (events != null) {
-            events.queueJobRunStateChange(run, previous);
+            changes.add(events.jobRunStateChange(run, previous));
         }
     }
 
@@ -550,7 +575,11 @@ public class EmrServerlessJobRunService implements Resettable {
      * sentence. Under this service's lock, as StartJobRun's admission is, so no run starts between the two.
      */
     public void stopApplication(String applicationId) {
-        publishingRun(() -> stopApplicationHeld(applicationId));
+        // Its caller holds its own lock, and publishes once it no longer does.
+        queueing(() -> {
+            stopApplicationHeld(applicationId);
+            return null;
+        });
     }
 
     private synchronized void stopApplicationHeld(String applicationId) {
@@ -1300,6 +1329,10 @@ public class EmrServerlessJobRunService implements Resettable {
     @Override
     public synchronized void beforeReset() {
         generation++;
+        changes.clear();
+        if (events != null) {
+            events.discardQueued();
+        }
         executing.clear();
         runIdsByApplication.clear();
     }

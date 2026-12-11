@@ -2050,6 +2050,33 @@ class EmrServerlessJobRunServiceTest {
                 published.stream().map(detail -> detail.path("flexEnabled").asBoolean(false)).toList());
     }
 
+    @Test
+    void stopApplicationLeavesTheEventsItQueuesForItsCallerToPublish() {
+        EmrServerlessJobRunService service = publishingService(30, null);
+        service.startJobRun(applicationId, request(null, null));
+        clock.advance(Duration.ofSeconds(30));
+
+        // The run ends as StopApplication settles it; the session service calls it holding its own lock.
+        service.stopApplication(applicationId);
+        assertEquals(List.of("RUNNING"), publishedStates());
+
+        service.publishQueuedEvents();
+        assertEquals(List.of("RUNNING", "RUNNING>SUCCESS"), publishedStates());
+    }
+
+    @Test
+    void aResetDropsTheEventsNotYetPublished() {
+        EmrServerlessJobRunService service = publishingService(30, null);
+        service.startJobRun(applicationId, request(null, null));
+        clock.advance(Duration.ofSeconds(30));
+        service.stopApplication(applicationId);
+
+        service.beforeReset();
+        service.publishQueuedEvents();
+
+        assertEquals(List.of("RUNNING"), publishedStates());
+    }
+
     // A service that sends its runs' state changes to EventBridge, the docker runner mode's when runner is given.
     private EmrServerlessJobRunService publishingService(int runDurationSeconds, SparkJobRunner runner) {
         EventBridgeService eventBridge = mock(EventBridgeService.class);

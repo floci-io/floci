@@ -11,6 +11,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -18,9 +19,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * The "EMR Serverless Job Run State Change" events AWS sends to the default EventBridge bus of a job run's account
  * and Region, at "every state change of a job run", with the detail of the EMR Serverless User Guide's example
- * ("Monitoring EMR Serverless with Amazon EventBridge"). {@link EmrServerlessJobRunService} queues an event while it
- * holds its runs and publishes the queue once it does not, so a rule's target that calls EMR Serverless never waits
- * on the call that made the change, and events go out in the order their changes were made.
+ * ("Monitoring EMR Serverless with Amazon EventBridge"). {@link EmrServerlessJobRunService} takes an event as a run
+ * changes, queues the events of a call once the call has written its runs, still holding them, and publishes the queue
+ * once it no longer does, so a rule's target that calls EMR Serverless never waits on the call that made the change,
+ * and events go out in the order their changes were made.
  */
 @ApplicationScoped
 public class EmrServerlessEventPublisher {
@@ -31,7 +33,8 @@ public class EmrServerlessEventPublisher {
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS'Z'").withZone(ZoneOffset.UTC);
 
-    private record Event(String detail, String accountId, String region) {}
+    /** One event, its detail written as the run changed, for the run's account and Region. */
+    record Event(String detail, String accountId, String region) {}
 
     private final EventBridgeService eventBridgeService;
     private final ObjectMapper objectMapper;
@@ -45,10 +48,10 @@ public class EmrServerlessEventPublisher {
     }
 
     /**
-     * Queues the event for {@code run} having entered its state from {@code previousState}, null for the first state
-     * Floci gives a run. "flexEnabled" is there only for a Flex run, as the guide has it.
+     * The event for {@code run} having entered its state from {@code previousState}, null for the first state Floci
+     * gives a run. "flexEnabled" is there only for a Flex run, as the guide has it.
      */
-    void queueJobRunStateChange(JobRun run, String previousState) {
+    Event jobRunStateChange(JobRun run, String previousState) {
         ObjectNode detail = objectMapper.createObjectNode()
                 .put("jobRunId", run.getJobRunId())
                 .put("applicationId", run.getApplicationId())
@@ -65,7 +68,17 @@ public class EmrServerlessEventPublisher {
             detail.put("flexEnabled", true);
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(run.getArn());
-        queued.add(new Event(detail.toString(), arn.accountId(), arn.region()));
+        return new Event(detail.toString(), arn.accountId(), arn.region());
+    }
+
+    /** Queues {@code events}, in their order, behind those already queued. */
+    void queue(List<Event> events) {
+        queued.addAll(events);
+    }
+
+    /** Drops the events not yet published: a reset has removed their runs. */
+    void discardQueued() {
+        queued.clear();
     }
 
     /**
