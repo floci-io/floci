@@ -79,7 +79,7 @@ class CloudFormationCognitoUserToGroupAttachmentIntegrationTest {
         cognito("AdminRemoveUserFromGroup", """
                 {"UserPoolId": "%s", "GroupName": "grp-b", "Username": "%s"}
                 """.formatted(poolId, USER)).statusCode(200);
-        deleteStackAndWait(stackName, stackId);
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
         groupsOf(poolId).body("Groups", empty());
         deletePool(poolId);
     }
@@ -96,7 +96,7 @@ class CloudFormationCognitoUserToGroupAttachmentIntegrationTest {
         assertEquals(poolId + "|grp|c|" + USER, outputValue(stackId, "AttachRef"));
         groupsOf(poolId).body("Groups.GroupName", contains("grp|c"));
 
-        deleteStackAndWait(stackName, stackId);
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
         groupsOf(poolId).body("Groups", empty());
         deletePool(poolId);
     }
@@ -130,7 +130,7 @@ class CloudFormationCognitoUserToGroupAttachmentIntegrationTest {
         assertThat(CfnStackWaits.failedResourceReason(stackId, CFN_AUTH),
                 containsString("User with name " + USER + " already exists in Group grp-a."));
 
-        deleteStackAndWait(stackName, stackId);
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
         groupsOf(poolId).body("Groups", empty());
         deletePool(poolId);
     }
@@ -192,20 +192,6 @@ class CloudFormationCognitoUserToGroupAttachmentIntegrationTest {
             .statusCode(200)
             .extract().asString();
         return XmlPath.from(xml).getString(action + "Response." + action + "Result.StackId");
-    }
-
-    private static void deleteStackAndWait(String stackName, String stackId) {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
-        CfnStackWaits.awaitStackDeleted(stackName, CFN_AUTH);
-        CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE", CFN_AUTH);
     }
 
     private static String describeStacks(String stackId) {
