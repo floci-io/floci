@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
@@ -1174,7 +1175,7 @@ public class RdsQueryHandler {
                .elem("LicenseModel", licenseModel(option.get("engine")))
                .start("AvailabilityZones")
                  .start("AvailabilityZone")
-                   .elem("Name", config.defaultAvailabilityZone())
+                   .elem("Name", AvailabilityZones.defaultFor(regionResolver.getRegion(), config))
                  .end("AvailabilityZone")
                .end("AvailabilityZones")
                .end("OrderableDBInstanceOption");
@@ -3408,7 +3409,7 @@ public class RdsQueryHandler {
                 .elem("Status", backup.getStatus())
                 .elem("Port", i.getEndpoint() != null ? i.getEndpoint().port() : i.getProxyPort())
                 .elem("AvailabilityZone", i.getAvailabilityZone() != null
-                        ? i.getAvailabilityZone() : config.defaultAvailabilityZone());
+                        ? i.getAvailabilityZone() : AvailabilityZones.defaultFor(backup.getRegion(), config));
         if (i.getVpcId() != null) {
             xml.elem("VpcId", i.getVpcId());
         }
@@ -3625,7 +3626,7 @@ public class RdsQueryHandler {
            .elem("Iops", iops(i))
            .elem("StorageThroughput", storageThroughput(i))
            .elem("PubliclyAccessible", i.isPubliclyAccessible())
-           .elem("AvailabilityZone", i.getAvailabilityZone() != null ? i.getAvailabilityZone() : config.defaultAvailabilityZone())
+           .elem("AvailabilityZone", i.getAvailabilityZone() != null ? i.getAvailabilityZone() : defaultZoneOf(i.getDbInstanceArn()))
            .elem("PreferredMaintenanceWindow", i.getPreferredMaintenanceWindow() != null
                    ? i.getPreferredMaintenanceWindow() : DbInstanceSettings.DEFAULT_MAINTENANCE_WINDOW)
            .elem("PreferredBackupWindow", i.getPreferredBackupWindow() != null
@@ -4021,12 +4022,17 @@ public class RdsQueryHandler {
             xml.start("Subnet")
                .elem("SubnetIdentifier", subnetId)
                .start("SubnetAvailabilityZone")
-                 .elem("Name", az != null ? az : config.defaultAvailabilityZone())
+                 .elem("Name", az != null ? az : defaultZoneOf(g.getDbSubnetGroupArn()))
                .end("SubnetAvailabilityZone")
                .elem("SubnetStatus", "Active")
                .end("Subnet");
         }
         return xml.end("Subnets").build();
+    }
+
+    /** The zone a record with none reports: the default zone of the Region its ARN names. */
+    private String defaultZoneOf(String arn) {
+        return AvailabilityZones.defaultFor(regionResolver.regionOf(arn), config);
     }
 
     private DbSubnetGroup dbSubnetGroupForInstance(DbInstance instance) {
@@ -4050,7 +4056,7 @@ public class RdsQueryHandler {
             fallback.setSubnetAvailabilityZones(zones);
         } else {
             fallback.setSubnetIds(List.of("subnet-00000000"));
-            fallback.setSubnetAvailabilityZones(Map.of("subnet-00000000", config.defaultAvailabilityZone()));
+            fallback.setSubnetAvailabilityZones(Map.of("subnet-00000000", defaultZoneOf(instance.getDbInstanceArn())));
         }
         return fallback;
     }

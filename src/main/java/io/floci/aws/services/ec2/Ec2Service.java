@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AvailabilityZoneIds;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
@@ -2830,11 +2831,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public static List<String> modelledAvailabilityZones(String region) {
-        return Arrays.stream(MODELLED_ZONE_SUFFIXES).map(suffix -> region + suffix).toList();
+        return AvailabilityZones.names(region, MODELLED_ZONE_SUFFIXES.length);
     }
 
     public static boolean isModelledAvailabilityZone(String region, String zone) {
-        return Arrays.stream(MODELLED_ZONE_SUFFIXES).anyMatch(suffix -> (region + suffix).equals(zone));
+        return modelledAvailabilityZones(region).contains(zone);
     }
 
     public static String defaultSecurityGroupId(String region, String ownerAccountId) {
@@ -5229,7 +5230,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
         String vpcId = subnet != null ? subnet.getVpcId() : resolveDefaultVpcId(region);
         String az = subnet != null ? subnet.getAvailabilityZone()
-                : availabilityZone != null && !availabilityZone.isBlank() ? availabilityZone : region + "a";
+                : availabilityZone != null && !availabilityZone.isBlank() ? availabilityZone : AvailabilityZones.first(region);
         String finalSubnetId = subnet != null ? subnet.getSubnetId() : null;
 
         // Resolve security groups
@@ -9472,14 +9473,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     private String resolveSubnetZoneName(String region, String availabilityZone, String availabilityZoneId) {
         if (!isSet(availabilityZoneId)) {
-            String zoneName = isSet(availabilityZone) ? availabilityZone : region + "a";
+            String zoneName = isSet(availabilityZone) ? availabilityZone : AvailabilityZones.first(region);
             if (!isModelledAvailabilityZone(region, zoneName)) {
                 throw new AwsException("InvalidParameterValue",
                         "Value (" + zoneName + ") for parameter availabilityZone is invalid. Subnets can "
                                 + "currently only be created in the following availability zones: "
-                                + Arrays.stream(MODELLED_ZONE_SUFFIXES)
-                                        .map(suffix -> region + suffix)
-                                        .collect(Collectors.joining(", ")) + ".", 400);
+                                + String.join(", ", modelledAvailabilityZones(region)) + ".", 400);
             }
             return zoneName;
         }
@@ -9501,7 +9500,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static String zoneNameForZoneId(String region, String availabilityZoneId) {
         int index = AvailabilityZoneIds.indexOf(region, availabilityZoneId);
         if (index >= 1 && index <= MODELLED_ZONE_SUFFIXES.length) {
-            return region + MODELLED_ZONE_SUFFIXES[index - 1];
+            return AvailabilityZones.name(region, index);
         }
         throw new AwsException("InvalidParameterValue",
                 "Invalid availability zone ID: '" + availabilityZoneId + "'. This region publishes "
@@ -14317,7 +14316,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         int index = AvailabilityZoneIds.indexOf(region, reservation.getAvailabilityZoneId());
         return index >= 1 && index <= MODELLED_ZONE_SUFFIXES.length
-                ? region + MODELLED_ZONE_SUFFIXES[index - 1] : null;
+                ? AvailabilityZones.name(region, index) : null;
     }
 
     private CapacityReservation getRequiredCapacityReservation(String region, String capacityReservationId) {
@@ -18129,7 +18128,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         String effectiveType = volumeType != null ? volumeType : "gp2";
         Volume vol = new Volume();
         vol.setVolumeId("vol-" + randomHex(17));
-        vol.setAvailabilityZone(availabilityZone != null ? availabilityZone : region + "a");
+        vol.setAvailabilityZone(availabilityZone != null ? availabilityZone : AvailabilityZones.first(region));
         vol.setVolumeType(effectiveType);
         vol.setSize(size > 0 ? size : 8);
         // With encryption by default on, AWS encrypts every new volume and the Encrypted parameter

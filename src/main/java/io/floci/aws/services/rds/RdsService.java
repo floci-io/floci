@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -12808,7 +12809,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             effectiveAvailabilityZone = subnetAvailabilityZones.values().stream()
                     .filter(Objects::nonNull)
                     .findFirst()
-                    .orElse(config.defaultAvailabilityZone());
+                    .orElse(AvailabilityZones.defaultFor(region, config));
         } else if (!subnetAvailabilityZones.containsValue(effectiveAvailabilityZone)) {
             throw new AwsException("InvalidVPCNetworkStateFault",
                     "Availability Zone " + effectiveAvailabilityZone

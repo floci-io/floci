@@ -1111,7 +1111,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      */
     private ObjectNode buildS3Record(S3EventInput in, String region) {
         String s3Host = in.bucketName() == null
-                ? "s3." + AwsRegions.dnsSuffixFor(region)
+                ? AwsEndpoints.s3ServiceHost(region)
                 : AwsEndpoints.s3Host(in.bucketName(), region);
         String partition = AwsRegions.partitionFor(region);
         ObjectNode record = mapper.createObjectNode();
