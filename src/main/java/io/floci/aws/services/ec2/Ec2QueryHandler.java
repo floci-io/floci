@@ -27,6 +27,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.boolParam;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.booleanResponse;
@@ -217,6 +218,10 @@ public class Ec2QueryHandler {
                         handleModifyTransitGatewayVpcAttachment(params, region);
                 case "DeleteTransitGatewayVpcAttachment" ->
                         handleDeleteTransitGatewayVpcAttachment(params, region);
+                case "AcceptTransitGatewayVpcAttachment" ->
+                        handleAcceptTransitGatewayVpcAttachment(params, region);
+                case "RejectTransitGatewayVpcAttachment" ->
+                        handleRejectTransitGatewayVpcAttachment(params, region);
                 case "CreateTransitGatewayPeeringAttachment" ->
                         handleCreateTransitGatewayPeeringAttachment(params, region);
                 case "DescribeTransitGatewayPeeringAttachments" ->
@@ -3324,6 +3329,32 @@ public class Ec2QueryHandler {
                 .start("transitGatewayVpcAttachment").raw(vpcAttachmentXml(attachment, false, false))
                 .end("transitGatewayVpcAttachment")
                 .end("DeleteTransitGatewayVpcAttachmentResponse");
+        return xmlResponse(xml.build());
+    }
+
+    private Response handleAcceptTransitGatewayVpcAttachment(MultivaluedMap<String, String> p, String region) {
+        return settledVpcAttachmentResponse(p, "AcceptTransitGatewayVpcAttachmentResponse",
+                attachmentId -> service.acceptTransitGatewayVpcAttachment(region, attachmentId));
+    }
+
+    private Response handleRejectTransitGatewayVpcAttachment(MultivaluedMap<String, String> p, String region) {
+        return settledVpcAttachmentResponse(p, "RejectTransitGatewayVpcAttachmentResponse",
+                attachmentId -> service.rejectTransitGatewayVpcAttachment(region, attachmentId));
+    }
+
+    /** Accept and reject answer with the attachment, its subnets and tags, under the same member name. */
+    private Response settledVpcAttachmentResponse(MultivaluedMap<String, String> p, String responseName,
+                                                  Function<String, TransitGatewayVpcAttachment> settle) {
+        // As for a peering attachment: DryRun is answered once the id is well formed, before it is looked up.
+        Ec2Service.requirePeeringAttachmentIdForm(p.getFirst("TransitGatewayAttachmentId"));
+        checkDryRun(p);
+        TransitGatewayVpcAttachment attachment = settle.apply(p.getFirst("TransitGatewayAttachmentId"));
+        XmlBuilder xml = new XmlBuilder()
+                .start(responseName, AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .start("transitGatewayVpcAttachment").raw(vpcAttachmentXml(attachment, true, true))
+                .end("transitGatewayVpcAttachment")
+                .end(responseName);
         return xmlResponse(xml.build());
     }
 
