@@ -1004,6 +1004,10 @@ public class DynamoDbService {
         return tableStore.get(storageKey);
     }
 
+    public String callerAccountId() {
+        return regionResolver.getAccountId();
+    }
+
     public void persistTable(String tableName, TableDefinition table, String region) {
         String canonicalTableName = canonicalTableName(region, tableName);
         tableStore.put(regionKey(region, canonicalTableName), table);

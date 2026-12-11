@@ -108,6 +108,20 @@ class DynamoDbTableNamesTest {
     }
 
     @Test
+    void requireCallerAccountRefusesAnyOtherAccountOfATableArn() {
+        DynamoDbTableNames.requireCallerAccount("arn:aws:dynamodb:us-east-1:000000000000:table/Orders", "000000000000");
+        DynamoDbTableNames.requireCallerAccount("Orders", "000000000000");
+        DynamoDbTableNames.requireCallerAccount("arn:aws:dynamodb:us-east-1:000000000000", "000000000000");
+        DynamoDbTableNames.requireCallerAccount(null, "000000000000");
+        for (String account : List.of("111111111111", "12345", "")) {
+            AwsException ex = assertThrows(AwsException.class, () -> DynamoDbTableNames.requireCallerAccount(
+                    "arn:aws:dynamodb:us-east-1:" + account + ":table/Orders", "000000000000"));
+            assertEquals("AccessDeniedException", ex.getErrorCode());
+            assertEquals("Access is denied", ex.getMessage());
+        }
+    }
+
+    @Test
     void resolveForCreateTakesTheNameOfATableArn() {
         assertEquals("Orders", DynamoDbTableNames.resolveForCreate(
                 "arn:aws:dynamodb:us-east-1:000000000000:table/Orders", "us-east-1"));
