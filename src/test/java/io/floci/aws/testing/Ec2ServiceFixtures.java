@@ -10,6 +10,7 @@ import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 
 import java.time.Clock;
+import java.util.Optional;
 
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -52,6 +53,8 @@ public final class Ec2ServiceFixtures {
         when(config.services()).thenReturn(services);
         when(services.ec2()).thenReturn(ec2);
         when(ec2.mock()).thenReturn(true);
+        when(ec2.mockPublicAddresses()).thenReturn(EmulatorConfig.Ec2ServiceConfig.MockPublicAddresses.NONE);
+        when(ec2.mockPublicAddress()).thenReturn(Optional.empty());
         return config;
     }
 

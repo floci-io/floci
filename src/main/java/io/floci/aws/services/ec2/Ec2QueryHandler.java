@@ -864,6 +864,14 @@ public class Ec2QueryHandler {
     // ─── Instance handlers ────────────────────────────────────────────────────
 
     private Response handleRunInstances(MultivaluedMap<String, String> p, String region) {
+        String clientToken = p.getFirst("ClientToken");
+        if (dryRun(p) || !isSet(clientToken)) {
+            return runInstances(p, region);
+        }
+        return service.withRunInstancesClientToken(region, clientToken, () -> runInstances(p, region));
+    }
+
+    private Response runInstances(MultivaluedMap<String, String> p, String region) {
         String imageId = p.getFirst("ImageId");
         String instanceType = p.getFirst("InstanceType");
         int minCount = parseRunInstancesCount(p, "MinCount");
@@ -1040,12 +1048,24 @@ public class Ec2QueryHandler {
         if (shutdownBehavior == null && launchTemplateData != null) {
             shutdownBehavior = launchTemplateData.getInstanceInitiatedShutdownBehavior();
         }
+        // A retry of a call whose answer was lost: the first call's reservation, with nothing applied again.
+        List<String> requestParameters = Arrays.asList(imageId, instanceType, keyName);
+        if (!dryRun(p)) {
+            Optional<Reservation> replay = service.replayRunInstances(region, clientToken, subnetId,
+                    requestParameters);
+            if (replay.isPresent()) {
+                return runInstancesResponse(region, replay.get());
+            }
+        }
         Reservation res = service.runInstances(region, imageId, instanceType, minCount, maxCount,
                 keyName, sgIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn,
                 associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, null, metadataOptions,
                 creditSpecificationCpuCredits, userDataEncoded, dryRun(p),
                 p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
                 "spot".equals(marketType), privateIpAddress, capacitySpecification, shutdownBehavior);
+        if (isSet(clientToken)) {
+            service.recordRunInstancesRequest(region, res, requestParameters);
+        }
 
         // Apply an explicit NetworkInterface.1.DeleteOnTermination to the launched instance.
         if (explicitDeleteOnTermination != null) {
@@ -1081,7 +1101,10 @@ public class Ec2QueryHandler {
         if (!volumeTags.isEmpty() && !res.getLaunchVolumeIds().isEmpty()) {
             service.createTags(region, res.getLaunchVolumeIds(), volumeTags);
         }
+        return runInstancesResponse(region, res);
+    }
 
+    private Response runInstancesResponse(String region, Reservation res) {
         XmlBuilder xml = new XmlBuilder()
                 .start("RunInstancesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())

@@ -6111,6 +6111,52 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
+    /**
+     * Runs a RunInstances call holding its {@code clientToken}, so two calls with one token cannot both miss the
+     * other's launch. Only the RunInstances API takes this path: Fleet and Auto Scaling launches pass their own
+     * token to {@link #runInstances} for every instance they start.
+     */
+    public <T> T withRunInstancesClientToken(String region, String clientToken, Supplier<T> call) {
+        return withResourceLock(runInstancesClientTokenLocks,
+                isSet(clientToken) ? callerAccountId() + "::" + key(region, clientToken) : null, call);
+    }
+
+    /**
+     * The reservation an earlier RunInstances call with {@code clientToken} launched, with its instances as they
+     * are now, or empty when the token is unset or unused. The token is zonal when the call names a subnet, so
+     * the same token with a subnet in another Availability Zone launches there, and regional otherwise, as the EC2
+     * idempotency guide sets out. The same token with other {@code parameters} fails with
+     * IdempotentParameterMismatch.
+     */
+    public Optional<Reservation> replayRunInstances(String region, String clientToken, String subnetId,
+                                                    List<String> parameters) {
+        String zone = isSet(clientToken) && isSet(subnetId) ? requireSubnet(region, subnetId).getAvailabilityZone()
+                : null;
+        Optional<Instance> first = Ec2ClientTokens.replay(isSet(clientToken) ? clientToken : null,
+                () -> instances.scan(k -> k.startsWith(region + "::")).stream()
+                        .filter(instance -> instance.getRunInstancesRequest() != null)
+                        .filter(instance -> zone == null || instance.getPlacement() == null
+                                || zone.equals(instance.getPlacement().getAvailabilityZone())),
+                Instance::getClientToken,
+                instance -> parameters.equals(instance.getRunInstancesRequest()),
+                "Arguments on this idempotent request are inconsistent with arguments used in previous request(s).");
+        return first.map(instance -> groupIntoReservations(instances.scan(k -> k.startsWith(region + "::")).stream()
+                .filter(launched -> instance.getReservationId().equals(launched.getReservationId()))
+                .sorted(Comparator.comparingInt(Instance::getAmiLaunchIndex))
+                .toList()).getFirst());
+    }
+
+    /** Records on each instance of {@code reservation} the RunInstances {@code parameters} a retry must repeat. */
+    public void recordRunInstancesRequest(String region, Reservation reservation, List<String> parameters) {
+        for (Instance launched : reservation.getInstances()) {
+            launched.setRunInstancesRequest(new ArrayList<>(parameters));
+            instances.get(key(region, launched.getInstanceId())).ifPresent(stored -> {
+                stored.setRunInstancesRequest(new ArrayList<>(parameters));
+                storeInstance(region, stored);
+            });
+        }
+    }
+
     public List<Reservation> describeInstances(String region, List<String> instanceIds, Map<String, List<String>> filters) {
         return describeInstances(region, instanceIds, filterList(filters));
     }
@@ -7583,6 +7629,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         copy.setLaunchTime(source.getLaunchTime());
         copy.setAmiLaunchIndex(source.getAmiLaunchIndex());
         copy.setClientToken(source.getClientToken());
+        copy.setRunInstancesRequest(source.getRunInstancesRequest());
         copy.setReservationId(source.getReservationId());
         copy.setMonitoring(source.getMonitoring());
         copy.setSourceDestCheck(source.isSourceDestCheck());
@@ -17994,6 +18041,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private final ConcurrentHashMap<String, RefCountedLock> volumeLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RefCountedLock> volumeClientTokenLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, RefCountedLock> runInstancesClientTokenLocks = new ConcurrentHashMap<>();
     private final Set<VolumeDevice> pendingVolumeAttachments = ConcurrentHashMap.newKeySet();
 
     private record VolumeDevice(String accountId, String region, String instanceId, String device) {}
