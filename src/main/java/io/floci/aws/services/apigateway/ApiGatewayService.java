@@ -1220,6 +1220,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     // ──────────────────────────── Stages ────────────────────────────
 
     private static final String STAGE_METHOD_PATH = "/methodSettings/";
+    /** The cache sizes, in GB, a stage's cache cluster can have. */
+    private static final Set<String> CACHE_CLUSTER_SIZES =
+            Set.of("0.5", "1.6", "6.1", "13.5", "28.4", "58.2", "118", "237");
 
     public synchronized Stage createStage(String region, String apiId, Map<String, Object> request) {
         getRestApi(region, apiId);
@@ -1290,6 +1293,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         Stage stage = getStage(region, apiId, stageName);
         LOG.infov("Updating stage {0} with {1} operations", stageName, patchOperations != null ? patchOperations.size() : 0);
         if (patchOperations != null) {
+            requireValidCacheCluster(stage, patchOperations);
             for (Map<String, String> op : patchOperations) {
                 String opType = op.get("op");
                 String path = op.getOrDefault("path", "");
@@ -1312,6 +1316,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     setStagePatchField(stage, path, "/description".equals(path) && "".equals(value) ? null : value);
                 } else if ("/tracingEnabled".equals(path)) {
                     stage.setTracingEnabled(Boolean.parseBoolean(value));
+                } else if ("/cacheClusterEnabled".equals(path)) {
+                    stage.setCacheClusterEnabled(Boolean.parseBoolean(value));
+                } else if ("/cacheClusterSize".equals(path)) {
+                    stage.setCacheClusterSize(value);
                 } else if (path.startsWith("/variables/")) {
                     String varKey = path.substring("/variables/" .length());
                     LOG.infov("Setting stage variable {0} = {1}", varKey, value);
@@ -1324,6 +1332,33 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         stage.setLastUpdatedDate(System.currentTimeMillis() / 1000L);
         stageStore.put(stageKey(region, apiId, stageName), stage);
         return stage;
+    }
+
+    /**
+     * Refuses an UpdateStage patch that leaves the stage's cache on without a size AWS offers, with AWS's
+     * message (measured, us-east-1, 2026-12-11). With the cache off, AWS stores whatever size it is
+     * given; turning the cache on, or resizing it while it is on, checks the size, and UpdateStage gives
+     * no default one.
+     */
+    private static void requireValidCacheCluster(Stage stage, List<Map<String, String>> patchOperations) {
+        boolean enabled = stage.isCacheClusterEnabled();
+        String size = stage.getCacheClusterSize();
+        boolean patched = false;
+        for (Map<String, String> op : patchOperations) {
+            if (!"replace".equals(op.get("op")) && !"add".equals(op.get("op"))) {
+                continue;
+            }
+            if ("/cacheClusterEnabled".equals(op.get("path"))) {
+                enabled = Boolean.parseBoolean(op.get("value"));
+                patched = true;
+            } else if ("/cacheClusterSize".equals(op.get("path"))) {
+                size = op.get("value");
+                patched = true;
+            }
+        }
+        if (patched && enabled && (size == null || !CACHE_CLUSTER_SIZES.contains(size))) {
+            throw new AwsException("BadRequestException", "Invalid stage cache size: " + size, 400);
+        }
     }
 
     /** Stack patch: capture only changed fields under the same monitor as direct stage edits. */
