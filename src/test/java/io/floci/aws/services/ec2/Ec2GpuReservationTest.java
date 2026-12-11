@@ -244,8 +244,8 @@ class Ec2GpuReservationTest {
         Ec2LifecycleFixtures.seed(Ec2LifecycleFixtures.config(dir, false, true), Ec2LifecycleFixtures.ACCOUNT, running, stopped);
         Node node = new Node(List.of(DEVICE_A, DEVICE_B, DEVICE_C));
         // Not the first of the list, which is what a guess from the list would have said.
-        containerHas(node, "i-0running", Optional.of(List.of(DEVICE_B)));
-        containerHas(node, "i-0stopped", Optional.of(List.of(DEVICE_C)));
+        containerHas(node, "i-0running", List.of(DEVICE_B));
+        containerHas(node, "i-0stopped", List.of(DEVICE_C));
 
         assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
         AwsException refused = assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge"));
@@ -260,22 +260,27 @@ class Ec2GpuReservationTest {
     }
 
     @Test
-    void anInstanceWhoseContainerCannotSayWhichDevicesItHasKeepsALaunchFromTheFreeOnes() {
+    void noDeviceIsGivenOutWhileAnInstancesContainerCannotSayWhichDevicesItHas() {
         Ec2LifecycleFixtures.seed(Ec2LifecycleFixtures.config(dir, false, true), Ec2LifecycleFixtures.ACCOUNT,
                 unrecorded("i-0bycount", InstanceState.running()));
         Node node = new Node(List.of(DEVICE_A, DEVICE_B));
         // Given its GPU by count, so the daemon chose which.
-        containerHas(node, "i-0bycount", Optional.empty());
+        containerCannotSay(node, "i-0bycount");
 
-        assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
+        // Both devices look free, and either may be the one it has.
         AwsException refused = assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge"));
         assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
         assertTrue(refused.getMessage().contains("Floci cannot tell which of the devices allowed by "
                 + "floci.services.ec2.gpu.devices i-0bycount holds"), refused.getMessage());
         assertTrue(refused.getMessage().endsWith("Terminate i-0bycount to free them."), refused.getMessage());
 
+        assertEquals(1, node.instanceCount());
+
+        // Terminated is not enough while its container is still there to use the card.
         node.service.terminateInstances(REGION, List.of("i-0bycount"));
-        assertEquals(List.of(DEVICE_B), node.launch("g4dn.xlarge").getGpuDevices());
+        assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge"));
+        containerHas(node, "i-0bycount", List.of());
+        assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
     }
 
     @Test
@@ -284,7 +289,7 @@ class Ec2GpuReservationTest {
         Ec2LifecycleFixtures.seed(Ec2LifecycleFixtures.config(dir, false, true), Ec2LifecycleFixtures.ACCOUNT,
                 unrecorded("i-0nogpu", InstanceState.running()));
         Node node = new Node(List.of(DEVICE_A));
-        containerHas(node, "i-0nogpu", Optional.of(List.of()));
+        containerHas(node, "i-0nogpu", List.of());
 
         assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
     }
@@ -387,9 +392,15 @@ class Ec2GpuReservationTest {
     }
 
     /** What the daemon says the instance's container was created with. */
-    private static void containerHas(Node node, String instanceId, Optional<List<String>> devices) {
+    private static void containerHas(Node node, String instanceId, List<String> devices) {
         when(node.manager.gpuDevicesOfContainer(argThat(asked -> asked != null
-                && instanceId.equals(asked.getInstanceId())))).thenReturn(devices);
+                && instanceId.equals(asked.getInstanceId())))).thenReturn(Optional.of(devices));
+    }
+
+    /** The container was given its GPUs by count, or the daemon cannot be asked. */
+    private static void containerCannotSay(Node node, String instanceId) {
+        when(node.manager.gpuDevicesOfContainer(argThat(asked -> asked != null
+                && instanceId.equals(asked.getInstanceId())))).thenReturn(Optional.empty());
     }
 
     /** One Floci process over the shared directory, with GPUs on in {@code cdi} mode. */

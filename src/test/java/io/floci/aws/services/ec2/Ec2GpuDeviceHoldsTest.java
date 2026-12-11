@@ -12,6 +12,8 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
@@ -76,8 +78,9 @@ class Ec2GpuDeviceHoldsTest {
     void aTerminatedInstanceKeepsItsDevicesUntilItsContainerCouldBeRemoved() {
         Instance stuck = instance("i-stuck", "g4dn.xlarge", InstanceState.terminated(), List.of(DEVICE_A));
         put(ACCOUNT, stuck);
-        when(manager.releaseGpuDevicesOfLeftover(stuck)).thenReturn(false, true);
+        when(manager.releaseGpuDevicesOfLeftover(stuck)).thenReturn(false, false, true);
 
+        assertTrue(holds.keepsRecord(ACCOUNT, key("i-stuck"), stuck));
         assertEquals(Map.of("i-stuck", List.of(DEVICE_A)), holds.held().devices());
         assertEquals(Map.of(), holds.held().devices());
     }
@@ -100,6 +103,24 @@ class Ec2GpuDeviceHoldsTest {
         holds.held();
         verify(manager, times(1)).gpuDevicesOfContainer(old);
         verify(manager, times(2)).gpuDevicesOfContainer(byCount);
+    }
+
+    /** It has no devices recorded to keep it listed, so only its container being gone frees them. */
+    @Test
+    void anInstanceWhoseContainerCouldNotSayStaysUnidentifiedPastItsTerminationUntilItsContainerIsGone() {
+        Instance byCount = instance("i-bycount", "g4dn.xlarge", InstanceState.running(), null);
+        put(ACCOUNT, byCount);
+        when(manager.gpuDevicesOfContainer(byCount)).thenReturn(Optional.empty());
+        assertEquals(Map.of("i-bycount", 1), holds.held().unidentified());
+
+        // Terminated, but Docker refused to remove its container.
+        byCount.setState(InstanceState.terminated());
+        assertEquals(Map.of("i-bycount", 1), holds.held().unidentified());
+        assertTrue(holds.keepsRecord(ACCOUNT, key("i-bycount"), byCount), "nor may the sweep remove its record");
+
+        when(manager.gpuDevicesOfContainer(byCount)).thenReturn(Optional.of(List.of()));
+        assertFalse(holds.keepsRecord(ACCOUNT, key("i-bycount"), byCount));
+        assertEquals(Map.of(), holds.held().unidentified());
     }
 
     @Test

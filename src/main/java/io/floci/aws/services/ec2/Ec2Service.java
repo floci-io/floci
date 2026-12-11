@@ -6928,8 +6928,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 continue;
             }
             // The record is all that says its devices are taken, so it stays until the container
-            // that has them could be removed.
-            if (inst.getGpuDevices() != null && !containerManager.releaseGpuDevicesOfLeftover(inst)) {
+            // that has them is gone.
+            if (gpuDeviceHolds.keepsRecord(entry.accountId(), entry.key(), inst)) {
                 continue;
             }
             // A record that cannot be removed must not keep the others from expiring, so every

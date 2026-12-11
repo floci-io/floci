@@ -89,10 +89,10 @@ final class Ec2GpuResolver {
      * {@code minimum}. The caller must hold a lock across this call and the store of the instances,
      * or two launches could be given the same free device.
      *
-     * <p>An instance whose devices cannot be matched to the allowlist is not guessed at: every GPU
-     * it holds is taken to be one of the free devices, and a launch that would need one of those
-     * is refused. That is an instance whose container was given GPUs by count, so the daemon chose
-     * them, and one recorded with a device the allowlist no longer names.
+     * <p>An instance whose devices cannot be matched to the allowlist is not guessed at. It is one
+     * whose container was given GPUs by count, so the daemon chose them, or one recorded with a
+     * device the allowlist no longer names. Whichever free device a launch were given could be one
+     * of those, so while such an instance exists no device is given out and the launch is refused.
      *
      * @param inUse what the other instances hold, read only when this launch takes devices
      * @throws AwsException {@code InsufficientInstanceCapacity} when fewer than {@code minimum}
@@ -116,15 +116,14 @@ final class Ec2GpuResolver {
                 unidentified.merge(instanceId, outside, Integer::sum);
             }
         });
-        int unidentifiedGpus = unidentified.values().stream().mapToInt(Integer::intValue).sum();
+        if (!unidentified.isEmpty()) {
+            long free = allowed.stream().filter(device -> !held.contains(device)).count();
+            throw new AwsException("InsufficientInstanceCapacity",
+                    unidentifiedRefusal(instanceType, requested, free, unidentified), 400);
+        }
         List<List<String>> given = new ArrayList<>();
         while (given.size() < maximum) {
             try {
-                long free = allowed.stream().filter(device -> !held.contains(device)).count();
-                if (unidentifiedGpus > 0 && free >= requested && free - unidentifiedGpus < requested) {
-                    throw new GpuDeviceSelection.UnavailableException(
-                            unidentifiedRefusal(instanceType, requested, free, unidentified));
-                }
                 List<String> devices = GpuDeviceSelection.select(gpu, requested, held, instanceType, SETTINGS_PREFIX)
                         .devices();
                 held.addAll(devices);

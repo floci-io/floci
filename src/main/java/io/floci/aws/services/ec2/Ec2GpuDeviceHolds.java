@@ -4,6 +4,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.core.storage.StorageBackend;
 
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -46,6 +47,8 @@ final class Ec2GpuDeviceHolds {
     private final Ec2ContainerManager containerManager;
     private final Ec2InstanceTypeCatalog catalog;
     private final Set<Holder> holders = new LinkedHashSet<>();
+    /** The holders whose container could not say which devices it has, when last asked. */
+    private final Set<Holder> unidentifiedHolders = new HashSet<>();
     private boolean loaded;
 
     Ec2GpuDeviceHolds(StorageBackend<String, Instance> instances, String defaultAccountId,
@@ -69,6 +72,7 @@ final class Ec2GpuDeviceHolds {
     /** Starts over from the stored instances, for when the store was replaced underneath. */
     synchronized void forgetAll() {
         holders.clear();
+        unidentifiedHolders.clear();
         loaded = false;
     }
 
@@ -90,9 +94,27 @@ final class Ec2GpuDeviceHolds {
                     holder.key());
             if (stored.isEmpty() || !read(holder, stored.get(), devices, unidentified)) {
                 holders.remove(holder);
+                unidentifiedHolders.remove(holder);
             }
         }
         return new Held(devices, unidentified);
+    }
+
+    /**
+     * Whether the record of a terminated instance has to stay, because it is all that says devices
+     * are still taken: its container could not be removed, which is tried again here, or could
+     * not say which devices it has and is not established gone. The sweep that removes old
+     * terminated records asks before it removes one.
+     */
+    synchronized boolean keepsRecord(String accountId, String key, Instance instance) {
+        if (instance.getGpuDevices() != null) {
+            return !containerManager.releaseGpuDevicesOfLeftover(instance);
+        }
+        if (!unidentifiedHolders.contains(new Holder(accountId, key))) {
+            return false;
+        }
+        Optional<List<String>> given = containerManager.gpuDevicesOfContainer(instance);
+        return given.isEmpty() || !given.get().isEmpty();
     }
 
     /** @return false when the instance holds nothing, so it need not be read again */
@@ -107,16 +129,23 @@ final class Ec2GpuDeviceHolds {
             recorded = instance.getGpuDevices();
             terminated = "terminated".equals(instance.getState().getName());
         }
-        if (terminated) {
-            if (recorded == null || containerManager.releaseGpuDevicesOfLeftover(instance)) {
+        if (recorded != null) {
+            if (terminated && containerManager.releaseGpuDevicesOfLeftover(instance)) {
                 return false;
             }
-        } else if (recorded == null) {
+        } else if (terminated && !unidentifiedHolders.contains(holder)) {
+            // Its devices were cleared when its container was removed.
+            return false;
+        } else {
+            // Asked of a terminated instance too when its container could not say before: it has
+            // no record to clear, so only its container being gone shows that it holds nothing.
             Optional<List<String>> given = containerManager.gpuDevicesOfContainer(instance);
             if (given.isEmpty()) {
+                unidentifiedHolders.add(holder);
                 unidentified.put(instance.getInstanceId(), catalog.gpuCount(instance.getInstanceType()).orElse(0));
                 return true;
             }
+            unidentifiedHolders.remove(holder);
             if (given.get().isEmpty()) {
                 return false;
             }

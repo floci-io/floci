@@ -286,19 +286,17 @@ class Ec2GpuResolverTest {
         // i-old holds one GPU the daemon chose, so any of the three may be its.
         Ec2GpuDeviceHolds.Held others = new Ec2GpuDeviceHolds.Held(Map.of(), Map.of("i-old", 1));
 
-        // Two of the three are free whichever it holds.
-        assertEquals(List.of(List.of(UUID_A), List.of(UUID_B)),
-                fixture.resolver.reserve("g4dn.xlarge", 1, 3, () -> others));
-
+        // Two of the three are free whichever it holds, but not which two: the first one handed
+        // out could be the very card it has.
         AwsException thrown = assertThrows(AwsException.class,
-                () -> fixture.resolver.reserve("g4dn.xlarge", 3, 3, () -> others));
+                () -> fixture.resolver.reserve("g4dn.xlarge", 1, 3, () -> others));
         assertEquals("InsufficientInstanceCapacity", thrown.getErrorCode());
         assertEquals(400, thrown.getHttpStatus());
-        assertEquals("Only 2 of the 3 g4dn.xlarge instances MinCount asks for can be given GPUs. Instance type "
-                + "g4dn.xlarge needs 1 GPU(s), but Floci cannot tell which of the devices allowed by "
-                + "floci.services.ec2.gpu.devices i-old holds: 1 GPU(s) given by count, where the daemon chose "
-                + "them, or under a name the list no longer has. Any of the 1 device(s) that look free may be "
-                + "among them, so none is given out. Terminate i-old to free them.", thrown.getMessage());
+        assertEquals("Instance type g4dn.xlarge needs 1 GPU(s), but Floci cannot tell which of the devices "
+                + "allowed by floci.services.ec2.gpu.devices i-old holds: 1 GPU(s) given by count, where the "
+                + "daemon chose them, or under a name the list no longer has. Any of the 3 device(s) that look "
+                + "free may be among them, so none is given out. Terminate i-old to free them.",
+                thrown.getMessage());
     }
 
     @Test
