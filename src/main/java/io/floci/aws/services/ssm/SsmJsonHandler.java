@@ -219,8 +219,19 @@ public class SsmJsonHandler {
     }
 
     private Response handleGetParameters(JsonNode request, String region, String authorization) {
+        JsonNode nameNodes = request.path("Names");
+        if (nameNodes.isMissingNode() || nameNodes.isNull()) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("names"));
+        }
+        if (!nameNodes.isArray()) {
+            throw serializationException(nameNodes, "a List");
+        }
+        String sizeViolation = SmithyValidationErrors.sizeOutOfRange("names", nameNodes.size(), 1, 10);
+        if (sizeViolation != null) {
+            throw SmithyValidationErrors.validationException(sizeViolation);
+        }
         List<String> names = new ArrayList<>();
-        request.path("Names").forEach(n -> names.add(normalizeParameterName(JsonNodes.asText(n), region)));
+        nameNodes.forEach(n -> names.add(normalizeParameterName(JsonNodes.asText(n), region)));
         boolean withDecryption = JsonNodes.asBoolean(request.path("WithDecryption"), false);
         authorizeSecretReads(names, withDecryption, region, authorization);
 
