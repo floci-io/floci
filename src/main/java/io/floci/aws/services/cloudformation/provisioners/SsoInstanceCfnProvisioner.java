@@ -1,0 +1,115 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.ssoadmin.SsoAdminService;
+import io.floci.aws.services.ssoadmin.model.SsoInstance;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * CloudFormation provisioning for IAM Identity Center: {@code AWS::SSO::Instance}, an account
+ * instance created through SSO Admin's CreateInstance in the stack's account and Region.
+ *
+ * <p>The schema has no create-only property, so an update reconciles in place: a changed
+ * {@code Name} through UpdateInstance and {@code Tags} through TagResource and UntagResource.
+ */
+@ApplicationScoped
+public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+
+    private final SsoAdminService ssoAdminService;
+
+    @Inject
+    public SsoInstanceCfnProvisioner(SsoAdminService ssoAdminService) {
+        this.ssoAdminService = ssoAdminService;
+    }
+
+    @Override
+    public Set<String> resourceTypes() {
+        return Set.of("AWS::SSO::Instance");
+    }
+
+    @Override
+    public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
+        String name = ctx.resolveOptional(props, "Name");
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+        SsoInstance instance;
+        if (ctx.isUpdate()) {
+            instance = ssoAdminService.describeInstance(instanceRequest(ctx.priorPhysicalId()));
+            if (name != null) {
+                ObjectNode update = instanceRequest(instance.instanceArn());
+                update.put("Name", name);
+                ssoAdminService.updateInstance(update, ctx.accountId());
+            }
+            reconcileTags(instance.instanceArn(), tags);
+        } else {
+            ObjectNode create = MAPPER.createObjectNode();
+            if (name != null) {
+                create.put("Name", name);
+            }
+            create.set("Tags", tagList(tags));
+            instance = ssoAdminService.createInstance(create, ctx.accountId(), ctx.region());
+        }
+        resource.setPhysicalId(instance.instanceArn());
+        resource.getAttributes().put("InstanceArn", instance.instanceArn());
+        resource.getAttributes().put("IdentityStoreId", instance.identityStoreId());
+        resource.getAttributes().put("OwnerAccountId", instance.ownerAccountId());
+        resource.getAttributes().put("Status", instance.status());
+    }
+
+    @Override
+    public void delete(StackResource resource, String region) {
+        String instanceArn = resource.getPhysicalId();
+        String ownerAccountId = resource.getAttributes().get("OwnerAccountId");
+        if (instanceArn == null || instanceArn.isBlank() || ownerAccountId == null) {
+            return;
+        }
+        // DeleteInstance answers a missing instance with AccessDeniedException, the code it also
+        // uses for a refusal, so the DescribeInstance before it is what tells an instance already gone.
+        CfnDeletes.safeDelete("IAM Identity Center instance", instanceArn, () -> {
+            ssoAdminService.describeInstance(instanceRequest(instanceArn));
+            ssoAdminService.deleteInstance(instanceRequest(instanceArn), ownerAccountId);
+        }, "ResourceNotFoundException");
+    }
+
+    private void reconcileTags(String instanceArn, Map<String, String> desired) {
+        ObjectNode list = MAPPER.createObjectNode().put("ResourceArn", instanceArn);
+        PaginatedResult<Map.Entry<String, String>> current = ssoAdminService.listTagsForResource(list);
+        List<String> removed = current.items().stream()
+                .map(Map.Entry::getKey)
+                .filter(key -> !desired.containsKey(key))
+                .toList();
+        if (!removed.isEmpty()) {
+            ObjectNode untag = MAPPER.createObjectNode().put("ResourceArn", instanceArn);
+            ArrayNode keys = untag.putArray("TagKeys");
+            removed.forEach(keys::add);
+            ssoAdminService.untagResource(untag);
+        }
+        if (!desired.isEmpty()) {
+            ObjectNode tag = MAPPER.createObjectNode().put("ResourceArn", instanceArn);
+            tag.set("Tags", tagList(desired));
+            ssoAdminService.tagResource(tag);
+        }
+    }
+
+    private static ObjectNode instanceRequest(String instanceArn) {
+        return MAPPER.createObjectNode().put("InstanceArn", instanceArn);
+    }
+
+    private static ArrayNode tagList(Map<String, String> tags) {
+        ArrayNode list = MAPPER.createArrayNode();
+        tags.forEach((key, value) -> list.addObject().put("Key", key).put("Value", value));
+        return list;
+    }
+}
