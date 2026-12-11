@@ -93,7 +93,7 @@ final class SAMLAssertionVerifier {
             }
             String id = assertion == null ? null : assertion.getAttribute("ID");
             return id == null || id.isBlank() ? null : id;
-        } catch (Exception unreadable) {
+        } catch (Exception ignored) {
             // Only an assertion STS already accepted is read here; one that cannot be is left out.
             return null;
         }
