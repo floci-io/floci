@@ -123,8 +123,12 @@ CONSOLE_HOST_SENTENCES = {
 # is addressed to). The page's text sets the region placeholder and the example provider id apart with
 # spaces, `https:// region-code .signin. amazonaws-eusc.eu /saml/acs/ SAMLSP4SHN3UIS2D558H46 `; the
 # pattern takes the host's domain and drops the example id for an `{id}` placeholder.
+# Native Markdown wraps replaceable tokens in double braces.
+SAML_REGION_PLACEHOLDER = r"(?:region-code|\{\{region-code\}\})"
+SAML_PROVIDER_PLACEHOLDER = r"(?:[A-Z0-9]{22,64}|\{\{[A-Z0-9]{22,64}\}\})"
 SAML_REGIONAL_ACS = re.compile(
-    r'"saml:aud":\s*"https://\s*region-code\s*\.signin\.\s*([a-z0-9.-]+?)\s*/saml/acs/\s*[A-Z0-9]{22,64}\s*"')
+    r'"saml:aud":\s*"https://\s*' + SAML_REGION_PLACEHOLDER
+    + r'\s*\.signin\.\s*([a-z0-9.-]+?)\s*/saml/acs/\s*' + SAML_PROVIDER_PLACEHOLDER + r'\s*"')
 SAML_REGIONAL_ACS_SENTENCES = {
     "aws": ("aws/id_roles_providers_enable-console-saml.md", SAML_REGIONAL_ACS),
     "aws-eusc": ("eusc/id_roles_providers_enable-console-saml.md", SAML_REGIONAL_ACS),
@@ -132,8 +136,9 @@ SAML_REGIONAL_ACS_SENTENCES = {
 # partition -> (SAML assertions page, the sign-in URL example without the provider id). The commercial
 # page calls the region code optional, the EUSC one required; the example after that sentence is the URL.
 SAML_REGIONAL_SIGN_IN = re.compile(
-    r"sign-in URL format with the (?:optional|required) region-code\s*\.\s*"
-    r"https://\s*region-code\s*\.signin\.([a-z0-9.-]+?)/saml\s")
+    r"sign-in URL format with the (?:optional|required)\s+(?:region-code|`region-code`)\s*\.\s*"
+    r"(?P<delimiter>`?)https://\s*" + SAML_REGION_PLACEHOLDER
+    + r"\s*\.signin\.(?P<value>[a-z0-9.-]+?)/saml(?P=delimiter)\s")
 SAML_REGIONAL_SIGN_IN_SENTENCES = {
     "aws": ("aws/id_roles_providers_create_saml_assertions.md", SAML_REGIONAL_SIGN_IN),
     "aws-eusc": ("eusc/id_roles_providers_create_saml_assertions.md", SAML_REGIONAL_SIGN_IN),
@@ -264,7 +269,8 @@ def parse_vpc_endpoint_exceptions(text: str) -> tuple[dict[str, list[str]], dict
 def parse_guide_sentence(text: str, sentence: re.Pattern[str], page: str) -> str:
     """The one value `sentence` states in a guide page; a page that lost the sentence, or states two
     different values with it, is an error rather than a guess."""
-    values = sorted({match.group(1).rstrip(".") for match in sentence.finditer(text)})
+    value_group = sentence.groupindex.get("value", 1)
+    values = sorted({match.group(value_group).rstrip(".") for match in sentence.finditer(text)})
     if len(values) != 1:
         raise ValueError(f"{page}: expected one value from /{sentence.pattern}/, found {values}")
     return values[0]
