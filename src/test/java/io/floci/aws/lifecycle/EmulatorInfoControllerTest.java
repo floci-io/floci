@@ -11,19 +11,27 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbBackendSelector;
 import io.floci.aws.services.dynamodb.backend.DynamoDbInfoContributor;
 import io.floci.aws.services.floci.ui.UiInfoContributor;
 import io.floci.core.storage.StorageFactory;
+import io.floci.core.storage.StorageSettings;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockMakers;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.core.type.TypeReference;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -57,8 +65,12 @@ class EmulatorInfoControllerTest {
 
     private EmulatorInfoController controller;
 
+    @TempDir
+    Path tempDir;
+
     @BeforeEach
     void setUp() {
+        lenient().when(storageFactory.dataPath()).thenReturn(Path.of("data"));
         controller = new EmulatorInfoController(serviceRegistry, initLifecycleState, storageFactory,
                 resettables, containerTeardowns, certificateAuthority, config, infoContributors);
     }
@@ -194,7 +206,7 @@ class EmulatorInfoControllerTest {
         InOrder order = inOrder(sageMakerTeardown, batchTeardown, storageFactory, resettable);
         order.verify(sageMakerTeardown).stopManagedContainers();
         order.verify(batchTeardown).stopManagedContainers();
-        order.verify(storageFactory).clearAll();
+        order.verify(storageFactory).clearAll(Set.of(Path.of("data/tls")));
         order.verify(resettable).clear();
     }
 
@@ -209,7 +221,7 @@ class EmulatorInfoControllerTest {
         controller.reset();
 
         verify(batchTeardown).stopManagedContainers();
-        verify(storageFactory).clearAll();
+        verify(storageFactory).clearAll(Set.of(Path.of("data/tls")));
     }
 
     @Test
@@ -224,7 +236,7 @@ class EmulatorInfoControllerTest {
         InOrder order = inOrder(storageFactory, resettable, second);
         order.verify(resettable).beforeReset();
         order.verify(second).beforeReset();
-        order.verify(storageFactory).clearAll();
+        order.verify(storageFactory).clearAll(Set.of(Path.of("data/tls")));
         order.verify(resettable).clear();
         order.verify(second).clear();
         order.verify(second).afterReset();
@@ -234,7 +246,7 @@ class EmulatorInfoControllerTest {
     @Test
     @DisplayName("Should still call afterReset when the storage wipe fails, then rethrow")
     void reset_runsAfterResetWhenTheWipeFails() {
-        doThrow(new IllegalStateException("wipe failed")).when(storageFactory).clearAll();
+        doThrow(new IllegalStateException("wipe failed")).when(storageFactory).clearAll(Set.of(Path.of("data/tls")));
         when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
         when(resettables.iterator()).thenReturn(List.of(resettable).iterator());
 
@@ -267,9 +279,41 @@ class EmulatorInfoControllerTest {
         order.verify(failing).afterReset();
         order.verify(resettable).afterReset();
         verify(later, never()).beforeReset();
-        verify(storageFactory, never()).clearAll();
+        verify(storageFactory, never()).clearAll(Set.of(Path.of("data/tls")));
         verify(resettable, never()).clear();
         verify(later, never()).clear();
+    }
+
+    @Test
+    void resetBeforeFirstServiceUseClearsPersistedStoresAndPreservesTls() throws IOException {
+        StorageSettings settings = mock(StorageSettings.class);
+        when(settings.persistentPath()).thenReturn(tempDir.toString());
+        when(settings.configPrefix()).thenReturn("floci");
+        when(settings.mode()).thenReturn("persistent");
+        TypeReference<Map<String, String>> type = new TypeReference<>() {};
+        StorageFactory first = new StorageFactory(settings);
+        try {
+            first.create("ssm", "ssm-parameters.json", type).put("parameter", "value");
+        } finally {
+            first.shutdownAll();
+        }
+        Path tls = Files.createDirectories(tempDir.resolve("tls"));
+        Files.writeString(tls.resolve("floci-root-ca.key"), "keep-key");
+        Files.writeString(tls.resolve("floci-server.metadata.json"), "keep-metadata");
+        when(resettables.iterator()).thenReturn(List.<Resettable>of().iterator());
+        when(containerTeardowns.iterator()).thenReturn(List.<ContainerTeardown>of().iterator());
+
+        StorageFactory second = new StorageFactory(settings);
+        try {
+            EmulatorInfoController restarted = new EmulatorInfoController(serviceRegistry, initLifecycleState, second,
+                    resettables, containerTeardowns, certificateAuthority, config, infoContributors);
+            assertEquals(Map.of("status", "OK"), restarted.reset().getEntity());
+            assertEquals(Optional.empty(), second.create("ssm", "ssm-parameters.json", type).get("parameter"));
+            assertEquals("keep-key", Files.readString(tls.resolve("floci-root-ca.key")));
+            assertEquals("keep-metadata", Files.readString(tls.resolve("floci-server.metadata.json")));
+        } finally {
+            second.shutdownAll();
+        }
     }
 
     @Test
