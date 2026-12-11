@@ -50,9 +50,6 @@ public class ApiGatewayResourcePolicyProvider implements ResourcePolicyProvider 
         }
         AwsArnUtils.Arn arn = parsed.get();
         String apiId = arn.resource().split("/", 2)[0];
-        if (apiId.isBlank() || apiId.contains("*")) {
-            return List.of();
-        }
         return apiGatewayService.findRestApiPolicy(arn.accountId(), arn.region(), apiId)
                 .map(policy -> ResourcePolicyProvider.attached(objectMapper, resourceArn, expanded(policy, arn, apiId)))
                 .orElse(List.of());

@@ -11,6 +11,7 @@ import com.networknt.schema.JsonSchema;
 import com.networknt.schema.JsonSchemaFactory;
 import com.networknt.schema.SpecVersion;
 import com.networknt.schema.ValidationMessage;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsErrorResponse;
@@ -534,6 +535,7 @@ public class ApiGatewayExecuteController {
         // caller's signature rather than on a Lambda's verdict, and a method carries one
         // authorizationType, so at most one of the two branches applies.
         ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity = null;
+        String verifiedCredential = null;
         if ("AWS_IAM".equalsIgnoreCase(method.getAuthorizationType())) {
             ExecuteApiSigV4Authorizer.Result iamResult =
                     sigV4Authorizer.authorize(httpMethod, headers, uriInfo, body, routeContext.signedRequestPath());
@@ -541,11 +543,12 @@ public class ApiGatewayExecuteController {
                 return restIamRejection(scope, iamResult);
             }
             iamIdentity = iamResult.identity();
+            verifiedCredential = iamResult.credential();
         }
 
         scope = scope.withIdentity(resolvedApiKey, iamIdentity);
-        String policyRefusal = resourcePolicyRefusal(region, apiId, stageName, httpMethod, path, method, headers,
-                uriInfo);
+        String policyRefusal = resourcePolicyRefusal(region, apiId, stageName, httpMethod, path, method,
+                verifiedCredential);
         if (policyRefusal != null) {
             return resourcePolicyDenied(scope, policyRefusal);
         }
@@ -635,9 +638,11 @@ public class ApiGatewayExecuteController {
      * asked about a method that authenticated its caller by signature, and about one that authenticates nobody,
      * whose caller is anonymous even when the request is signed; a method behind a Lambda or Cognito authorizer is
      * left to that authorizer. The method's ARN names the verb of the request, also on an {@code ANY} method.
+     * {@code verifiedCredential} is the credential the signature check of an {@code AWS_IAM} method verified, the
+     * only caller the policy is asked about: the request is not read for one again.
      */
     private String resourcePolicyRefusal(String region, String apiId, String stageName, String httpMethod,
-                                         String path, MethodConfig method, HttpHeaders headers, UriInfo uriInfo) {
+                                         String path, MethodConfig method, String verifiedCredential) {
         if (resourcePolicy == null) {
             return null;
         }
@@ -646,8 +651,9 @@ public class ApiGatewayExecuteController {
         if (!signed && authorizationType != null && !"NONE".equalsIgnoreCase(authorizationType)) {
             return null;
         }
-        return resourcePolicy.refusal(region, apiId, buildMethodArn(region, apiId, stageName, httpMethod, path),
-                signed, headers, uriInfo, routeContext.sourceIp());
+        return resourcePolicy.refusal(buildMethodArn(region, apiId, stageName, httpMethod, path),
+                signed ? AccountResolver.SIGV4_SCHEME + " Credential=" + verifiedCredential : null,
+                routeContext.sourceIp());
     }
 
     /**

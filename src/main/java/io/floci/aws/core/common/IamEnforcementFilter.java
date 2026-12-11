@@ -1437,11 +1437,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // CloudTrail records the message S3 answered; S3 Control keeps its own envelope.
         boolean s3Request = "s3".equals(credentialScope)
                 && !IamActionRegistry.isS3ControlRequest(credentialScope, ctx);
-        String s3Message = s3Request
-                ? refusalMessage(caller, caller.principalArn(), akid, accountId, denial.resourceOwnerAccountId(),
-                        action, resource, denial.decided())
-                : null;
+        String s3Message = null;
         if (s3Request) {
+            String callerArn = caller.principalArn() != null ? caller.principalArn() : keyUserArn(accountId, akid);
+            String reason = AccessDeniedMessages.reason(denial.decided().refusal(), caller,
+                    iamService.heldPolicies(akid).orElse(null), action);
+            s3Message = refusalMessage(callerArn, accountId, denial.resourceOwnerAccountId(), action, resource,
+                    reason);
             emitS3DenialIfApplicable(akid, resource, ctx, region, s3Message);
         }
         abortIamAware(ctx, s3Message != null
@@ -1926,22 +1928,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * ("This context includes the type of policy that denied access, the reason for denial, and information about
      * the IAM user or role that requested access to the resource", S3 User Guide, "Troubleshoot access denied (403
      * Forbidden) errors"). Across organizations S3 answers {@code Access Denied} alone: "Cross-account requests
-     * outside of the same organization return a generic Access Denied message". The decision record names the policy
-     * type that refused it ({@link DecisionRecord#refusal}).
+     * outside of the same organization return a generic Access Denied message". {@code reason} names the policy type
+     * that refused it, as the decision record gives it ({@link DecisionRecord#refusal}).
      */
-    private String refusalMessage(CallerContext caller, String callerArn, String akid, String accountId,
-                                  String resourceOwnerAccountId, String action, String resource,
-                                  DecisionRecord decided) {
-        if (toldAccessDeniedAlone(accountId, resourceOwnerAccountId, action)) {
-            return "Access Denied";
-        }
-        return AccessDeniedMessages.notAuthorized(callerArn != null ? callerArn : keyUserArn(accountId, akid), action,
-                "\"" + resource + "\"",
-                AccessDeniedMessages.reason(decided.refusal(), caller, iamService.heldPolicies(akid).orElse(null),
-                        action));
-    }
-
-    /** As the form above, for a caller and a refusing policy type already read from the decision. */
     private String refusalMessage(String callerArn, String accountId, String resourceOwnerAccountId, String action,
                                   String resource, String reason) {
         return toldAccessDeniedAlone(accountId, resourceOwnerAccountId, action) ? "Access Denied"

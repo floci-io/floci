@@ -96,15 +96,21 @@ public class ExecuteApiSigV4Authorizer {
      */
     public record CallerIdentity(String accessKey, String accountId, String userArn, String userId) {}
 
-    /** A {@code null} failure means authorized, mirroring the authorizer results in dispatch. */
-    public record Result(Failure failure, String detail, CallerIdentity identity) {
+    /**
+     * A {@code null} failure means authorized, mirroring the authorizer results in dispatch. {@code credential} is
+     * the credential whose signature verified ({@code accessKeyId/date/region/service/aws4_request}), read from
+     * the header or from the presigned query, whichever carried the signature; null on a rejection. A later check
+     * of this caller takes it from here: a presigned request may carry an {@code Authorization} header nothing
+     * verified.
+     */
+    public record Result(Failure failure, String detail, CallerIdentity identity, String credential) {
 
         public boolean authorized() {
             return failure == null;
         }
 
         static Result rejected(Failure failure, String detail) {
-            return new Result(failure, detail, null);
+            return new Result(failure, detail, null, null);
         }
     }
 
@@ -191,7 +197,7 @@ public class ExecuteApiSigV4Authorizer {
                 : uriInfo.getRequestUri().getRawPath();
         if (SigV4Canonicalization.signatureMatches(httpMethod, rawPath, canonicalQueryString, canonicalHeaders,
                 signed.signedHeaders(), payloadHash, signed.amzDate(), scope, secretKey, signed.signature())) {
-            return new Result(null, null, resolveIdentity(scope.accessKeyId()));
+            return new Result(null, null, resolveIdentity(scope.accessKeyId()), signed.credential());
         }
 
         LOG.debugv("execute-api SigV4 signature mismatch for accessKey={0}",

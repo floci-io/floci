@@ -9,8 +9,6 @@ import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import jakarta.ws.rs.core.HttpHeaders;
-import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 
 import java.util.List;
@@ -47,21 +45,23 @@ public class ExecuteApiResourcePolicy {
     }
 
     /**
-     * The message the call to {@code methodArn} is refused with, or null when it may run. {@code signed} says the
-     * method authenticated its caller by the request's signature; any other caller is anonymous, signed or not. A
-     * failure inside Floci is thrown rather than taken for a refusal.
+     * The message the call to {@code methodArn} is refused with, or null when it may run. {@code verifiedCaller} is
+     * the credential the method's signature check verified, as {@link IamEnforcementFilter#requestAuthorization}
+     * words one ({@code AWS4-HMAC-SHA256 Credential=...}), and null for a method that authenticates nobody, whose
+     * caller is anonymous, signed or not. It is the caller checked: the request may name another in a header no
+     * signature covers. A failure inside Floci is thrown rather than taken for a refusal.
      */
-    public String refusal(String region, String apiId, String methodArn, boolean signed, HttpHeaders headers,
-                          UriInfo uriInfo, String sourceIp) {
+    public String refusal(String methodArn, String verifiedCaller, String sourceIp) {
         if (!iamEnforcement.enforces()) {
             return null;
         }
         AwsArnUtils.Arn method = AwsArnUtils.parse(methodArn);
-        if (apiGatewayService.findRestApiPolicy(method.accountId(), region, apiId).isEmpty()) {
+        String apiId = method.resource().split("/", 2)[0];
+        if (apiGatewayService.findRestApiPolicy(method.accountId(), method.region(), apiId).isEmpty()) {
             return null;
         }
-        Map<String, List<String>> conditions = sourceIp == null ? Map.of() : Map.of("aws:SourceIp", List.of(sourceIp));
-        if (!signed) {
+        Map<String, List<String>> conditions = Map.of("aws:SourceIp", List.of(sourceIp));
+        if (verifiedCaller == null) {
             ResourcePolicyDecision decision = iamEnforcement.anonymousCallerDecision(INVOKE, methodArn, conditions);
             if (decision == ResourcePolicyDecision.ALLOW) {
                 return null;
@@ -70,11 +70,9 @@ public class ExecuteApiResourcePolicy {
                     decision == ResourcePolicyDecision.EXPLICIT_DENY ? PolicyType.RESOURCE_BASED_POLICY.explicitDeny()
                             : PolicyType.RESOURCE_BASED_POLICY.noAllow(INVOKE));
         }
-        String authorization = IamEnforcementFilter.requestAuthorization(
-                headers.getHeaderString(HttpHeaders.AUTHORIZATION), uriInfo.getQueryParameters());
         Optional<CallerRefusal> refused;
         try {
-            refused = iamEnforcement.signedCallerRefusal(authorization, INVOKE, methodArn, conditions);
+            refused = iamEnforcement.signedCallerRefusal(verifiedCaller, INVOKE, methodArn, conditions);
         } catch (AwsException e) {
             if (e.getHttpStatus() >= 500) {
                 throw e;

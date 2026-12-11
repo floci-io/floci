@@ -82,10 +82,7 @@ class ApiGatewayResourcePolicyIntegrationTest {
                 .statusCode(403)
                 .header("x-amzn-ErrorType", "AccessDeniedException")
                 .contentType(ContentType.JSON)
-                .body("Message", equalTo("User: arn:aws:sts::" + ACCOUNT + ":assumed-role/"
-                        + roleName(roleB) + "/" + SESSION + " is not authorized to perform: execute-api:Invoke"
-                        + " on resource: " + maskedMethodArn(apiId, "GET", "x")
-                        + " with an explicit deny in a resource-based policy"));
+                .body("Message", equalTo(explicitDenyOf(roleB, apiId)));
     }
 
     @Test
@@ -117,6 +114,47 @@ class ApiGatewayResourcePolicyIntegrationTest {
                 .body("Message", startsWith("User: arn:aws:sts::" + ACCOUNT + ":assumed-role/" + roleName(roleB)
                         + "/" + SESSION + " is not authorized to perform: execute-api:Invoke on resource: "
                         + maskedMethodArn(apiId, "GET", "x")));
+    }
+
+    @Test
+    void aPresignedCallerIsTheOneItsQueryCredentialNames() throws Exception {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String roleB = role("policy-role-b", NO_EXECUTE_API_GRANT);
+        String apiId = measuredApi(roleA, CALLER_ADDRESS);
+
+        presignedGet(apiId, "x", session(roleA), null).statusCode(200).body("reached", equalTo("integration"));
+        presignedGet(apiId, "x", session(roleB), null)
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "AccessDeniedException")
+                .body("Message", equalTo(explicitDenyOf(roleB, apiId)));
+    }
+
+    /**
+     * A presigned call is verified by its query credential alone, so the header beside it is nobody's signature: the
+     * local-dev key it names, which no policy is checked for, does not stand in for the caller who signed.
+     */
+    @Test
+    void aPresignedCallerIsNotExemptedByAnAuthorizationHeaderNamingTheLocalDevKey() throws Exception {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String roleB = role("policy-role-b", NO_EXECUTE_API_GRANT);
+        String apiId = measuredApi(roleA, CALLER_ADDRESS);
+
+        presignedGet(apiId, "x", session(roleB), unverifiedAuthorization("test"))
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "AccessDeniedException")
+                .body("Message", equalTo(explicitDenyOf(roleB, apiId)));
+    }
+
+    @Test
+    void aPresignedCallerIsNotTakenForTheAllowedRoleAnAuthorizationHeaderNames() throws Exception {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String roleB = role("policy-role-b", NO_EXECUTE_API_GRANT);
+        String apiId = measuredApi(roleA, CALLER_ADDRESS);
+
+        presignedGet(apiId, "x", session(roleB), unverifiedAuthorization(session(roleA).accessKeyId()))
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "AccessDeniedException")
+                .body("Message", equalTo(explicitDenyOf(roleB, apiId)));
     }
 
     @Test
@@ -300,6 +338,34 @@ class ApiGatewayResourcePolicyIntegrationTest {
                 Instant.now()));
         headers.put("X-Amz-Security-Token", session.sessionToken());
         return given().headers(headers).when().get(path).then();
+    }
+
+    /** A presigned GET by {@code session}, with {@code authorization} as its Authorization header unless null. */
+    private static ValidatableResponse presignedGet(String apiId, String pathPart, SignedSession session,
+                                                    String authorization) throws Exception {
+        String path = userRequestPath(apiId, pathPart);
+        String query = ExecuteApiRequestSigner.presignedQueryString("GET", path, "localhost:" + RestAssured.port,
+                session.accessKeyId(), session.secretAccessKey(), REGION, Instant.now(), 300,
+                session.sessionToken());
+        RequestSpecification request = given().urlEncodingEnabled(false);
+        if (authorization != null) {
+            request = request.header("Authorization", authorization);
+        }
+        return request.when().get(path + "?" + query).then();
+    }
+
+    /** An Authorization header naming {@code accessKeyId} in a well-formed credential, with a signature nobody made. */
+    private static String unverifiedAuthorization(String accessKeyId) {
+        return "AWS4-HMAC-SHA256 Credential=" + accessKeyId + "/20261002/" + REGION
+                + "/execute-api/aws4_request, SignedHeaders=host, Signature=x";
+    }
+
+    /** The refusal of the measured API's {@code GET /x} to a session of {@code roleArn}, which its policy denies. */
+    private static String explicitDenyOf(String roleArn, String apiId) {
+        return "User: arn:aws:sts::" + ACCOUNT + ":assumed-role/" + roleName(roleArn) + "/" + SESSION
+                + " is not authorized to perform: execute-api:Invoke on resource: "
+                + maskedMethodArn(apiId, "GET", "x")
+                + " with an explicit deny in a resource-based policy";
     }
 
     private static String executePath(String apiId, String pathPart) {

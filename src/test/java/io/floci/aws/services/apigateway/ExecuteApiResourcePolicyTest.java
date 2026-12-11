@@ -4,9 +4,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.IamEnforcementFilter.CallerRefusal;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
-import jakarta.ws.rs.core.HttpHeaders;
-import jakarta.ws.rs.core.MultivaluedHashMap;
-import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -21,6 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -38,14 +36,12 @@ class ExecuteApiResourcePolicyTest {
     private static final String METHOD_ARN = "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + API + "/v1/GET/x";
     private static final String MASKED_ARN = "arn:aws:execute-api:" + REGION + ":********3333:" + API + "/v1/GET/x";
     private static final String ROLE_SESSION = "arn:aws:sts::" + ACCOUNT + ":assumed-role/role-b/session";
-    private static final String AUTHORIZATION = "AWS4-HMAC-SHA256 Credential=ASIAROLEB/20261002/" + REGION
-            + "/execute-api/aws4_request, SignedHeaders=host;x-amz-date, Signature=abc";
+    private static final String VERIFIED_CALLER = "AWS4-HMAC-SHA256 Credential=ASIAROLEB/20261002/" + REGION
+            + "/execute-api/aws4_request";
     private static final Map<String, List<String>> CONDITIONS = Map.of("aws:SourceIp", List.of("203.0.113.9"));
 
     private IamEnforcementFilter enforcement;
     private ApiGatewayService apiGatewayService;
-    private HttpHeaders headers;
-    private UriInfo uriInfo;
     private ExecuteApiResourcePolicy resourcePolicy;
 
     @BeforeEach
@@ -54,44 +50,37 @@ class ExecuteApiResourcePolicyTest {
         when(enforcement.enforces()).thenReturn(true);
         apiGatewayService = mock(ApiGatewayService.class);
         when(apiGatewayService.findRestApiPolicy(ACCOUNT, REGION, API)).thenReturn(Optional.of("{}"));
-        headers = mock(HttpHeaders.class);
-        when(headers.getHeaderString(HttpHeaders.AUTHORIZATION)).thenReturn(AUTHORIZATION);
-        uriInfo = mock(UriInfo.class);
-        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         resourcePolicy = new ExecuteApiResourcePolicy(enforcement, apiGatewayService);
     }
 
     @Test
     void aSignedCallerThePoliciesRefuseIsNamedWithTheAccountOfTheMethodArnMasked() {
         String reason = "with an explicit deny in a resource-based policy";
-        when(enforcement.signedCallerRefusal(AUTHORIZATION, INVOKE, METHOD_ARN, CONDITIONS))
+        when(enforcement.signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, CONDITIONS))
                 .thenReturn(Optional.of(new CallerRefusal(ROLE_SESSION, reason, "unused")));
 
         assertEquals("User: " + ROLE_SESSION + " is not authorized to perform: execute-api:Invoke on resource: "
-                + MASKED_ARN + " " + reason, refusal(true));
+                + MASKED_ARN + " " + reason, refusal(VERIFIED_CALLER));
     }
 
     @Test
     void aSignedCallerThePoliciesAllowIsNotRefused() {
-        when(enforcement.signedCallerRefusal(AUTHORIZATION, INVOKE, METHOD_ARN, CONDITIONS))
+        when(enforcement.signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, CONDITIONS))
                 .thenReturn(Optional.empty());
 
-        assertNull(refusal(true));
+        assertNull(refusal(VERIFIED_CALLER));
         verify(enforcement, never()).anonymousCallerDecision(any(), any(), any());
     }
 
     @Test
-    void aPresignedCallerIsTheOneItsQueryCredentialNames() {
-        when(headers.getHeaderString(HttpHeaders.AUTHORIZATION)).thenReturn(null);
-        MultivaluedHashMap<String, String> query = new MultivaluedHashMap<>();
-        query.add("X-Amz-Credential", "ASIAROLEB/20261002/" + REGION + "/execute-api/aws4_request");
-        when(uriInfo.getQueryParameters()).thenReturn(query);
-        String presigned = "AWS4-HMAC-SHA256 Credential=ASIAROLEB/20261002/" + REGION + "/execute-api/aws4_request";
-        when(enforcement.signedCallerRefusal(presigned, INVOKE, METHOD_ARN, CONDITIONS))
+    void theCallerCheckedIsTheVerifiedOneAlone() {
+        when(enforcement.signedCallerRefusal(any(), any(), any(), any())).thenReturn(Optional.empty());
+        when(enforcement.signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, CONDITIONS))
                 .thenReturn(Optional.of(new CallerRefusal(ROLE_SESSION, null, "unused")));
 
         assertEquals("User: " + ROLE_SESSION + " is not authorized to perform: execute-api:Invoke on resource: "
-                + MASKED_ARN, refusal(true));
+                + MASKED_ARN, refusal(VERIFIED_CALLER));
+        verify(enforcement, times(1)).signedCallerRefusal(any(), any(), any(), any());
     }
 
     @Test
@@ -99,7 +88,7 @@ class ExecuteApiResourcePolicyTest {
         when(enforcement.signedCallerRefusal(any(), any(), any(), any()))
                 .thenThrow(new AwsException("UnrecognizedClientException", "invalid token", 403));
 
-        assertEquals("invalid token", refusal(true));
+        assertEquals("invalid token", refusal(VERIFIED_CALLER));
     }
 
     @Test
@@ -107,7 +96,7 @@ class ExecuteApiResourcePolicyTest {
         AwsException failure = new AwsException("InternalFailure", "storage is gone", 500);
         when(enforcement.signedCallerRefusal(any(), any(), any(), any())).thenThrow(failure);
 
-        assertSame(failure, assertThrows(AwsException.class, () -> refusal(true)));
+        assertSame(failure, assertThrows(AwsException.class, () -> refusal(VERIFIED_CALLER)));
     }
 
     @Test
@@ -115,7 +104,7 @@ class ExecuteApiResourcePolicyTest {
         when(enforcement.anonymousCallerDecision(INVOKE, METHOD_ARN, CONDITIONS))
                 .thenReturn(ResourcePolicyDecision.ALLOW);
 
-        assertNull(refusal(false));
+        assertNull(refusal(null));
         verify(enforcement, never()).signedCallerRefusal(any(), any(), any(), any());
     }
 
@@ -125,7 +114,7 @@ class ExecuteApiResourcePolicyTest {
                 .thenReturn(ResourcePolicyDecision.EXPLICIT_DENY);
 
         assertEquals("User: anonymous is not authorized to perform: execute-api:Invoke on resource: " + MASKED_ARN
-                + " with an explicit deny in a resource-based policy", refusal(false));
+                + " with an explicit deny in a resource-based policy", refusal(null));
     }
 
     @Test
@@ -134,15 +123,15 @@ class ExecuteApiResourcePolicyTest {
                 .thenReturn(ResourcePolicyDecision.NEUTRAL);
 
         assertEquals("User: anonymous is not authorized to perform: execute-api:Invoke on resource: " + MASKED_ARN
-                + " because no resource-based policy allows the execute-api:Invoke action", refusal(false));
+                + " because no resource-based policy allows the execute-api:Invoke action", refusal(null));
     }
 
     @Test
     void anApiWithoutAPolicyRefusesNobody() {
         when(apiGatewayService.findRestApiPolicy(ACCOUNT, REGION, API)).thenReturn(Optional.empty());
 
-        assertNull(refusal(true));
-        assertNull(refusal(false));
+        assertNull(refusal(VERIFIED_CALLER));
+        assertNull(refusal(null));
         verify(enforcement, never()).signedCallerRefusal(any(), any(), any(), any());
         verify(enforcement, never()).anonymousCallerDecision(any(), any(), any());
     }
@@ -151,8 +140,8 @@ class ExecuteApiResourcePolicyTest {
     void nothingIsCheckedWithEnforcementOff() {
         when(enforcement.enforces()).thenReturn(false);
 
-        assertNull(refusal(true));
-        assertNull(refusal(false));
+        assertNull(refusal(VERIFIED_CALLER));
+        assertNull(refusal(null));
         verify(apiGatewayService, never()).findRestApiPolicy(any(), any(), any());
         verify(enforcement, never()).signedCallerRefusal(any(), any(), any(), any());
         verify(enforcement, never()).anonymousCallerDecision(any(), any(), any());
@@ -168,10 +157,10 @@ class ExecuteApiResourcePolicyTest {
         assertEquals("User: anonymous is not authorized to perform: execute-api:Invoke on resource: "
                         + "arn:aws-cn:execute-api:cn-north-1:********3333:" + API + "/v1/GET/open"
                         + " with an explicit deny in a resource-based policy",
-                resourcePolicy.refusal("cn-north-1", API, methodArn, false, headers, uriInfo, "203.0.113.9"));
+                resourcePolicy.refusal(methodArn, null, "203.0.113.9"));
     }
 
-    private String refusal(boolean signed) {
-        return resourcePolicy.refusal(REGION, API, METHOD_ARN, signed, headers, uriInfo, "203.0.113.9");
+    private String refusal(String verifiedCaller) {
+        return resourcePolicy.refusal(METHOD_ARN, verifiedCaller, "203.0.113.9");
     }
 }
