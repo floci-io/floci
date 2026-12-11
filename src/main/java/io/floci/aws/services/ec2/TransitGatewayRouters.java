@@ -313,9 +313,4 @@ public class TransitGatewayRouters extends VpcRouters {
     private static String device(List<Tunnel> tunnels, int index) {
         return "dev " + TUNNEL_PREFIX + index + " src " + tunnels.get(index).address();
     }
-
-    private Cidr4 cidr(Side side) {
-        return networks.effectiveVpcCidr(side.accountId(), side.region(), side.vpcId())
-                .flatMap(Cidr4::parse).orElseThrow();
-    }
 }

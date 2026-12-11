@@ -11,6 +11,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import org.jboss.logging.Logger;
 
@@ -467,6 +468,12 @@ public abstract class VpcRouters {
                     + " has a Docker network with another CIDR block than it declares");
         }
         return Optional.empty();
+    }
+
+    /** The CIDR block of {@code side}'s VPC network, for a side {@link #unroutable} found routable. */
+    protected Cidr4 cidr(Side side) {
+        return networks.effectiveVpcCidr(side.accountId(), side.region(), side.vpcId())
+                .flatMap(Cidr4::parse).orElseThrow();
     }
 
     /** Joins the router to {@code side}'s network, holding its address there: no instance of the VPC is given it. */
