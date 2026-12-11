@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.services.apigateway.ApiGatewayMethodParameters.methodDeclaring;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
@@ -101,7 +102,8 @@ class ApiGatewayVpcLinkAndCachingTest {
                 .when().post("/restapis/" + apiId + "/resources/" + rootId)
                 .then().statusCode(201).extract().path("id");
 
-        given().contentType(ContentType.JSON).body("{\"authorizationType\":\"NONE\"}")
+        given().contentType(ContentType.JSON)
+                .body(methodDeclaring("NONE", List.of("method.request.querystring.tenant")))
                 .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET")
                 .then().statusCode(201);
 

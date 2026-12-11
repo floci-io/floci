@@ -6,6 +6,7 @@ import io.floci.aws.services.apigatewayv2.HttpProxyApiFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
+import io.restassured.path.json.JsonPath;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,10 +21,12 @@ import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.services.apigateway.ApiGatewayMethodParameters.methodDeclaring;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -99,8 +102,10 @@ class ApiGatewayHttpProxyEncodedPathIntegrationTest {
         }
         String method = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET";
 
+        Collection<String> mappingSources = requestParametersJson == null ? List.of()
+                : JsonPath.from(requestParametersJson).<String, String>getMap("$").values();
         given().contentType(ContentType.JSON)
-                .body("{\"authorizationType\":\"NONE\"}")
+                .body(methodDeclaring("NONE", mappingSources))
                 .when().put(method)
                 .then().statusCode(201);
         given().contentType(ContentType.JSON)
