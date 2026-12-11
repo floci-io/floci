@@ -3180,6 +3180,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .collect(Collectors.toList());
     }
 
+    /** The ids of {@link #ownedTransitGateways}: the gateways whose attachments, any account's, the caller manages. */
+    private Set<String> ownedTransitGatewayIds(String region) {
+        return ownedTransitGateways(region).stream()
+                .map(TransitGateway::getTransitGatewayId).collect(Collectors.toSet());
+    }
+
     private static AwsException transitGatewayNotFound(String transitGatewayId) {
         return new AwsException("InvalidTransitGatewayID.NotFound",
                 "Transit Gateway " + transitGatewayId + " was deleted or does not exist.", 400);
@@ -3793,8 +3799,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .collect(Collectors.toList());
         // The owner of a gateway shared through RAM sees the attachments other accounts made to it, the ones waiting
         // for it to accept them among them.
-        Set<String> ownedGateways = ownedTransitGateways(region).stream()
-                .map(TransitGateway::getTransitGatewayId).collect(Collectors.toSet());
+        Set<String> ownedGateways = ownedTransitGatewayIds(region);
         if (!ownedGateways.isEmpty()) {
             Set<String> own = all.stream().map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId)
                     .collect(Collectors.toSet());
@@ -3972,8 +3977,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> gatewayOwnersVpcAttachmentEntry(
             String region, String attachmentId) {
         requirePeeringAttachmentIdForm(attachmentId);
-        Set<String> ownedGateways = ownedTransitGateways(region).stream()
-                .map(TransitGateway::getTransitGatewayId).collect(Collectors.toSet());
+        Set<String> ownedGateways = ownedTransitGatewayIds(region);
         return entryInAnyAccount(transitGatewayVpcAttachments, callerAccountId(), key(region, attachmentId),
                 attachment -> ownedGateways.contains(attachment.getTransitGatewayId())
                         && !"deleted".equals(attachment.getState()))
@@ -4282,8 +4286,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
                 case "TransitGatewayAttachment" -> {
                     // The caller's own attachment, or one another account made to a gateway the caller owns.
-                    Set<String> ownedGateways = ownedTransitGateways(region).stream()
-                            .map(TransitGateway::getTransitGatewayId).collect(Collectors.toSet());
+                    Set<String> ownedGateways = ownedTransitGatewayIds(region);
                     boolean vpcAttachment = transitGatewayVpcAttachments.get(key(region, id))
                             .filter(attachment -> !"deleted".equals(attachment.getState())).isPresent()
                             || allTransitGatewayVpcAttachments().stream().anyMatch(attachment ->
