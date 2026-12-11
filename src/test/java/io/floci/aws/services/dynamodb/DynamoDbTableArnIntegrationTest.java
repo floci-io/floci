@@ -475,6 +475,31 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     @Test
+    void createTableByArnRefusesAnotherPartition() {
+        String tableName = tableName("create-partition");
+        String chinaArn = "arn:aws-cn:dynamodb:us-east-1:000000000000:table/" + tableName;
+
+        createTableRequest(chinaArn)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Invalid AWS partition in '" + chinaArn + "'"));
+        createTableRequest("arn::dynamodb:us-east-1:000000000000:table/" + tableName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"));
+        ddb("DescribeTable", """
+                {"TableName": "%s"}
+                """.formatted(tableName))
+            .statusCode(400)
+            .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
     void updateTableStreamToggleUsesCanonicalNameWhenCalledViaArn() {
         String tableName = tableName("update-stream");
         String tableArn = createTable(tableName);

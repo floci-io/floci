@@ -116,6 +116,12 @@ class DynamoDbTableNamesTest {
                 "arn:aws:dynamodb:eu-west-1:000000000000:table/Orders", "us-east-1"));
         assertThrows(AwsException.class, () -> DynamoDbTableNames.resolveForCreate(
                 "arn:aws:dynamodb:us-east-1:000000000000:table/Orders/index/gsi", "us-east-1"));
+        assertThrows(AwsException.class, () -> DynamoDbTableNames.resolveForCreate(
+                "arn:aws-cn:dynamodb:us-east-1:000000000000:table/Orders", "us-east-1"));
+        assertThrows(AwsException.class, () -> DynamoDbTableNames.resolveForCreate(
+                "arn::dynamodb:us-east-1:000000000000:table/Orders", "us-east-1"));
+        assertEquals("Orders", DynamoDbTableNames.resolveForCreate(
+                "arn:aws-cn:dynamodb:cn-north-1:000000000000:table/Orders", "cn-north-1"));
     }
 
     @ParameterizedTest

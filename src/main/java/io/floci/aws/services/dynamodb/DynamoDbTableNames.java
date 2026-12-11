@@ -64,7 +64,11 @@ public final class DynamoDbTableNames {
 
     public static String resolveForCreate(String input, String requestRegion) {
         if (input != null && AwsArnUtils.looksLikeArn(input)) {
-            return resolveWithRegion(input, requestRegion).name();
+            String name = resolveWithRegion(input, requestRegion).name();
+            if (!AwsArnUtils.parse(input).partition().equals(AwsRegions.partitionFor(requestRegion))) {
+                throw invalid("1 validation error detected: Invalid AWS partition in '" + input + "'");
+            }
+            return name;
         }
         return requireShortName(input);
     }
