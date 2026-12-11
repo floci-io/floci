@@ -225,7 +225,7 @@ class EcrTest {
 
             assertThat(created.ecrRepositoryPrefix()).isEqualTo(firstPrefix);
             assertThat(created.upstreamRegistry()).isEqualTo(UpstreamRegistry.DOCKER_HUB);
-            assertThat(created.upstreamRepositoryPrefix()).isEqualTo("ROOT");
+            assertThat(created.upstreamRepositoryPrefix()).isNull();
             assertThat(created.createdAt()).isNotNull();
 
             DescribePullThroughCacheRulesResponse firstPage = ecr.describePullThroughCacheRules(
@@ -241,6 +241,7 @@ class EcrTest {
             assertThat(filtered.pullThroughCacheRules())
                     .extracting(PullThroughCacheRule::ecrRepositoryPrefix)
                     .containsExactly(firstPrefix);
+            assertThat(filtered.pullThroughCacheRules().get(0).upstreamRepositoryPrefix()).isNull();
 
             String credentialArn =
                     TestFixtures.arn("secretsmanager", "000000000000", "secret:ecr-pullthroughcache/sdk");
