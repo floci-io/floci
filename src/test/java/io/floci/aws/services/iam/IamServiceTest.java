@@ -41,7 +41,9 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -4160,6 +4162,78 @@ class IamServiceTest {
         assertEquals("TRUE", fields[3], "password_enabled");
         assertEquals("TRUE", fields[8], "access_key_1_active");
         assertEquals("FALSE", fields[7], "mfa_active, with no device enabled for this user");
+    }
+
+    /**
+     * A user's keys fill the report's {@code access_key_1_*} and {@code access_key_2_*} columns in the order they were
+     * created, whatever order the store lists them in: here it lists the newest first.
+     */
+    @Test
+    void credentialReportListsAUsersKeysInTheOrderTheyWereCreated() {
+        ListingStore keys = new ListingStore(Comparator.comparing(AccessKey::getCreateDate).reversed());
+        IamService service = iamService(false, keys);
+        service.createUser("cred-report-order", "/");
+        Instant created = Instant.parse("2026-03-01T10:00:00Z");
+        keyCreatedAt(keys, service.createAccessKey("cred-report-order"), created);
+        AccessKey second = keyCreatedAt(keys, service.createAccessKey("cred-report-order"), created.plusSeconds(60));
+        service.updateAccessKey("cred-report-order", second.getAccessKeyId(), "Inactive");
+
+        String[] fields = reportFields(service, "cred-report-order");
+
+        assertEquals("TRUE", fields[8], "access_key_1_active");
+        assertEquals("2026-03-01T10:00:00+00:00", fields[9], "access_key_1_last_rotated");
+        assertEquals("FALSE", fields[13], "access_key_2_active");
+        assertEquals("2026-03-01T10:01:00+00:00", fields[14], "access_key_2_last_rotated");
+    }
+
+    /** Two keys created at the same instant are listed by key ID, so the report's order never varies. */
+    @Test
+    void credentialReportListsKeysCreatedAtTheSameInstantByKeyId() {
+        ListingStore keys = new ListingStore(Comparator.comparing(AccessKey::getAccessKeyId).reversed());
+        IamService service = iamService(false, keys);
+        service.createUser("cred-report-tie", "/");
+        Instant created = Instant.parse("2026-03-01T10:00:00Z");
+        List<AccessKey> byId = List.of(
+                        keyCreatedAt(keys, service.createAccessKey("cred-report-tie"), created),
+                        keyCreatedAt(keys, service.createAccessKey("cred-report-tie"), created))
+                .stream().sorted(Comparator.comparing(AccessKey::getAccessKeyId)).toList();
+        service.updateAccessKey("cred-report-tie", byId.getLast().getAccessKeyId(), "Inactive");
+
+        String[] fields = reportFields(service, "cred-report-tie");
+
+        assertEquals("TRUE", fields[8], "access_key_1_active, the lower key ID");
+        assertEquals("FALSE", fields[13], "access_key_2_active, the higher key ID");
+    }
+
+    private static AccessKey keyCreatedAt(ListingStore keys, AccessKey key, Instant created) {
+        key.setCreateDate(created);
+        keys.put(key.getAccessKeyId(), key);
+        return key;
+    }
+
+    private static String[] reportFields(IamService service, String userName) {
+        service.generateCredentialReport();
+        String csv = new String(Base64.getDecoder().decode(service.getCredentialReport().base64Content()),
+                StandardCharsets.UTF_8);
+        return csv.lines().filter(line -> line.startsWith(userName + ",")).findFirst()
+                .orElseThrow(() -> new AssertionError("no row for " + userName + " in: " + csv))
+                .split(",", -1);
+    }
+
+    /** A store that lists its keys in a set order, standing in for a storage scan whose order is arbitrary. */
+    private static final class ListingStore extends InMemoryStorage<String, AccessKey> {
+        private final Comparator<AccessKey> order;
+
+        ListingStore(Comparator<AccessKey> order) {
+            this.order = order;
+        }
+
+        @Override
+        public List<AccessKey> scan(Predicate<String> keyFilter) {
+            List<AccessKey> listed = new ArrayList<>(super.scan(keyFilter));
+            listed.sort(order);
+            return listed;
+        }
     }
 
     /**

@@ -47,6 +47,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_KEY;
@@ -122,10 +124,17 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
     private static final DateTimeFormatter AMZ_DATE =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
 
-    /** Resources whose signatures another verifier owns; see the class comment. */
-    private static final Set<Class<?>> VERIFIED_ELSEWHERE = Set.of(S3Controller.class,
+    /**
+     * Resources that verify a signature themselves, once every request filter has run: until then a
+     * request for one of them has not been authenticated.
+     */
+    static final Set<Class<?>> VERIFIED_BY_RESOURCE = Set.of(
             ApiGatewayExecuteController.class, ApiGatewayAwsExecuteController.class,
             ApiGatewayUserRequestController.class, AppSyncExecutionController.class);
+
+    /** Resources whose signatures another verifier owns; see the class comment. */
+    private static final Set<Class<?>> VERIFIED_ELSEWHERE = Stream.concat(Stream.of(S3Controller.class),
+            VERIFIED_BY_RESOURCE.stream()).collect(Collectors.toUnmodifiableSet());
 
     /** REST-XML resources the catalog does not list: S3 Control answers in S3's XML. */
     private static final Set<Class<?>> UNCATALOGUED_REST_XML = Set.of(S3ControlController.class);

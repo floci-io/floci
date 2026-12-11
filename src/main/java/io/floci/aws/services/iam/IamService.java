@@ -26,6 +26,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iam.model.AccessKey;
+import io.floci.aws.services.iam.model.AccessKeyLastUsed;
 import io.floci.aws.services.iam.model.AccountPasswordPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.ContextProvider;
@@ -421,6 +422,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private static final String CREDENTIAL_REPORT_KEY = "credential-report";
     /** AWS generates a fresh report only if the most recent one is older than this. */
     private static final Duration CREDENTIAL_REPORT_MAX_AGE = Duration.ofHours(4);
+    /** The credential report's "When an access key is used more than once in a 15-minute span". */
+    private static final Duration ACCESS_KEY_USE_SPAN = Duration.ofMinutes(15);
+    /**
+     * The order a user's keys fill the report's {@code access_key_1_*} and {@code access_key_2_*} columns in. The page
+     * names "the first two access keys per user" without saying first by what: by creation, then by key ID, so the
+     * report never depends on the order the store lists keys in.
+     */
+    private static final Comparator<AccessKey> REPORT_ACCESS_KEY_ORDER =
+            Comparator.comparing(AccessKey::getCreateDate).thenComparing(AccessKey::getAccessKeyId);
     /**
      * The sentences AWS answers a blocked delete with, each of them entirely fixed text: no
      * entity name, no count, nothing taken from the request. A cleanup routine reads the sentence
@@ -1130,13 +1140,26 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         if (accessKeyId == null) {
             return Optional.empty();
         }
-        if (!(accessKeys instanceof AccountAwareStorageBackend<AccessKey> aware)) {
+        if (!(accessKeys instanceof AccountAwareStorageBackend<AccessKey>)) {
             return findUserNameByAccessKeyId(accessKeyId);
+        }
+        return findAccessKeyInThisAccount(accessKeyId).map(AccessKey::getUserName);
+    }
+
+    /**
+     * A key in the calling account, read as {@link #findAccessKeyOwnerInThisAccount} reads it, for
+     * {@code GetAccessKeyLastUsed}, which answers its owner and its last use.
+     */
+    public Optional<AccessKey> findAccessKeyInThisAccount(String accessKeyId) {
+        if (accessKeyId == null) {
+            return Optional.empty();
+        }
+        if (!(accessKeys instanceof AccountAwareStorageBackend<AccessKey> aware)) {
+            return accessKeys.get(accessKeyId);
         }
         String accountId = aware.accountId();
         return aware.getForAccount(accountId, accessKeyId)
-                .or(() -> aware.getLegacyForAccount(accountId, accessKeyId))
-                .map(AccessKey::getUserName);
+                .or(() -> aware.getLegacyForAccount(accountId, accessKeyId));
     }
 
     public void deleteUser(String userName) {
@@ -3188,6 +3211,40 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             key.setStatus(status);
             accessKeys.put(accessKeyId, key);
         }
+    }
+
+    /**
+     * Records a request authenticated with an active long-term access key as the key's last use. The
+     * credential report says "When an access key is used more than once in a 15-minute span, only the
+     * first use is recorded", so a use within 15 minutes of the recorded one changes nothing, and is
+     * answered from one read: {@code serviceName} is worked out, and the lock taken, only for a use
+     * that is recorded. The key is read again under the lock that every other write to it holds, so a
+     * use recorded meanwhile, a status change or a delete is never undone.
+     *
+     * <p>Temporary credentials, the {@code test} stand-in and an account-root key are no IAM access
+     * key, and are not recorded.
+     */
+    public void recordAccessKeyUse(String accessKeyId, String region, Supplier<String> serviceName) {
+        if (accessKeyId == null || isTemporaryAccessKey(accessKeyId)) {
+            return;
+        }
+        Instant now = clock.instant();
+        if (accessKeys.get(accessKeyId).filter(key -> startsAUseSpan(key, now)).isEmpty()) {
+            return;
+        }
+        String service = serviceName.get();
+        synchronized (accessKeyLock) {
+            accessKeys.get(accessKeyId).filter(key -> startsAUseSpan(key, now)).ifPresent(key -> {
+                key.setLastUsed(new AccessKeyLastUsed(now, region, service));
+                accessKeys.put(accessKeyId, key);
+            });
+        }
+    }
+
+    private static boolean startsAUseSpan(AccessKey key, Instant now) {
+        AccessKeyLastUsed recorded = key.getLastUsed();
+        return CREDENTIAL_STATUS_ACTIVE.equals(key.getStatus())
+                && (recorded == null || !now.isBefore(recorded.lastUsedDate().plus(ACCESS_KEY_USE_SPAN)));
     }
 
     /** The user's key with this id, or the NoSuchEntity each of these operations answers. */
@@ -8451,8 +8508,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * always zero), so that row is always unused/not-present placeholders, including its
      * {@code mfa_active}, which reports on root rather than on any IAM user's device. X.509
      * signing certificates are not modeled, so those columns are always {@code FALSE}/{@code N/A}
-     * for every row; access key last-used tracking (date, region, service) is not modeled, so
-     * those three columns are always {@code N/A} too.
+     * for every row.
      */
     private String buildCredentialReportCsv() {
         StringBuilder csv = new StringBuilder(
@@ -8481,7 +8537,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     private String userReportRow(IamUser user) {
-        List<AccessKey> keys = userAccessKeys(user.getUserName());
+        List<AccessKey> keys = userAccessKeys(user.getUserName()).stream()
+                .sorted(REPORT_ACCESS_KEY_ORDER)
+                .toList();
         AccessKey key1 = keys.size() > 0 ? keys.get(0) : null;
         AccessKey key2 = keys.size() > 1 ? keys.get(1) : null;
         List<SigningCertificate> certificates = userSigningCertificates(user.getUserName());
@@ -8499,8 +8557,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 passwordEnabled ? isoDate(passwordLastChanged(loginProfile.get())) : "N/A",
                 passwordNextRotationField(loginProfile, passwordEnabled),
                 mfaDevicesForUser(user.getUserName()).isEmpty() ? "FALSE" : "TRUE",
-                accessKeyActiveField(key1), accessKeyRotatedField(key1), "N/A", "N/A", "N/A",
-                accessKeyActiveField(key2), accessKeyRotatedField(key2), "N/A", "N/A", "N/A",
+                accessKeyActiveField(key1), accessKeyRotatedField(key1), accessKeyLastUsedFields(key1),
+                accessKeyActiveField(key2), accessKeyRotatedField(key2), accessKeyLastUsedFields(key2),
                 signingCertificateActiveField(cert1), signingCertificateRotatedField(cert1),
                 signingCertificateActiveField(cert2), signingCertificateRotatedField(cert2),
                 additionalCredentialsInfoField(keys));
@@ -8565,6 +8623,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     private String accessKeyRotatedField(AccessKey key) {
         return key != null ? isoDate(key.getCreateDate()) : "N/A";
+    }
+
+    /**
+     * The {@code last_used_date}, {@code last_used_region} and {@code last_used_service} columns, all
+     * {@code N/A} when "The user does not have an access key" or "The access key has never been used".
+     * The region is also {@code N/A} when "The last used service is not Region-specific, such as Amazon
+     * S3": S3 is the one service the page names, so it is the one left out.
+     */
+    private String accessKeyLastUsedFields(AccessKey key) {
+        AccessKeyLastUsed used = key != null ? key.getLastUsed() : null;
+        if (used == null) {
+            return "N/A,N/A,N/A";
+        }
+        String region = "s3".equals(used.serviceName()) ? "N/A" : used.region();
+        return String.join(",", isoDate(used.lastUsedDate()), region, used.serviceName());
     }
 
     private String isoDate(Instant instant) {
