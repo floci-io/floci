@@ -114,7 +114,7 @@ class CloudFormationEcsCapacityIntegrationTest {
     }
 
     @Test
-    void stackDeleteRemovesProviderAndAssociations() throws Exception {
+    void stackDeleteRemovesProviderAndAssociations() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-ecscap-del-" + suffix;
         String clusterName = "cap-cluster-del-" + suffix;
@@ -133,8 +133,7 @@ class CloudFormationEcsCapacityIntegrationTest {
         .then()
             .statusCode(200);
 
-        String settled = awaitStackSettled(stackArn);
-        assertThat(settled, containsString("<StackStatus>DELETE_COMPLETE</StackStatus>"));
+        CfnStackWaits.awaitStatus(stackArn, "DELETE_COMPLETE", CFN_AUTH);
 
         // The capacity provider must be deregistered, not left behind by an unsupported delete.
         // A name that resolves to nothing comes back as a MISSING failure, so the provider is
@@ -210,30 +209,4 @@ class CloudFormationEcsCapacityIntegrationTest {
             .extract().asString();
     }
 
-    private String awaitStackSettled(String stackArn) throws Exception {
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            String xml = describeStacks(stackArn);
-            if (xml.contains("<StackStatus>DELETE_COMPLETE</StackStatus>")
-                    || xml.contains("<StackStatus>DELETE_FAILED</StackStatus>")) {
-                return xml;
-            }
-            Thread.sleep(200);
-        }
-        throw new AssertionError("Stack did not settle into DELETE_COMPLETE/DELETE_FAILED: "
-                + describeStacks(stackArn));
-    }
-
-    private String describeStacks(String stackArn) {
-        return given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DescribeStacks")
-            .formParam("StackName", stackArn)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .extract().asString();
-    }
 }
