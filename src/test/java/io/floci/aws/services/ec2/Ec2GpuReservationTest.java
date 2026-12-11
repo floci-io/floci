@@ -202,24 +202,15 @@ class Ec2GpuReservationTest {
         assertEquals(List.of(DEVICE_A), after.launch("g4dn.xlarge").getGpuDevices());
     }
 
-    /** As AWS fills a launch up to MaxCount while it has capacity, the capacity here being free devices. */
+    /** Free devices do not make a GPU launch larger than a launch of any other type would be. */
     @Test
-    void aLaunchIsGivenAsManyInstancesUpToMaxCountAsThereAreFreeDevices() {
+    void aGpuLaunchStartsTheNumberOfInstancesAnyOtherTypeWould() {
         Node node = new Node(List.of(DEVICE_A, DEVICE_B, DEVICE_C));
-        node.launch("g4dn.xlarge");
 
-        List<Instance> launched = node.launch("g4dn.xlarge", 1, 3);
+        List<Instance> gpu = node.launch("g4dn.xlarge", 1, 3);
 
-        assertEquals(List.of(List.of(DEVICE_B), List.of(DEVICE_C)),
-                launched.stream().map(Instance::getGpuDevices).toList());
-        assertEquals(3, node.instanceCount());
-    }
-
-    @Test
-    void aCpuLaunchStillStartsItsMinCountWhateverItsMaxCount() {
-        Node node = new Node(List.of(DEVICE_A, DEVICE_B));
-
-        assertEquals(1, node.launch("t3.micro", 1, 3).size());
+        assertEquals(node.launch("t3.micro", 1, 3).size(), gpu.size());
+        assertEquals(List.of(List.of(DEVICE_A)), gpu.stream().map(Instance::getGpuDevices).toList());
     }
 
     /** Index 0 and a UUID can be one card, so a list with both gives no instance a device at all. */

@@ -5346,16 +5346,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     getRequiredSecurityGroup(region, group.getGroupId());
                 }
                 synchronized (privateIpAllocationLock) {
-                    // A launch whose devices Floci chooses is given as many instances, up to MaxCount,
-                    // as there are free devices for, as AWS fills a launch while capacity lasts. One
-                    // that names its address, its interface or its host keeps the count it had.
-                    boolean placed = privateIpAddress != null || suppliedEni != null || hostId != null
-                            || "host".equals(tenancy);
-                    int ceiling = !placed && gpuResolver.choosesDevices(effectiveInstanceType)
-                            ? capacityMaxCount : count;
                     int admitted = !config.services().ec2().enforceVcpuQuotas() || spot || "host".equals(tenancy)
-                            ? ceiling
-                            : admittedInstanceCount(region, effectiveInstanceType, minCount, capacityMaxCount);
+                            ? count : admittedInstanceCount(region, effectiveInstanceType, minCount, capacityMaxCount);
                     // Chosen under this lock, which every launch holds until its instances are stored,
                     // so two launches cannot both take the same free device.
                     List<List<String>> gpuDevices = gpuResolver.reserve(effectiveInstanceType,
