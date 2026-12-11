@@ -431,6 +431,23 @@ class VpcNetworkManagerTest {
                 .map(LogCapture::formatted).toList());
     }
 
+    /**
+     * A network Docker can't inspect may be a VPC network the router is still on: that is a failure to leave it, so the
+     * router isn't adopted with an endpoint nothing tracks. A network Docker doesn't know is no VPC network to leave.
+     */
+    @Test
+    void aNetworkDockerFailsToInspectIsAFailureToLeaveIt() {
+        InspectNetworkCmd failing = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        doThrow(new InternalServerErrorException("daemon busy")).when(failing).exec();
+        when(docker.inspectNetworkCmd()).thenReturn(failing);
+        assertEquals(VpcNetworkManager.Departure.FAILED, manager.leaveVpcNetwork("floci-vpc-ours", "router"));
+
+        InspectNetworkCmd gone = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        doThrow(new NotFoundException("no such network")).when(gone).exec();
+        when(docker.inspectNetworkCmd()).thenReturn(gone);
+        assertEquals(VpcNetworkManager.Departure.NOT_LEFT, manager.leaveVpcNetwork("floci-vpc-ours", "router"));
+    }
+
     private void existingNetwork(String name, String subnet, Map<String, String> labels,
                                  Map<String, Network.ContainerNetworkConfig> containers) {
         Network network = mock(Network.class);

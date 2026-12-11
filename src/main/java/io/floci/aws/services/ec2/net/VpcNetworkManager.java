@@ -986,9 +986,14 @@ public class VpcNetworkManager {
                     || !ownedByThisDeployment(labels)) {
                 return Departure.NOT_LEFT;
             }
-        } catch (RuntimeException e) {
-            LOG.debugv("Could not inspect network {0}: {1}", networkName, e.getMessage());
+        } catch (NotFoundException e) {
+            // No network of that name: none to leave.
             return Departure.NOT_LEFT;
+        } catch (RuntimeException e) {
+            // It may be a VPC network the container is still on: not knowing, it hasn't left it.
+            LOG.warnv("Could not inspect network {0}, which container {1} may still be on: {2}", networkName,
+                    containerId, e.getMessage());
+            return Departure.FAILED;
         }
         return switch (disconnect(networkName, containerId)) {
             case DISCONNECTED -> Departure.LEFT;
@@ -1007,7 +1012,7 @@ public class VpcNetworkManager {
         LEFT,
         /** Not a VPC network of this deployment's, or the container was off it already, or gone. */
         NOT_LEFT,
-        /** Docker failed to take the container off it: it may still be on it. */
+        /** Docker failed to inspect the network or to take the container off it: it may still be on it. */
         FAILED
     }
 

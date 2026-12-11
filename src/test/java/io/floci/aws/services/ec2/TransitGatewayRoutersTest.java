@@ -3,6 +3,8 @@ package io.floci.aws.services.ec2;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.RemoveContainerCmd;
+import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
@@ -35,8 +37,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Answers.RETURNS_DEEP_STUBS;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -474,6 +479,39 @@ class TransitGatewayRoutersTest {
         // B's address is given back only once the router holding it is removed, and a new one is started.
         InOrder order = inOrder(docker, networks);
         order.verify(docker).removeContainerCmd("router-container");
+        order.verify(networks).releaseAddress(B.accountId(), B.region(), B.vpcId(), "10.2.0.2");
+        order.verify(docker).createContainerCmd(any());
+    }
+
+    /**
+     * A router Docker fails to remove to replace it is still there, perhaps on the network it couldn't leave: it keeps
+     * its addresses and stays marked for replacement, and no other is started in its place, until a later update
+     * removes it.
+     */
+    @Test
+    void aRouterDockerFailsToRemoveIsReplacedByALaterUpdate() {
+        network(A, "10.1.0.0/16");
+        network(B, "10.2.0.0/16");
+        network(C, "10.3.0.0/16");
+        leftOn(Map.of("net-a", address("10.1.0.2"), "net-b", address("10.2.0.2")));
+        routers.restoring("tgw-1", topology(A, B));
+        when(networks.detach(B.accountId(), B.region(), B.vpcId(), "router-container")).thenReturn(false);
+        RemoveContainerCmd remove = mock(RemoveContainerCmd.class, RETURNS_SELF);
+        // The update's replacement and its cleanup fail; the next update's removal works.
+        doThrow(new InternalServerErrorException("removal in progress"))
+                .doThrow(new InternalServerErrorException("removal in progress"))
+                .doNothing().when(remove).exec();
+        when(docker.removeContainerCmd("router-container")).thenReturn(remove);
+
+        routers.ensure("tgw-1", topology(A, C));
+
+        verify(networks, never()).releaseAddress(B.accountId(), B.region(), B.vpcId(), "10.2.0.2");
+        verify(docker, never()).createContainerCmd(any());
+
+        routers.ensure("tgw-1", topology(A, C));
+
+        InOrder order = inOrder(remove, networks, docker);
+        order.verify(remove).exec();
         order.verify(networks).releaseAddress(B.accountId(), B.region(), B.vpcId(), "10.2.0.2");
         order.verify(docker).createContainerCmd(any());
     }

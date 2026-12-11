@@ -203,7 +203,12 @@ public abstract class VpcRouters {
                     // router takes its place, as removing the container takes it off every network.
                     LOG.infov("Replacing the router of {0} {1}, which could not leave a VPC network it no longer "
                             + "routes", noun, resourceId);
-                    removeContainer(containerId);
+                    if (!removeContainer(containerId)) {
+                        // Still there, perhaps on that network: a later update replaces it, its addresses held
+                        // till then, rather than one being started beside it.
+                        replace.add(resourceId);
+                        throw new IllegalStateException("its router " + containerId + " could not be removed");
+                    }
                     containerId = null;
                 }
                 if (containerId == null) {
@@ -615,34 +620,44 @@ public abstract class VpcRouters {
         sides.remove(resourceId);
         adopted.remove(resourceId);
         Router router = routers.remove(resourceId);
+        boolean removed = true;
         try {
             InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerName(resourceId)).exec();
             if (ours(inspect, resourceId)) {
-                removeContainer(inspect.getId());
+                removed = removeContainer(inspect.getId());
             } else if (router != null && !router.containerId().equals(inspect.getId())) {
-                removeContainer(router.containerId());
+                removed = removeContainer(router.containerId());
             }
         } catch (NotFoundException e) {
             if (router != null) {
-                removeContainer(router.containerId());
+                removed = removeContainer(router.containerId());
             }
         } catch (RuntimeException e) {
             LOG.warnv("Could not look up the router of {0} {1}: {2}", noun, resourceId, e.getMessage());
-            if (router != null) {
-                removeContainer(router.containerId());
-            }
+            // Unknown whether one is left: as with a removal that failed, the next update replaces any.
+            removed = router != null && removeContainer(router.containerId());
         }
-        releaseAddresses(resourceId);
+        if (removed) {
+            releaseAddresses(resourceId);
+        } else {
+            // A router Docker didn't remove may still be on a VPC network: it keeps its addresses, and the next
+            // update replaces it rather than reusing it with an endpoint nothing tracks.
+            replace.add(resourceId);
+        }
     }
 
-    private void removeContainer(String containerId) {
+    /** Removes a router container; whether it is gone, which it is too when Docker knows none by that id. */
+    private boolean removeContainer(String containerId) {
         try {
             dockerClient.removeContainerCmd(containerId).withForce(true).exec();
             LOG.infov("Removed {0} router {1}", noun, containerId);
+            return true;
         } catch (NotFoundException expected) {
             // Removed already, by Docker or an earlier removal: nothing is left to remove.
+            return true;
         } catch (RuntimeException e) {
             LOG.warnv("Could not remove {0} router {1}: {2}", noun, containerId, e.getMessage());
+            return false;
         }
     }
 
