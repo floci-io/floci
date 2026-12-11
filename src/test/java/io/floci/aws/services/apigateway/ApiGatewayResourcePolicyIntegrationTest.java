@@ -1,0 +1,321 @@
+package io.floci.aws.services.apigateway;
+
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.EnforcementFixtures.SignedSession;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testutil.ExecuteApiRequestSigner;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import io.restassured.http.ContentType;
+import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+
+import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.endsWith;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.startsWith;
+
+/**
+ * With IAM enforcement on, a REST API's resource policy decides who may call its methods, as measured on AWS
+ * (floci-io/floci#4898, matrix S3, eu-west-1, 2026-10-02): on an {@code AWS_IAM} method the signing role session is
+ * checked for {@code execute-api:Invoke} on the method's ARN once its signature holds, on a {@code NONE} method the
+ * caller is anonymous, and a refusal is a 403 {@code AccessDeniedException} whose {@code Message} names the caller
+ * and the method's ARN with its account masked. An API without a policy checks nothing. A MOCK integration stands in
+ * for the backend, so a 200 says the call got past the policy.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class ApiGatewayResourcePolicyIntegrationTest {
+
+    private static final String ACCOUNT = "471622223333";
+    private static final String MASKED_ACCOUNT = "********3333";
+    private static final String REGION = "eu-west-1";
+    private static final String STAGE = "v1";
+    private static final String SESSION = "policy-session";
+    private static final String CALLER_ADDRESS = "127.0.0.1/32";
+    private static final String ANOTHER_ADDRESS_RANGE = "10.0.0.0/8";
+    private static final String NO_EXECUTE_API_GRANT = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"sts:GetCallerIdentity","Resource":"*"}]}""";
+    private static final String INVOKE_ANYTHING = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"execute-api:Invoke","Resource":"*"}]}""";
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    private final Deque<Runnable> deletions = new ArrayDeque<>();
+
+    @AfterEach
+    void deleteApis() {
+        while (!deletions.isEmpty()) {
+            deletions.pop().run();
+        }
+    }
+
+    @Test
+    void theRoleThePolicyAllowsReachesTheIamMethod() throws Exception {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String apiId = measuredApi(roleA, CALLER_ADDRESS);
+
+        signedGet(apiId, "x", session(roleA)).statusCode(200).body("reached", equalTo("integration"));
+    }
+
+    @Test
+    void anotherRoleIsRefusedByThePolicysExplicitDeny() throws Exception {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String roleB = role("policy-role-b", NO_EXECUTE_API_GRANT);
+        String apiId = measuredApi(roleA, CALLER_ADDRESS);
+
+        signedGet(apiId, "x", session(roleB))
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "AccessDeniedException")
+                .contentType(ContentType.JSON)
+                .body("Message", equalTo("User: arn:aws:sts::" + ACCOUNT + ":assumed-role/"
+                        + roleName(roleB) + "/" + SESSION + " is not authorized to perform: execute-api:Invoke"
+                        + " on resource: " + maskedMethodArn(apiId, "GET", "x")
+                        + " with an explicit deny in a resource-based policy"));
+    }
+
+    @Test
+    void anExplicitDenyWinsOverTheCallersOwnAllow() throws Exception {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String roleC = role("policy-role-c", INVOKE_ANYTHING);
+        String apiId = measuredApi(roleA, CALLER_ADDRESS);
+
+        signedGet(apiId, "x", session(roleC))
+                .statusCode(403)
+                .body("Message", endsWith(" with an explicit deny in a resource-based policy"));
+    }
+
+    @Test
+    void eitherThePolicyOrTheCallersOwnPoliciesMayAllowACallerOfTheApisAccount() throws Exception {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String roleB = role("policy-role-b", NO_EXECUTE_API_GRANT);
+        String roleC = role("policy-role-c", INVOKE_ANYTHING);
+        String apiId = api("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":["%s"]},"Action":"execute-api:Invoke",
+                   "Resource":"execute-api:/*/GET/x"}]}""".formatted(roleA));
+
+        signedGet(apiId, "x", session(roleA)).statusCode(200);
+        signedGet(apiId, "x", session(roleC)).statusCode(200);
+        signedGet(apiId, "x", session(roleB))
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "AccessDeniedException")
+                .body("Message", startsWith("User: arn:aws:sts::" + ACCOUNT + ":assumed-role/" + roleName(roleB)
+                        + "/" + SESSION + " is not authorized to perform: execute-api:Invoke on resource: "
+                        + maskedMethodArn(apiId, "GET", "x")));
+    }
+
+    @Test
+    void anUnsignedCallToTheIamMethodIsStillMissingItsToken() {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String apiId = measuredApi(roleA, CALLER_ADDRESS);
+
+        given().when().get(executePath(apiId, "x")).then()
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "MissingAuthenticationTokenException")
+                .body("message", equalTo("Missing Authentication Token"));
+    }
+
+    @Test
+    void anAnonymousCallerFromADeniedAddressIsRefused() {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String apiId = measuredApi(roleA, CALLER_ADDRESS);
+
+        given().when().get(executePath(apiId, "open")).then()
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "AccessDeniedException")
+                .contentType(ContentType.JSON)
+                .body("Message", equalTo("User: anonymous is not authorized to perform: execute-api:Invoke"
+                        + " on resource: " + maskedMethodArn(apiId, "GET", "open")
+                        + " with an explicit deny in a resource-based policy"));
+        given().when().get(userRequestPath(apiId, "open")).then()
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "AccessDeniedException");
+    }
+
+    @Test
+    void anAnonymousCallerFromAnotherAddressReachesTheOpenMethod() {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String apiId = measuredApi(roleA, ANOTHER_ADDRESS_RANGE);
+
+        given().when().get(executePath(apiId, "open")).then()
+                .statusCode(200).body("reached", equalTo("integration"));
+    }
+
+    @Test
+    void aMethodThatAuthenticatesNobodyIsCalledAnonymouslyEvenWhenSigned() throws Exception {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String apiId = api("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":["%s"]},"Action":"execute-api:Invoke",
+                   "Resource":"execute-api:/*/GET/*"}]}""".formatted(roleA));
+        String refused = "User: anonymous is not authorized to perform: execute-api:Invoke on resource: "
+                + maskedMethodArn(apiId, "GET", "open")
+                + " because no resource-based policy allows the execute-api:Invoke action";
+
+        given().when().get(executePath(apiId, "open")).then()
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "AccessDeniedException")
+                .body("Message", equalTo(refused));
+        signedGet(apiId, "open", session(roleA)).statusCode(403).body("Message", equalTo(refused));
+        signedGet(apiId, "x", session(roleA)).statusCode(200);
+    }
+
+    @Test
+    void anApiWithoutAPolicyChecksNoCaller() throws Exception {
+        String roleB = role("policy-role-b", NO_EXECUTE_API_GRANT);
+        String apiId = api(null);
+
+        signedGet(apiId, "x", session(roleB)).statusCode(200).body("reached", equalTo("integration"));
+        given().when().get(executePath(apiId, "open")).then()
+                .statusCode(200).body("reached", equalTo("integration"));
+        given().when().get(executePath(apiId, "x")).then()
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "MissingAuthenticationTokenException");
+    }
+
+    @Test
+    void anAnyMethodIsCheckedByTheVerbOfTheRequest() {
+        String apiId = api("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":"*","Action":"execute-api:Invoke",
+                   "Resource":"execute-api:/*/POST/any"}]}""");
+
+        given().when().post(executePath(apiId, "any")).then()
+                .statusCode(200).body("reached", equalTo("integration"));
+        given().when().get(executePath(apiId, "any")).then()
+                .statusCode(403)
+                .body("Message", equalTo("User: anonymous is not authorized to perform: execute-api:Invoke"
+                        + " on resource: " + maskedMethodArn(apiId, "GET", "any")
+                        + " because no resource-based policy allows the execute-api:Invoke action"));
+    }
+
+    @Test
+    void aCustomisedAccessDeniedGatewayResponseShapesTheRefusal() {
+        String roleA = role("policy-role-a", NO_EXECUTE_API_GRANT);
+        String apiId = measuredApi(roleA, CALLER_ADDRESS);
+        apiGateway().body("{\"statusCode\":\"418\","
+                        + "\"responseParameters\":{\"gatewayresponse.header.x-refused-by\":\"'policy'\"},"
+                        + "\"responseTemplates\":{\"application/json\":"
+                        + "\"{\\\"refused\\\":$context.error.messageString}\"}}")
+                .put("/restapis/" + apiId + "/gatewayresponses/ACCESS_DENIED").then().statusCode(201);
+
+        given().when().get(executePath(apiId, "open")).then()
+                .statusCode(418)
+                .header("x-refused-by", "policy")
+                .header("x-amzn-ErrorType", "AccessDeniedException")
+                .body("refused", equalTo("User: anonymous is not authorized to perform: execute-api:Invoke"
+                        + " on resource: " + maskedMethodArn(apiId, "GET", "open")
+                        + " with an explicit deny in a resource-based policy"));
+    }
+
+    /**
+     * The API of the measured fixture: {@code GET /x} under AWS_IAM, which the policy allows {@code allowedRole} and
+     * denies every other principal, and {@code GET /open} under NONE, which it allows everyone and denies callers
+     * from {@code deniedAddresses}.
+     */
+    private String measuredApi(String allowedRole, String deniedAddresses) {
+        return api("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":["%1$s"]},"Action":"execute-api:Invoke",
+                   "Resource":"execute-api:/*/GET/x"},
+                  {"Effect":"Deny","Principal":"*","Action":"execute-api:Invoke",
+                   "Resource":"execute-api:/*/GET/x",
+                   "Condition":{"ForAllValues:ArnNotEquals":{"aws:PrincipalArn":["%1$s"]}}},
+                  {"Effect":"Allow","Principal":"*","Action":"execute-api:Invoke",
+                   "Resource":"execute-api:/*/GET/open"},
+                  {"Effect":"Deny","Principal":"*","Action":"execute-api:Invoke",
+                   "Resource":"execute-api:/*/GET/open",
+                   "Condition":{"IpAddress":{"aws:SourceIp":"%2$s"}}}]}""".formatted(allowedRole, deniedAddresses));
+    }
+
+    /** A deployed REST API with {@code policy}, or none for null: GET /x AWS_IAM, GET /open NONE, ANY /any NONE. */
+    private String api(String policy) {
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("name", "resource-policy-" + UUID.randomUUID().toString().substring(0, 8));
+        if (policy != null) {
+            request.put("policy", policy);
+        }
+        String apiId = apiGateway().body(request).post("/restapis").then().statusCode(201).extract().path("id");
+        deletions.push(() -> apiGateway().delete("/restapis/" + apiId).then().statusCode(202));
+        String rootId = apiGateway().get("/restapis/" + apiId + "/resources")
+                .then().statusCode(200).extract().path("item[0].id");
+        mockMethod(apiId, rootId, "x", "GET", "AWS_IAM");
+        mockMethod(apiId, rootId, "open", "GET", "NONE");
+        mockMethod(apiId, rootId, "any", "ANY", "NONE");
+        String deploymentId = apiGateway().body("{}").post("/restapis/" + apiId + "/deployments")
+                .then().statusCode(201).extract().path("id");
+        apiGateway().body("{\"stageName\":\"" + STAGE + "\",\"deploymentId\":\"" + deploymentId + "\"}")
+                .post("/restapis/" + apiId + "/stages").then().statusCode(201);
+        return apiId;
+    }
+
+    private static void mockMethod(String apiId, String rootId, String pathPart, String httpMethod,
+                                   String authorizationType) {
+        String resourceId = apiGateway().body(Map.of("pathPart", pathPart))
+                .post("/restapis/" + apiId + "/resources/" + rootId).then().statusCode(201).extract().path("id");
+        String methodPath = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/" + httpMethod;
+        apiGateway().body(Map.of("authorizationType", authorizationType)).put(methodPath).then().statusCode(201);
+        apiGateway().body("{\"responseParameters\":{}}").put(methodPath + "/responses/200").then().statusCode(201);
+        apiGateway().body("{\"type\":\"MOCK\",\"requestTemplates\":{\"application/json\":\"{\\\"statusCode\\\": 200}\"}}")
+                .put(methodPath + "/integration").then().statusCode(201);
+        apiGateway().body("{\"selectionPattern\":\"\",\"responseTemplates\":"
+                        + "{\"application/json\":\"{\\\"reached\\\":\\\"integration\\\"}\"}}")
+                .put(methodPath + "/integration/responses/200").then().statusCode(201);
+    }
+
+    /** A role of the API's account that the account's root may assume, named apart for each test. */
+    private String role(String name, String policy) {
+        return EnforcementFixtures.createRole(cleanup, RestAssured.port, ACCOUNT, "/",
+                name + "-" + UUID.randomUUID().toString().substring(0, 8), policy);
+    }
+
+    private static String roleName(String roleArn) {
+        return roleArn.substring(roleArn.lastIndexOf('/') + 1);
+    }
+
+    private static SignedSession session(String roleArn) {
+        return EnforcementFixtures.assumeRoleForSigning(RestAssured.port, ACCOUNT, roleArn, SESSION);
+    }
+
+    private static ValidatableResponse signedGet(String apiId, String pathPart, SignedSession session)
+            throws Exception {
+        String path = userRequestPath(apiId, pathPart);
+        Map<String, String> headers = new LinkedHashMap<>(ExecuteApiRequestSigner.signedHeaders("GET", path, Map.of(),
+                "localhost:" + RestAssured.port, null, session.accessKeyId(), session.secretAccessKey(), REGION,
+                Instant.now()));
+        headers.put("X-Amz-Security-Token", session.sessionToken());
+        return given().headers(headers).when().get(path).then();
+    }
+
+    private static String executePath(String apiId, String pathPart) {
+        return "/execute-api/" + apiId + "/" + STAGE + "/" + pathPart;
+    }
+
+    private static String userRequestPath(String apiId, String pathPart) {
+        return "/restapis/" + apiId + "/" + STAGE + "/_user_request_/" + pathPart;
+    }
+
+    private static String maskedMethodArn(String apiId, String verb, String pathPart) {
+        return "arn:aws:execute-api:" + REGION + ":" + MASKED_ACCOUNT + ":" + apiId + "/" + STAGE + "/" + verb + "/"
+                + pathPart;
+    }
+
+    private static RequestSpecification apiGateway() {
+        return given().header("Authorization", auth(ACCOUNT, REGION, "apigateway")).contentType(ContentType.JSON);
+    }
+}

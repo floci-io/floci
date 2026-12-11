@@ -66,8 +66,8 @@ class ApiGatewayIamAuthorizationTest {
                 .then().statusCode(200)
                 .extract().path("item[0].id");
 
-        iamResourceId = createMockMethod(rootId, "iam", "AWS_IAM");
-        createMockMethod(rootId, "open", "NONE");
+        iamResourceId = createMockMethod(apiId, rootId, "iam", "AWS_IAM");
+        createMockMethod(apiId, rootId, "open", "NONE");
 
         String deploymentId = given().contentType(ContentType.JSON)
                 .body("{\"description\":\"v1\"}")
@@ -81,7 +81,7 @@ class ApiGatewayIamAuthorizationTest {
                 .then().statusCode(201);
     }
 
-    private static String createMockMethod(String rootId, String pathPart, String authorizationType) {
+    private static String createMockMethod(String apiId, String rootId, String pathPart, String authorizationType) {
         String resourceId = given().contentType(ContentType.JSON)
                 .body("{\"pathPart\":\"" + pathPart + "\"}")
                 .when().post("/restapis/" + apiId + "/resources/" + rootId)
@@ -202,6 +202,50 @@ class ApiGatewayIamAuthorizationTest {
         given().when().get(userRequestPath("open"))
                 .then().statusCode(200)
                 .body("reached", equalTo("integration"));
+    }
+
+    @Test
+    @Order(18)
+    void aResourcePolicyDecidesNothingWithIamEnforcementOff() throws Exception {
+        // IAM enforcement is off here, so a policy that denies every caller refuses none: a signed user reaches the
+        // AWS_IAM method and an unsigned caller the open one, as before resource policies were evaluated.
+        String denyEveryone = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
+                + "\"Principal\":\"*\",\"Action\":\"execute-api:Invoke\",\"Resource\":\"execute-api:/*\"}]}";
+        String deniedApi = given().contentType(ContentType.JSON)
+                .body(Map.of("name", "rest-iam-auth-denying-policy", "policy", denyEveryone))
+                .when().post("/restapis")
+                .then().statusCode(201)
+                .extract().path("id");
+        try {
+            String rootId = given().when().get("/restapis/" + deniedApi + "/resources")
+                    .then().statusCode(200)
+                    .extract().path("item[0].id");
+            createMockMethod(deniedApi, rootId, "iam", "AWS_IAM");
+            createMockMethod(deniedApi, rootId, "open", "NONE");
+            String deploymentId = given().contentType(ContentType.JSON)
+                    .body("{}")
+                    .when().post("/restapis/" + deniedApi + "/deployments")
+                    .then().statusCode(201)
+                    .extract().path("id");
+            given().contentType(ContentType.JSON)
+                    .body("{\"stageName\":\"" + STAGE + "\",\"deploymentId\":\"" + deploymentId + "\"}")
+                    .when().post("/restapis/" + deniedApi + "/stages")
+                    .then().statusCode(201);
+            UserCredentials user = EnforcementFixtures.createUser(cleanup, baseUri.getPort(),
+                    EnforcementFixtures.auth(ACCESS_KEY, "iam"), "rest-iam-denied-by-policy-user");
+            String iamPath = "/restapis/" + deniedApi + "/" + STAGE + "/_user_request_/iam";
+
+            given().headers(ExecuteApiRequestSigner.signedHeaders("GET", iamPath, Map.of(), host(), null,
+                            user.accessKeyId(), user.secretAccessKey(), REGION, Instant.now()))
+                    .when().get(iamPath)
+                    .then().statusCode(200)
+                    .body("reached", equalTo("integration"));
+            given().when().get("/execute-api/" + deniedApi + "/" + STAGE + "/open")
+                    .then().statusCode(200)
+                    .body("reached", equalTo("integration"));
+        } finally {
+            given().when().delete("/restapis/" + deniedApi);
+        }
     }
 
     @Test

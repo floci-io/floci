@@ -158,6 +158,7 @@ public class ApiGatewayExecuteController {
     private final AwsServiceIntegrationMapper awsServiceIntegrationMapper;
     private final HttpProxyInvoker httpProxyInvoker;
     private final ApiGatewayIntegrationAuthorizer integrationAuthorizer;
+    private final ExecuteApiResourcePolicy resourcePolicy;
     private final ResponseParameterMapper responseParameterMapper =
             new ResponseParameterMapper(new ContextValueResolver());
 
@@ -179,7 +180,7 @@ public class ApiGatewayExecuteController {
         this(apiGatewayService, cognitoAuthorizer, apiGatewayV2Service, lambdaService, regionResolver, objectMapper,
                 vtlEngine, serviceRouter, webSocketConnectionManager, elbV2Service, sqsQueryHandler, routeContext,
                 jwtSignatureVerifier, requestContext, sigV4Authorizer, restLambdaAuthorizer,
-                authorizerPolicyEvaluator, cloudMapInstanceResolver, httpProxyInvoker, null);
+                authorizerPolicyEvaluator, cloudMapInstanceResolver, httpProxyInvoker, null, null);
     }
 
     @Inject
@@ -198,7 +199,8 @@ public class ApiGatewayExecuteController {
                                        AuthorizerPolicyEvaluator authorizerPolicyEvaluator,
                                        CloudMapInstanceResolver cloudMapInstanceResolver,
                                        HttpProxyInvoker httpProxyInvoker,
-                                       ApiGatewayIntegrationAuthorizer integrationAuthorizer) {
+                                       ApiGatewayIntegrationAuthorizer integrationAuthorizer,
+                                       ExecuteApiResourcePolicy resourcePolicy) {
         this.apiGatewayService = apiGatewayService;
         this.cognitoAuthorizer = cognitoAuthorizer;
         this.apiGatewayV2Service = apiGatewayV2Service;
@@ -224,6 +226,7 @@ public class ApiGatewayExecuteController {
         this.cloudMapInstanceResolver = cloudMapInstanceResolver;
         this.httpProxyInvoker = httpProxyInvoker;
         this.integrationAuthorizer = integrationAuthorizer;
+        this.resourcePolicy = resourcePolicy;
     }
 
     /** Matches an ELBv2 listener ARN (ALB {@code app/} or NLB {@code net/}); group 1 = region. */
@@ -541,6 +544,11 @@ public class ApiGatewayExecuteController {
         }
 
         scope = scope.withIdentity(resolvedApiKey, iamIdentity);
+        String policyRefusal = resourcePolicyRefusal(region, apiId, stageName, httpMethod, path, method, headers,
+                uriInfo);
+        if (policyRefusal != null) {
+            return resourcePolicyDenied(scope, policyRefusal);
+        }
         AuthorizerResult authorizerResult = invokeAuthorizer(scope, region, apiId, stageName, httpMethod, path, matched.getPath(), matched.getId(), stage, method, headers, uriInfo, resolvedApiKey);
         if (authorizerResult.errorResponse() != null) return authorizerResult.errorResponse();
         if (keyFromAuthorizer) {
@@ -620,6 +628,38 @@ public class ApiGatewayExecuteController {
                     snapshotForCache(response, cacheTtlSeconds(methodSettingFor(stage, matched.getPath(), httpMethod))));
         }
         return response;
+    }
+
+    /**
+     * The message the REST API's resource policy refuses this call with, or null when it may run. The policy is
+     * asked about a method that authenticated its caller by signature, and about one that authenticates nobody,
+     * whose caller is anonymous even when the request is signed; a method behind a Lambda or Cognito authorizer is
+     * left to that authorizer. The method's ARN names the verb of the request, also on an {@code ANY} method.
+     */
+    private String resourcePolicyRefusal(String region, String apiId, String stageName, String httpMethod,
+                                         String path, MethodConfig method, HttpHeaders headers, UriInfo uriInfo) {
+        if (resourcePolicy == null) {
+            return null;
+        }
+        String authorizationType = method.getAuthorizationType();
+        boolean signed = "AWS_IAM".equalsIgnoreCase(authorizationType);
+        if (!signed && authorizationType != null && !"NONE".equalsIgnoreCase(authorizationType)) {
+            return null;
+        }
+        return resourcePolicy.refusal(region, apiId, buildMethodArn(region, apiId, stageName, httpMethod, path),
+                signed, headers, uriInfo, routeContext.sourceIp());
+    }
+
+    /**
+     * A call the resource policy refused, as API Gateway answers it: 403 {@code AccessDeniedException} with the
+     * refusal under {@code Message}, unless the API customised its {@code ACCESS_DENIED} gateway response.
+     */
+    private Response resourcePolicyDenied(GatewayResponseScope scope, String refusal) {
+        Response fallback = Response.status(403)
+                .entity(objectMapper.createObjectNode().put("Message", refusal).toString())
+                .type(MediaType.APPLICATION_JSON)
+                .build();
+        return gatewayResponseOr(fallback, scope, GatewayResponseType.ACCESS_DENIED, refusal, null);
     }
 
     private void applyApiOwnerContext(ApiGatewayV2Service.ApiOwner owner) {

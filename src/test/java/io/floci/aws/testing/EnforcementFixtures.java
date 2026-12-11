@@ -226,6 +226,24 @@ public final class EnforcementFixtures {
                 credentials.getString("AssumeRoleResponse.AssumeRoleResult.Credentials.SessionToken"));
     }
 
+    /** A role session's credentials with their secret, for a request that has to carry a real signature. */
+    public record SignedSession(String accessKeyId, String secretAccessKey, String sessionToken) {
+    }
+
+    /**
+     * Assumes {@code roleArn} as {@link #assumeRole} does, in a session named {@code sessionName}, keeping the secret
+     * the session signs with.
+     */
+    public static SignedSession assumeRoleForSigning(int port, String callerAccessKeyId, String roleArn,
+                                                     String sessionName) {
+        XmlPath credentials = query(port, auth(callerAccessKeyId, "sts"), "AssumeRole",
+                "RoleArn", roleArn, "RoleSessionName", sessionName)
+                .statusCode(200).extract().xmlPath();
+        String prefix = "AssumeRoleResponse.AssumeRoleResult.Credentials.";
+        return new SignedSession(credentials.getString(prefix + "AccessKeyId"),
+                credentials.getString(prefix + "SecretAccessKey"), credentials.getString(prefix + "SessionToken"));
+    }
+
     /**
      * A SigV4 {@code Authorization} header naming {@code accessKeyId}, scoped to {@code service} in
      * {@code us-east-1}. The signature is a placeholder, so under a profile that verifies signatures
