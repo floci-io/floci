@@ -448,7 +448,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
 
         if ("sts:GetFederationToken".equals(action) && IamService.isTemporaryAccessKey(akid)) {
-            ctx.abortWith(queryXmlAccessDenied(IamService.FEDERATION_TOKEN_SESSION_MESSAGE));
+            abortIamAware(ctx, queryXmlAccessDenied(IamService.FEDERATION_TOKEN_SESSION_MESSAGE), akid, action,
+                    credentialScope, region);
             return;
         }
 

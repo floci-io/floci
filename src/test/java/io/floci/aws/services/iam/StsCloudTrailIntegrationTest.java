@@ -194,6 +194,32 @@ class StsCloudTrailIntegrationTest {
         assertThat(refused.path("responseElements").isNull(), equalTo(true));
     }
 
+    /** IAM enforcement refuses GetFederationToken to session credentials before STS runs it; the refusal is recorded. */
+    @Test
+    void aSessionsGetFederationTokenRefusalIsRecorded() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String logs = "ct-sts-logs-" + suffix;
+        startTrail("ct-sts-" + suffix, logs, true);
+        String user = "ct-sts-fed-" + suffix;
+        UserCredentials caller = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user);
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "all", allowAll());
+        String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "ct-sts-fed-" + suffix,
+                trusting("arn:aws:iam::" + ACCOUNT + ":user/" + user), allowAll());
+        String sessionKey = sts(caller.accessKeyId(), "AssumeRole", "RoleArn", roleArn,
+                "RoleSessionName", "fed-" + suffix).statusCode(200).extract().xmlPath()
+                .getString("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId");
+
+        XmlPath refusal = sts(sessionKey, "GetFederationToken", "Name", "fed-" + suffix)
+                .statusCode(403).extract().xmlPath();
+
+        JsonNode refused = only(stsRecords(logs), "GetFederationToken", sessionKey);
+        assertThat(refused.path("errorCode").asString(), equalTo("AccessDenied"));
+        assertThat(refused.path("errorMessage").asString(), equalTo(refusal.getString("ErrorResponse.Error.Message")));
+        assertThat(refused.path("requestID").asString(), equalTo(refusal.getString("ErrorResponse.RequestId")));
+        assertThat(refused.path("readOnly").asBoolean(), equalTo(false));
+        assertThat(refused.path("requestParameters").isNull(), equalTo(true));
+    }
+
     /**
      * A call to the global endpoint is a global service event, recorded in {@code us-east-1} and only by a trail
      * including global service events; a call to a Regional endpoint is recorded in its Region by every trail there.
