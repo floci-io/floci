@@ -48,6 +48,19 @@ EC_CONNECT = connect("elasticache", {
     "user": "arn:${Partition}:elasticache:${Region}:${Account}:user:${UserId}"})
 MDB_CONNECT = connect("memorydb", {"cluster": "arn:${Partition}:memorydb:${Region}:${Account}:cluster/${ClusterName}",
                                    "user": "arn:${Partition}:memorydb:${Region}:${Account}:user/${UserName}"})
+# RDS's connect action, on its database users, spelled as the reference spells it.
+RDS_CONNECT = {"Name": "rds-db", "Operations": [],
+               "Actions": [{"Name": "connect", "Resources": [{"Name": "db-user"}]}],
+               "Resources": [{"Name": "db-user", "ARNFormats": ["arn:${Partition}:rds-db:${Region}:${Account}:dbuser:"
+                                                               "${DbiResourceId}/${DbUserName}"]}]}
+# Aurora DSQL's two connect actions, one for its admin role and one for every other, on its clusters.
+DSQL_CONNECT = {"Name": "dsql", "Operations": [],
+                "Actions": [{"Name": name, "Resources": [{"Name": "Cluster"}]}
+                            for name in ("DbConnect", "DbConnectAdmin", "GetCluster")],
+                "Resources": [{"Name": "Cluster", "ARNFormats": ["arn:${Partition}:dsql:${Region}:${Account}:cluster/"
+                                                                "${Identifier}"]},
+                              {"Name": "Stream", "ARNFormats": ["arn:${Partition}:dsql:${Region}:${Account}:cluster/"
+                                                               "${ClusterId}/stream/${StreamId}"]}]}
 
 ANCHOR_SERVICES = [
     service("sqs", {"SendMessageBatch": ["sqs:SendMessage"],
@@ -62,6 +75,8 @@ ANCHOR_SERVICES = [
     LAMBDA_INVOKE,
     EC_CONNECT,
     MDB_CONNECT,
+    RDS_CONNECT,
+    DSQL_CONNECT,
 ]
 
 
@@ -1488,10 +1503,14 @@ def test_a_malformed_function_url_invocation_is_rejected(invocation):
 # --------------------------------------------------------------------------- #
 # auth_tokens: what an IAM authentication token's connection is checked for
 # --------------------------------------------------------------------------- #
-def token_page(namespace: str, action: str, resources: list[str], context: list[dict] | None = None) -> dict:
+def token_page(namespace: str, action: str, resources: list[str] | str, context: list[dict] | None = None,
+               roles: dict[str, str] | None = None) -> dict:
     return {"namespace": namespace, "page": f"https://docs.aws.amazon.com/{namespace}/auth-iam.html",
             "sentence": f"The IAM identity needs an associated policy to grant the {action} action to the ...",
-            "action": action, "example": [{"Effect": "Allow", "Action": [action], "Resource": resources}],
+            "action": action,
+            "roles": [{"sentence": f"Use {role_action} if you're using the {role} role.", "role": role,
+                       "action": role_action} for role, role_action in (roles or {}).items()],
+            "example": [{"Effect": "Allow", "Action": [action], "Resource": resources}],
             "contextKeys": context or []}
 
 
@@ -1519,10 +1538,25 @@ def test_a_token_connection_needs_the_action_each_guide_names_as_the_reference_s
     expected = {"elasticache": {"action": "elasticache:Connect", "contextKeys": {
                     "replicationgroup": ["aws:SourceIp", "aws:ResourceTag/%s"],
                     "serverlesscache": ["aws:VpcSourceIp", "aws:SourceVpc", "aws:SourceVpce", "aws:CurrentTime",
-                                        "aws:EpochTime", "aws:ResourceTag/%s"]}},
-                "memorydb": {"action": "memorydb:Connect", "contextKeys": {}}}
+                                        "aws:EpochTime", "aws:ResourceTag/%s"]}, "roles": {}},
+                "memorydb": {"action": "memorydb:Connect", "contextKeys": {}, "roles": {}}}
     assert r.auth_tokens([EC_CONNECT, MDB_CONNECT], TOKEN_PERMISSIONS) == expected
     assert r.auth_tokens([EC_CONNECT, MDB_CONNECT], lower) == expected
+
+
+DSQL_CLUSTER = "arn:aws:dsql:us-east-1:123456789012:cluster/my-cluster"
+DSQL_PAGE = token_page("dsql", "dsql:DbConnect", DSQL_CLUSTER,
+                       [{**keys_listed("cluster", ["aws:SourceVpc", "aws:SourceIp"]),
+                         "resourcesSentence": "When someone tries to connect to your Aurora DSQL cluster, ..."}],
+                       {"admin": "dsql:dbconnectadmin"})
+
+
+def test_a_database_role_the_guide_names_another_action_for_needs_that_one():
+    # "Use dsql:DbConnectAdmin if you're using the admin role", spelled here in lower case, which names the same action;
+    # the statement grants it on one cluster, as the guide's sample does, and its key sentence names the cluster.
+    assert r.auth_tokens([DSQL_CONNECT], {"namespaces": [DSQL_PAGE]}) == {
+        "dsql": {"action": "dsql:DbConnect", "contextKeys": {"Cluster": ["aws:SourceVpc", "aws:SourceIp"]},
+                 "roles": {"admin": "dsql:DbConnectAdmin"}}}
 
 
 @pytest.mark.parametrize(("resources", "named"), [
@@ -1560,6 +1594,21 @@ def test_no_guide_gives_no_token_connection():
      "spells no one resource type"),
     ([token_page("elasticache", "elasticache:Connect", EC_ARNS, [keys_listed("replication groups", [])])],
      [EC_CONNECT], "spells no one resource type"),
+    # A role's action has to be one the reference lists, and another than the one for every other role.
+    ([{**DSQL_PAGE, "roles": [{**DSQL_PAGE["roles"][0], "action": "dsql:DbConnectRoot"}]}], [DSQL_CONNECT],
+     "does not list"),
+    ([{**DSQL_PAGE, "roles": [{**DSQL_PAGE["roles"][0], "action": "dsql:DbConnect"}]}], [DSQL_CONNECT],
+     "names a database role twice, or the action for every other role for one"),
+    ([{**DSQL_PAGE, "roles": DSQL_PAGE["roles"] * 2}], [DSQL_CONNECT],
+     "names a database role twice, or the action for every other role for one"),
+    ([token_page("dsql", "dsql:DbConnect", "arn:aws:dsql:us-east-1:1:witness/w")], [DSQL_CONNECT],
+     "fit no resource type"),
+    # An ARN fits the action its own statement grants: a cluster is no stream, whatever DbConnect acts on.
+    ([{**DSQL_PAGE, "example": [*DSQL_PAGE["example"], {"Effect": "Allow", "Action": "dsql:DbConnectAdmin",
+                                                         "Resource": DSQL_CLUSTER}]}],
+     [{**DSQL_CONNECT, "Actions": [{"Name": "DbConnect", "Resources": [{"Name": "Cluster"}]},
+                                   {"Name": "DbConnectAdmin", "Resources": [{"Name": "Stream"}]}]}],
+     "fit no resource type"),
 ])
 def test_token_permissions_that_no_longer_say_one_thing_fail_the_generation(pages, documents, message):
     with pytest.raises(ValueError, match=message):
@@ -1569,16 +1618,26 @@ def test_token_permissions_that_no_longer_say_one_thing_fail_the_generation(page
 @pytest.mark.parametrize("tokens", [
     None,
     {},
-    {"memorydb": {"action": "memorydb:Connect"}, "elasticache": {"action": "elasticache:Connect"}},
-    {"elasticache": {"action": "memorydb:Connect"}},
-    {"elasticache": {"action": "elasticache:"}},
-    {"elasticache": {"action": "elasticache:Connect", "keys": {}}},
+    {"memorydb": {"action": "memorydb:Connect", "contextKeys": {}, "roles": {}},
+     "elasticache": {"action": "elasticache:Connect", "contextKeys": {}, "roles": {}}},
+    {"elasticache": {"action": "memorydb:Connect", "contextKeys": {}, "roles": {}}},
+    {"elasticache": {"action": "elasticache:", "contextKeys": {}, "roles": {}}},
+    {"elasticache": {"action": "elasticache:Connect", "keys": {}, "roles": {}}},
     {"elasticache": "elasticache:Connect"},
     {"elasticache": {"action": "elasticache:Connect"}},
-    {"elasticache": {"action": "elasticache:Connect", "contextKeys": []}},
-    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {"user": [], "replicationgroup": ["aws:SourceIp"]}}},
-    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {"replicationgroup": []}}},
-    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {"replicationgroup": ["elasticache:Key"]}}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {}}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": [], "roles": {}}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {"user": [], "replicationgroup": ["aws:SourceIp"]},
+                     "roles": {}}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {"replicationgroup": []}, "roles": {}}},
+    {"elasticache": {"action": "elasticache:Connect", "contextKeys": {"replicationgroup": ["elasticache:Key"]},
+                     "roles": {}}},
+    {"dsql": {"action": "dsql:DbConnect", "contextKeys": {}, "roles": []}},
+    {"dsql": {"action": "dsql:DbConnect", "contextKeys": {}, "roles": {"admin": "rds-db:connect"}}},
+    {"dsql": {"action": "dsql:DbConnect", "contextKeys": {}, "roles": {"admin": "dsql:DbConnect"}}},
+    {"dsql": {"action": "dsql:DbConnect", "contextKeys": {}, "roles": {"Admin": "dsql:DbConnectAdmin"}}},
+    {"dsql": {"action": "dsql:DbConnect", "contextKeys": {},
+              "roles": {"reader": "dsql:DbConnectReader", "admin": "dsql:DbConnectAdmin"}}},
 ])
 def test_a_malformed_token_connection_is_rejected(tokens):
     document = anchored()

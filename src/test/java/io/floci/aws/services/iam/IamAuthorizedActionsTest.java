@@ -410,7 +410,7 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
-        assertEquals(Map.of("elasticache", new IamAuthorizedActions.AuthToken("elasticache:Connect",
+        assertEquals(Map.of("elasticache", new IamAuthorizedActions.AuthToken("elasticache:Connect", Map.of(),
                         Map.of("replicationgroup", List.of("aws:SourceIp")))),
                 IamAuthorizedActions.vendored(json(actions + "," + AUTH_TOKENS + "}")).authTokens());
     }
@@ -446,17 +446,45 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
-    void theShippedFileGivesTheConnectActionAnElastiCacheAndMemoryDbTokenNeeds() {
+    void anAuthTokensRoleNamesAnotherActionOfItsOwnNamespace() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "authTokens": {"dsql": {"action": "dsql:DbConnect", "roles": %s}}}""";
+        for (String malformed : List.of("[]", "{\"admin\": \"rds-db:connect\"}", "{\"admin\": \"dsql:\"}",
+                "{\"admin\": \"dsql:DbConnect\"}", "{\"\": \"dsql:DbConnectAdmin\"}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertEquals(Map.of("admin", "dsql:DbConnectAdmin"), IamAuthorizedActions.parse(json(actions.formatted(
+                "{\"admin\": \"dsql:DbConnectAdmin\"}"))).authTokens().get("dsql").roles());
+    }
+
+    /**
+     * Each guide's action: "to grant the elasticache:Connect action", "to grant the memorydb:Connect action", "Specify
+     * rds-db:connect to allow connections to the DB instance", and for Aurora DSQL "Use dsql:DbConnectAdmin if you're
+     * using the admin role" and "Use dsql:DbConnect if you're using a custom database role".
+     */
+    @Test
+    void theShippedFileGivesTheActionEachGuideNamesForATokenConnection() {
         assertEquals("elasticache:Connect", IamAuthorizedActions.authTokenAction("elasticache"));
         assertEquals("memorydb:Connect", IamAuthorizedActions.authTokenAction("memorydb"));
+        assertEquals("rds-db:connect", IamAuthorizedActions.authTokenAction("rds-db", "jane_doe"));
+        assertEquals("dsql:DbConnectAdmin", IamAuthorizedActions.authTokenAction("dsql", "admin"));
+        assertEquals("dsql:DbConnect", IamAuthorizedActions.authTokenAction("dsql", "app_role"));
+        assertEquals("dsql:DbConnect", IamAuthorizedActions.authTokenAction("dsql"));
+        assertEquals(Set.of("dsql:DbConnect", "dsql:DbConnectAdmin"), IamAuthorizedActions.authTokenActions("dsql"));
+        assertEquals(Set.of("rds-db:connect"), IamAuthorizedActions.authTokenActions("rds-db"));
+        assertEquals(Set.of(), IamAuthorizedActions.authTokenActions("sqs"));
         assertNull(IamAuthorizedActions.authTokenAction("sqs"));
         assertNull(IamAuthorizedActions.authTokenAction(null));
     }
 
     /**
      * "When using IAM authentication with replication groups, aws:SourceIp and aws:ResourceTag/%s (from associated
-     * replication groups and users) are supported"; the serverless cache's sentence lists no aws:SourceIp, and the
-     * MemoryDB guide lists no keys.
+     * replication groups and users) are supported"; the serverless cache's sentence lists no aws:SourceIp, Aurora
+     * DSQL's resource-based policy guide does ("Use condition keys like aws:SourceVpc and aws:SourceIp to control
+     * network access"), and the MemoryDB and RDS guides list no keys.
      */
     @Test
     void theShippedFileGivesTheConditionKeysEachGuideListsForATokenConnection() {
@@ -467,6 +495,8 @@ class IamAuthorizedActionsTest {
         assertFalse(serverless.contains("aws:SourceIp"));
         assertEquals(List.of(), IamAuthorizedActions.authTokenContextKeys("elasticache", "user"));
         assertEquals(List.of(), IamAuthorizedActions.authTokenContextKeys("memorydb", "cluster"));
+        assertTrue(IamAuthorizedActions.authTokenContextKeys("dsql", "Cluster").contains("aws:SourceIp"));
+        assertEquals(List.of(), IamAuthorizedActions.authTokenContextKeys("rds-db", "db-user"));
         assertEquals(List.of(), IamAuthorizedActions.authTokenContextKeys("sqs", "queue"));
         assertEquals(List.of(), IamAuthorizedActions.authTokenContextKeys("elasticache", null));
     }
