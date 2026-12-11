@@ -58,6 +58,24 @@ class Ec2NatGatewayClientTokenTest {
         assertEquals(List.of(first), natGatewayIds());
     }
 
+    /** A failed gateway holds no Elastic IP, so the address can be released while the gateway is still stored. */
+    @Test
+    void aRetryReturnsAFailedGatewayAfterItsElasticIpWasReleased() {
+        String allocationId = XmlParser.extractFirst(ok(handler, "AllocateAddress", "Domain", "vpc"),
+                "allocationId", null);
+        String holder = natGatewayId(ok(handler, "CreateNatGateway", "SubnetId", subnetId,
+                "AllocationId", allocationId));
+        String[] params = {"SubnetId", subnetId, "AllocationId", allocationId, "ClientToken", TOKEN};
+        String failed = natGatewayId(ok(handler, "CreateNatGateway", params));
+        ok(handler, "DeleteNatGateway", "NatGatewayId", holder);
+        ok(handler, "ReleaseAddress", "AllocationId", allocationId);
+
+        String retry = ok(handler, "CreateNatGateway", params);
+
+        assertEquals(failed, natGatewayId(retry));
+        assertEquals("failed", XmlParser.extractFirst(retry, "state", null));
+    }
+
     /** The first gateway holds the address, so a second create for it would fail with InvalidIPAddress.InUse. */
     @Test
     void aRetryWithTheSameTokenAndAPrivateAddressReturnsTheFirstGateway() {

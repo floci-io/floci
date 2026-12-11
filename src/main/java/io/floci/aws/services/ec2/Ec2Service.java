@@ -15759,9 +15759,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                        String secondaryPrivateIpAddressCount,
                                        List<Tag> natGatewayTags, String clientToken, boolean dryRun) {
         ensureDefaultResources(region);
+        List<String> secondaryEips = secondaryAllocationIds == null ? List.of() : secondaryAllocationIds;
+        String token = isSet(clientToken) ? clientToken : null;
+        String connectivity = isSet(connectivityType) ? connectivityType : "public";
+        List<String> requestParameters = Arrays.asList(subnetId, allocationId, connectivity, privateIpAddress,
+                String.join(",", secondaryEips),
+                String.join(",", secondaryPrivateIpAddresses == null ? List.of() : secondaryPrivateIpAddresses),
+                secondaryPrivateIpAddressCount);
+        Map<String, String> requestTags = tagMap(natGatewayTags);
+        // Looked up before the subnet and the Elastic IPs, so a retry still finds a failed gateway, which holds
+        // neither, after they were deleted or released.
+        Optional<NatGateway> earlier = dryRun ? Optional.empty()
+                : natGatewayReplay(region, token, requestParameters, requestTags);
+        if (earlier.isPresent()) {
+            return earlier.get();
+        }
         Subnet subnet = requireSubnet(region, subnetId);
         boolean privateGateway = "private".equalsIgnoreCase(connectivityType);
-        List<String> secondaryEips = secondaryAllocationIds == null ? List.of() : secondaryAllocationIds;
         if (dryRun) {
             if (isSet(allocationId)) {
                 getRequiredAddress(region, allocationId);
@@ -15788,13 +15802,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .map(ip -> validateRequestedPrivateIp(ip, subnet, null, 1))
                 .toList();
 
-        String token = isSet(clientToken) ? clientToken : null;
-        String connectivity = isSet(connectivityType) ? connectivityType : "public";
-        List<String> requestParameters = Arrays.asList(subnetId, allocationId, connectivity.toLowerCase(Locale.ROOT),
-                requestedPrivateIp, String.join(",", secondaryEips), String.join(",", requestedSecondaryIps),
-                String.valueOf(secondaryCount));
-        Map<String, String> requestTags = tagMap(natGatewayTags);
-
         NatGateway natGateway = new NatGateway();
         natGateway.setNatGatewayId("nat-" + randomHex(17));
         natGateway.setSubnetId(subnetId);
@@ -15807,14 +15814,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         natGateway.setRequestParameters(requestParameters);
         natGateway.setRequestTags(requestTags);
         synchronized (privateIpAllocationLock) {
-            // Decided under the lock the create below stores under, and before the addresses are checked, so a retry
-            // finds the first call's gateway rather than failing on the Elastic IP or address that gateway holds.
-            Optional<NatGateway> replay = Ec2ClientTokens.replay(token,
-                    () -> natGateways.scan(k -> k.startsWith(region + "::")).stream(),
-                    NatGateway::getClientToken,
-                    first -> requestParameters.equals(first.getRequestParameters())
-                            && requestTags.equals(first.getRequestTags()),
-                    "Parameters differ from the previous request with this ClientToken.");
+            // Again under the lock the create below stores under, so concurrent calls with one token make one gateway.
+            Optional<NatGateway> replay = natGatewayReplay(region, token, requestParameters, requestTags);
             if (replay.isPresent()) {
                 return replay.get();
             }
@@ -15848,6 +15849,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             natGateways.put(key(region, natGateway.getNatGatewayId()), natGateway);
         }
         return natGateway;
+    }
+
+    /**
+     * The stored gateway an earlier CreateNatGateway made with {@code token}, compared with that call's request as it
+     * was sent. A record marked deleted, which a stale tag write can store back, no longer holds its token.
+     */
+    private Optional<NatGateway> natGatewayReplay(String region, String token, List<String> requestParameters,
+                                                  Map<String, String> requestTags) {
+        return Ec2ClientTokens.replay(token,
+                () -> natGateways.scan(k -> k.startsWith(region + "::")).stream()
+                        .filter(existing -> !"deleted".equals(existing.getState())),
+                NatGateway::getClientToken,
+                first -> requestParameters.equals(first.getRequestParameters())
+                        && requestTags.equals(first.getRequestTags()),
+                "Parameters differ from the previous request with this ClientToken.");
     }
 
     /**
