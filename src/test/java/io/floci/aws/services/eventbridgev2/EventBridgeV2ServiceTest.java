@@ -339,6 +339,34 @@ class EventBridgeV2ServiceTest {
     }
 
     @Test
+    void updateEventBus_changingNothing_keepsTheLastModifiedTime() {
+        ManualClock clock = new ManualClock(NOW);
+        service = serviceWith(clock);
+        String arn = bus("orders");
+        clock.advance(Duration.ofMinutes(1));
+
+        for (String members : List.of("", ",\"Description\":\"\"",
+                ",\"StorageConfiguration\":{\"RetentionPeriodInDays\":1}",
+                ",\"StorageConfiguration\":{},\"EncryptionConfiguration\":{}",
+                ",\"EncryptionConfiguration\":{\"KmsKeyIdentifier\":\"\"}",
+                ",\"Description\":null,\"EncryptionConfiguration\":null,"
+                        + "\"StorageConfiguration\":{\"RetentionPeriodInDays\":null}")) {
+            service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\"" + members + "}"), REGION);
+        }
+        EventBusV2 unchanged = service.describeEventBus(json("{\"EventBusArn\":\"" + arn + "\"}"), REGION);
+        assertEquals(NOW, unchanged.getLastModifiedTime());
+        assertNull(unchanged.getDescription());
+        assertNull(unchanged.getKmsKeyIdentifier());
+        assertNull(unchanged.getRetentionPeriodInDays());
+
+        service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\",\"Description\":\"d\"}"), REGION);
+        clock.advance(Duration.ofMinutes(1));
+        service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\",\"Description\":\"d\"}"), REGION);
+        assertEquals(NOW.plus(Duration.ofMinutes(1)),
+                service.describeEventBus(json("{\"EventBusArn\":\"" + arn + "\"}"), REGION).getLastModifiedTime());
+    }
+
+    @Test
     void listEventBusesPagesTheRegionsBusesInNameOrder() {
         for (String name : List.of("orders-b", "billing", "orders-a", "orders-c")) {
             bus(name);

@@ -7,11 +7,13 @@ import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.BusState;
 import software.amazon.awssdk.services.eventbridgev2.model.CreateEventBusResponse;
+import software.amazon.awssdk.services.eventbridgev2.model.DescribeEventBusResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.FilterScope;
 import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException;
 import software.amazon.awssdk.services.eventbridgev2.model.PutRawEventsResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.eventbridgev2.model.TransformerType;
+import software.amazon.awssdk.services.eventbridgev2.model.UpdateEventBusResponse;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
@@ -53,6 +55,39 @@ class EventBridgeV2Test {
 
                 assertThatThrownBy(() -> client.createEventBus(request -> request.name(name)))
                         .isInstanceOf(ResourceAlreadyExistsException.class);
+            } finally {
+                deleteBestEffort(client, arn);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("UpdateEventBus changes the settings it names and keeps the rest")
+    void updateEventBus() {
+        String name = TestFixtures.uniqueName("sdk-busv2-update");
+        try (EventBridgeV2Client client = TestFixtures.eventBridgeV2Client()) {
+            String arn = null;
+            try {
+                arn = client.createEventBus(request -> request.name(name)).eventBusArn();
+                String busArn = arn;
+                client.waiter().waitUntilEventBusActive(request -> request.eventBusArn(busArn));
+
+                UpdateEventBusResponse updated = client.updateEventBus(request -> request.eventBusArn(busArn)
+                        .description("Order events"));
+                assertThat(updated.eventBusArn()).isEqualTo(busArn);
+                assertThat(updated.name()).isEqualTo(name);
+                assertThat(updated.description()).isEqualTo("Order events");
+                assertThat(updated.state()).isEqualTo(BusState.ACTIVE);
+                assertThat(client.describeEventBus(request -> request.eventBusArn(busArn)).description())
+                        .isEqualTo("Order events");
+
+                UpdateEventBusResponse retentionOnly = client.updateEventBus(request -> request.eventBusArn(busArn)
+                        .storageConfiguration(storage -> storage.retentionPeriodInDays(7)));
+                assertThat(retentionOnly.storageConfiguration().retentionPeriodInDays()).isEqualTo(7);
+                DescribeEventBusResponse described = client.describeEventBus(request -> request
+                        .eventBusArn(busArn));
+                assertThat(described.description()).isEqualTo("Order events");
+                assertThat(described.storageConfiguration().retentionPeriodInDays()).isEqualTo(7);
             } finally {
                 deleteBestEffort(client, arn);
             }

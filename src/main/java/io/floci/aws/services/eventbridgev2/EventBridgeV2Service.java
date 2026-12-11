@@ -44,6 +44,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -245,6 +246,45 @@ public class EventBridgeV2Service implements Resettable {
     /** The bus {@code EventBusArn} names. */
     public EventBusV2 describeEventBus(JsonNode request, String region) {
         return requireEventBus(requireText(request, "EventBusArn"), region);
+    }
+
+    public synchronized EventBusV2 updateEventBus(JsonNode request, String region) {
+        EventBridgeV2RequestShapes.check("UpdateEventBus", request);
+        String eventBusArn = text(request, "EventBusArn");
+        checkOwnBus(eventBusArn, region);
+        EventBusV2 bus = EventBridgeV2EventSources.requireBus(eventBusArn,
+                name -> buses.get(storageKey(region, name)));
+        String description = text(request, "Description");
+        JsonNode encryption = request.get("EncryptionConfiguration");
+        String kmsKeyIdentifier = encryption == null ? null : text(encryption, "KmsKeyIdentifier");
+        JsonNode storage = request.get("StorageConfiguration");
+        JsonNode retention = storage == null ? null : storage.get("RetentionPeriodInDays");
+        eventSources.requireBusKey(kmsKeyIdentifier, region);
+
+        EventBusV2 changed = copyOf(bus);
+        boolean modified = false;
+        if (description != null && !description.equals(Objects.requireNonNullElse(bus.getDescription(), ""))) {
+            changed.setDescription(description);
+            modified = true;
+        }
+        if (kmsKeyIdentifier != null
+                && !kmsKeyIdentifier.equals(Objects.requireNonNullElse(bus.getKmsKeyIdentifier(), ""))) {
+            changed.setKmsKeyIdentifier(kmsKeyIdentifier.isEmpty() ? null : kmsKeyIdentifier);
+            modified = true;
+        }
+        if (retention != null && !retention.isNull()) {
+            int days = JsonNodes.intValue(retention);
+            if (days != Objects.requireNonNullElse(bus.getRetentionPeriodInDays(), 1)) {
+                changed.setRetentionPeriodInDays(days);
+                modified = true;
+            }
+        }
+        if (!modified) {
+            return bus;
+        }
+        changed.setLastModifiedTime(clock.instant());
+        buses.put(storageKey(region, bus.getName()), changed);
+        return changed;
     }
 
     /** Deletes the bus {@code EventBusArn} names. */

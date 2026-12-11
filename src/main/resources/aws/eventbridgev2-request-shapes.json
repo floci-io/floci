@@ -19,6 +19,7 @@
     "RotateWebhookCredentials": "RotateWebhookCredentialsRequest",
     "TagResource": "TagResourceRequest",
     "UntagResource": "UntagResourceRequest",
+    "UpdateEventBus": "UpdateEventBusRequest",
     "UpdateEventSource": "UpdateEventSourceRequest"
   },
   "shapes": {
@@ -148,6 +149,12 @@
       "type": "string",
       "min": 1,
       "max": 128
+    },
+    "EncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "KmsKeyIdentifier": "KmsKeyIdentifier"
+      }
     },
     "EventBusArn": {
       "type": "string",
@@ -439,6 +446,11 @@
         "ResourceArn": "EventBusArn"
       }
     },
+    "RetentionPeriodInDays": {
+      "type": "integer",
+      "min": 1,
+      "max": 365
+    },
     "RevocableResourceArn": {
       "type": "string",
       "min": 1,
@@ -491,6 +503,12 @@
       "type": "string",
       "min": 1,
       "max": 256
+    },
+    "StorageConfiguration": {
+      "type": "structure",
+      "members": {
+        "RetentionPeriodInDays": "RetentionPeriodInDays"
+      }
     },
     "TagKey": {
       "type": "string",
@@ -549,6 +567,18 @@
       "type": "list",
       "min": 1,
       "member": "TagKey"
+    },
+    "UpdateEventBusRequest": {
+      "type": "structure",
+      "required": [
+        "EventBusArn"
+      ],
+      "members": {
+        "StorageConfiguration": "StorageConfiguration",
+        "Description": "Description",
+        "EncryptionConfiguration": "EncryptionConfiguration",
+        "EventBusArn": "EventBusArn"
+      }
     },
     "UpdateEventSourceRequest": {
       "type": "structure",

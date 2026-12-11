@@ -17,7 +17,7 @@ OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/eventbridgev2-reques
 OPERATIONS = ("CreateEventSource", "DeleteEventSource", "DeleteResourcePolicy", "DescribeEventSource",
               "GetResourcePolicy", "ListEventSources", "ListResourcePolicies", "ListTagsForResource", "PutEvents",
               "PutRawEvents", "PutResourcePolicy", "RevokeResource", "RotateWebhookCredentials",
-              "TagResource", "UntagResource", "UpdateEventSource")
+              "TagResource", "UntagResource", "UpdateEventBus", "UpdateEventSource")
 
 # The order AWS lists the values of a violated enum in. It follows no rule, so each is measured.
 ENUM_ORDER = {
