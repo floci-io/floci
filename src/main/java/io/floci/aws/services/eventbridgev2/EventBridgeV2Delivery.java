@@ -775,12 +775,8 @@ public class EventBridgeV2Delivery {
                                             Instant now) {
         Map<String, String> metadata = new LinkedHashMap<>();
         if (parameters.path("Metadata").isObject()) {
-            Map<String, String> configured = new HashMap<>();
-            for (Map.Entry<String, JsonNode> entry : parameters.path("Metadata").properties()) {
-                configured.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
-            }
             Map<String, String> resolved = new HashMap<>();
-            for (Map.Entry<String, String> entry : new HashMap<>(configured).entrySet()) {
+            for (Map.Entry<String, String> entry : EventBridgeV2Service.configuredBusMetadata(parameters).entrySet()) {
                 String key = expressions.parameter(entry.getKey(), events, now);
                 String value = expressions.parameter(entry.getValue(), events, now);
                 if (key == null || value == null) {

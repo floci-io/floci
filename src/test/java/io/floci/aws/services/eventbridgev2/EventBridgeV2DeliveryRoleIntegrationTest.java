@@ -190,19 +190,14 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
     private Scenario startBusForward(String action, SqsClient targetSqs, EventBridgeV2Client targetEvents,
                                      String condition) {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String targetUrl = targetSqs.createQueue(r -> r.queueName("v2-role-target-" + suffix)).queueUrl();
-        String deadUrl = sqs.createQueue(r -> r.queueName("v2-role-dead-" + suffix)).queueUrl();
-        cleanup.register(() -> targetSqs.deleteQueue(r -> r.queueUrl(targetUrl)));
-        cleanup.register(() -> sqs.deleteQueue(r -> r.queueUrl(deadUrl)));
+        String targetUrl = queue(targetSqs, "v2-role-target-" + suffix);
+        String deadUrl = queue(sqs, "v2-role-dead-" + suffix);
         String queueArn = queueArn(targetSqs, targetUrl);
         String deadArn = queueArn(deadUrl);
-        String sourceBus = events.createEventBus(r -> r.name("v2-role-from-" + suffix)).eventBusArn();
-        cleanup.register(() -> events.deleteEventBus(r -> r.eventBusArn(sourceBus)));
-        String targetBus = targetEvents.createEventBus(r -> r.name("v2-role-to-" + suffix)).eventBusArn();
-        cleanup.register(() -> targetEvents.deleteEventBus(r -> r.eventBusArn(targetBus)));
+        String sourceBus = bus(events, "v2-role-from-" + suffix);
+        String targetBus = bus(targetEvents, "v2-role-to-" + suffix);
         String roleName = "v2-role-" + suffix;
-        String roleArn = iam.createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trust(null))).role().arn();
-        cleanup.register(() -> iam.deleteRole(r -> r.roleName(roleName)));
+        String roleArn = role(roleName);
         iam.putRolePolicy(r -> r.roleName(roleName).policyName("forward").policyDocument("{\"Version\":"
                 + "\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"" + action
                 + "\",\"Resource\":\"" + targetBus + "\"" + condition + "},{\"Effect\":\"Allow\","
@@ -222,22 +217,18 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
 
     private Scenario start(boolean allowTarget) {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String targetUrl = sqs.createQueue(r -> r.queueName("v2-role-target-" + suffix)).queueUrl();
-        String deadUrl = sqs.createQueue(r -> r.queueName("v2-role-dead-" + suffix)).queueUrl();
-        cleanup.register(() -> sqs.deleteQueue(r -> r.queueUrl(targetUrl)));
-        cleanup.register(() -> sqs.deleteQueue(r -> r.queueUrl(deadUrl)));
+        String targetUrl = queue(sqs, "v2-role-target-" + suffix);
+        String deadUrl = queue(sqs, "v2-role-dead-" + suffix);
         String targetArn = queueArn(targetUrl);
         String deadArn = queueArn(deadUrl);
         String roleName = "v2-role-" + suffix;
-        String roleArn = iam.createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trust(null))).role().arn();
-        cleanup.register(() -> iam.deleteRole(r -> r.roleName(roleName)));
+        String roleArn = role(roleName);
         String resources = allowTarget ? "\"" + targetArn + "\",\"" + deadArn + "\"" : "\"" + deadArn + "\"";
         iam.putRolePolicy(r -> r.roleName(roleName).policyName("send").policyDocument("{\"Version\":\"2012-10-17\","
                 + "\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"sqs:SendMessage\",\"Resource\":["
                 + resources + "]}]}"));
         cleanup.register(() -> iam.deleteRolePolicy(r -> r.roleName(roleName).policyName("send")));
-        String bus = events.createEventBus(r -> r.name("v2-role-" + suffix)).eventBusArn();
-        cleanup.register(() -> events.deleteEventBus(r -> r.eventBusArn(bus)));
+        String bus = bus(events, "v2-role-" + suffix);
         String subscriberArn = events.createSubscriber(r -> r.name("role-" + suffix).eventBusArn(bus)
                 .invokeConfiguration(invoke -> invoke.targetArn(targetArn).roleArn(roleArn))
                 .retryPolicy(policy -> policy.maxRetryAttempts(0))
@@ -245,6 +236,24 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         cleanup.register(() -> events.deleteSubscriber(r -> r.subscriberArn(subscriberArn)));
         iam.updateAssumeRolePolicy(r -> r.roleName(roleName).policyDocument(trust(subscriberArn)));
         return new Scenario(targetUrl, targetArn, deadUrl, roleName, roleArn, bus);
+    }
+
+    private String queue(SqsClient client, String name) {
+        String url = client.createQueue(r -> r.queueName(name)).queueUrl();
+        cleanup.register(() -> client.deleteQueue(r -> r.queueUrl(url)));
+        return url;
+    }
+
+    private String bus(EventBridgeV2Client client, String name) {
+        String arn = client.createEventBus(r -> r.name(name)).eventBusArn();
+        cleanup.register(() -> client.deleteEventBus(r -> r.eventBusArn(arn)));
+        return arn;
+    }
+
+    private String role(String roleName) {
+        String arn = iam.createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trust(null))).role().arn();
+        cleanup.register(() -> iam.deleteRole(r -> r.roleName(roleName)));
+        return arn;
     }
 
     private static void tagTarget(Scenario scenario) {

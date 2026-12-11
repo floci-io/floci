@@ -20,7 +20,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
@@ -46,6 +48,8 @@ class EventBridgeV2BusDeliveryTest {
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
     private static final String UNKNOWN_ID = "abcdefghijklmnopqrstuvwxy";
     private static final String NO_RETRIES = "{\"MaxRetryAttempts\":0}";
+    private static final String TWO_RETRIES = "{\"MaxRetryAttempts\":2}";
+    private static final String ONE_BAD = "{% $events.Data.detail.n = 'bad' ? 'bad' : $events.Data.detail %}";
     private static final String CONTENT_BASED = "{\"DeduplicationConfiguration\":{\"DeduplicationType\":"
             + "\"CONTENT_BASED\"}}";
     private static final String BODY_ONLY = "{% {'s': $events.Data.detail.s} %}";
@@ -365,6 +369,40 @@ class EventBridgeV2BusDeliveryTest {
     }
 
     @Test
+    void partialFailure_retriesTheWholeBatchAndTheTargetGetsTheOthersAgainWithNewIds() {
+        forward(busA, busB, jsonata(ONE_BAD), null, TWO_RETRIES);
+        down(busB, REGION);
+
+        put(busA, entry("one"), entry("bad"), entry("three"));
+
+        awaitDeadLetters(1);
+        assertEquals(2, deadLetter(0).path("retryAttempts").asInt());
+        assertEquals(3, deadLetter(0).path("failedMessages").size());
+        awaitDownstream(6);
+        List<String> markers = new ArrayList<>();
+        Set<String> deduplicationIds = new HashSet<>();
+        for (int i = 0; i < downstream.size(); i++) {
+            markers.add(downstream(i).at("/Data/n").asString());
+            deduplicationIds.add(downstream(i).at("/SystemMetadata/DeduplicationId").asString());
+        }
+        markers.sort(null);
+        assertEquals(List.of("one", "one", "one", "three", "three", "three"), markers);
+        assertEquals(6, deduplicationIds.size());
+    }
+
+    @Test
+    void partialFailure_contentBasedRetriesAreDroppedByTheTargetBus() {
+        forward(busA, busB, jsonata(ONE_BAD), CONTENT_BASED, TWO_RETRIES);
+        down(busB, REGION);
+
+        put(busA, entry("one"), entry("bad"), entry("three"));
+
+        awaitDeadLetters(1);
+        assertEquals(2, deadLetter(0).path("retryAttempts").asInt());
+        assertEquals(2, downstream.size());
+    }
+
+    @Test
     void missingBus_isResourceNotFound() {
         String ghost = "arn:aws:events:us-east-1:000000000000:event-busv2/ghost/" + UNKNOWN_ID;
         forward(busA, ghost, null, null);
@@ -559,6 +597,11 @@ class EventBridgeV2BusDeliveryTest {
     }
 
     private SubscriberV2 forward(String fromBus, String toBus, String transformer, String busParameters) {
+        return forward(fromBus, toBus, transformer, busParameters, NO_RETRIES);
+    }
+
+    private SubscriberV2 forward(String fromBus, String toBus, String transformer, String busParameters,
+                                 String retryPolicy) {
         ObjectNode request = MAPPER.createObjectNode();
         request.put("Name", "s" + subscribers.incrementAndGet());
         request.put("EventBusArn", fromBus);
@@ -571,7 +614,7 @@ class EventBridgeV2BusDeliveryTest {
         if (transformer != null) {
             request.set("Transformer", json(transformer));
         }
-        request.set("RetryPolicy", json(NO_RETRIES));
+        request.set("RetryPolicy", json(retryPolicy));
         request.putObject("OnFailureConfiguration").put("Arn", "arn:aws:sqs:us-east-1:000000000000:dead");
         SubscriberV2 subscriber = service.createSubscriber(request, REGION);
         forwarders.add(subscriber.getArn());

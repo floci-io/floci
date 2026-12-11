@@ -1519,6 +1519,15 @@ public class EventBridgeV2Service implements Resettable {
         return configuration;
     }
 
+    /** {@code EventBusV2Parameters.Metadata} in the order AWS walks it, that of a hash map sized to it. */
+    static Map<String, String> configuredBusMetadata(JsonNode parameters) {
+        Map<String, String> configured = new HashMap<>();
+        for (Map.Entry<String, JsonNode> entry : parameters.path("Metadata").properties()) {
+            configured.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
+        }
+        return new HashMap<>(configured);
+    }
+
     private static void requireBusParameters(JsonNode parameters) {
         if (parameters == null) {
             return;
@@ -1544,11 +1553,7 @@ public class EventBridgeV2Service implements Resettable {
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.exception("InvalidInputException", violations);
         }
-        Map<String, String> configured = new HashMap<>();
-        for (Map.Entry<String, JsonNode> entry : metadata.properties()) {
-            configured.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
-        }
-        for (Map.Entry<String, String> entry : new HashMap<>(configured).entrySet()) {
+        for (Map.Entry<String, String> entry : configuredBusMetadata(parameters).entrySet()) {
             requireTrimmedExpression(entry.getKey());
             requireTrimmedExpression(entry.getValue());
         }

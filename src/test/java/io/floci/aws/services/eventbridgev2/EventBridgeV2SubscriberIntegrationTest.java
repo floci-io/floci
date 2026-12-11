@@ -408,7 +408,9 @@ class EventBridgeV2SubscriberIntegrationTest {
             events.putEvents(request -> request.eventBusArn(source).entries(entry -> entry.source("com.shop")
                     .detailType("Order Placed").detail("{\"id\":\"o-9\"}")));
 
-            JsonNode body = MAPPER.readTree(receive(sqs, queueUrl).getFirst().body());
+            List<Message> received = await().atMost(Duration.ofSeconds(10))
+                    .until(() -> receive(sqs, queueUrl), messages -> !messages.isEmpty());
+            JsonNode body = MAPPER.readTree(received.getFirst().body());
             assertEquals("o-9", body.path("Data").path("detail").path("id").asString());
             assertEquals("com.shop", body.path("Metadata").path("origin").asString());
             assertNotEquals(body.path("Data").path("id").asString(), body.path("SystemMetadata").path("aws:EventId")
