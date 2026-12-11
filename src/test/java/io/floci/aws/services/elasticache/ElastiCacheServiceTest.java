@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
@@ -34,6 +35,7 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import tools.jackson.core.type.TypeReference;
 
 import java.lang.management.ManagementFactory;
@@ -59,6 +61,7 @@ import java.util.stream.Collectors;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -72,6 +75,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -127,9 +131,25 @@ class ElastiCacheServiceTest {
                 new AwsException("NotFoundException", "Key not found", 404));
         clusterFormation = mock(ValkeyClusterFormation.class);
         groupDeleted = mock(Event.class);
-        service = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        service = new ElastiCacheService(containerManager, memcachedContainerManager, proxyManager, clusterFormation,
                 storageFactory, config, ec2Service, new RegionResolver("us-east-1", "000000000000"),
                 kmsService, mock(CloudWatchLogsService.class), provisioningIds, groupDeleted);
+    }
+
+    @Test
+    void resetStopsProxiesBeforeContainersAndReleasesPorts() {
+        CacheCluster before = service.createCacheCluster(cacheClusterRequest("before-reset", "redis", 1));
+        Resettable reset = assertInstanceOf(Resettable.class, service);
+        reset.beforeReset();
+        reset.clear();
+
+        InOrder teardown = inOrder(proxyManager, containerManager, memcachedContainerManager);
+        teardown.verify(proxyManager).stopAllForReset();
+        teardown.verify(containerManager).stopAllForReset();
+        teardown.verify(memcachedContainerManager).stopAllForReset();
+
+        CacheCluster after = service.createCacheCluster(cacheClusterRequest("after-reset", "redis", 1));
+        assertEquals(before.getConfigurationEndpoint().port(), after.getConfigurationEndpoint().port());
     }
 
     @Test
@@ -165,7 +185,8 @@ class ElastiCacheServiceTest {
         when(cm.start(anyString(), anyString(), any()))
                 .thenReturn(new ElastiCacheContainerHandle("cid", "grp", "localhost", 6379));
         doNothing().when(pm).startProxy(anyString(), any(), anyInt(), anyString(), anyInt(), any());
-        ElastiCacheService svc = new ElastiCacheService(cm, pm, mock(ValkeyClusterFormation.class),
+        ElastiCacheService svc = new ElastiCacheService(cm,
+                memcachedContainerManager, pm, mock(ValkeyClusterFormation.class),
                 sf, cfg, mock(Ec2Service.class),
                 new RegionResolver("us-east-1", "000000000000"),
                 mock(KmsService.class), mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
@@ -251,7 +272,8 @@ class ElastiCacheServiceTest {
                 "000000000000");
         when(legacyStorage.create(anyString(), eq("elasticache-users.json"), any()))
                 .thenAnswer(inv -> legacyUsers);
-        ElastiCacheService withLegacy = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        ElastiCacheService withLegacy = new ElastiCacheService(containerManager,
+                memcachedContainerManager, proxyManager, clusterFormation,
                 legacyStorage, config, ec2Service, new RegionResolver("us-east-1", "000000000000"),
                 kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
 
@@ -1282,7 +1304,8 @@ class ElastiCacheServiceTest {
         when(ecConfig.proxyMaxPort()).thenReturn(16399);
         when(ecConfig.defaultImage()).thenReturn("valkey/valkey:8");
         when(config.hostname()).thenReturn(Optional.of("localhost"));
-        return new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        return new ElastiCacheService(containerManager,
+                mock(ElastiCacheMemcachedContainerManager.class), proxyManager, clusterFormation,
                 storageFactory, config, mock(Ec2Service.class),
                 new RegionResolver("us-east-1", "000000000000"), mock(KmsService.class), mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds(), mock(Event.class));
     }
@@ -2082,7 +2105,8 @@ class ElastiCacheServiceTest {
                 .thenAnswer(inv -> new AccountAwareStorageBackend<>(pausing, null, "000000000000"));
         when(factory.create(anyString(), argThat(f -> !"elasticache-groups.json".equals(f)), any()))
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
-        ElastiCacheService svc = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        ElastiCacheService svc = new ElastiCacheService(containerManager,
+                memcachedContainerManager, proxyManager, clusterFormation,
                 factory, config, mock(Ec2Service.class),
                 new RegionResolver("us-east-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
         svc.createReplicationGroup("g1", "d", AuthMode.NO_AUTH, null, "us-east-1");
@@ -2201,7 +2225,8 @@ class ElastiCacheServiceTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.create(anyString(), anyString(), any())).thenAnswer(inv ->
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), requestContextInstance, "000000000000"));
-        ElastiCacheService svc = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        ElastiCacheService svc = new ElastiCacheService(containerManager,
+                memcachedContainerManager, proxyManager, clusterFormation,
                 factory, config, mock(Ec2Service.class),
                 new RegionResolver("us-east-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
 
@@ -2251,7 +2276,8 @@ class ElastiCacheServiceTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.create(anyString(), anyString(), any())).thenAnswer(inv ->
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), requestContextInstance, "000000000000"));
-        ElastiCacheService svc = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        ElastiCacheService svc = new ElastiCacheService(containerManager,
+                memcachedContainerManager, proxyManager, clusterFormation,
                 factory, config, mock(Ec2Service.class),
                 new RegionResolver("us-east-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
 
@@ -2593,7 +2619,7 @@ class ElastiCacheServiceTest {
 
     /** A second service over the same stores: what a restart leaves behind, minus the runtime. */
     private ElastiCacheService serviceAfterRestart() {
-        return new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        return new ElastiCacheService(containerManager, memcachedContainerManager, proxyManager, clusterFormation,
                 storageFactory, config, ec2Service, new RegionResolver("us-east-1", "000000000000"),
                 kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
     }

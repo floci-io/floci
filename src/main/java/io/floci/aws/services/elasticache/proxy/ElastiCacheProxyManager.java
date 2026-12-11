@@ -1,5 +1,6 @@
 package io.floci.aws.services.elasticache.proxy;
 
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
 import io.floci.aws.services.elasticache.model.AuthMode;
@@ -97,6 +98,13 @@ public class ElastiCacheProxyManager implements ShutdownHook {
     @Override
     public void onShutdown() {
         stopAll();
+    }
+
+    public void stopAllForReset() {
+        ContainerTeardowns.stopForReset(List.copyOf(proxies.entrySet()), entry -> {
+            entry.getValue().stopForReset();
+            proxies.remove(entry.getKey(), entry.getValue());
+        });
     }
 
     public void stopAll() {

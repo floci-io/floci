@@ -231,10 +231,14 @@ public class ElastiCacheMemcachedContainerManager implements ShutdownHook {
         stopAll();
     }
 
+    public void stopAllForReset() {
+        ElastiCacheContainerReset.stopAll(activeContainers, lifecycleManager);
+    }
+
     public void stopAll() {
         List<ElastiCacheContainerHandle> handles = new ArrayList<>(activeContainers.values());
         if (!handles.isEmpty()) {
-            LOG.infov("Stopping {0} Memcached container(s) on shutdown", handles.size());
+            LOG.infov("Stopping {0} Memcached container(s)", handles.size());
         }
         for (ElastiCacheContainerHandle handle : handles) {
             stop(handle);

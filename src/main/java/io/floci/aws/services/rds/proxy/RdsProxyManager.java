@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.lifecycle.ShutdownHook;
 import io.floci.aws.lifecycle.ShutdownOrder;
@@ -14,6 +15,7 @@ import org.jboss.logging.Logger;
 
 import java.io.IOException;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -244,6 +246,12 @@ public class RdsProxyManager implements ShutdownHook {
     @Override
     public void onShutdown() {
         stopAll();
+    }
+
+    public void stopAllForReset() {
+        Set<String> instanceIds = new HashSet<>(proxies.keySet());
+        instanceIds.addAll(pendingFailedStarts.keySet());
+        ContainerTeardowns.stopForReset(List.copyOf(instanceIds), this::stopProxy);
     }
 
     public synchronized void stopAll() {
