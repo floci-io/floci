@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -507,7 +508,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * One management API call. {@code requestParameters} and {@code responseElements} may be null,
      * which the record carries as a JSON null, as CloudTrail does for a call without parameters and
      * for a read-only call or a failed one. {@code sourceIp}, {@code userAgent} and
-     * {@code requestId} are left out of the record, or generated for the request ID, when null.
+     * {@code requestId} are left out of the record, or the request's own ID ({@link AwsRequestIds}) is recorded, the
+     * one its response answers with, when null.
      * {@code globalService} marks a call to a global service such as IAM, which a trail records only
      * when it includes global service events: "Setting this value to true only delivers global service
      * events to the trail if the trail is multi-Region or if the trail's home Region is the partition
@@ -594,7 +596,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             record.put("managementEvent", true);
             record.put("readOnly", in.readOnly());
             record.put("eventID", UUID.randomUUID().toString());
-            record.put("requestID", in.requestId() != null ? in.requestId() : UUID.randomUUID().toString());
+            record.put("requestID", in.requestId() != null ? in.requestId() : AwsRequestIds.current());
             if (sharedEventId != null) {
                 record.put("sharedEventID", sharedEventId);
             }
@@ -1191,7 +1193,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         }
         record.set("additionalEventData", addl);
 
-        record.put("requestID", UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase());
+        record.put("requestID", AwsRequestIds.s3());
         record.put("eventID", UUID.randomUUID().toString());
         record.put("readOnly", isReadOnlyEvent(in.eventName()));
 

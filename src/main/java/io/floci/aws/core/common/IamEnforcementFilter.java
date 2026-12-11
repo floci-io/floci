@@ -68,7 +68,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -2651,7 +2650,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /** An error in S3 Control's own envelope, as {@link #s3ControlXmlAccessDenied} answers a denial. */
     private static Response s3ControlXmlError(String code, String message, int status) {
-        String requestId = UUID.randomUUID().toString();
+        String requestId = AwsRequestIds.current();
         String xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("ErrorResponse", AwsNamespaces.S3_CONTROL)

@@ -64,6 +64,16 @@ With `floci.tls.enabled`, Floci's own TCP proxy relays every connection to Quark
 the client the proxy accepted the connection from, not the proxy's loopback address. That client comes before an
 address Quarkus's own proxy settings take from forwarding headers.
 
+## Request ID
+
+`requestID` is "the value that identifies the request. The service being called generates this value"
+([CloudTrail record contents](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-record-contents.html)):
+the request ID the call was answered with, so that a caller can find the record of a call it made, a failed one
+included. The response carries it in `x-amz-request-id` and `x-amzn-RequestId`, and in its body where the protocol
+has one: a Query response's `RequestId`, an S3 error's `RequestId`. S3's is 16 uppercase hexadecimal digits, as in
+the S3 records of the [S3 User Guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/cloudtrail-logging-understanding-s3-entries.html)
+(`"requestID": "47B8E8D397DCE7A6"`); the other services' a UUID.
+
 ## Caller identity
 
 Each record's `userIdentity` describes the caller as CloudTrail's

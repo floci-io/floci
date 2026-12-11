@@ -1,0 +1,75 @@
+package io.floci.aws.core.common;
+
+import io.quarkus.arc.Arc;
+import io.quarkus.arc.ArcContainer;
+import io.quarkus.arc.InstanceHandle;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
+import io.vertx.ext.web.RoutingContext;
+
+import java.util.HexFormat;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+
+/**
+ * The request ID of the request being served: minted once, the first time something asks, and held by the request,
+ * so that its response headers, its body where the protocol carries one, and its CloudTrail record all name the same
+ * request, as AWS's do ("requestID: The value that identifies the request. The service being called generates this
+ * value."). Off a request, such as on a background worker, each call mints a new one.
+ */
+public final class AwsRequestIds {
+
+    private static final String KEY = AwsRequestIds.class.getName();
+    private static final HexFormat UPPER_HEX = HexFormat.of().withUpperCase();
+
+    private AwsRequestIds() {
+    }
+
+    /** The request's ID, a UUID when this mints it, the shape the JSON and Query services answer with. */
+    public static String current() {
+        return held(currentRequest(), false);
+    }
+
+    /** The request's ID, 16 uppercase hexadecimal digits when this mints it, the shape S3 answers with. */
+    public static String s3() {
+        return held(currentRequest(), true);
+    }
+
+    /** {@link #current()} or {@link #s3()} for {@code request}, for a caller that holds it already. */
+    public static String of(RoutingContext request, boolean s3) {
+        return held(request, s3);
+    }
+
+    private static String held(RoutingContext request, boolean s3) {
+        if (request == null) {
+            return mint(s3);
+        }
+        if (request.get(KEY) instanceof String id) {
+            return id;
+        }
+        String id = mint(s3);
+        request.put(KEY, id);
+        return id;
+    }
+
+    // A request id is not a secret, so it does not need SecureRandom.
+    private static String mint(boolean s3) {
+        ThreadLocalRandom random = ThreadLocalRandom.current();
+        if (s3) {
+            return UPPER_HEX.toHexDigits(random.nextLong());
+        }
+        long high = (random.nextLong() & 0xFFFFFFFFFFFF0FFFL) | 0x0000000000004000L;
+        long low = (random.nextLong() & 0x3FFFFFFFFFFFFFFFL) | 0x8000000000000000L;
+        return new UUID(high, low).toString();
+    }
+
+    /** The HTTP request being served, or null off one: a background worker, or a plain unit test. */
+    private static RoutingContext currentRequest() {
+        ArcContainer container = Arc.container();
+        if (container == null || !container.isRunning() || !container.requestContext().isActive()) {
+            return null;
+        }
+        // Not closed: closing the handle of a request-scoped bean destroys the request's instance.
+        InstanceHandle<CurrentVertxRequest> handle = container.instance(CurrentVertxRequest.class);
+        return handle.isAvailable() ? handle.get().getCurrent() : null;
+    }
+}
