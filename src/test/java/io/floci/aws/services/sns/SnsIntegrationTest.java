@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -709,72 +710,37 @@ class SnsIntegrationTest {
     }
 
     @Test
-    @Order(19)
+    @Order(25)
     void filterPolicy_messageBodyMatchesS3RecordsArray() {
-        String queueUrl = given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateQueue")
-            .formParam("QueueName", "sns-records-filter-" + UUID.randomUUID())
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+        String received = receivedThroughBodyPolicy("{\"Records\":{\"s3\":{\"bucket\":{\"name\":[\"mybucket\"]}}}}",
+                "{\"Records\":[{\"s3\":{\"bucket\":{\"name\":\"mybucket\"}}}]}");
 
-        String subscription = given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "Subscribe")
-            .formParam("TopicArn", topicArn)
-            .formParam("Protocol", "sqs")
-            .formParam("Endpoint", queueUrl)
-            .formParam("Attributes.entry.1.key", "FilterPolicyScope")
-            .formParam("Attributes.entry.1.value", "MessageBody")
-            .formParam("Attributes.entry.2.key", "FilterPolicy")
-            .formParam("Attributes.entry.2.value",
-                    "{\"Records\":{\"s3\":{\"bucket\":{\"name\":[\"mybucket\"]}}}}")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .extract().xmlPath().getString("SubscribeResponse.SubscribeResult.SubscriptionArn");
-
-        try {
-            given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "Publish")
-                .formParam("TopicArn", topicArn)
-                .formParam("Message", "{\"Records\":[{\"s3\":{\"bucket\":{\"name\":\"mybucket\"}}}]}")
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200);
-
-            given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "ReceiveMessage")
-                .formParam("QueueUrl", queueUrl)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .body(containsString("mybucket"));
-        } finally {
-            given().contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "Unsubscribe").formParam("SubscriptionArn", subscription)
-                .when().post("/");
-            given().contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DeleteQueue").formParam("QueueUrl", queueUrl)
-                .when().post("/");
-        }
+        assertThat(received, containsString("mybucket"));
     }
 
     @Test
-    @Order(20)
+    @Order(26)
     void filterPolicy_messageBodyDottedKeyMatchesANestedPath() {
+        String received = receivedThroughBodyPolicy(
+                "{\"order\":{\"items\":{\"items.status\":[\"SHIPPED\",\"RETURNED\"]}}}",
+                "{\"id\":\"filtered-out\",\"order\":{\"items\":{\"items\":[{\"status\":\"PENDING\"}]}}}",
+                "{\"id\":\"delivered\",\"order\":{\"items\":{\"items\":[{\"status\":\"PENDING\"},"
+                        + "{\"status\":\"SHIPPED\"}]}}}");
+
+        assertThat(received, containsString("delivered"));
+        assertThat(received, not(containsString("filtered-out")));
+    }
+
+    /**
+     * Subscribes a new queue to the topic with a {@code MessageBody} filter policy, publishes each
+     * message, and answers what ReceiveMessage then reads from the queue. The subscription and the
+     * queue are removed afterwards.
+     */
+    private String receivedThroughBodyPolicy(String filterPolicy, String... messages) {
         String queueUrl = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "CreateQueue")
-            .formParam("QueueName", "sns-dotted-key-filter-" + UUID.randomUUID())
+            .formParam("QueueName", "sns-body-filter-" + UUID.randomUUID())
         .when()
             .post("/")
         .then()
@@ -790,8 +756,7 @@ class SnsIntegrationTest {
             .formParam("Attributes.entry.1.key", "FilterPolicyScope")
             .formParam("Attributes.entry.1.value", "MessageBody")
             .formParam("Attributes.entry.2.key", "FilterPolicy")
-            .formParam("Attributes.entry.2.value",
-                    "{\"order\":{\"items\":{\"items.status\":[\"SHIPPED\",\"RETURNED\"]}}}")
+            .formParam("Attributes.entry.2.value", filterPolicy)
         .when()
             .post("/")
         .then()
@@ -799,10 +764,7 @@ class SnsIntegrationTest {
             .extract().xmlPath().getString("SubscribeResponse.SubscribeResult.SubscriptionArn");
 
         try {
-            for (String message : new String[] {
-                    "{\"id\":\"filtered-out\",\"order\":{\"items\":{\"items\":[{\"status\":\"PENDING\"}]}}}",
-                    "{\"id\":\"delivered\",\"order\":{\"items\":{\"items\":[{\"status\":\"PENDING\"},"
-                            + "{\"status\":\"SHIPPED\"}]}}}"}) {
+            for (String message : messages) {
                 given()
                     .contentType("application/x-www-form-urlencoded")
                     .formParam("Action", "Publish")
@@ -814,7 +776,7 @@ class SnsIntegrationTest {
                     .statusCode(200);
             }
 
-            given()
+            return given()
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "ReceiveMessage")
                 .formParam("QueueUrl", queueUrl)
@@ -823,8 +785,7 @@ class SnsIntegrationTest {
                 .post("/")
             .then()
                 .statusCode(200)
-                .body(containsString("delivered"))
-                .body(not(containsString("filtered-out")));
+                .extract().asString();
         } finally {
             given().contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "Unsubscribe").formParam("SubscriptionArn", subscription)
