@@ -47,6 +47,7 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
                  "BlueGreenDeploymentConfiguration": {"TerminateBlueInstancesOnDeploymentSuccess":
                      {"Action": "TERMINATE", "TerminationWaitTimeInMinutes": "5"}},
                  "AlarmConfiguration": {"Enabled": "false", "Alarms": [{"Name": "alarm"}]},
+                 "LoadBalancerInfo": {"ElbInfoList": [{"Name": "classic"}]},
                  "Tags": [{"Key": "team", "Value": "a"}]}
                 """.formatted(ROLE));
 
@@ -59,7 +60,8 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
                 "onPremisesTagSet", Map.of("onPremisesTagSetList", List.of(List.of(Map.of("Key", "k", "Type", "KEY_ONLY")))),
                 "blueGreenDeploymentConfiguration", Map.of("terminateBlueInstancesOnDeploymentSuccess",
                         Map.of("action", "TERMINATE", "terminationWaitTimeInMinutes", 5)),
-                "alarmConfiguration", Map.of("enabled", false, "alarms", List.of(Map.of("name", "alarm")))),
+                "alarmConfiguration", Map.of("enabled", false, "alarms", List.of(Map.of("name", "alarm"))),
+                "loadBalancerInfo", Map.of("elbInfoList", List.of(Map.of("name", "classic")))),
                 List.of(Map.of("Key", "team", "Value", "a")));
     }
 
@@ -96,6 +98,27 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
                 Map.of("deploymentStyle", Map.of("deploymentType", "IN_PLACE")));
         verify(service).untagResource(any(), eq(List.of("stage")));
         assertFalse(provisioner.rollbackUpdate(resource));
+    }
+
+    @Test
+    void aFailedRestoreKeepsTheSnapshotOnThePreviousResourceForARetry() throws Exception {
+        StackResource previous = resource();
+        provisioner.provision(previous, props("app", "group"), context(null));
+        DeploymentGroup live = new DeploymentGroup();
+        live.setApplicationName("app");
+        live.setDeploymentGroupName("group");
+        when(service.getDeploymentGroup(REGION, "app", "group")).thenReturn(live);
+        doThrow(new IllegalStateException("store unavailable")).when(service)
+                .replaceDeploymentGroupSettings(any(), any(), any(), any(), any(), any());
+
+        StackResource attempted = resource();
+        attempted.setPhysicalId("group");
+        attempted.getAttributes().putAll(previous.getAttributes());
+        assertThrows(IllegalStateException.class, () -> provisioner.provision(attempted, props("app", "group"),
+                update("group", props("app", "group"))));
+
+        provisioner.mergeFailedUpdateResourceTracking(previous, attempted);
+        assertTrue(previous.getAttributes().containsKey(CodeDeployDeploymentGroupCfnProvisioner.SNAPSHOT_ATTR));
     }
 
     @Test

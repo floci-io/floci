@@ -102,6 +102,12 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
         ReplacementCleanup.clear(resource);
     }
 
+    /** Keeps the snapshot of an in-place undo that failed, for ContinueUpdateRollback to retry. */
+    @Override
+    public void mergeFailedUpdateResourceTracking(StackResource previous, StackResource attempted) {
+        CfnRollback.carryFailedUndoSnapshot(previous, attempted, SNAPSHOT_ATTR);
+    }
+
     /**
      * A replacement or a stub migration is undone through the cleanup record, and an in-place update
      * from the settings and tags snapshotted before it. The snapshot survives a failed restore for
@@ -185,7 +191,10 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
         snapshot.set("group", MAPPER.valueToTree(codeDeployService.getDeploymentGroup(ctx.region(), application, name)));
         Ec2Tags.snapshotOwned(snapshot, owned, tags, current, resource.getAttributes().get(TAG_KEYS_ATTR));
         resource.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
-        CfnRollback.guarded(resource, ctx, false, () -> { }, () -> restore(snapshot), () -> {
+        CfnRollback.guarded(resource, ctx, false, () -> { }, () -> {
+            restore(snapshot);
+            resource.getAttributes().remove(SNAPSHOT_ATTR);
+        }, () -> {
             codeDeployService.replaceDeploymentGroupSettings(ctx.region(), application, name, configName,
                     serviceRole, fields);
             reconcileTags(arn, Ec2Tags.touched(owned, tags), tags);
