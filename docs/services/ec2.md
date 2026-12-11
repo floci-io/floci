@@ -1069,6 +1069,13 @@ attachment. Propagated routes are derived when searched, from each enabled propa
 the attached VPC's CIDR blocks, so a VPC's CIDRs changing cannot leave a stale route behind. A
 route table's own listings drop the route table id that the mutating calls include, matching AWS.
 
+The owner of a gateway shared through AWS RAM sees a consumer's attachment in its own route tables:
+the association and propagation its creation made (`GetTransitGatewayRouteTableAssociations`,
+`GetTransitGatewayRouteTablePropagations`, and the propagated route in `SearchTransitGatewayRoutes`).
+The owner can disassociate, associate, disable or enable them and route to the attachment; the
+consumer's account keeps storing the attachment and its propagations. A consumer deleting its
+attachment ends its propagations and static routes in the owner's tables too.
+
 Route table ids follow the live API's own inconsistency: an id that does not exist is
 `InvalidRouteTableID.NotFound`, while one of the wrong shape is `InvalidRouteTableId.Malformed`.
 
