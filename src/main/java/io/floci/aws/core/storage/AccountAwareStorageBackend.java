@@ -12,6 +12,7 @@ import jakarta.enterprise.inject.Instance;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -239,6 +240,77 @@ public class AccountAwareStorageBackend<V> extends ScopedStorageBackend<V> {
         if (!prefixedPuts.isEmpty()) {
             scopeWritten(accountId);
         }
+    }
+
+    /**
+     * Every account's entries whose key {@code keyFilter} accepts, each once, with the account storing it, read as that
+     * account reads it: its account-scoped entry over an unmigrated copy under the key from before accounts, which the
+     * scan lists too.
+     */
+    public static <V> List<AccountEntry<V>> entriesOnceInEveryAccount(
+            StorageBackend<String, V> store, String defaultAccountId, Predicate<String> keyFilter) {
+        return onceEach(store, entriesInEveryAccount(store, defaultAccountId, keyFilter));
+    }
+
+    /**
+     * The first entry under {@code key}, in any account, that {@code accept}s, read as its account reads it: the
+     * account-scoped entry over an unmigrated copy under the key from before accounts, which the scan lists too.
+     */
+    public static <V> Optional<AccountEntry<V>> entryInAnyAccount(
+            StorageBackend<String, V> store, String defaultAccountId, String key, Predicate<V> accept) {
+        // One get per account storing entries, where the store keeps that index, rather than a scan of every key.
+        List<AccountEntry<V>> listed = store instanceof AccountAwareStorageBackend<V> aware
+                ? aware.findAllAccountEntries(key)
+                : entriesInEveryAccount(store, defaultAccountId, key::equals);
+        return onceEach(store, listed).stream()
+                .filter(entry -> accept.test(entry.value()))
+                .findFirst();
+    }
+
+    /**
+     * Each (account, key) of {@code listed} once, read as that account reads it: its scoped entry over a legacy copy.
+     */
+    private static <V> List<AccountEntry<V>> onceEach(StorageBackend<String, V> store, List<AccountEntry<V>> listed) {
+        Set<String> seen = new HashSet<>();
+        List<AccountEntry<V>> entries = new ArrayList<>();
+        for (AccountEntry<V> entry : listed) {
+            if (seen.add(entry.accountId() + "/" + entry.key())) {
+                readInAccount(store, entry.accountId(), entry.key())
+                        .ifPresent(value -> entries.add(new AccountEntry<>(entry.accountId(), entry.key(), value)));
+            }
+        }
+        return entries;
+    }
+
+    /**
+     * Writes a record into {@code accountId}, which stores it, dropping its copy under the key from before accounts in
+     * the same batch, so the copy never shows alone.
+     */
+    public static <V> void putInRecordAccount(StorageBackend<String, V> store, String accountId, String key, V value) {
+        if (hasLegacyCopy(store, accountId, key)) {
+            ((AccountAwareStorageBackend<V>) store).applyRemovingLegacy(accountId,
+                    StorageBatch.of(Map.of(key, value), Set.of()), Set.of(key));
+        } else {
+            putInAccount(store, accountId, key, value);
+        }
+    }
+
+    /**
+     * Deletes a record from {@code accountId}, which stores it, with its copy under the key from before accounts in
+     * the same batch: a batch the store refuses leaves both.
+     */
+    public static <V> void deleteInRecordAccount(StorageBackend<String, V> store, String accountId, String key) {
+        if (hasLegacyCopy(store, accountId, key)) {
+            ((AccountAwareStorageBackend<V>) store).applyRemovingLegacy(accountId,
+                    StorageBatch.of(Map.of(), Set.of(key)), Set.of(key));
+        } else {
+            deleteInAccount(store, accountId, key);
+        }
+    }
+
+    private static <V> boolean hasLegacyCopy(StorageBackend<String, V> store, String accountId, String key) {
+        return accountId != null && store instanceof AccountAwareStorageBackend<V> aware
+                && aware.getLegacyForAccount(accountId, key).isPresent();
     }
 
     public void putAllAtomicallyForAccount(String accountId, Map<String, V> entries) {
