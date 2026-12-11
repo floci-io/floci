@@ -8,6 +8,8 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.Collections;
+
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -290,6 +292,50 @@ class ResourceGroupsTaggingIntegrationTest {
             .body("ResourceTagMappingList[0].Tags.size()", equalTo(1))
             .body("ResourceTagMappingList[0].Tags[0].Key", equalTo("Environment"))
             .body("ResourceTagMappingList[0].Tags[0].Value", equalTo("prod"));
+    }
+
+    @Test
+    @Order(14)
+    void getResourcesRejectsAnEmptyArnList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ResourceARNList\": []}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    @Order(15)
+    void getResourcesAcceptsOneHundredArns() {
+        String arns = String.join(",", Collections.nCopies(100, "\"" + ARN_INSTANCE + "\""));
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ResourceARNList\": [%s]}".formatted(arns))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.size()", equalTo(1));
+    }
+
+    @Test
+    @Order(16)
+    void getResourcesRejectsMoreThanOneHundredArns() {
+        String arns = String.join(",", Collections.nCopies(101, "\"" + ARN_INSTANCE + "\""));
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ResourceARNList\": [%s]}".formatted(arns))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
     }
 
     // ─── Unsupported action ────────────────────────────────────────────────────

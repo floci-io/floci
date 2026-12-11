@@ -19,11 +19,13 @@ import com.github.dockerjava.api.command.StartContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.command.WaitContainerCmd;
 import com.github.dockerjava.api.exception.DockerException;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.DeviceRequest;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Info;
@@ -52,6 +54,7 @@ import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
+import io.floci.aws.testing.GpuFixtures;
 import io.floci.aws.testing.HelperShellFixture;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
@@ -3744,6 +3747,189 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void terminateFreesTheGpuDevicesOfAnInstanceOnceItsContainerIsRemoved() throws Exception {
+        LaunchHarness harness = launchHarness();
+        stubDockerPing(harness.dockerClient(), false);
+        Instance instance = instance("i-gpu-freed");
+        harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+        instance.setDockerContainerId("c-gpu-freed");
+        instance.setGpuDevices(new ArrayList<>(List.of("nvidia.com/gpu=GPU-a")));
+        doReturn(mock(RemoveContainerCmd.class, RETURNS_SELF))
+                .when(harness.dockerClient()).removeContainerCmd(anyString());
+
+        harness.manager().terminate(instance);
+
+        awaitUntil(() -> instance.getGpuDevices() == null, Duration.ofSeconds(2));
+        assertEquals("terminated", instance.getState().getName());
+    }
+
+    /**
+     * No container id on the record does not show there is no container: one created just before
+     * a crash is not recorded yet. Only the daemon saying so frees the devices.
+     */
+    @Test
+    void terminateOfAnInstanceWithNoContainerRecordedFreesItsGpuDevicesOnlyOnceTheDaemonSaysThereIsNone()
+            throws Exception {
+        LaunchHarness harness = launchHarness();
+        stubDockerPing(harness.dockerClient(), false);
+        Instance instance = instance("i-gpu-unrecorded");
+        harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+        instance.setGpuDevices(new ArrayList<>(List.of("nvidia.com/gpu=GPU-a")));
+        when(harness.dockerClient().removeContainerCmd(anyString()))
+                .thenThrow(new RuntimeException("daemon unreachable"));
+
+        harness.manager().terminate(instance);
+        awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        assertFalse(harness.manager().releaseGpuDevicesOfLeftover(instance));
+        assertEquals(List.of("nvidia.com/gpu=GPU-a"), instance.getGpuDevices());
+
+        doThrow(new NotFoundException("no such container")).when(harness.dockerClient()).removeContainerCmd(anyString());
+        assertTrue(harness.manager().releaseGpuDevicesOfLeftover(instance));
+        assertNull(instance.getGpuDevices());
+    }
+
+    /**
+     * In count mode no devices are recorded, so a GPU container that could not be removed would
+     * leave nothing behind to say its GPUs are taken once Floci is switched to naming devices.
+     */
+    @Test
+    void aGpuInstanceWithNoDevicesRecordedIsMarkedAsHoldingSomeWhenItsContainerCannotBeRemoved() throws Exception {
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness);
+        stubDockerPing(harness.dockerClient(), false);
+        Instance stuck = instance("i-gpu-count-stuck");
+        stuck.setInstanceType("g5.xlarge");
+        stuck.setDockerContainerId("c-gpu-count-stuck");
+        when(harness.dockerClient().removeContainerCmd(anyString()))
+                .thenThrow(new RuntimeException("daemon refused"));
+
+        harness.manager().terminate(stuck);
+        awaitUntil(() -> "terminated".equals(stuck.getState().getName()) && stuck.isGpuDevicesUnidentified(),
+                Duration.ofSeconds(2));
+        assertFalse(harness.manager().releaseGpuDevicesOfLeftover(stuck));
+
+        // Removed without trouble: nothing is left held, and a CPU instance is never marked.
+        doReturn(mock(RemoveContainerCmd.class, RETURNS_SELF))
+                .when(harness.dockerClient()).removeContainerCmd(anyString());
+        Instance removed = instance("i-gpu-count-removed");
+        removed.setInstanceType("g5.xlarge");
+        removed.setDockerContainerId("c-gpu-count-removed");
+        Instance cpu = instance("i-cpu-removed");
+        cpu.setDockerContainerId("c-cpu-removed");
+        CountDownLatch done = new CountDownLatch(2);
+        harness.manager().terminate(removed, done::countDown);
+        harness.manager().terminate(cpu, done::countDown);
+        assertTrue(done.await(5, TimeUnit.SECONDS));
+        assertFalse(removed.isGpuDevicesUnidentified());
+        assertFalse(cpu.isGpuDevicesUnidentified());
+    }
+
+    @Test
+    void aFailedGpuLaunchKeepsItsDevicesUntilItsContainerCouldBeRemoved() throws Exception {
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness, EmulatorConfig.GpuRequestMode.CDI, List.of("nvidia.com/gpu=GPU-a"));
+        stubDockerPing(harness.dockerClient(), true);
+        when(harness.lifecycleManager().create(any(ContainerSpec.class)))
+                .thenThrow(new RuntimeException("could not create"));
+        when(harness.dockerClient().removeContainerCmd(anyString()))
+                .thenThrow(new RuntimeException("daemon refused"));
+        Instance stuck = instance("i-gpu-failed");
+        stuck.setInstanceType("g5.xlarge");
+        stuck.setGpuDevices(new ArrayList<>(List.of("nvidia.com/gpu=GPU-a")));
+
+        harness.manager().launch(stuck, "ubuntu:24.04", null, "us-west-2");
+
+        // The failed launch itself asked for the removal, and was refused.
+        verify(harness.dockerClient(), timeout(2000).atLeastOnce()).removeContainerCmd(anyString());
+        awaitUntil(() -> "terminated".equals(stuck.getState().getName()), Duration.ofSeconds(2));
+        assertEquals(List.of("nvidia.com/gpu=GPU-a"), stuck.getGpuDevices());
+
+        // With the removal working, a failed launch leaves nothing held, with no one asking again.
+        doReturn(mock(RemoveContainerCmd.class, RETURNS_SELF))
+                .when(harness.dockerClient()).removeContainerCmd(anyString());
+        Instance freed = instance("i-gpu-failed-freed");
+        freed.setInstanceType("g5.xlarge");
+        freed.setGpuDevices(new ArrayList<>(List.of("nvidia.com/gpu=GPU-a")));
+        harness.manager().launch(freed, "ubuntu:24.04", null, "us-west-2");
+        awaitUntil(() -> "terminated".equals(freed.getState().getName()) && freed.getGpuDevices() == null,
+                Duration.ofSeconds(2));
+    }
+
+    @Test
+    void anInstanceKeepsItsGpuDevicesUntilItsContainerCouldBeRemoved() throws Exception {
+        // The container can still use the card, so another instance must not be given it.
+        LaunchHarness harness = launchHarness();
+        stubDockerPing(harness.dockerClient(), false);
+        Instance instance = instance("i-gpu-stuck");
+        harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+        instance.setDockerContainerId("c-gpu-stuck");
+        instance.setGpuDevices(new ArrayList<>(List.of("nvidia.com/gpu=GPU-a")));
+        when(harness.dockerClient().removeContainerCmd(anyString()))
+                .thenThrow(new RuntimeException("daemon refused"));
+
+        harness.manager().terminate(instance);
+        awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(2));
+
+        assertEquals(List.of("nvidia.com/gpu=GPU-a"), instance.getGpuDevices());
+        assertFalse(harness.manager().releaseGpuDevicesOfLeftover(instance));
+        assertEquals(List.of("nvidia.com/gpu=GPU-a"), instance.getGpuDevices());
+
+        doReturn(mock(RemoveContainerCmd.class, RETURNS_SELF))
+                .when(harness.dockerClient()).removeContainerCmd(anyString());
+        assertTrue(harness.manager().releaseGpuDevicesOfLeftover(instance));
+        assertNull(instance.getGpuDevices());
+    }
+
+    @Test
+    void anInstanceWhoseDevicesCouldNotBeIdentifiedIsFreedOnlyWhenItsContainerIsRemoved() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-gpu-bycount");
+        instance.setState(InstanceState.terminated());
+        instance.setGpuDevicesUnidentified(true);
+        when(harness.dockerClient().removeContainerCmd(anyString()))
+                .thenThrow(new RuntimeException("daemon refused"));
+
+        assertFalse(harness.manager().releaseGpuDevicesOfLeftover(instance));
+        assertTrue(instance.isGpuDevicesUnidentified());
+
+        doReturn(mock(RemoveContainerCmd.class, RETURNS_SELF))
+                .when(harness.dockerClient()).removeContainerCmd(anyString());
+        assertTrue(harness.manager().releaseGpuDevicesOfLeftover(instance));
+        assertFalse(instance.isGpuDevicesUnidentified());
+    }
+
+    @Test
+    void theDevicesAContainerWasCreatedWithAreReadFromTheDaemon() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-gpu-read");
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        InspectContainerResponse response = mock(InspectContainerResponse.class);
+        HostConfig hostConfig = mock(HostConfig.class);
+        when(harness.dockerClient().inspectContainerCmd(anyString())).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(response);
+        when(response.getHostConfig()).thenReturn(hostConfig);
+
+        when(hostConfig.getDeviceRequests()).thenReturn(List.of(new DeviceRequest().withDriver("cdi")
+                .withDeviceIds(List.of("nvidia.com/gpu=GPU-a", "nvidia.com/gpu=GPU-b"))));
+        assertEquals(Optional.of(List.of("nvidia.com/gpu=GPU-a", "nvidia.com/gpu=GPU-b")),
+                harness.manager().gpuDevicesOfContainer(instance));
+
+        // Given by count: the daemon chose the devices, and the request does not say which.
+        when(hostConfig.getDeviceRequests()).thenReturn(List.of(new DeviceRequest().withCount(1)));
+        assertEquals(Optional.empty(), harness.manager().gpuDevicesOfContainer(instance));
+
+        when(hostConfig.getDeviceRequests()).thenReturn(null);
+        assertEquals(Optional.of(List.of()), harness.manager().gpuDevicesOfContainer(instance));
+
+        when(inspect.exec()).thenThrow(new NotFoundException("no such container"));
+        assertEquals(Optional.of(List.of()), harness.manager().gpuDevicesOfContainer(instance));
+
+        // Unreachable is not the same as absent: the container may be there with its devices.
+        doThrow(new RuntimeException("daemon unreachable")).when(inspect).exec();
+        assertEquals(Optional.empty(), harness.manager().gpuDevicesOfContainer(instance));
+    }
+
+    @Test
     void metadataOnlyInstanceStopsStartsAndTerminatesWithoutAContainer() throws Exception {
         LaunchHarness harness = launchHarness();
         stubDockerPing(harness.dockerClient(), false);
@@ -3882,6 +4068,44 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void launchGpuInstanceRequestsTheDevicesRunInstancesGaveIt() throws Exception {
+        Ec2ContainerManager.containerBridgeIpAttempts = 1;
+        Ec2ContainerManager.containerBridgeIpPollMillis = 1;
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness, EmulatorConfig.GpuRequestMode.CDI, List.of("nvidia.com/gpu=0", "nvidia.com/gpu=1"));
+
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        InspectContainerResponse inspectResponse = inspectResponse("172.18.0.12");
+        when(inspect.exec()).thenReturn(inspectResponse);
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+
+        Instance instance = instance("i-gpu-reserved");
+        instance.setInstanceType("g4dn.xlarge");
+        instance.setGpuDevices(List.of("nvidia.com/gpu=1"));
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+        awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+
+        // Not the first allowed device, which another instance may hold.
+        verify(harness.builder).withCdiDevices(List.of("nvidia.com/gpu=1"));
+    }
+
+    @Test
+    void gpuInstanceGivenNoDevicesAtLaunchFailsRatherThanChoosingSome() throws Exception {
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness, EmulatorConfig.GpuRequestMode.CDI, List.of("nvidia.com/gpu=0"));
+
+        Instance instance = instance("i-gpu-unreserved");
+        instance.setInstanceType("g4dn.xlarge");
+
+        harness.manager.launch(instance, "ubuntu:24.04", null, "us-west-2");
+
+        awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        verify(harness.lifecycleManager(), never()).create(any(ContainerSpec.class));
+    }
+
+    @Test
     void launchProducesContainerSpecWithCatalogMemoryAndCpuLimits() throws Exception {
         Ec2ContainerManager.containerBridgeIpAttempts = 1;
         Ec2ContainerManager.containerBridgeIpPollMillis = 1;
@@ -3967,10 +4191,11 @@ class Ec2ContainerManagerTest {
 
     /** Stubs the daemon reachability probe every launch makes before touching Docker. */
     private static void enableGpus(LaunchHarness harness) {
-        EmulatorConfig.GpuConfig gpu = mock(EmulatorConfig.GpuConfig.class);
-        when(gpu.enabled()).thenReturn(true);
-        when(gpu.mode()).thenReturn(EmulatorConfig.GpuRequestMode.COUNT);
-        when(gpu.devices()).thenReturn(Optional.empty());
+        enableGpus(harness, EmulatorConfig.GpuRequestMode.COUNT, null);
+    }
+
+    private static void enableGpus(LaunchHarness harness, EmulatorConfig.GpuRequestMode mode, List<String> devices) {
+        EmulatorConfig.GpuConfig gpu = GpuFixtures.gpu(mode, devices);
         when(harness.config().services().ec2().gpu()).thenReturn(gpu);
     }
 

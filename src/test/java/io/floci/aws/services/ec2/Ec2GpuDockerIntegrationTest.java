@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.testing.ContainerBackedEc2Profile;
@@ -19,11 +20,13 @@ import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Proves an EC2 GPU instance type reaches a real GPU, end to end through {@code RunInstances}
- * rather than through the container layer directly, and keeps it across a stop and start.
+ * rather than through the container layer directly, keeps it across a stop and start, and holds it
+ * against a second instance until it is terminated.
  *
  * <p>Opt-in for the same reason as {@link
  * io.floci.aws.core.common.docker.ContainerGpuDockerIntegrationTest}: it needs hardware no CI
@@ -50,7 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * combination fails here by design, which is the same reason {@code mode} defaults to {@code cdi}.
  */
 @QuarkusTest
-// Covers an image pull, a launch, a stop and a start, past the suite's 2-minute default.
+// Covers an image pull and several launches, stops and starts, past the suite's 2-minute default.
 @Timeout(value = 10, unit = TimeUnit.MINUTES)
 @TestProfile(ContainerBackedEc2Profile.class)
 class Ec2GpuDockerIntegrationTest {
@@ -77,8 +80,7 @@ class Ec2GpuDockerIntegrationTest {
 
     @Test
     void gpuInstanceTypeSeesItsGpuAndKeepsItAcrossAStopAndStart() {
-        Instance instance = ec2Service.runInstances(REGION, "ami-amazonlinux2023", "g5.xlarge", 1, 1, null,
-                List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+        Instance instance = launch("g5.xlarge");
         String instanceId = instance.getInstanceId();
         try {
             ec2Service.awaitContainerLaunch(instance);
@@ -90,16 +92,59 @@ class Ec2GpuDockerIntegrationTest {
             awaitState(instanceId, "running");
             assertSeesTheRequestedGpu(instance, "after a stop and start");
         } finally {
-            ec2Service.terminateInstances(REGION, List.of(instanceId));
-            awaitContainersRemoved(instanceId);
+            terminate(instanceId);
         }
+    }
+
+    /**
+     * On a host with one allowed card: the first one-GPU instance holds it, a second launch is
+     * refused while the first lives, and once the first is terminated a new launch gets the card.
+     * Needs {@code cdi} mode, the only mode in which Floci knows which device an instance holds.
+     */
+    @Test
+    void aSecondInstanceIsRefusedTheCardTheFirstHoldsUntilTheFirstIsTerminated() {
+        String cdiDevice = System.getProperty(CDI_DEVICE_PROPERTY);
+        Assumptions.assumeTrue(cdiDevice != null && !cdiDevice.isBlank(),
+                "Reserving a card needs cdi mode: name one device with -D" + CDI_DEVICE_PROPERTY);
+
+        Instance first = launch("g4dn.xlarge");
+        try {
+            ec2Service.awaitContainerLaunch(first);
+            assertSeesTheRequestedGpu(first, "after launch");
+
+            AwsException refused = assertThrows(AwsException.class, () -> launch("g4dn.xlarge"));
+            assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
+            assertTrue(refused.getMessage().contains("other instances hold the rest"), refused.getMessage());
+        } finally {
+            terminate(first.getInstanceId());
+        }
+
+        Instance second = launch("g4dn.xlarge");
+        try {
+            ec2Service.awaitContainerLaunch(second);
+            assertSeesTheRequestedGpu(second, "after the instance holding the card was terminated");
+        } finally {
+            terminate(second.getInstanceId());
+        }
+    }
+
+    private Instance launch(String instanceType) {
+        return ec2Service.runInstances(REGION, "ami-amazonlinux2023", instanceType, 1, 1, null,
+                List.of(), null, null, List.of(), null, null).getInstances().getFirst();
+    }
+
+    /** Terminates the instance and waits until it no longer holds its card or leaves a container behind. */
+    private void terminate(String instanceId) {
+        ec2Service.terminateInstances(REGION, List.of(instanceId));
+        awaitState(instanceId, "terminated");
+        awaitContainersRemoved(instanceId);
     }
 
     private void assertSeesTheRequestedGpu(Instance instance, String when) {
         ContainerExec.Result result = ContainerExec.runMerged(dockerClient, instance.getDockerContainerId(),
                 new String[]{"nvidia-smi", "-L"}, 60);
         String output = result.summary();
-        assertEquals(0, result.exitCode(), "g5.xlarge did not reach a GPU " + when + ": " + output);
+        assertEquals(0, result.exitCode(), instance.getInstanceType() + " did not reach a GPU " + when + ": " + output);
         // `nvidia-smi -L` prints one "GPU <n>: <name> (UUID: GPU-...)" line per visible device.
         assertTrue(output.contains("GPU"), "no GPU listed in the instance " + when + ": " + output);
         String cdiDevice = System.getProperty(CDI_DEVICE_PROPERTY);

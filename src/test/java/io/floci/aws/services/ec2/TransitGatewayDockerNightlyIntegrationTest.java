@@ -77,7 +77,6 @@ class TransitGatewayDockerNightlyIntegrationTest {
     @Inject ContainerBuilder builder;
     @Inject DockerClient docker;
 
-
     @BeforeEach
     void requireLinuxDocker() {
         DockerAvailability.assumeLinuxDocker(docker);
@@ -122,6 +121,10 @@ class TransitGatewayDockerNightlyIntegrationTest {
             // A and B on the default table, propagating into it; B from the consumer's account.
             String attachA = attach(owner, tgw, vpcA, subnetA, cleanup);
             String attachB = attach(consumer, tgw, vpcB, subnetB, cleanup);
+            // Another account's VPC waits for the gateway's owner to accept it, and isn't routed until then.
+            assertEquals(List.of(attachA), ec2.transitGatewayTopology(REGION, tgw).orElseThrow().attachments()
+                    .stream().map(TransitGatewayRouters.Attachment::attachmentId).toList());
+            owner.acceptTransitGatewayVpcAttachment(r -> r.transitGatewayAttachmentId(attachB));
             String attachC = attach(owner, tgw, vpcC, subnetC, cleanup);
             String rt1 = gateway.options().associationDefaultRouteTableId();
             // C on a table of its own, whose only route is to A; it still propagates into the default one, which

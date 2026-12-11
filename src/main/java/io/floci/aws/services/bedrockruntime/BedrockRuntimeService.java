@@ -8,6 +8,7 @@ import io.floci.aws.services.bedrockruntime.backend.StubBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.OutputStream;
@@ -46,6 +47,10 @@ public class BedrockRuntimeService {
 
     public Consumer<OutputStream> buildConverseStreamResponse(String modelId, ObjectNode bedrockRequest) {
         return backend().converseStream(modelId, bedrockRequest);
+    }
+
+    public int countTokens(String modelId, ObjectNode bedrockRequest, ObjectMapper objectMapper) {
+        return BedrockTokenCounter.countTokens(bedrockRequest, objectMapper);
     }
 
     private BedrockBackend backend() {

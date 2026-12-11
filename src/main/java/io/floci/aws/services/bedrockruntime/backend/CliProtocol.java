@@ -20,6 +20,11 @@ import java.util.Set;
  * {@code messageStop}, {@code metadata}) or {@code error}, and whose value is that event's body as
  * the Bedrock API defines it. This class builds the request and parses and validates each line;
  * {@link CliConverseAssembler} and {@link CliStreamWriter} turn the events into responses.
+ *
+ * <p>An {@code error} event may carry {@code retryAfterSeconds}, a non-negative integer. On a
+ * {@code throttling} error that becomes an HTTP error, Floci sends it as the {@code Retry-After}
+ * and {@code x-amz-retry-after} headers. Only a throttling error validates it; Floci ignores it
+ * entirely on every other kind, and sends no header once the stream has started.
  */
 final class CliProtocol {
 
@@ -33,6 +38,9 @@ final class CliProtocol {
     static final String METADATA = "metadata";
     static final String ERROR = "error";
 
+    static final String THROTTLING = "throttling";
+    static final String RETRY_AFTER_SECONDS = "retryAfterSeconds";
+
     private static final Set<String> EVENT_NAMES = Set.of(MESSAGE_START, CONTENT_BLOCK_START,
             CONTENT_BLOCK_DELTA, CONTENT_BLOCK_STOP, MESSAGE_STOP, METADATA, ERROR);
 
@@ -44,7 +52,7 @@ final class CliProtocol {
     private static final Map<String, ErrorMapping> ERRORS = Map.of(
             "validation", new ErrorMapping("ValidationException", 400, "validationException"),
             "accessDenied", new ErrorMapping("AccessDeniedException", 403, "modelStreamErrorException"),
-            "throttling", new ErrorMapping("ThrottlingException", 429, "throttlingException"),
+            THROTTLING, new ErrorMapping("ThrottlingException", 429, "throttlingException"),
             "timeout", new ErrorMapping("ModelTimeoutException", 408, "modelStreamErrorException"),
             "unavailable", new ErrorMapping("ServiceUnavailableException", 503, "serviceUnavailableException"),
             "modelError", new ErrorMapping("ModelErrorException", 424, "modelStreamErrorException"),
@@ -152,8 +160,14 @@ final class CliProtocol {
                             + ": messageStop has an unsupported stopReason.");
                 }
             }
+            case ERROR -> {
+                JsonNode kind = body.path("kind");
+                if (kind.isString() && THROTTLING.equals(kind.stringValue())) {
+                    requireRetryAfterSeconds(body, lineNumber);
+                }
+            }
             default -> {
-                // messageStart, metadata and error carry no field the protocol requires.
+                // messageStart and metadata carry no field the protocol requires.
             }
         }
     }
@@ -169,6 +183,22 @@ final class CliProtocol {
                     + ": contentBlockIndex must be a non-negative integer.");
         }
         return index.intValue();
+    }
+
+    /**
+     * Rejects a {@code throttling} error whose optional {@code retryAfterSeconds} is present but not an
+     * integer from 0 to {@link Integer#MAX_VALUE}. A missing or JSON null value means no delay. Other
+     * kinds never use the field, so it is not checked there.
+     */
+    private static void requireRetryAfterSeconds(ObjectNode errorBody, int lineNumber) {
+        JsonNode value = errorBody.get(RETRY_AFTER_SECONDS);
+        if (value == null || value.isNull()) {
+            return;
+        }
+        if (!value.isIntegralNumber() || !value.canConvertToInt() || value.intValue() < 0) {
+            throw new ProtocolException("cli command output line " + lineNumber
+                    + ": error.retryAfterSeconds must be a non-negative integer.");
+        }
     }
 
     /** Which kind of delta a contentBlockDelta carries: "text", "toolUse" or "reasoningContent". */
@@ -202,10 +232,20 @@ final class CliProtocol {
                 : "The cli command reported an error.";
     }
 
-    /** The HTTP error for an {@code error} event read before the stream started. */
+    /**
+     * The HTTP error for an {@code error} event read before the stream started: a
+     * {@link CliThrottlingException} for a throttling error that gives {@code retryAfterSeconds},
+     * a plain {@link AwsException} otherwise. {@link #parse} has already rejected a
+     * {@code retryAfterSeconds} that is not a non-negative {@code int}.
+     */
     static AwsException toAwsException(ObjectNode errorBody) {
         JsonNode kind = errorBody.path("kind");
-        ErrorMapping mapping = errorMapping(kind.isString() ? kind.stringValue() : null);
+        String kindName = kind.isString() ? kind.stringValue() : null;
+        JsonNode retryAfterSeconds = errorBody.path(RETRY_AFTER_SECONDS);
+        if (THROTTLING.equals(kindName) && retryAfterSeconds.isIntegralNumber()) {
+            return new CliThrottlingException(errorMessage(errorBody), retryAfterSeconds.intValue());
+        }
+        ErrorMapping mapping = errorMapping(kindName);
         return new AwsException(mapping.errorCode(), errorMessage(errorBody), mapping.httpStatus());
     }
 }

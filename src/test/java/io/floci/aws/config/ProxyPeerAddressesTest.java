@@ -64,4 +64,17 @@ class ProxyPeerAddressesTest {
         tls.run();
         assertEquals(client, peers.resolve(client, tlsServer));
     }
+
+    @Test
+    void peerOfIsTheOriginalPeerOrNullForAnUnknownOrIncompleteTuple() {
+        assertNull(peers.peerOf(client, server));
+        Runnable remove = peers.register(client, server, original);
+        assertEquals(original, peers.peerOf(client, server));
+        assertNull(peers.peerOf(client, SocketAddress.inetSocketAddress(4511, "127.0.0.1")));
+        assertNull(peers.peerOf(server, client));
+        assertNull(peers.peerOf(client, null));
+        assertNull(peers.peerOf(null, server));
+        remove.run();
+        assertNull(peers.peerOf(client, server));
+    }
 }

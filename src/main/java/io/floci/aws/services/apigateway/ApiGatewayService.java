@@ -472,6 +472,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 .orElseThrow(() -> new AwsException("NotFoundException", "Invalid API id specified", 404));
     }
 
+    /**
+     * The resource policy of the REST API {@code accountId} owns in {@code region}, as it is stored; empty for an API
+     * with none, or no such API. Read in the owner's account whoever the request's caller is, since the policy is
+     * what decides on a caller of another account.
+     */
+    public Optional<String> findRestApiPolicy(String accountId, String region, String apiId) {
+        return apiStore.getForAccount(accountId, apiKey(region, apiId))
+                .map(RestApi::getPolicy)
+                .filter(policy -> !policy.isBlank());
+    }
+
     public boolean hasRestApi(String apiId) {
         return apiStore.keys().stream().anyMatch(key -> key.endsWith("::" + apiId));
     }

@@ -2,7 +2,9 @@ package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.PartitionCleanup;
 import io.restassured.http.ContentType;
+import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
 
 import java.net.URI;
@@ -10,8 +12,10 @@ import java.net.http.HttpClient;
 import java.net.http.WebSocket;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
@@ -144,6 +148,83 @@ public final class WebSocketTestSupport {
                 .when().post(path)
                 .then().statusCode(201)
                 .extract().path(idMember);
+    }
+
+    /**
+     * Creates, as {@code account}, an {@code AWS} integration on {@code apiId} that calls {@code uri}, as
+     * {@code credentialsArn} when it is not null, with {@code requestParameters} and the {@code $default} request and
+     * response templates given when they are not null, and a route for {@code routeKey} to it, which answers with
+     * the response template when there is one.
+     */
+    public static void createAwsRoute(String account, String region, String apiId, String routeKey, String uri,
+                                      String credentialsArn, Map<String, String> requestParameters,
+                                      String requestTemplate, String responseTemplate) {
+        Map<String, Object> integration = new HashMap<>(Map.of("integrationType", "AWS", "integrationMethod", "POST",
+                "integrationUri", uri, "templateSelectionExpression", "$default",
+                "requestParameters", requestParameters));
+        if (credentialsArn != null) {
+            integration.put("credentialsArn", credentialsArn);
+        }
+        if (requestTemplate != null) {
+            integration.put("requestTemplates", Map.of("$default", requestTemplate));
+        }
+        if (responseTemplate != null) {
+            integration.put("responseTemplates", Map.of("$default", responseTemplate));
+        }
+        String integrationId = create(account, region, "/v2/apis/" + apiId + "/integrations", integration,
+                "integrationId");
+        Map<String, Object> route = new HashMap<>(Map.of("routeKey", routeKey,
+                "target", "integrations/" + integrationId));
+        if (responseTemplate != null) {
+            route.put("routeResponseSelectionExpression", "$default");
+        }
+        create(account, region, "/v2/apis/" + apiId + "/routes", route, "routeId");
+    }
+
+    /**
+     * Receives one message from the queue at {@code queueUrl} as {@code account} in {@code region}, waiting up to a
+     * second, with its attributes, and deletes it. The reply has no {@code Body} when the queue had no message.
+     */
+    public static XmlPath receiveSqsMessage(String account, String region, String queueUrl) {
+        XmlPath received = sqs(account, region, Map.of("Action", "ReceiveMessage", "MessageAttributeName.1", "All",
+                "WaitTimeSeconds", "1", "QueueUrl", queueUrl));
+        String receipt = received.getString("**.find { it.name() == 'ReceiptHandle' }");
+        if (receipt != null && !receipt.isEmpty()) {
+            sqs(account, region, Map.of("Action", "DeleteMessage", "QueueUrl", queueUrl, "ReceiptHandle", receipt));
+        }
+        return received;
+    }
+
+    /** The next message to reach the queue at {@code queueUrl} within ten seconds, received and deleted. */
+    public static XmlPath awaitSqsMessage(String account, String region, String queueUrl) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            XmlPath received = receiveSqsMessage(account, region, queueUrl);
+            if (received.getString("**.find { it.name() == 'Body' }") != null) {
+                return received;
+            }
+        }
+        throw new AssertionError("no message reached " + queueUrl);
+    }
+
+    private static XmlPath sqs(String account, String region, Map<String, String> params) {
+        return signed(account, region, "sqs").contentType("application/x-www-form-urlencoded")
+                .formParams(params)
+                .when().post("/")
+                .then().statusCode(200)
+                .extract().xmlPath();
+    }
+
+    /**
+     * Creates, as {@code account} on the emulator at {@code port}, a role {@code service} may assume, with
+     * {@code policy} inline, deleted after the test by {@code cleanup}.
+     */
+    public static String createRole(PartitionCleanup cleanup, int port, String account, String service,
+                                    String policy) {
+        return EnforcementFixtures.createRole(cleanup, port, account, "/",
+                "integration-" + UUID.randomUUID().toString().substring(0, 8), """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                          "Principal":{"Service":"%s"},"Action":"sts:AssumeRole"}]}""".formatted(service), policy);
     }
 
     /** A role policy document with a single statement allowing {@code action} on {@code resource}. */

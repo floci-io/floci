@@ -387,8 +387,7 @@ public class WebSocketHandler {
         }).onSuccess(result -> {
             // Check for function error (Lambda invocation error)
             if (result.functionError() != null) {
-                LOG.debugv("$connect Lambda returned function error: {0}, rejecting upgrade for API {1}",
-                        result.functionError(), apiId);
+                warnIntegrationFailed("$connect", connectionId, result.functionError());
                 ctx.response().setStatusCode(500).end();
                 return;
             }
@@ -404,8 +403,7 @@ public class WebSocketHandler {
                 ctx.response().setStatusCode(403).end();
             }
         }).onFailure(e -> {
-            LOG.warnv("$connect integration invocation failed for API {0}: {1}",
-                    apiId, e.getMessage());
+            warnIntegrationFailed("$connect", connectionId, e.getMessage());
             ctx.response().setStatusCode(500).end();
         });
     }
@@ -660,6 +658,9 @@ public class WebSocketHandler {
             return integrationInvoker.invoke(region, finalIntegration, finalRoute.getRouteKey(), eventJson,
                     finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
         }).onSuccess(result -> {
+            if (result.functionError() != null) {
+                warnIntegrationFailed(finalRoute.getRouteKey(), finalConnectionId, result.functionError());
+            }
             // Route response handling (Requirements 5.1–5.3)
             if (finalRoute.getRouteResponseSelectionExpression() != null && result.body() != null) {
                 try {
@@ -679,8 +680,7 @@ public class WebSocketHandler {
                 }
             }
         }).onFailure(e -> {
-            LOG.warnv("Integration invocation failed for route {0} on connection {1}: {2}",
-                    finalRoute.getRouteKey(), finalConnectionId, e.getMessage());
+            warnIntegrationFailed(finalRoute.getRouteKey(), finalConnectionId, e.getMessage());
             String requestId = UUID.randomUUID().toString();
             String errorFrame = String.format(
                     "{\"message\":\"Internal server error\",\"connectionId\":\"%s\",\"requestId\":\"%s\"}",
@@ -754,18 +754,24 @@ public class WebSocketHandler {
             // Execute the blocking Lambda invocation on a worker thread
             final Integration finalIntegration = integration;
             final Map<String, String> finalStageVariables = stageVariables;
-            vertx.executeBlocking(() -> {
-                integrationInvoker.invoke(region, finalIntegration, "$disconnect", eventJson,
+            vertx.<WebSocketIntegrationInvoker.IntegrationResult>executeBlocking(() -> {
+                return integrationInvoker.invoke(region, finalIntegration, "$disconnect", eventJson,
                         finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
-                return null;
             }).onComplete(ar -> {
+                // $disconnect errors must never prevent cleanup: log and continue
                 if (ar.failed()) {
-                    // $disconnect errors must never prevent cleanup — log and continue
-                    LOG.warnv("Error invoking $disconnect route for connection {0}: {1}",
-                            connectionId, ar.cause().getMessage());
+                    warnIntegrationFailed("$disconnect", connectionId, ar.cause().getMessage());
+                } else if (ar.result().functionError() != null) {
+                    warnIntegrationFailed("$disconnect", connectionId, ar.result().functionError());
                 }
             });
         }
+    }
+
+    /** Logs an integration that failed, once, naming the route and connection it served. */
+    private static void warnIntegrationFailed(String routeKey, String connectionId, String error) {
+        LOG.warnv("Integration invocation failed for route {0} on connection {1}: {2}", routeKey, connectionId,
+                error);
     }
 
     /**
