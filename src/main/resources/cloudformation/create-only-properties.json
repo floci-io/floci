@@ -1065,6 +1065,7 @@
   "AWS::SSM::Parameter": [
     "Name"
   ],
+  "AWS::SSO::Instance": [],
   "AWS::Scheduler::Schedule": [
     "Name"
   ],

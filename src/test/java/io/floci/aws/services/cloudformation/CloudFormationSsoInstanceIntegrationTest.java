@@ -16,6 +16,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -25,8 +26,7 @@ class CloudFormationSsoInstanceIntegrationTest {
 
     /** An account no other test creates an instance in: IAM Identity Center allows one per account. */
     private static final String ACCOUNT = "417263958024";
-    private static final String SSO_AUTH =
-            "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260101/us-east-1/sso/aws4_request";
+    private static final String ROLLBACK_ACCOUNT = "417263958025";
 
     private static final String TEMPLATE = """
             {"Resources":{"Instance":{"Type":"AWS::SSO::Instance","Properties":{
@@ -83,18 +83,38 @@ class CloudFormationSsoInstanceIntegrationTest {
         }
     }
 
+    @Test
+    void aFailedCreateRollsTheInstanceBack() {
+        String stack = "cfn-sso-instance-rollback-" + UUID.randomUUID();
+        String template = """
+                {"Resources":{"Instance":{"Type":"AWS::SSO::Instance","Properties":{"Name":"doomed"}}%s}}
+                """.formatted(CfnStackWaits.failingResourceAfter("Instance"));
+        try (CloudFormationClient cfn = AwsTestClients.create(
+                CloudFormationClient.builder(), ROLLBACK_ACCOUNT, Region.US_EAST_1)) {
+            try {
+                CfnStackWaits.createStack(cfn, stack, template, "ROLLBACK_COMPLETE");
+                ssoAdmin(ROLLBACK_ACCOUNT, "ListInstances", "{}").statusCode(200)
+                        .body("Instances", empty());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
     private static ValidatableResponse describeInstance(String instanceArn) {
-        return ssoAdmin("DescribeInstance", "{\"InstanceArn\":\"" + instanceArn + "\"}");
+        return ssoAdmin(ACCOUNT, "DescribeInstance", "{\"InstanceArn\":\"" + instanceArn + "\"}");
     }
 
     private static ValidatableResponse tags(String instanceArn) {
-        return ssoAdmin("ListTagsForResource", "{\"ResourceArn\":\"" + instanceArn + "\"}").statusCode(200);
+        return ssoAdmin(ACCOUNT, "ListTagsForResource", "{\"ResourceArn\":\"" + instanceArn + "\"}")
+                .statusCode(200);
     }
 
-    private static ValidatableResponse ssoAdmin(String action, String body) {
+    private static ValidatableResponse ssoAdmin(String account, String action, String body) {
         return given()
                 .contentType("application/x-amz-json-1.1")
-                .header("Authorization", SSO_AUTH)
+                .header("Authorization",
+                        "AWS4-HMAC-SHA256 Credential=" + account + "/20260101/us-east-1/sso/aws4_request")
                 .header("X-Amz-Target", "SWBExternalService." + action)
                 .body(body)
             .when()
