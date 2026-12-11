@@ -68,7 +68,18 @@ import io.floci.aws.services.iot.IotLoggingController;
 import io.floci.aws.services.iot.IotPackageController;
 import io.floci.aws.services.kinesisvideo.KinesisVideoController;
 import io.floci.aws.services.lakeformation.LakeFormationController;
+import io.floci.aws.services.lambda.LambdaAccountSettingsController;
+import io.floci.aws.services.lambda.LambdaCodeSigningConfigFunctionsController;
+import io.floci.aws.services.lambda.LambdaCodeSigningController;
+import io.floci.aws.services.lambda.LambdaConcurrencyController;
 import io.floci.aws.services.lambda.LambdaController;
+import io.floci.aws.services.lambda.LambdaEventInvokeController;
+import io.floci.aws.services.lambda.LambdaLayerController;
+import io.floci.aws.services.lambda.LambdaProvisionedConcurrencyController;
+import io.floci.aws.services.lambda.LambdaRecursionConfigController;
+import io.floci.aws.services.lambda.LambdaResponseStreamController;
+import io.floci.aws.services.lambda.LambdaTagController;
+import io.floci.aws.services.lambda.LambdaUrlController;
 import io.floci.aws.services.lambda.durable.DurableExecutionController;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsController;
 import io.floci.aws.services.lambdamicrovms.LambdaNetworkConnectorsController;
@@ -177,6 +188,17 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("lambda"), Set.of(),
                         Set.of(LambdaController.class,
+                                LambdaAccountSettingsController.class,
+                                LambdaCodeSigningConfigFunctionsController.class,
+                                LambdaCodeSigningController.class,
+                                LambdaConcurrencyController.class,
+                                LambdaEventInvokeController.class,
+                                LambdaLayerController.class,
+                                LambdaProvisionedConcurrencyController.class,
+                                LambdaRecursionConfigController.class,
+                                LambdaResponseStreamController.class,
+                                LambdaTagController.class,
+                                LambdaUrlController.class,
                                 DurableExecutionController.class,
                                 LambdaMicrovmsController.class,
                                 LambdaNetworkConnectorsController.class,

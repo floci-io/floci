@@ -17,13 +17,19 @@ an unsigned request names it with:
   alone, since an unsigned Query request has no credential scope to name its service. The generation
   fails when another model whose requests name their operation that way (`query`, `ec2`) has an
   operation of the same name that it signs, as the name would no longer say which one a request is.
-- `rest`: for a REST model (`rest-json`, `rest-xml`), its operations, by botocore client. The filter does
-  not read them: it refuses no unsigned REST request, since the route alone does not tell a public data
-  plane, such as the SSO portal, from a management API. They are kept so the file accounts for every
-  operation botocore serves unsigned.
+- `rest`: for a REST model (`rest-json`, `rest-xml`), its operations, by botocore client. The filter
+  refuses an unsigned request whose vendored route (`rest-routes.json`) is an operation of a model's, the
+  client its route names, unless it is one of these: the SSO portal's `ListAccounts` is served unsigned,
+  its own bearer token in a header of its own.
+- `bearer`: for a REST model, the operations AWS also serves to a request authenticated by a bearer token in
+  its `Authorization` header, by botocore client: those whose `auth`, or their model's when they give none,
+  names Smithy's `httpBearerAuth`, as a Bedrock API key is sent, and every operation of a model signed
+  `bearer`. The filter leaves a `Bearer` header on such a request alone, and refuses one on any other route a
+  model's operation takes, as a header that does not start with an algorithm name.
 
 A model serving an unsigned operation over another protocol (`ec2`, `smithy-rpc-v2-cbor`) fails the
-generation, since the filter would refuse every unsigned request for it.
+generation, since the filter would refuse every unsigned request for it, and so does a model taking a bearer
+token over a protocol other than REST, since the filter refuses a JSON or Query request carrying one.
 
 The models are botocore's `<model>/<apiVersion>/service-2.json` (Apache-2.0,
 https://github.com/boto/botocore), every API version botocore ships of each, an older one's operations being
@@ -61,6 +67,15 @@ def served_unsigned(operation: dict) -> bool:
     return operation.get("authtype") == "none" or operation.get("auth") == ["smithy.api#noAuth"]
 
 
+def takes_bearer(model: dict, operation: dict) -> bool:
+    """Whether AWS serves the operation to a request carrying a bearer token: its `auth`, or its model's when it gives
+    none, names Smithy's `httpBearerAuth`, or the model is signed `bearer`."""
+    metadata = model["metadata"]
+    auth = operation.get("auth") or metadata.get("auth") or []
+    return ("smithy.api#httpBearerAuth" in auth or operation.get("authtype") == "bearer"
+            or metadata.get("signatureVersion") == "bearer")
+
+
 def protocols(model: dict) -> list[str]:
     metadata = model["metadata"]
     return list(metadata.get("protocols") or [metadata["protocol"]])
@@ -72,6 +87,7 @@ def build(models: dict[str, dict], provenance: str) -> dict:
     targets: dict[str, list[str]] = {}
     query: dict[str, str] = {}
     rest: dict[str, list[str]] = {}
+    bearer: dict[str, list[str]] = {}
     # Each table names an operation by its client and name alone, whatever API version a request declares, so every
     # version of a client must serve the operation alike.
     for client in sorted(models):
@@ -81,12 +97,24 @@ def build(models: dict[str, dict], provenance: str) -> dict:
             if unsigned_elsewhere and not served_unsigned(operation):
                 raise ValueError(f"{', '.join(unsigned_elsewhere)} serves {name} unsigned and {client} signs it, which "
                                  f"a request naming the operation alone cannot be told apart by")
+            bearer_elsewhere = sorted(other for other in models if client_of(other) == client_of(client)
+                                      and name in models[other]["operations"]
+                                      and takes_bearer(models[other], models[other]["operations"][name]))
+            if bearer_elsewhere and not takes_bearer(models[client], operation):
+                raise ValueError(f"{', '.join(bearer_elsewhere)} takes a bearer token for {name} and {client} does "
+                                 f"not, which a request naming the operation alone cannot be told apart by")
     for client in sorted(models):
         model = models[client]
+        spoken = protocols(model)
+        bearer_taken = sorted(name for name, operation in model["operations"].items() if takes_bearer(model, operation))
+        if bearer_taken and not REST_PROTOCOLS & set(spoken):
+            raise ValueError(f"{client} takes a bearer token for {', '.join(bearer_taken)} over {', '.join(spoken)}, "
+                             f"which IamEnforcementFilter refuses a request carrying one of")
+        if bearer_taken:
+            bearer[client_of(client)] = sorted(set(bearer.get(client_of(client), [])) | set(bearer_taken))
         unsigned = sorted(name for name, operation in model["operations"].items() if served_unsigned(operation))
         if not unsigned:
             continue
-        spoken = protocols(model)
         unread = sorted(set(spoken) - TARGET_PROTOCOLS - QUERY_PROTOCOLS - REST_PROTOCOLS)
         if unread:
             raise ValueError(f"{client} serves {', '.join(unsigned)} unsigned over {', '.join(unread)}, which "
@@ -115,7 +143,8 @@ def build(models: dict[str, dict], provenance: str) -> dict:
         },
         "targets": dict(sorted(targets.items())),
         "query": sorted(query),
-        "rest": rest,
+        "rest": dict(sorted(rest.items())),
+        "bearer": dict(sorted(bearer.items())),
     }
 
 
