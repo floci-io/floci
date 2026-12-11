@@ -1,7 +1,5 @@
 package io.floci.aws.testing;
 
-import com.sun.net.httpserver.HttpServer;
-import io.restassured.RestAssured;
 import org.awaitility.core.ConditionTimeoutException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -11,7 +9,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -27,10 +24,7 @@ class CfnStackDeletionWaitTest {
     private final AtomicInteger requests = new AtomicInteger();
     private final AtomicReference<String> authorization = new AtomicReference<>();
     private final AtomicReference<String> requestBody = new AtomicReference<>();
-    private HttpServer server;
-    private int previousPort;
-    private String previousBaseUri;
-    private String previousBasePath;
+    private RestAssuredHttpServer server;
     private volatile Scenario scenario = new Scenario(400, error("ValidationError", MISSING), false);
 
     private record Scenario(int status, String body, boolean firstInProgress) {
@@ -38,11 +32,7 @@ class CfnStackDeletionWaitTest {
 
     @BeforeEach
     void startServer() throws IOException {
-        previousPort = RestAssured.port;
-        previousBaseUri = RestAssured.baseURI;
-        previousBasePath = RestAssured.basePath;
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", exchange -> {
+        server = new RestAssuredHttpServer(exchange -> {
             authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
             requestBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
             Scenario current = scenario;
@@ -55,20 +45,13 @@ class CfnStackDeletionWaitTest {
                 exchange.getResponseBody().write(body);
             }
         });
-        server.start();
-        RestAssured.port = server.getAddress().getPort();
-        RestAssured.baseURI = "http://127.0.0.1";
-        RestAssured.basePath = "";
     }
 
     @AfterEach
     void stopServer() {
         if (server != null) {
-            server.stop(0);
+            server.close();
         }
-        RestAssured.port = previousPort;
-        RestAssured.baseURI = previousBaseUri;
-        RestAssured.basePath = previousBasePath;
     }
 
     @Test
