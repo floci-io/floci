@@ -991,12 +991,14 @@ account. A pending share still reports `InvalidTransitGatewayID.NotFound`. As on
 attachment waits in `pendingAcceptance` for the gateway's owner unless the gateway has
 `AutoAcceptSharedAttachments` enabled (it defaults to `disable`); an attachment of the owner's own
 VPC is `available` at once. A pending attachment has no association or propagation and carries no
-traffic. Only the gateway's owner accepts or rejects it, and only while it is pending: anyone else,
+traffic: until it is `available` it can't be modified, and the owner can't associate it, propagate it
+or route to it (`IncorrectState`). Only the gateway's owner accepts or rejects it, and only while it is pending: anyone else,
 the VPC's owner included, gets `InvalidTransitGatewayAttachmentID.NotFound`, and an attachment in any
 other state `IncorrectState`. The VPC's owner can delete a pending attachment. A rejected one stays
 describable, cannot be modified or deleted, and holds nothing: the VPC can be attached again and the
-gateway deleted. The owner sees the attachments other accounts made to its gateways in both
-describes, with its own tags rather than theirs, and `DeleteTransitGateway` counts attachments
+gateway deleted. AWS stops showing a rejected attachment after 2 hours; Floci keeps it, as it keeps
+deleted attachments. The owner sees the attachments other accounts made to its gateways in both
+describes, with its own tags rather than theirs, tags them in its own account, and `DeleteTransitGateway` counts attachments
 from every account so it cannot delete a gateway that still has a consumer's attachment.
 
 Subnets must belong to the VPC being attached and no two may share an availability zone; one from
