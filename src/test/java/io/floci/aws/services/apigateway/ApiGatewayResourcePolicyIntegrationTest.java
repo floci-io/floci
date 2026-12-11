@@ -1,5 +1,6 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.SignedSession;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -42,6 +43,7 @@ class ApiGatewayResourcePolicyIntegrationTest {
 
     private static final String ACCOUNT = "471622223333";
     private static final String MASKED_ACCOUNT = "********3333";
+    private static final String OTHER_ACCOUNT = "582944445555";
     private static final String REGION = "eu-west-1";
     private static final String STAGE = "v1";
     private static final String SESSION = "policy-session";
@@ -114,6 +116,42 @@ class ApiGatewayResourcePolicyIntegrationTest {
                 .body("Message", startsWith("User: arn:aws:sts::" + ACCOUNT + ":assumed-role/" + roleName(roleB)
                         + "/" + SESSION + " is not authorized to perform: execute-api:Invoke on resource: "
                         + maskedMethodArn(apiId, "GET", "x")));
+    }
+
+    /**
+     * A caller of another account than the API's needs both allows, as for any resource of another account: its own
+     * policies' and the API's policy's.
+     */
+    @Test
+    void aCallerOfAnotherAccountBothPoliciesAllowReachesTheIamMethod() throws Exception {
+        String caller = role(OTHER_ACCOUNT, "policy-role-x", INVOKE_ANYTHING);
+        String apiId = api(allowing(caller, "x"));
+
+        signedGet(apiId, "x", session(caller)).statusCode(200).body("reached", equalTo("integration"));
+    }
+
+    @Test
+    void aCallerOfAnotherAccountOnlyTheApisPolicyAllowsIsRefused() throws Exception {
+        String caller = role(OTHER_ACCOUNT, "policy-role-x", NO_EXECUTE_API_GRANT);
+        String apiId = api(allowing(caller, "x"));
+
+        signedGet(apiId, "x", session(caller))
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "AccessDeniedException")
+                .contentType(ContentType.JSON)
+                .body("Message", startsWith(refusalOfTheOtherAccounts(caller, apiId)));
+    }
+
+    @Test
+    void aCallerOfAnotherAccountOnlyItsOwnPoliciesAllowIsRefused() throws Exception {
+        String caller = role(OTHER_ACCOUNT, "policy-role-x", INVOKE_ANYTHING);
+        String apiId = api(allowing(caller, "open"));
+
+        signedGet(apiId, "x", session(caller))
+                .statusCode(403)
+                .header("x-amzn-ErrorType", "AccessDeniedException")
+                .contentType(ContentType.JSON)
+                .body("Message", startsWith(refusalOfTheOtherAccounts(caller, apiId)));
     }
 
     @Test
@@ -281,6 +319,14 @@ class ApiGatewayResourcePolicyIntegrationTest {
                    "Condition":{"IpAddress":{"aws:SourceIp":"%2$s"}}}]}""".formatted(allowedRole, deniedAddresses));
     }
 
+    /** A policy whose one statement allows {@code roleArn} to call {@code GET /pathPart}, and names no other path. */
+    private static String allowing(String roleArn, String pathPart) {
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":["%s"]},"Action":"execute-api:Invoke",
+                   "Resource":"execute-api:/*/GET/%s"}]}""".formatted(roleArn, pathPart);
+    }
+
     /** A deployed REST API with {@code policy}, or none for null: GET /x AWS_IAM, GET /open NONE, ANY /any NONE. */
     private String api(String policy) {
         Map<String, Object> request = new LinkedHashMap<>();
@@ -318,7 +364,12 @@ class ApiGatewayResourcePolicyIntegrationTest {
 
     /** A role of the API's account that the account's root may assume, named apart for each test. */
     private String role(String name, String policy) {
-        return EnforcementFixtures.createRole(cleanup, RestAssured.port, ACCOUNT, "/",
+        return role(ACCOUNT, name, policy);
+    }
+
+    /** As above, in {@code account}. */
+    private String role(String account, String name, String policy) {
+        return EnforcementFixtures.createRole(cleanup, RestAssured.port, account, "/",
                 name + "-" + UUID.randomUUID().toString().substring(0, 8), policy);
     }
 
@@ -326,8 +377,10 @@ class ApiGatewayResourcePolicyIntegrationTest {
         return roleArn.substring(roleArn.lastIndexOf('/') + 1);
     }
 
+    /** A session of {@code roleArn}, assumed by the root of the role's own account. */
     private static SignedSession session(String roleArn) {
-        return EnforcementFixtures.assumeRoleForSigning(RestAssured.port, ACCOUNT, roleArn, SESSION);
+        return EnforcementFixtures.assumeRoleForSigning(RestAssured.port, AwsArnUtils.parse(roleArn).accountId(),
+                roleArn, SESSION);
     }
 
     private static ValidatableResponse signedGet(String apiId, String pathPart, SignedSession session)
@@ -366,6 +419,16 @@ class ApiGatewayResourcePolicyIntegrationTest {
                 + " is not authorized to perform: execute-api:Invoke on resource: "
                 + maskedMethodArn(apiId, "GET", "x")
                 + " with an explicit deny in a resource-based policy";
+    }
+
+    /**
+     * How the refusal of {@code GET /x} to a session of {@code roleArn}, a role of the other account, starts: the
+     * caller is named in its own account, and the method's ARN keeps the API's account, masked.
+     */
+    private static String refusalOfTheOtherAccounts(String roleArn, String apiId) {
+        return "User: arn:aws:sts::" + OTHER_ACCOUNT + ":assumed-role/" + roleName(roleArn) + "/" + SESSION
+                + " is not authorized to perform: execute-api:Invoke on resource: "
+                + maskedMethodArn(apiId, "GET", "x");
     }
 
     private static String executePath(String apiId, String pathPart) {

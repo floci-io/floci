@@ -49,7 +49,9 @@ public class ExecuteApiResourcePolicy {
      * the credential the method's signature check verified, as {@link IamEnforcementFilter#requestAuthorization}
      * words one ({@code AWS4-HMAC-SHA256 Credential=...}), and null for a method that authenticates nobody, whose
      * caller is anonymous, signed or not. It is the caller checked: the request may name another in a header no
-     * signature covers. A failure inside Floci is thrown rather than taken for a refusal.
+     * signature covers. {@code sourceIp} is the address the request was made from, and null when its connection
+     * names none: the check then has no {@code aws:SourceIp}, which no condition on an address is met by. A failure
+     * inside Floci is thrown rather than taken for a refusal.
      */
     public String refusal(String methodArn, String verifiedCaller, String sourceIp) {
         if (!iamEnforcement.enforces()) {
@@ -60,7 +62,8 @@ public class ExecuteApiResourcePolicy {
         if (apiGatewayService.findRestApiPolicy(method.accountId(), method.region(), apiId).isEmpty()) {
             return null;
         }
-        Map<String, List<String>> conditions = Map.of("aws:SourceIp", List.of(sourceIp));
+        Map<String, List<String>> conditions = sourceIp == null ? Map.of()
+                : Map.of("aws:SourceIp", List.of(sourceIp));
         if (verifiedCaller == null) {
             ResourcePolicyDecision decision = iamEnforcement.anonymousCallerDecision(INVOKE, methodArn, conditions);
             if (decision == ResourcePolicyDecision.ALLOW) {

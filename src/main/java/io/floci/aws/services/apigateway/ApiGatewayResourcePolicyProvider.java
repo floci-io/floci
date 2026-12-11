@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -26,6 +27,7 @@ import java.util.Optional;
 @ApplicationScoped
 public class ApiGatewayResourcePolicyProvider implements ResourcePolicyProvider {
 
+    private static final Logger LOG = Logger.getLogger(ApiGatewayResourcePolicyProvider.class);
     private static final String SERVICE = "execute-api";
     private static final String SHORT_RESOURCE = SERVICE + ":/";
     private static final List<String> RESOURCE_MEMBERS = List.of("Resource", "NotResource");
@@ -73,6 +75,8 @@ public class ApiGatewayResourcePolicyProvider implements ResourcePolicyProvider 
             }
             return changed ? objectMapper.writeValueAsString(root) : policy;
         } catch (JacksonException e) {
+            LOG.debugv("The resource policy of REST API {0} in account {1}, Region {2} is no JSON the mapper reads,"
+                    + " so it is evaluated as stored: {3}", apiId, call.accountId(), call.region(), e.getMessage());
             return policy;
         }
     }

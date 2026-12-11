@@ -473,9 +473,19 @@ Who the caller is depends on the method's `authorizationType`:
 | `CUSTOM`, `COGNITO_USER_POOLS` | Not checked against the policy | The authorizer decides |
 
 The request carries the caller's address as `aws:SourceIp`, and a signed caller's principal keys
-such as `aws:PrincipalArn`, which is the role's ARN for a role session. `aws:SecureTransport`,
-`aws:SourceVpc` and `aws:SourceVpce` are not set, so a statement conditioned on one of them sees a
-request without that key.
+such as `aws:PrincipalArn`, which is the role's ARN for a role session. With
+[TLS](../configuration/tls.md) on, the address is that of the client Floci's TLS proxy accepted,
+not the proxy's own loopback connection; a request whose connection names no address carries no
+`aws:SourceIp`. `aws:SecureTransport`, `aws:SourceVpc` and `aws:SourceVpce` are not set, so a
+statement conditioned on one of them sees a request without that key.
+
+A `PRIVATE` REST API's policy is evaluated like any other API's: the check depends on the method's
+`authorizationType`, on the API having a policy and on IAM enforcement, not on the endpoint type.
+What is missing for a private API is its networking. Calls do not arrive through a VPC endpoint,
+so the private-network keys `aws:SourceVpc` and `aws:SourceVpce` are never set: an `Allow` that
+requires one of them with `StringEquals` matches no call, and a `Deny` under `StringNotEquals` on
+one of them matches every call. The statements that do not test those two keys decide as they do
+on AWS.
 
 A refused call is answered with `403`, `x-amzn-ErrorType: AccessDeniedException` and the message
 under `Message`, with the account of the method's ARN masked to its last four digits, as measured
@@ -493,9 +503,10 @@ shapes the answer, with the message as `$context.error.messageString`. A request
 authentication on an `AWS_IAM` method is answered as before, ahead of the policy.
 
 Not evaluated: an API without a policy, where any validly signed, known caller reaches an
-`AWS_IAM` method whatever its own policies say; HTTP and WebSocket APIs; private APIs and their
-VPC endpoint conditions; and every call while IAM enforcement is off. The local-dev `test` access
-key is not checked, as elsewhere under enforcement.
+`AWS_IAM` method whatever its own policies say; HTTP and WebSocket APIs; and every call while IAM
+enforcement is off. Not emulated for a private API, whose policy is otherwise evaluated: private
+endpoint networking and the `aws:SourceVpc` and `aws:SourceVpce` condition keys that come with it.
+The local-dev `test` access key is not checked, as elsewhere under enforcement.
 
 ### Request Model Validation
 

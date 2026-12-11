@@ -160,6 +160,20 @@ class ExecuteApiResourcePolicyTest {
                 resourcePolicy.refusal(methodArn, null, "203.0.113.9"));
     }
 
+    /** A request whose connection names no address has no {@code aws:SourceIp}: loopback does not stand in. */
+    @Test
+    void aCallerWithoutAnAddressIsCheckedWithoutASourceIp() {
+        when(enforcement.signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, Map.of()))
+                .thenReturn(Optional.empty());
+        when(enforcement.anonymousCallerDecision(INVOKE, METHOD_ARN, Map.of()))
+                .thenReturn(ResourcePolicyDecision.ALLOW);
+
+        assertNull(resourcePolicy.refusal(METHOD_ARN, VERIFIED_CALLER, null));
+        assertNull(resourcePolicy.refusal(METHOD_ARN, null, null));
+        verify(enforcement).signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, Map.of());
+        verify(enforcement).anonymousCallerDecision(INVOKE, METHOD_ARN, Map.of());
+    }
+
     private String refusal(String verifiedCaller) {
         return resourcePolicy.refusal(METHOD_ARN, verifiedCaller, "203.0.113.9");
     }
