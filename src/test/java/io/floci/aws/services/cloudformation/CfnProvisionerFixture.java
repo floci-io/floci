@@ -130,6 +130,7 @@ import io.floci.aws.services.cloudformation.provisioners.SignerCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SnsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SqsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SsmCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.SsoInstanceCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.StepFunctionsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.TransferCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.VerifiedPermissionsCfnProvisioner;
@@ -204,6 +205,7 @@ import io.floci.aws.services.signer.SignerService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.ssm.SsmService;
+import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
@@ -323,6 +325,7 @@ final class CfnProvisionerFixture {
         private OrganizationsService organizationsService;
         private SqsService sqsService;
         private DsqlService dsqlService;
+        private SsoAdminService ssoAdminService;
         private WafV2Service wafV2Service;
         private BackupService backupService;
         private ElastiCacheService elastiCacheService;
@@ -558,6 +561,10 @@ final class CfnProvisionerFixture {
             }
             if (dsqlService != null) {
                 discovered.add(new DsqlCfnProvisioner(dsqlService));
+            }
+            if (ssoAdminService != null) {
+                discovered.add(new SsoInstanceCfnProvisioner(ssoAdminService,
+                        new RegionResolver("us-east-1", "000000000000")));
             }
             if (sqsService != null) {
                 discovered.add(new SqsCfnProvisioner(sqsService));
@@ -1009,6 +1016,11 @@ final class CfnProvisionerFixture {
 
         public Builder dsql(DsqlService v) {
             this.dsqlService = v;
+            return this;
+        }
+
+        public Builder ssoAdmin(SsoAdminService v) {
+            this.ssoAdminService = v;
             return this;
         }
 

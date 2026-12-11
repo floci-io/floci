@@ -313,7 +313,9 @@
   "AWS::Config::ConfigRule": [
     "ConfigRuleName"
   ],
-  "AWS::DSQL::Cluster": [],
+  "AWS::DSQL::Cluster": [
+    "Source"
+  ],
   "AWS::DynamoDB::GlobalTable": [
     "TableName"
   ],
@@ -1065,6 +1067,7 @@
   "AWS::SSM::Parameter": [
     "Name"
   ],
+  "AWS::SSO::Instance": [],
   "AWS::Scheduler::Schedule": [
     "Name"
   ],
