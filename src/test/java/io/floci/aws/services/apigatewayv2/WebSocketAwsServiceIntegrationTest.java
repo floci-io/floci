@@ -7,7 +7,6 @@ import io.restassured.path.xml.XmlPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
@@ -218,33 +217,19 @@ class WebSocketAwsServiceIntegrationTest {
     }
 
     @Test
-    void aFailedCallAnswersAOneWayRouteToo() throws Exception {
+    void aServiceErrorGoesThroughTheResponseTemplate() throws Exception {
         route("$default", "arn:aws:apigateway:" + REGION + ":sqs:path/" + ACCOUNT + "/missing-" + queue, Map.of(),
-                "Action=SendMessage&MessageBody=$util.urlEncode($input.body)", null);
-
-        connect().sendText(MESSAGE, true).join();
-
-        String reply = capture.getNextMessage(10, TimeUnit.SECONDS);
-        assertNotNull(reply, "no error frame on the connection");
-        assertEquals("Internal server error", MAPPER.readTree(reply).path("message").asString(), reply);
-    }
-
-    @Test
-    void aFailedCallAnswersATwoWayRouteWithAnInternalServerError() throws Exception {
-        route("$default", "arn:aws:apigateway:" + REGION + ":sqs:path/" + ACCOUNT + "/missing-" + queue, Map.of(),
-                "Action=SendMessage&MessageBody=$util.urlEncode($input.body)", "$input.body");
+                "Action=SendMessage&MessageBody=$util.urlEncode($input.body)", "refused: $input.body");
 
         connect().sendText(MESSAGE, true).join();
 
         String reply = capture.getNextMessage(10, TimeUnit.SECONDS);
         assertNotNull(reply, "no reply on the connection");
-        JsonNode error = MAPPER.readTree(reply);
-        assertEquals("Internal server error", error.path("message").asString(), reply);
-        assertTrue(error.has("connectionId") && error.has("requestId"), reply);
+        assertTrue(reply.startsWith("refused: ") && reply.contains("NonExistentQueue"), reply);
     }
 
     @Test
-    void aPublishToAMissingTopicAnswersWithAnInternalServerError() throws Exception {
+    void aPublishToAMissingTopicAnswersWithTheTopicsError() throws Exception {
         route("$default", PUBLISH, Map.of("integration.request.querystring.TopicArn",
                 "'arn:aws:sns:" + REGION + ":" + ACCOUNT + ":missing-" + queue + "'",
                 "integration.request.querystring.Message", "'hi'"), null, "$input.body");
@@ -253,7 +238,7 @@ class WebSocketAwsServiceIntegrationTest {
 
         String reply = capture.getNextMessage(10, TimeUnit.SECONDS);
         assertNotNull(reply, "no reply on the connection");
-        assertEquals("Internal server error", MAPPER.readTree(reply).path("message").asString(), reply);
+        assertTrue(reply.contains("<ErrorResponse") && reply.contains("NotFound"), reply);
         assertTrue(isEmpty());
     }
 
@@ -285,28 +270,12 @@ class WebSocketAwsServiceIntegrationTest {
     }
 
     private XmlPath awaitMessage() {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (System.nanoTime() < deadline) {
-            XmlPath received = receive();
-            if (received.getString("**.find { it.name() == 'Body' }") != null) {
-                return received;
-            }
-        }
-        throw new AssertionError("no message reached " + queue);
+        return WebSocketTestSupport.awaitSqsMessage(ACCOUNT, REGION, queueUrl);
     }
 
     private boolean isEmpty() {
-        return receive().getString("**.find { it.name() == 'Body' }") == null;
-    }
-
-    private XmlPath receive() {
-        XmlPath received = query("sqs", Map.of("Action", "ReceiveMessage", "MessageAttributeName.1", "All",
-                "WaitTimeSeconds", "1", "QueueUrl", queueUrl));
-        String receipt = received.getString("**.find { it.name() == 'ReceiptHandle' }");
-        if (receipt != null && !receipt.isEmpty()) {
-            query("sqs", Map.of("Action", "DeleteMessage", "QueueUrl", queueUrl, "ReceiptHandle", receipt));
-        }
-        return received;
+        return WebSocketTestSupport.receiveSqsMessage(ACCOUNT, REGION, queueUrl)
+                .getString("**.find { it.name() == 'Body' }") == null;
     }
 
     private static XmlPath query(String service, Map<String, String> params) {

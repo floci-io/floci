@@ -359,7 +359,8 @@ public class WebSocketIntegrationInvoker {
      * A parameter the form body sets wins over the query string's. With no request template the client's message is
      * the body, as AWS passes a request body through. The call runs in a request scope of its own, as one service
      * calls another ({@link RequestScopes#callAsService}), since a frame arrives outside any HTTP request and some
-     * handlers read the scope. A call API Gateway may not make, and an answer of 400 or more, fails the route.
+     * handlers read the scope. A call API Gateway may not make fails the route. An answer of 400 or more is logged
+     * and goes through the response template its status selects, as an {@code HTTP} integration's does.
      */
     private IntegrationResult invokeService(String apiRegion, AwsServiceRouter.IntegrationTarget target,
                                             Integration integration, String routeKey, String eventJson,
@@ -415,8 +416,8 @@ public class WebSocketIntegrationInvoker {
 
         String responseBody = responseText(response);
         if (response.getStatus() >= 400) {
-            throw new AwsException("InternalFailure", service + " answered integration "
-                    + integration.getIntegrationId() + " with " + response.getStatus() + ": " + responseBody, 500);
+            LOG.warnv("{0} refused the request of integration {1} with {2}: {3}", service,
+                    integration.getIntegrationId(), response.getStatus(), responseBody);
         }
         responseBody = applyResponseTemplate(eventJson, responseBody, responseTemplates,
                 integration.getTemplateSelectionExpression(), stageVariables, response.getStatus());

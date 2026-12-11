@@ -2,8 +2,8 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
@@ -41,13 +41,14 @@ public class ApiGatewayIntegrationAuthorizer {
     private final ResourceArnBuilder resourceArns;
     private final IamConditionContextResolver conditionContext;
     private final ResolvedServiceCatalog catalog;
+    private final RegionResolver regionResolver;
 
     @Inject
     public ApiGatewayIntegrationAuthorizer(EmulatorConfig config, ServiceCallAuthorizer serviceCalls,
                                            ServiceRoleAuthorizer serviceRoles,
                                            RoleResourceAccessAuthorizer roleAccess, ResourceArnBuilder resourceArns,
                                            IamConditionContextResolver conditionContext,
-                                           ResolvedServiceCatalog catalog) {
+                                           ResolvedServiceCatalog catalog, RegionResolver regionResolver) {
         this.config = config;
         this.serviceCalls = serviceCalls;
         this.serviceRoles = serviceRoles;
@@ -55,6 +56,7 @@ public class ApiGatewayIntegrationAuthorizer {
         this.resourceArns = resourceArns;
         this.conditionContext = conditionContext;
         this.catalog = catalog;
+        this.regionResolver = regionResolver;
     }
 
     /**
@@ -121,7 +123,7 @@ public class ApiGatewayIntegrationAuthorizer {
             return Optional.empty();
         }
         String operation = catalog.canonicalCredentialScope(service) + ":" + action;
-        String partition = AwsRegions.partitionFor(region);
+        String partition = regionResolver.partitionForRegion(region);
         Optional<String> refusal;
         try {
             if (credentials == null || credentials.isBlank() || passesCallerThrough(credentials)) {

@@ -3,6 +3,7 @@ package io.floci.aws.services.apigatewayv2;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.restassured.http.ContentType;
+import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
 
 import java.net.URI;
@@ -176,6 +177,40 @@ public final class WebSocketTestSupport {
             route.put("routeResponseSelectionExpression", "$default");
         }
         create(account, region, "/v2/apis/" + apiId + "/routes", route, "routeId");
+    }
+
+    /**
+     * Receives one message from the queue at {@code queueUrl} as {@code account} in {@code region}, waiting up to a
+     * second, with its attributes, and deletes it. The reply has no {@code Body} when the queue had no message.
+     */
+    public static XmlPath receiveSqsMessage(String account, String region, String queueUrl) {
+        XmlPath received = sqs(account, region, Map.of("Action", "ReceiveMessage", "MessageAttributeName.1", "All",
+                "WaitTimeSeconds", "1", "QueueUrl", queueUrl));
+        String receipt = received.getString("**.find { it.name() == 'ReceiptHandle' }");
+        if (receipt != null && !receipt.isEmpty()) {
+            sqs(account, region, Map.of("Action", "DeleteMessage", "QueueUrl", queueUrl, "ReceiptHandle", receipt));
+        }
+        return received;
+    }
+
+    /** The next message to reach the queue at {@code queueUrl} within ten seconds, received and deleted. */
+    public static XmlPath awaitSqsMessage(String account, String region, String queueUrl) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (System.nanoTime() < deadline) {
+            XmlPath received = receiveSqsMessage(account, region, queueUrl);
+            if (received.getString("**.find { it.name() == 'Body' }") != null) {
+                return received;
+            }
+        }
+        throw new AssertionError("no message reached " + queueUrl);
+    }
+
+    private static XmlPath sqs(String account, String region, Map<String, String> params) {
+        return signed(account, region, "sqs").contentType("application/x-www-form-urlencoded")
+                .formParams(params)
+                .when().post("/")
+                .then().statusCode(200)
+                .extract().xmlPath();
     }
 
     /** A role policy document with a single statement allowing {@code action} on {@code resource}. */
