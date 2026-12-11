@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KinesisStreamSource;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
+import io.floci.aws.services.firehose.model.HttpEndpointDestination;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.firehose.model.RedshiftDestination;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -68,6 +69,18 @@ public class FirehoseJsonHandler {
                     dropExtendedOnlyMembersFromLegacyShape(redshift.getS3Backup());
                     RedshiftDestinationValidator.validateConfiguration(redshift, "redshiftDestinationConfiguration");
                 }
+                HttpEndpointDestination httpEndpoint = null;
+                if (request.hasNonNull("HttpEndpointDestinationConfiguration")) {
+                    if (s3 != null || redshift != null) {
+                        throw new AwsException("InvalidArgumentException",
+                                "Only one destination configuration may be specified.", 400);
+                    }
+                    httpEndpoint = mapper.treeToValue(request.get("HttpEndpointDestinationConfiguration"),
+                            HttpEndpointDestination.class);
+                    dropExtendedOnlyMembersFromLegacyShape(httpEndpoint.getS3());
+                    HttpEndpointDestinationValidator.validateConfiguration(httpEndpoint,
+                            "httpEndpointDestinationConfiguration");
+                }
                 List<DeliveryStreamDescription.Tag> tags = new ArrayList<>();
                 if (request.has("Tags")) {
                     requireListSize(request.get("Tags"), "Tags", 1, 50);
@@ -84,8 +97,11 @@ public class FirehoseJsonHandler {
                 KinesisStreamSource source = request.has("KinesisStreamSourceConfiguration")
                         ? mapper.treeToValue(request.get("KinesisStreamSourceConfiguration"), KinesisStreamSource.class)
                         : null;
-                String arn = firehoseService.createDeliveryStream(
-                        region, name, s3, redshift, tags, deliveryStreamType, source);
+                String arn = httpEndpoint != null
+                        ? firehoseService.createHttpEndpointDeliveryStream(
+                                region, name, httpEndpoint, tags, deliveryStreamType, source)
+                        : firehoseService.createDeliveryStream(
+                                region, name, s3, redshift, tags, deliveryStreamType, source);
                 yield Response.ok(Map.of("DeliveryStreamARN", arn)).build();
             }
             case "UpdateDestination" -> {
@@ -101,7 +117,17 @@ public class FirehoseJsonHandler {
                     dropExtendedOnlyMembersFromLegacyShape(update);
                     S3DestinationValidator.validateWireShape(update, "s3DestinationUpdate");
                 }
-                if (request.hasNonNull("RedshiftDestinationUpdate")) {
+                if (request.hasNonNull("HttpEndpointDestinationUpdate")) {
+                    if (update != null || request.hasNonNull("RedshiftDestinationUpdate")) {
+                        throw new AwsException("InvalidArgumentException",
+                                "Only one destination update may be specified.", 400);
+                    }
+                    HttpEndpointDestination httpUpdate = mapper.treeToValue(
+                            request.get("HttpEndpointDestinationUpdate"), HttpEndpointDestination.class);
+                    dropExtendedOnlyMembersFromLegacyShape(httpUpdate.getS3());
+                    HttpEndpointDestinationValidator.validateUpdate(httpUpdate, "httpEndpointDestinationUpdate");
+                    firehoseService.updateHttpEndpointDestination(name, currentVersionId, destinationId, httpUpdate);
+                } else if (request.hasNonNull("RedshiftDestinationUpdate")) {
                     if (update != null) {
                         throw new AwsException("InvalidArgumentException",
                                 "Only one destination update may be specified.", 400);
@@ -243,13 +269,14 @@ public class FirehoseJsonHandler {
     }
 
     /**
-     * Returns the description with every Redshift password removed. The stored object is never
-     * touched: in memory mode it is the live instance the delivery path reads the password from.
+     * Returns the description with every Redshift password and HTTP endpoint access key removed. The stored object
+     * is never touched: in memory mode it is the live instance the delivery path reads the password from.
      */
     private DeliveryStreamDescription withoutSecrets(DeliveryStreamDescription desc) {
-        boolean hasRedshift = desc.getDestinations() != null && desc.getDestinations().stream()
-                .anyMatch(d -> d.getRedshiftDestinationDescription() != null);
-        if (!hasRedshift) {
+        boolean hasSecrets = desc.getDestinations() != null && desc.getDestinations().stream()
+                .anyMatch(d -> d.getRedshiftDestinationDescription() != null
+                        || d.getHttpEndpointDestinationDescription() != null);
+        if (!hasSecrets) {
             return desc;
         }
         DeliveryStreamDescription copy = mapper.convertValue(desc, DeliveryStreamDescription.class);
@@ -257,6 +284,10 @@ public class FirehoseJsonHandler {
             if (destination.getRedshiftDestinationDescription() != null) {
                 destination.setRedshiftDestinationDescription(
                         destination.getRedshiftDestinationDescription().copyWithoutPassword());
+            }
+            if (destination.getHttpEndpointDestinationDescription() != null) {
+                destination.setHttpEndpointDestinationDescription(
+                        destination.getHttpEndpointDestinationDescription().copyWithoutAccessKey());
             }
         }
         return copy;

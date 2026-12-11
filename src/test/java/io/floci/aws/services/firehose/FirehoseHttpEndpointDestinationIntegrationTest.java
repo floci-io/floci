@@ -1,0 +1,121 @@
+package io.floci.aws.services.firehose;
+
+import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
+
+/** Wire-level coverage of the HTTP endpoint destination on CreateDeliveryStream and UpdateDestination. */
+@QuarkusTest
+class FirehoseHttpEndpointDestinationIntegrationTest {
+
+    private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
+    private static final String TARGET_PREFIX = "Firehose_20150804.";
+    private static final String DESTINATION =
+            "DeliveryStreamDescription.Destinations[0].HttpEndpointDestinationDescription";
+
+    private static final String CONFIG = """
+            {
+              "DeliveryStreamName": "%s",
+              "HttpEndpointDestinationConfiguration": {
+                "EndpointConfiguration": {"Url": "%s", "Name": "example", "AccessKey": "key"},
+                "RoleARN": "arn:aws:iam::000000000000:role/firehose",
+                "S3Configuration": {"RoleARN": "arn:aws:iam::000000000000:role/firehose",
+                                    "BucketARN": "arn:aws:s3:::http-backup"}
+              }
+            }
+            """;
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    private static ValidatableResponse post(String action, String body) {
+        return given()
+                .contentType(CONTENT_TYPE)
+                .header("X-Amz-Target", TARGET_PREFIX + action)
+                .body(body)
+                .when()
+                .post("/")
+                .then();
+    }
+
+    private static ValidatableResponse describe(String name) {
+        return post("DescribeDeliveryStream", "{\"DeliveryStreamName\": \"" + name + "\"}");
+    }
+
+    private static ValidatableResponse update(String name, String version, String member, String update) {
+        return post("UpdateDestination", """
+                {"DeliveryStreamName": "%s", "CurrentDeliveryStreamVersionId": "%s",
+                 "DestinationId": "destinationId-000000000001", "%s": %s}
+                """.formatted(name, version, member, update));
+    }
+
+    @Test
+    void describeReturnsTheEndpointWithoutTheAccessKey() {
+        post("CreateDeliveryStream", CONFIG.formatted("http-describe", "https://example.com/ingest"))
+                .statusCode(200);
+
+        describe("http-describe")
+                .statusCode(200)
+                .body(DESTINATION + ".EndpointConfiguration.Url", equalTo("https://example.com/ingest"))
+                .body(DESTINATION + ".EndpointConfiguration.Name", equalTo("example"))
+                .body(DESTINATION + ".EndpointConfiguration.AccessKey", nullValue())
+                .body(DESTINATION + ".RoleARN", equalTo("arn:aws:iam::000000000000:role/firehose"))
+                .body(DESTINATION + ".BufferingHints.SizeInMBs", equalTo(5))
+                .body(DESTINATION + ".BufferingHints.IntervalInSeconds", equalTo(300))
+                .body(DESTINATION + ".S3DestinationDescription.BucketARN", equalTo("arn:aws:s3:::http-backup"))
+                .body(DESTINATION + ".S3DestinationDescription.S3BackupMode", nullValue())
+                .body("DeliveryStreamDescription.Destinations[0].ExtendedS3DestinationDescription", nullValue());
+    }
+
+    @Test
+    void updateReplacesTheNamedMembersAndKeepsTheRest() {
+        post("CreateDeliveryStream", CONFIG.formatted("http-update", "https://example.com/ingest"))
+                .statusCode(200);
+
+        update("http-update", "1", "HttpEndpointDestinationUpdate", """
+                {"EndpointConfiguration": {"Url": "https://example.com/ingest2", "Name": "second"},
+                 "S3BackupMode": "AllData", "S3Update": {"Prefix": "backup/"}}
+                """).statusCode(200);
+
+        describe("http-update")
+                .statusCode(200)
+                .body("DeliveryStreamDescription.VersionId", equalTo("2"))
+                .body(DESTINATION + ".EndpointConfiguration.Url", equalTo("https://example.com/ingest2"))
+                .body(DESTINATION + ".EndpointConfiguration.Name", equalTo("second"))
+                .body(DESTINATION + ".S3BackupMode", equalTo("AllData"))
+                .body(DESTINATION + ".RoleARN", equalTo("arn:aws:iam::000000000000:role/firehose"))
+                .body(DESTINATION + ".S3DestinationDescription.Prefix", equalTo("backup/"))
+                .body(DESTINATION + ".S3DestinationDescription.BucketARN", equalTo("arn:aws:s3:::http-backup"));
+    }
+
+    @Test
+    void anotherDestinationTypeCannotUpdateTheStream() {
+        post("CreateDeliveryStream", CONFIG.formatted("http-type", "https://example.com/ingest"))
+                .statusCode(200);
+
+        update("http-type", "1", "ExtendedS3DestinationUpdate", "{\"Prefix\": \"other/\"}")
+                .statusCode(400)
+                .body("__type", equalTo("InvalidArgumentException"));
+
+        describe("http-type").body("DeliveryStreamDescription.VersionId", equalTo("1"));
+    }
+
+    @Test
+    void createRejectsAnEndpointThatIsNotHttps() {
+        post("CreateDeliveryStream", CONFIG.formatted("http-plain", "http://example.com/ingest"))
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", containsString("endpointConfiguration.url"));
+
+        describe("http-plain").statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
+}

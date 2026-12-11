@@ -127,6 +127,16 @@ Delivered objects are named `<evaluated prefix><streamName>-<versionId>-<yyyy-MM
 
 Known deviations from AWS: timestamps are evaluated at flush time instead of the oldest buffered record's arrival time; expressions AWS would reject at create time (unknown namespaces, `!{partitionKeyFromQuery:...}`/`!{partitionKeyFromLambda:...}` dynamic partitioning keys, invalid patterns) are kept literally in the key; `FileExtension` is accepted on the legacy `S3DestinationConfiguration` shape too, where AWS only defines it on the extended one.
 
+## HTTP endpoint destination
+
+`CreateDeliveryStream` accepts `HttpEndpointDestinationConfiguration` and `UpdateDestination` accepts
+`HttpEndpointDestinationUpdate`. `DescribeDeliveryStream` returns `HttpEndpointDestinationDescription`, which
+never includes `AccessKey`. An update replaces the members it names and keeps the rest.
+
+Floci stores this destination but does not send records to the endpoint: they are delivered to
+`floci-firehose-results`, and nothing is written to the destination's backup bucket. Changing a stream's
+destination type with `UpdateDestination` is not supported.
+
 ## Redshift destination
 
 `CreateDeliveryStream` accepts `RedshiftDestinationConfiguration` and `UpdateDestination` accepts
