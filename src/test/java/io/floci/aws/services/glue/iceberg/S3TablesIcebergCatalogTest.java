@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.s3tables.S3TablesService;
+import io.floci.aws.services.s3tables.model.S3Table;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -168,6 +169,8 @@ class S3TablesIcebergCatalogTest {
 
     @Test
     void aMissingTableIsS3TablesNoSuchTable() {
+        when(s3Tables.getTable(BUCKET, "sales", "orders", "us-west-2"))
+                .thenThrow(new AwsException("NotFoundException", "The specified table does not exist.", 404));
         IcebergRestException glueMissing = IcebergRestException.noSuchTable("sales", "orders");
         when(glueCatalog.loadTable(any(IcebergCatalogStore.class), anyString(), anyString(), anyString(), isNull()))
                 .thenThrow(glueMissing);
@@ -190,6 +193,37 @@ class S3TablesIcebergCatalogTest {
             assertEquals("no_such_table", missing.type());
             assertEquals("The specified table does not exist.", missing.getMessage());
         }
+    }
+
+    @Test
+    void aTableWithoutAMetadataLocationIsAnInvalidLocation() {
+        S3Table bare = Mockito.mock(S3Table.class);
+        when(bare.getWarehouseLocation()).thenReturn("s3://bare--table-s3");
+        when(s3Tables.getTable(BUCKET, "sales", "bare", "us-west-2")).thenReturn(bare);
+        when(glueCatalog.loadTable(any(IcebergCatalogStore.class), anyString(), anyString(), anyString(), isNull()))
+                .thenThrow(IcebergRestException.noSuchTable("sales", "bare"));
+
+        IcebergRestException refused = assertThrows(IcebergRestException.class,
+                () -> catalog.loadTable(encoded(BUCKET), "sales", "bare", null));
+
+        assertEquals(400, refused.code());
+        assertEquals("invalid_metadata_location", refused.type());
+        assertEquals("The specified metadata location is not valid.", refused.getMessage());
+    }
+
+    @Test
+    void aTableThatGainedAMetadataLocationSinceTheLoadStaysNotFound() {
+        S3Table created = Mockito.mock(S3Table.class);
+        when(created.getWarehouseLocation()).thenReturn("s3://created--table-s3");
+        when(created.getMetadataLocation()).thenReturn("s3://created--table-s3/metadata/00000-a.metadata.json");
+        when(s3Tables.getTable(BUCKET, "sales", "created", "us-west-2")).thenReturn(created);
+        when(glueCatalog.loadTable(any(IcebergCatalogStore.class), anyString(), anyString(), anyString(), isNull()))
+                .thenThrow(IcebergRestException.noSuchTable("sales", "created"));
+
+        IcebergRestException missing = assertThrows(IcebergRestException.class,
+                () -> catalog.loadTable(encoded(BUCKET), "sales", "created", null));
+
+        assertEquals("no_such_table", missing.type());
     }
 
     @Test

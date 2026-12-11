@@ -406,7 +406,7 @@ public class GlueIcebergCatalog {
         }
         return federatedBucket(catalog)
                 .<IcebergCatalogStore>map(bucket -> new S3TablesIcebergStore(s3Tables, bucket.bucketArn(),
-                        regionResolver.getRegion()))
+                        regionResolver.getRegion(), false))
                 .orElseThrow(() -> unsupported(catalog));
     }
 

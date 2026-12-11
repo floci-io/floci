@@ -61,6 +61,7 @@ class S3TablesServiceTest {
 
     private S3TablesService service;
     private S3Service s3Service;
+    private IcebergTableMetadataWriter icebergMetadata;
     private AccountAwareStorageBackend<TableBucket> store;
 
     @BeforeEach
@@ -79,7 +80,9 @@ class S3TablesServiceTest {
                 Mockito.any(), Mockito.any())).thenReturn(new S3Service.ListObjectsResult(List.of(), List.of(), false, null));
         Mockito.when(s3Service.listObjectVersions(Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.anyInt(),
                 Mockito.any(), Mockito.any())).thenReturn(new S3Service.ListVersionsResult(List.of(), List.of(), false, null, null));
-        service = new S3TablesService(storageFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service);
+        icebergMetadata = Mockito.mock(IcebergTableMetadataWriter.class);
+        service = new S3TablesService(storageFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service,
+                icebergMetadata);
     }
 
     /**
@@ -132,7 +135,8 @@ class S3TablesServiceTest {
                 return (AccountAwareStorageBackend<V>) new AccountAwareStorageBackend<>(raw, null, ACCOUNT_ID);
             }
         };
-        S3TablesService legacy = new S3TablesService(legacyFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service);
+        S3TablesService legacy = new S3TablesService(legacyFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service,
+                icebergMetadata);
         String arn = "arn:aws:s3tables:" + REGION + ":" + ACCOUNT_ID + ":bucket/" + BUCKET;
         raw.put(REGION + "::" + BUCKET, new TableBucket(BUCKET, arn, "2026-01-01T00:00:00Z", ACCOUNT_ID, null, null,
                 Map.of("team", "data")));
@@ -621,7 +625,7 @@ class S3TablesServiceTest {
                 return (AccountAwareStorageBackend<V>) persisted(backend);
             }
         };
-        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT_ID), s3Service);
+        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT_ID), s3Service, icebergMetadata);
     }
 
     private TableBucket createBucket() {

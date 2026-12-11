@@ -17,7 +17,22 @@ named like the ones AWS creates (`<id>--table-s3`), which
 `GetTable` and `GetTableMetadataLocation` report as `warehouseLocation`. An
 Iceberg client such as Spark's `S3TablesCatalog` writes the table's data and
 metadata files there through Floci's S3 and commits each new metadata file
-with `UpdateTableMetadataLocation`. Deleting the table deletes its warehouse
+with `UpdateTableMetadataLocation`. A `CreateTable` that gives
+`metadata.iceberg.schema` writes the table's first metadata file
+(`metadata/00000-<uuid>.metadata.json`) in its warehouse, as AWS does: the format version the
+`format-version` property names (2 when not given, or 3), the fields numbered from 1 in order
+whatever ids they give, unpartitioned, unsorted, and the other `properties` kept, with
+`write.parquet.compression-codec` set to `zstd` unless one is given. As on AWS, `BadRequestException`
+(400) "The specified metadata is not valid" answers properties without a schema, a field without a
+name or a type, a name given twice, ids given for only some fields or given twice, a type that is not
+an Iceberg primitive of the table's format version (`timestamp_ns`, `timestamptz_ns`, `variant`,
+`unknown`, `geometry` and `geography` need format version 3), a decimal precision above 38 or below
+its scale, a `fixed` length of 0, and a required `unknown` field.
+`format-version` 1 is checked the same way, but Floci writes no file for it, where AWS writes a
+format version 1 table. The
+`schemaV2`, `partitionSpec` and `writeOrder` members do not shape that file yet, and a table created
+without a schema, with only a `schemaV2`, or in format version 1 has no metadata location until a
+client commits one. Deleting the table deletes its warehouse
 and everything in it, every object version included. A warehouse bucket is the
 table's storage, not a general purpose bucket, so `ListBuckets` leaves it out. Floci does not run an Iceberg engine itself: compaction,
 snapshot expiry, replication, data encryption, and publishing metrics to CloudWatch are outside
@@ -95,7 +110,7 @@ spark = (SparkSession.builder
     .getOrCreate())
 ```
 
-The operations served are `GetConfig`, `ListNamespaces`, `CreateNamespace`, `LoadNamespaceMetadata`, `DeleteNamespace`, `ListTables`, `CreateTable`, `LoadTable`, `TableExists`, `UpdateTable` and `DeleteTable`, and `GetConfig` lists their routes in `endpoints`. They act on the bucket's own namespaces and tables, in the caller's account and the Region the request is signed for, as S3 Tables' API reads a table bucket ARN: a table created here is an S3 Tables table at its warehouse location, and each commit writes the next metadata file there and moves the table's metadata location with its version token, a stale token answering `CommitFailedException` (409). The commit path is the one AWS Glue's endpoint uses for a federated table bucket. A bucket the caller does not hold there, one whose ARN names another Region or account included, answers `NoSuchWarehouseException` (404), and a table that does not exist answers `no_such_table` (404), the error type S3 Tables uses where AWS Glue's endpoint answers `NoSuchTableException`.
+The operations served are `GetConfig`, `ListNamespaces`, `CreateNamespace`, `LoadNamespaceMetadata`, `DeleteNamespace`, `ListTables`, `CreateTable`, `LoadTable`, `TableExists`, `UpdateTable` and `DeleteTable`, and `GetConfig` lists their routes in `endpoints`. They act on the bucket's own namespaces and tables, in the caller's account and the Region the request is signed for, as S3 Tables' API reads a table bucket ARN: a table created here is an S3 Tables table at its warehouse location, and each commit writes the next metadata file there and moves the table's metadata location with its version token, a stale token answering `CommitFailedException` (409). The commit path is the one AWS Glue's endpoint uses for a federated table bucket. A bucket the caller does not hold there, one whose ARN names another Region or account included, answers `NoSuchWarehouseException` (404), and a table that does not exist answers `no_such_table` (404), the error type S3 Tables uses where AWS Glue's endpoint answers `NoSuchTableException`. A table with no metadata location yet, as a `CreateTable` without a schema leaves it, is listed, and loading it answers `invalid_metadata_location` (400), as on AWS.
 
 `CreateTable` requires `stage-create`, as S3 Tables does: a request without it answers `required_field_is_null` (400). Floci refuses with `BadRequestException` (400) what an S3 Tables table cannot be: a namespace of more than one level, a namespace property other than the `owner` Spark adds to every `CREATE NAMESPACE` (which is let go), a create that names a location, a staged create (`stage-create`), a commit that would create a table S3 Tables does not hold (`assert-create`, the second half of a staged create), a commit that moves a table out of its warehouse, and a `DeleteTable` without `purgeRequested=true`, since dropping a table deletes its warehouse, data and all, as S3 Tables' `DeleteTable` does.
 

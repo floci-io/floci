@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 import static org.hamcrest.Matchers.containsString;
@@ -235,6 +236,53 @@ class S3TablesIcebergRestIntegrationTest {
                 () -> s3Tables.listTables(bucket.getArn(), "sales", null, REGION)).isEmpty());
         send("DELETE", prefix + "/namespaces/sales/tables/orders?purgeRequested=true", null).then().statusCode(404)
                 .body("error.type", equalTo("no_such_table"));
+    }
+
+    @Test
+    void aTableCreateTableDescribesWithASchemaLoadsAndOneWithoutIsListedOnly() {
+        send("POST", prefix + "/namespaces", "{\"namespace\":[\"sales\"]}").then().statusCode(200);
+        String tables = "/tables/" + encoded(bucket.getArn()) + "/sales";
+        send("PUT", tables, "{\"name\":\"described\",\"format\":\"ICEBERG\",\"metadata\":{\"iceberg\":{\"schema\":"
+                + "{\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"required\":true},"
+                + "{\"name\":\"name\",\"type\":\"string\"}]}}}}").then().statusCode(200);
+        send("PUT", tables, "{\"name\":\"bare\",\"format\":\"ICEBERG\"}").then().statusCode(200);
+        send("PUT", tables, "{\"name\":\"untyped\",\"format\":\"ICEBERG\",\"metadata\":{\"iceberg\":{\"schema\":"
+                + "{\"fields\":[{\"name\":\"id\"}]}}}}").then().statusCode(400)
+                .body("__type", equalTo("BadRequestException"));
+        send("GET", tables + "/untyped/metadata-location", null).then().statusCode(404);
+        String metadataLocation = send("GET", tables + "/described/metadata-location", null).then().statusCode(200)
+                .extract().path("metadataLocation");
+        assertTrue(metadataLocation.startsWith(s3Table("described").getWarehouseLocation().replaceAll("/$", "")
+                + "/metadata/00000-"), metadataLocation);
+        send("GET", tables + "/bare/metadata-location", null).then().statusCode(200)
+                .body("metadataLocation", equalTo(null));
+
+        send("GET", prefix + "/namespaces/sales/tables", null).then().statusCode(200)
+                .body("identifiers.name", hasItem("described")).body("identifiers.name", hasItem("bare"));
+        send("GET", prefix + "/namespaces/sales/tables/described", null).then().statusCode(200)
+                .body("metadata-location", equalTo(metadataLocation))
+                .body("metadata.schemas[0].fields.id", equalTo(List.of(1, 2)))
+                .body("metadata.schemas[0].fields.required", equalTo(List.of(true, false)))
+                .body("metadata.properties.'write.parquet.compression-codec'", equalTo("zstd"));
+        send("GET", prefix + "/namespaces/sales/tables/bare", null).then().statusCode(400)
+                .body("error.type", equalTo("invalid_metadata_location"))
+                .body("error.message", equalTo("The specified metadata location is not valid."));
+    }
+
+    @Test
+    void formatVersionThreeInThePropertiesLoadsAsAVersionThreeTable() {
+        send("POST", prefix + "/namespaces", "{\"namespace\":[\"events\"]}").then().statusCode(200);
+        String tables = "/tables/" + encoded(bucket.getArn()) + "/events";
+        send("PUT", tables, "{\"name\":\"clicks\",\"format\":\"ICEBERG\",\"metadata\":{\"iceberg\":{\"schema\":"
+                + "{\"fields\":[{\"name\":\"at\",\"type\":\"timestamptz_ns\"}]},"
+                + "\"properties\":{\"format-version\":\"3\",\"owner\":\"Alice\"}}}}").then().statusCode(200);
+
+        send("GET", prefix + "/namespaces/events/tables/clicks", null).then().statusCode(200)
+                .body("metadata.format-version", equalTo(3))
+                .body("metadata.next-row-id", equalTo(0))
+                .body("metadata.schemas[0].fields.type", equalTo(List.of("timestamptz_ns")))
+                .body("metadata.properties", equalTo(Map.of("owner", "Alice",
+                        "write.parquet.compression-codec", "zstd")));
     }
 
     @Test
