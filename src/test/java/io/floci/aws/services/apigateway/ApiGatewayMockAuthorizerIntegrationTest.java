@@ -12,12 +12,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -28,8 +31,9 @@ import static org.mockito.Mockito.when;
 class ApiGatewayMockAuthorizerIntegrationTest {
 
     private static final String FUNCTION = "mock-vtl-authorizer";
+    private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:" + FUNCTION;
     private static final String AUTHORIZER_URI = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
-            + "arn:aws:lambda:us-east-1:000000000000:function:" + FUNCTION + "/invocations";
+            + FUNCTION_ARN + "/invocations";
     private static final String RESPONSE_TEMPLATE = """
             {"principalId":"$context.authorizer.principalId",
              "role":"$context.authorizer.role",
@@ -114,6 +118,29 @@ class ApiGatewayMockAuthorizerIntegrationTest {
                 .then().statusCode(201).body("hasAuthorizer", equalTo(false));
         verify(lambdaService, never()).invokeTarget(eq("us-east-1"), eq("arn:aws:lambda:us-east-1:000000000000:function:" + FUNCTION), any(byte[].class),
                 eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void requestAuthorizerEventCarriesAGreedyResourcesVariable() throws Exception {
+        String rootId = given().get("/restapis/" + apiId + "/resources")
+                .then().statusCode(200).extract().path("item.find { it.path == '/' }.id");
+        String greedyId = given().contentType(ContentType.JSON).body(Map.of("pathPart", "{proxy+}"))
+                .post("/restapis/" + apiId + "/resources/" + rootId)
+                .then().statusCode(201).extract().path("id");
+        methodPath = "/restapis/" + apiId + "/resources/" + greedyId + "/methods/GET";
+        configureAuthorizer("REQUEST", "Allow");
+        configureMock("{\"statusCode\":201}", "{}");
+
+        given().header("Authorization", "Bearer allowed")
+                .get("/execute-api/" + apiId + "/test/orders/a/b")
+                .then().statusCode(201);
+
+        // AWS sends the greedy variable, as the proxy event does: {"proxy":"orders/a/b"}, measured.
+        ArgumentCaptor<byte[]> event = ArgumentCaptor.forClass(byte[].class);
+        verify(lambdaService).invokeTarget(eq("us-east-1"), eq(FUNCTION_ARN), event.capture(),
+                eq(InvocationType.RequestResponse));
+        JsonNode pathParameters = JacksonConfig.jsonMapper().readTree(event.getValue()).path("pathParameters");
+        assertEquals("{\"proxy\":\"orders/a/b\"}", pathParameters.toString());
     }
 
     private void configureAuthorizer(String type, String effect) throws Exception {
