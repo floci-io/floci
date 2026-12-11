@@ -18,6 +18,8 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
 /**
  * Pure unit test that simulates two distinct accounts owning BCM exports and
@@ -84,13 +86,14 @@ class BcmDataExportsAccountIsolationTest {
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "111111111111");
         AccountAwareStorageBackend<ExportExecution> executionStore =
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "111111111111");
-        BcmDataExportsService service = new BcmDataExportsService(exportStore, executionStore,
-                new RegionResolver("us-east-1", "111111111111"));
+        RegionResolver resolver = spy(new RegionResolver("us-east-1", "111111111111"));
+        when(resolver.getAccountId()).thenReturn("222222222222");
+        BcmDataExportsService service = new BcmDataExportsService(exportStore, executionStore, resolver);
 
         Export created = service.createExport(validExport("alpha"), null, "us-east-1");
 
         AwsArnUtils.Arn arn = AwsArnUtils.parse(created.getExportArn());
-        assertThat(arn.accountId(), equalTo("111111111111"));
+        assertThat(arn.accountId(), equalTo("222222222222"));
         assertThat(created.getOwnerAccountId(), equalTo(arn.accountId()));
         assertThat(arn.region(), equalTo("us-east-1"));
         assertThat(arn.resource(), equalTo("export/alpha"));
