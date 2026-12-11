@@ -1489,6 +1489,11 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                 continue;
             }
             ObjectNode patch = MAPPER.createObjectNode();
+            // The pool as listed: an edit since makes the patch conflict, and the next pass works from the edit.
+            JsonNode resourceVersion = item.path("metadata").path("resourceVersion");
+            if (resourceVersion.isString()) {
+                patch.putObject("metadata").set("resourceVersion", resourceVersion);
+            }
             ObjectNode patchStatus = patch.putObject("status");
             patchStatus.set("resources", resources);
             patchStatus.put("nodes", total[3]);
@@ -1527,6 +1532,8 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
      * NodeClass doesn't exist, which is what Floci launches from), and their root {@code Ready}, True when both are,
      * else False with {@code UnhealthyDependents} naming those that aren't. A condition whose status is unchanged
      * keeps its {@code lastTransitionTime}, and each carries the pool's generation as its {@code observedGeneration}.
+     * They replace the pool's conditions of their types where those stand and are added after the others; conditions
+     * of other types stay as they are, as operatorpkg's condition set only sets its own.
      */
     private static ArrayNode poolConditions(JsonNode pool, boolean nodeClassFound, String now) {
         ArrayNode conditions = MAPPER.createArrayNode();
@@ -1539,7 +1546,15 @@ public class EksAutoModeCompute implements EksAutoModeCleanup {
                     "NodeClass not found on cluster", now);
             poolCondition(conditions, pool, "Ready", "False", "UnhealthyDependents", "NodeClassReady=False", now);
         }
-        return conditions;
+        Map<String, JsonNode> byType = new LinkedHashMap<>();
+        conditions.forEach(condition -> byType.put(JsonNodes.asText(condition.path("type")), condition));
+        ArrayNode merged = MAPPER.createArrayNode();
+        for (JsonNode current : pool.path("status").path("conditions")) {
+            JsonNode replacement = byType.remove(JsonNodes.asText(current.path("type")));
+            merged.add(replacement == null ? current : replacement);
+        }
+        byType.values().forEach(merged::add);
+        return merged;
     }
 
     private static void poolCondition(ArrayNode conditions, JsonNode pool, String type, String status, String reason,

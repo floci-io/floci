@@ -49,6 +49,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -62,6 +63,10 @@ class EksAutoModeComputeTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
+    /** The time a pass at {@link MutableClock}'s start stamps on a condition that changes. */
+    private static final String PASS_TIME = "2026-01-01T00:00:00Z";
+    /** A time before the tests' passes. */
+    private static final String EARLIER = "2025-06-01T00:00:00Z";
     /** The drain of Floci's own Ready node, which has no kubelet to finish a pod's graceful shutdown. */
     private static final String[] DRAIN_NODE_1 = {"kubectl", "drain", "node-1", "--ignore-daemonsets",
         "--delete-emptydir-data", "--force", "--timeout=10s", "--grace-period=0"};
@@ -679,14 +684,8 @@ class EksAutoModeComputeTest {
 
         compute.reconcile(cluster("prod"), REGION);
 
-        assertEquals(List.of(MAPPER.readTree("""
-                {"resources": {"cpu": "0", "memory": "0Ki", "pods": "0", "nodes": "0"}, "nodes": 0, "conditions": [
-                  {"type": "ValidationSucceeded", "status": "True", "reason": "ValidationSucceeded", "message": "",
-                   "lastTransitionTime": "2026-01-01T00:00:00Z", "observedGeneration": 3},
-                  {"type": "NodeClassReady", "status": "True", "reason": "NodeClassReady", "message": "",
-                   "lastTransitionTime": "2026-01-01T00:00:00Z", "observedGeneration": 3},
-                  {"type": "Ready", "status": "True", "reason": "Ready", "message": "",
-                   "lastTransitionTime": "2026-01-01T00:00:00Z", "observedGeneration": 3}]}""")), poolStatusPatches());
+        assertEquals(List.of(MAPPER.readTree(poolStatus(poolConditions(true, 3, PASS_TIME, PASS_TIME)))),
+                poolStatusPatches());
     }
 
     /** A pool whose NodeClass doesn't exist isn't ready, as Karpenter's readiness controller says. */
@@ -698,16 +697,8 @@ class EksAutoModeComputeTest {
 
         compute.reconcile(cluster("prod"), REGION);
 
-        assertEquals(List.of(MAPPER.readTree("""
-                {"resources": {"cpu": "0", "memory": "0Ki", "pods": "0", "nodes": "0"}, "nodes": 0, "conditions": [
-                  {"type": "ValidationSucceeded", "status": "True", "reason": "ValidationSucceeded", "message": "",
-                   "lastTransitionTime": "2026-01-01T00:00:00Z", "observedGeneration": 3},
-                  {"type": "NodeClassReady", "status": "False", "reason": "NodeClassNotFound",
-                   "message": "NodeClass not found on cluster", "lastTransitionTime": "2026-01-01T00:00:00Z",
-                   "observedGeneration": 3},
-                  {"type": "Ready", "status": "False", "reason": "UnhealthyDependents",
-                   "message": "NodeClassReady=False", "lastTransitionTime": "2026-01-01T00:00:00Z",
-                   "observedGeneration": 3}]}""")), poolStatusPatches());
+        assertEquals(List.of(MAPPER.readTree(poolStatus(poolConditions(false, 3, PASS_TIME, PASS_TIME)))),
+                poolStatusPatches());
     }
 
     /**
@@ -717,13 +708,12 @@ class EksAutoModeComputeTest {
     @Test
     void aPoolsConditionsAreWrittenOnceTheyAreMissing() {
         lists.put("pods", "{\"items\": []}");
-        lists.put("nodepools", poolsWith(3, "{\"resources\": {\"cpu\": \"0\", \"memory\": \"0Ki\", "
-                + "\"pods\": \"0\", \"nodes\": \"0\"}, \"nodes\": 0}"));
+        lists.put("nodepools", poolsWith(3, poolStatus()));
         Cluster cluster = cluster("prod");
 
         compute.reconcile(cluster, REGION);
         List<JsonNode> first = poolStatusPatches();
-        assertEquals(1, first.size());
+        assertEquals(List.of(MAPPER.readTree(poolStatus(poolConditions(true, 3, PASS_TIME, PASS_TIME)))), first);
         lists.put("nodepools", poolsWith(3, first.getFirst().toString()));
         clock.advance(Duration.ofMinutes(5));
         compute.reconcile(cluster, REGION);
@@ -739,27 +729,70 @@ class EksAutoModeComputeTest {
     void aConditionKeepsItsLastTransitionTimeWhileItsStatusStays() {
         lists.put("pods", "{\"items\": []}");
         lists.put("nodeclasses", "{\"items\": []}");
-        lists.put("nodepools", poolsWith(4, """
-                {"resources": {"cpu": "0", "memory": "0Ki", "pods": "0", "nodes": "0"}, "nodes": 0, "conditions": [
-                  {"type": "ValidationSucceeded", "status": "True", "reason": "ValidationSucceeded", "message": "",
-                   "lastTransitionTime": "2025-06-01T00:00:00Z", "observedGeneration": 3},
-                  {"type": "NodeClassReady", "status": "True", "reason": "NodeClassReady", "message": "",
-                   "lastTransitionTime": "2025-06-01T00:00:00Z", "observedGeneration": 3},
-                  {"type": "Ready", "status": "True", "reason": "Ready", "message": "",
-                   "lastTransitionTime": "2025-06-01T00:00:00Z", "observedGeneration": 3}]}"""));
+        lists.put("nodepools", poolsWith(4, poolStatus(poolConditions(true, 3, EARLIER, EARLIER))));
 
         compute.reconcile(cluster("prod"), REGION);
 
-        assertEquals(List.of(MAPPER.readTree("""
-                {"resources": {"cpu": "0", "memory": "0Ki", "pods": "0", "nodes": "0"}, "nodes": 0, "conditions": [
-                  {"type": "ValidationSucceeded", "status": "True", "reason": "ValidationSucceeded", "message": "",
-                   "lastTransitionTime": "2025-06-01T00:00:00Z", "observedGeneration": 4},
-                  {"type": "NodeClassReady", "status": "False", "reason": "NodeClassNotFound",
-                   "message": "NodeClass not found on cluster", "lastTransitionTime": "2026-01-01T00:00:00Z",
-                   "observedGeneration": 4},
-                  {"type": "Ready", "status": "False", "reason": "UnhealthyDependents",
-                   "message": "NodeClassReady=False", "lastTransitionTime": "2026-01-01T00:00:00Z",
-                   "observedGeneration": 4}]}""")), poolStatusPatches());
+        assertEquals(List.of(MAPPER.readTree(poolStatus(poolConditions(false, 4, EARLIER, PASS_TIME)))),
+                poolStatusPatches());
+    }
+
+    /**
+     * A condition another controller wrote on the pool stays where it is when Floci sets its own, as operatorpkg's
+     * condition set only touches its own types, and the next pass leaves the pool alone.
+     */
+    @Test
+    void aConditionOfAnotherTypeStaysOnThePool() {
+        String other = """
+                {"type": "NodeRegistrationHealthy", "status": "Unknown", "reason": "AwaitingReconciliation",
+                 "message": "object is awaiting reconciliation", "lastTransitionTime": "%s", "observedGeneration": 3}"""
+                .formatted(EARLIER);
+        lists.put("pods", "{\"items\": []}");
+        lists.put("nodepools", poolsWith(3, poolStatus(other)));
+        Cluster cluster = cluster("prod");
+
+        compute.reconcile(cluster, REGION);
+        List<JsonNode> first = poolStatusPatches();
+        assertEquals(List.of(MAPPER.readTree(poolStatus(other, poolConditions(true, 3, PASS_TIME, PASS_TIME)))),
+                first);
+        lists.put("nodepools", poolsWith(3, first.getFirst().toString()));
+        compute.reconcile(cluster, REGION);
+
+        assertEquals(first, poolStatusPatches());
+    }
+
+    /**
+     * The status patch carries the pool's resourceVersion as listed, so the API server refuses it with a conflict
+     * when the pool changed in between, and the next pass works from the change.
+     */
+    @Test
+    void aPoolsStatusPatchCarriesItsListedResourceVersion() {
+        lists.put("pods", "{\"items\": []}");
+        lists.put("nodepools", poolsWith(3, "{}").replace("\"generation\": 3",
+                "\"generation\": 3, \"resourceVersion\": \"4711\""));
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        assertEquals(List.of(MAPPER.readTree("{\"resourceVersion\": \"4711\"}")),
+                poolPatches().stream().map(patch -> patch.path("metadata")).toList());
+    }
+
+    /**
+     * NodeClasses that can't be read leave the pool's conditions as they are, out of the patch, while its resources
+     * and node count are still kept up to date.
+     */
+    @Test
+    void aPoolKeepsItsConditionsWhileTheNodeClassesCantBeRead() {
+        lists.put("pods", "{\"items\": []}");
+        lists.put("nodepools", poolsWith(3, poolStatus(poolConditions(true, 3, EARLIER, EARLIER))
+                .replace("\"nodes\": 0", "\"nodes\": 1")));
+        doReturn(new ContainerExec.Result(1, "", "nodeclasses are forbidden", false)).when(clusterManager)
+                .execInContainerForResult(eq("k3s-1"),
+                        argThat(cmd -> cmd != null && cmd.length > 2 && "nodeclasses".equals(cmd[2])), anyInt());
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        assertEquals(List.of(MAPPER.readTree(poolStatus().replace(", \"conditions\": []", ""))), poolStatusPatches());
     }
 
     /** {@link #POOLS} with its pool at {@code generation} and with {@code status}. */
@@ -769,13 +802,45 @@ class EksAutoModeComputeTest {
         return pools.substring(0, pools.length() - "}]}".length()) + ", \"status\": " + status + "}]}";
     }
 
+    /** The status of a pool without nodes, with {@code conditions}. */
+    private static String poolStatus(String... conditions) {
+        return "{\"resources\": {\"cpu\": \"0\", \"memory\": \"0Ki\", \"pods\": \"0\", \"nodes\": \"0\"}, "
+                + "\"nodes\": 0, \"conditions\": [" + String.join(", ", conditions) + "]}";
+    }
+
+    /**
+     * The three conditions Karpenter keeps on a pool at {@code generation}, its NodeClass found or not:
+     * ValidationSucceeded since {@code validatedSince}, NodeClassReady and Ready since {@code nodeClassSince}.
+     */
+    private static String poolConditions(boolean nodeClassFound, int generation, String validatedSince,
+                                         String nodeClassSince) {
+        String nodeClassReady = nodeClassFound
+                ? "\"status\": \"True\", \"reason\": \"NodeClassReady\", \"message\": \"\""
+                : "\"status\": \"False\", \"reason\": \"NodeClassNotFound\", "
+                        + "\"message\": \"NodeClass not found on cluster\"";
+        String ready = nodeClassFound
+                ? "\"status\": \"True\", \"reason\": \"Ready\", \"message\": \"\""
+                : "\"status\": \"False\", \"reason\": \"UnhealthyDependents\", \"message\": \"NodeClassReady=False\"";
+        String at = ", \"observedGeneration\": " + generation + "}";
+        return "{\"type\": \"ValidationSucceeded\", \"status\": \"True\", \"reason\": \"ValidationSucceeded\", "
+                + "\"message\": \"\", \"lastTransitionTime\": \"" + validatedSince + "\"" + at + ", "
+                + "{\"type\": \"NodeClassReady\", " + nodeClassReady + ", \"lastTransitionTime\": \"" + nodeClassSince
+                + "\"" + at + ", "
+                + "{\"type\": \"Ready\", " + ready + ", \"lastTransitionTime\": \"" + nodeClassSince + "\"" + at;
+    }
+
     /** The statuses the passes so far patched the NodePools with, in order. */
     private List<JsonNode> poolStatusPatches() {
+        return poolPatches().stream().map(patch -> patch.path("status")).toList();
+    }
+
+    /** The patches the passes so far sent the NodePools' status, in order. */
+    private List<JsonNode> poolPatches() {
         ArgumentCaptor<String[]> commands = ArgumentCaptor.forClass(String[].class);
         verify(clusterManager, atLeast(0)).execInContainerForResult(eq("k3s-1"), commands.capture(), anyInt());
         return commands.getAllValues().stream()
                 .filter(cmd -> cmd.length > 3 && "patch".equals(cmd[1]) && "nodepool".equals(cmd[2]))
-                .map(cmd -> MAPPER.readTree(cmd[cmd.length - 1]).path("status")).toList();
+                .map(cmd -> MAPPER.readTree(cmd[cmd.length - 1])).toList();
     }
 
     @Test

@@ -607,7 +607,9 @@ launches nodes on AWS. Floci checks every 10 seconds.
   and `Ready`, `True` when both are (else `False` with `UnhealthyDependents`), each with the pool's generation as its
   `observedGeneration` and keeping its `lastTransitionTime` while its status stays, so tools that read a NodePool's
   `Ready` condition, such as Argo CD's health check, see the pool ready. Floci doesn't run Karpenter's runtime
-  validation, so `ValidationSucceeded` is always `True`, and it doesn't write `NodeRegistrationHealthy`.
+  validation, so `ValidationSucceeded` is always `True`, and it doesn't write `NodeRegistrationHealthy`. Conditions of
+  other types on the pool stay as they are. The status is written only when it changes, against the pool's
+  `resourceVersion` as Floci read it, so a pool changed in between is written on the next pass.
 - **Removal.** Turning compute off terminates the cluster's Auto Mode instances and takes their nodes out of it.
   Deleting the cluster terminates them, waits up to a minute for them to finish terminating, as they hold the
   cluster security group deleted next (one that doesn't fails the delete, which can be retried), and deletes the
