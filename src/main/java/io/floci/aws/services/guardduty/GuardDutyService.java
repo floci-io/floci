@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -103,9 +104,10 @@ public class GuardDutyService implements StoredResourceArns {
     private final StorageBackend<String, MemberAccount> memberStore;
     private final StorageBackend<String, MalwareProtectionPlan> malwareProtectionPlanStore;
     private final StorageBackend<String, PublishingDestination> destinationStore;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public GuardDutyService(StorageFactory storageFactory) {
+    public GuardDutyService(StorageFactory storageFactory, RegionResolver regionResolver) {
         this(storageFactory.create(
                         "guardduty",
                         "guardduty-detectors.json",
@@ -130,7 +132,8 @@ public class GuardDutyService implements StoredResourceArns {
                         "guardduty",
                         "guardduty-publishing-destinations.json",
                         new TypeReference<Map<String, PublishingDestination>>() {
-                        }));
+                        }),
+                regionResolver);
     }
 
     // Keeps the three-store arity existing fixtures construct this service with.
@@ -155,6 +158,18 @@ public class GuardDutyService implements StoredResourceArns {
             StorageBackend<String, MemberAccount> memberStore,
             StorageBackend<String, MalwareProtectionPlan> malwareProtectionPlanStore,
             StorageBackend<String, PublishingDestination> destinationStore) {
+        this(detectorStore, adminAccountStore, memberStore, malwareProtectionPlanStore, destinationStore,
+                new RegionResolver("us-east-1", "000000000000")); // partition-literal: test-shaped constructor default
+    }
+
+    GuardDutyService(
+            StorageBackend<String, Detector> detectorStore,
+            StorageBackend<String, AdminAccount> adminAccountStore,
+            StorageBackend<String, MemberAccount> memberStore,
+            StorageBackend<String, MalwareProtectionPlan> malwareProtectionPlanStore,
+            StorageBackend<String, PublishingDestination> destinationStore,
+            RegionResolver regionResolver) {
+        this.regionResolver = regionResolver;
         this.detectorStore = detectorStore;
         this.adminAccountStore = adminAccountStore;
         this.memberStore = memberStore;
@@ -1157,12 +1172,19 @@ public class GuardDutyService implements StoredResourceArns {
         return new AwsException("BadRequestException", message, 400);
     }
 
-    private static String accountIdFromServiceRole(String serviceRole) {
-        if (serviceRole == null) {
-            return "000000000000";
+    /**
+     * The account that owns a stored detector, which is the account of the service-linked role
+     * {@link #createDetector} minted for it; no request supplies the role. A record whose role is missing or
+     * is no ARN of an account was not written by this service, and is read as the deployment's default account's.
+     */
+    private String accountIdFromServiceRole(String serviceRole) {
+        if (AwsArnUtils.isArn(serviceRole)) {
+            String accountId = AwsArnUtils.parse(serviceRole).accountId();
+            if (ACCOUNT_ID_PATTERN.matcher(accountId).matches()) {
+                return accountId;
+            }
         }
-        String[] parts = serviceRole.split(":", 6);
-        return parts.length > 4 && ACCOUNT_ID_PATTERN.matcher(parts[4]).matches() ? parts[4] : "000000000000";
+        return regionResolver.getDefaultAccountId();
     }
 
 

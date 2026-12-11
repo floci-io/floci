@@ -422,7 +422,7 @@ class AppConfigCfnProvisionerTest {
         StackResource app = resource(APPLICATION);
         String stubId = "App-0a1b2c3d";
         app.setPhysicalId(stubId);
-        app.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "App");
+        app.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "App"));
 
         provisioner.provision(app, MAPPER.valueToTree(props("Name", "orders")), context(stubId));
 
@@ -618,7 +618,7 @@ class AppConfigCfnProvisionerTest {
     void aStubIsNotDeleted() {
         StackResource stub = resource(ENVIRONMENT);
         stub.setPhysicalId("Env-0a1b2c3d");
-        stub.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "Env");
+        stub.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "Env"));
 
         provisioner.delete(stub, REGION);
 

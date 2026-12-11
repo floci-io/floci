@@ -402,7 +402,7 @@ class EmrServerlessCfnProvisionerTest {
         when(applications.createApplication(any())).thenReturn(app(ID, Map.of()));
         StackResource r = resource();
         r.setPhysicalId("App-0a1b2c3d");
-        r.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "App");
+        r.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "App"));
 
         provisioner.provision(r, json("{\"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"),
                 ctx("App-0a1b2c3d", "{\"ReleaseLabel\": \"emr-7.5.0\", \"Type\": \"SPARK\"}"));
