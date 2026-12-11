@@ -24,6 +24,8 @@ class IamServiceRolePolicyAttachIntegrationTest {
     private static final String SERVICE_ROLE_POLICY_ARN =
             "arn:aws:iam::aws:policy/aws-service-role/APIGatewayServiceRolePolicy";
     private static final String ORDINARY_POLICY_ARN = "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess";
+    private static final String POLICY_DOCUMENT =
+            "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:List*\",\"Resource\":\"*\"}]}";
     private static final String TRUST_POLICY = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
             "Principal":{"Service":"ec2.amazonaws.com"},"Action":"sts:AssumeRole"}]}
@@ -70,9 +72,25 @@ class IamServiceRolePolicyAttachIntegrationTest {
         assertEquals(List.of(), iam.listAttachedRolePolicies(request -> request.roleName(name))
                 .attachedPolicies());
 
+        String customerArn = iam.createPolicy(request -> request.policyName(name).path("/aws-service-role/")
+                .policyDocument(POLICY_DOCUMENT)).policy().arn();
+        cleanup.register(() -> iam.deletePolicy(request -> request.policyArn(customerArn)));
+        iam.attachUserPolicy(request -> request.userName(name).policyArn(customerArn));
+        cleanup.register(() -> iam.detachUserPolicy(request -> request.userName(name).policyArn(customerArn)));
+        iam.attachGroupPolicy(request -> request.groupName(name).policyArn(customerArn));
+        cleanup.register(() -> iam.detachGroupPolicy(request -> request.groupName(name).policyArn(customerArn)));
+        iam.attachRolePolicy(request -> request.roleName(name).policyArn(customerArn));
+        cleanup.register(() -> iam.detachRolePolicy(request -> request.roleName(name).policyArn(customerArn)));
+
         iam.attachRolePolicy(request -> request.roleName(name).policyArn(ORDINARY_POLICY_ARN));
         cleanup.register(() -> iam.detachRolePolicy(request -> request.roleName(name).policyArn(ORDINARY_POLICY_ARN)));
-        assertEquals(List.of(ORDINARY_POLICY_ARN),
+        assertEquals(List.of(customerArn),
+                iam.listAttachedUserPolicies(request -> request.userName(name)).attachedPolicies().stream()
+                        .map(AttachedPolicy::policyArn).toList());
+        assertEquals(List.of(customerArn),
+                iam.listAttachedGroupPolicies(request -> request.groupName(name)).attachedPolicies().stream()
+                        .map(AttachedPolicy::policyArn).toList());
+        assertEquals(List.of(customerArn, ORDINARY_POLICY_ARN),
                 iam.listAttachedRolePolicies(request -> request.roleName(name)).attachedPolicies().stream()
                         .map(AttachedPolicy::policyArn).toList());
     }

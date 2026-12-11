@@ -11,7 +11,9 @@ duplicate attachments or prevent removal. Unknown policies still return `NoSuchE
 
 A service role policy, an AWS managed policy under `/aws-service-role/`, belongs to the
 service-linked role its service creates. `AttachUserPolicy`, `AttachGroupPolicy` and
-`AttachRolePolicy` refuse one with `PolicyNotAttachable` (HTTP 400), as AWS does.
+`AttachRolePolicy` refuse one with `PolicyNotAttachable` (HTTP 400), as AWS does. A
+service-linked role itself refuses every attach with `UnmodifiableEntity` first. A customer
+managed policy created under that path attaches as usual.
 
 ## AWS Sign-In login credentials
 

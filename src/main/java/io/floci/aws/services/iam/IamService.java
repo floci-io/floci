@@ -2687,8 +2687,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public void attachUserPolicy(String userName, String policyArn) {
         IamUser user = getUser(userName);
         IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
-        requireAttachableByCaller(policy, "User");
         if (!user.getAttachedPolicyArns().contains(policy.getArn())) {
+            requireAttachableByCaller(policy, "User");
             user.getAttachedPolicyArns().add(policy.getArn());
             users.put(userName, user);
             incrementCustomerManagedPolicyAttachmentCount(policy);
@@ -2719,8 +2719,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public void attachGroupPolicy(String groupName, String policyArn) {
         IamGroup group = getGroup(groupName);
         IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
-        requireAttachableByCaller(policy, "Group");
         if (!group.getAttachedPolicyArns().contains(policy.getArn())) {
+            requireAttachableByCaller(policy, "Group");
             group.getAttachedPolicyArns().add(policy.getArn());
             groups.put(groupName, group);
             incrementCustomerManagedPolicyAttachmentCount(policy);
@@ -2754,8 +2754,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             IamRole role = getRole(roleName);
             requireNotServiceLinked(role, roleName);
             IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
-            requireAttachableByCaller(policy, "Customer Role");
             if (!role.getAttachedPolicyArns().contains(policy.getArn())) {
+                requireAttachableByCaller(policy, "Customer Role");
                 role.getAttachedPolicyArns().add(policy.getArn());
                 roles.put(roleName, role);
                 incrementCustomerManagedPolicyAttachmentCount(policy);
