@@ -492,6 +492,8 @@ root mutation fields retain their selection order.
 
 VTL response templates render JSON. If the upstream body is a JSON object and the GraphQL
 field returns an object, a template can emit the body directly with `$ctx.result.body`.
+Bare non-JSON text causes a mapping error, a blank body yields `null`, and a JSON array is
+suited to a matching GraphQL list field.
 For a GraphQL `String` field that should contain the original HTTP response text, encode the
 body as a JSON string:
 
@@ -506,6 +508,11 @@ the value the field should return:
 #set($body = $util.parseJson($ctx.result.body))
 $util.toJson($body.status)
 ```
+
+Use the extraction example with a JSON object that contains `status`. Floci's
+`$util.parseJson` returns an empty map for malformed JSON or an empty string, so there is
+no `status` to extract in those cases. Choose a GraphQL field type compatible with the
+value the template emits, or convert the value explicitly before calling `$util.toJson`.
 
 Unsigned requests support public HTTP(S) endpoints and local development services on localhost
 or private container networks. Floci rejects IPv4 and IPv6 link-local addresses
