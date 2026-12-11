@@ -18,7 +18,7 @@ class ApiGatewayUpdateBasePathMappingIntegrationTest {
 
     @Test
     void testCreateAndUpdateBasePathMapping() {
-        String apiId = createRestApi("mapping-api");
+        String apiId = createRestApi("mapping-api", "before", "after");
         createDomain("mapping.example.test");
         createMapping("mapping.example.test", "v1", apiId, "before");
         patch("mapping.example.test", "v1", "/stage", "after").statusCode(200).body("basePath", equalTo("v1")).body("restApiId", equalTo(apiId)).body("stage", equalTo("after"));
@@ -27,7 +27,7 @@ class ApiGatewayUpdateBasePathMappingIntegrationTest {
 
     @Test
     void aV1MappingRefusesAnHttpOrWebSocketApi() {
-        String restApiId = createRestApi("v1-refuses-rest");
+        String restApiId = createRestApi("v1-refuses-rest", "prod");
         String webSocketApiId = createV2Api("v1-refuses-ws", "WEBSOCKET");
         String httpApiId = createV2Api("v1-refuses-http", "HTTP");
         createDomain("v1-refuses.example.test");
@@ -48,7 +48,7 @@ class ApiGatewayUpdateBasePathMappingIntegrationTest {
 
     @Test
     void aWebSocketMappingTheV2ApiMadeCanOnlyBeRetargetedToARestApi() {
-        String restApiId = createRestApi("retarget-rest");
+        String restApiId = createRestApi("retarget-rest", "prod");
         String webSocketApiId = createV2Api("retarget-ws", "WEBSOCKET");
         for (String stage : new String[] {"prod", "next"}) {
             given().contentType("application/json").body("{\"stageName\":\"" + stage + "\"}")
@@ -78,7 +78,7 @@ class ApiGatewayUpdateBasePathMappingIntegrationTest {
 
     @Test
     void aPatchTakesOnlyAReplaceOfThePathsAwsDocuments() {
-        String restApiId = createRestApi("patch-paths-rest");
+        String restApiId = createRestApi("patch-paths-rest", "prod");
         createDomain("patch-paths.example.test");
         createMapping("patch-paths.example.test", "v1", restApiId);
 
@@ -96,8 +96,8 @@ class ApiGatewayUpdateBasePathMappingIntegrationTest {
 
     @Test
     void aBasePathPatchMovesTheMappingOverOneAlreadyThere() {
-        String first = createRestApi("move-first");
-        String second = createRestApi("move-second");
+        String first = createRestApi("move-first", "prod");
+        String second = createRestApi("move-second", "prod");
         createDomain("move.example.test");
         createMapping("move.example.test", "one", first);
         createMapping("move.example.test", "two", second);
@@ -120,6 +120,31 @@ class ApiGatewayUpdateBasePathMappingIntegrationTest {
                 .then().statusCode(200).body("item.size()", equalTo(1)).body("item[0].basePath", equalTo("(none)"));
     }
 
+    @Test
+    void aV1MappingNeedsARestApiAndAStageThatExist() {
+        String apiId = createRestApi("exists-rest", "prod");
+        String otherApiId = createRestApi("exists-other", "dev");
+        createDomain("exists.example.test");
+
+        postMapping("exists.example.test", "a", "abcde12345", "prod")
+                .statusCode(400).body("message", equalTo("Invalid REST API identifier specified"));
+        postMapping("exists.example.test", "b", apiId, "nope")
+                .statusCode(400).body("message", equalTo("Invalid stage identifier specified"));
+        // Without a stage, callers name it in the request path.
+        postMapping("exists.example.test", "c", apiId, null).statusCode(201);
+
+        createMapping("exists.example.test", "v1", apiId);
+        patch("exists.example.test", "v1", "/restapiId", "abcde12345")
+                .statusCode(400).body("message", equalTo("Invalid REST API identifier specified"));
+        patch("exists.example.test", "v1", "/stage", "nope")
+                .statusCode(400).body("message", equalTo("Invalid stage identifier specified"));
+        // The other API has no prod stage, which the mapping keeps naming.
+        patch("exists.example.test", "v1", "/restapiId", otherApiId)
+                .statusCode(400).body("message", equalTo("Invalid stage identifier specified"));
+        given().when().get("/domainnames/exists.example.test/basepathmappings/v1")
+                .then().statusCode(200).body("restApiId", equalTo(apiId)).body("stage", equalTo("prod"));
+    }
+
     private static void createDomain(String domainName) {
         given().contentType("application/json").body("{\"domainName\":\"" + domainName + "\"}")
                 .when().post("/domainnames").then().statusCode(201);
@@ -133,11 +158,12 @@ class ApiGatewayUpdateBasePathMappingIntegrationTest {
         postMapping(domainName, basePath, restApiId, stage).statusCode(201);
     }
 
+    /** Posts a mapping; a null {@code stage} leaves the field out. */
     private static ValidatableResponse postMapping(String domainName, String basePath, String restApiId,
                                                    String stage) {
+        String stageField = stage == null ? "" : ",\"stage\":\"" + stage + "\"";
         return given().contentType("application/json")
-                .body("{\"basePath\":\"" + basePath + "\",\"restApiId\":\"" + restApiId + "\",\"stage\":\""
-                        + stage + "\"}")
+                .body("{\"basePath\":\"" + basePath + "\",\"restApiId\":\"" + restApiId + "\"" + stageField + "}")
                 .when().post("/domainnames/" + domainName + "/basepathmappings").then();
     }
 
