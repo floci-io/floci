@@ -382,7 +382,7 @@ final class EmrServiceFixture {
     }
 
     final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
-    final List<JsonNode> published = new ArrayList<>();
+    final List<JsonNode> published = new CopyOnWriteArrayList<>();
     final ManualClock clock;
     final EmrEventPublisher publisher;
     // Not final: the events' check reads it, from the mock set up before the service is built.
