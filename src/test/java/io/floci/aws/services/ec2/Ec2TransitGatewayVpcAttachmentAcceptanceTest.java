@@ -230,6 +230,55 @@ class Ec2TransitGatewayVpcAttachmentAcceptanceTest {
                         .equals(consumers.getTransitGatewayAttachmentId())).toList());
     }
 
+    /**
+     * Only an available attachment takes a route table: a pending or rejected one is associated, propagated and routed
+     * to by none, so rejecting it leaves no table held and no active route to a VPC the router doesn't carry.
+     */
+    @Test
+    void aPendingOrRejectedAttachmentTakesNoRouteTable() {
+        TransitGateway gateway = gateway(null);
+        String table = service.createTransitGatewayRouteTable(REGION, gateway.getTransitGatewayId(), List.of())
+                .getTransitGatewayRouteTableId();
+        String pending = consumersAttachment(gateway, "10.73.0.0/16").getTransitGatewayAttachmentId();
+        String rejected = consumersAttachment(gateway, "10.74.0.0/16").getTransitGatewayAttachmentId();
+        service.rejectTransitGatewayVpcAttachment(REGION, rejected);
+
+        for (String attachmentId : List.of(pending, rejected)) {
+            String state = attachmentId.equals(pending) ? "pendingAcceptance" : "rejected";
+            List<Runnable> calls = List.of(
+                    () -> service.associateTransitGatewayRouteTable(REGION, table, attachmentId),
+                    () -> service.enableTransitGatewayRouteTablePropagation(REGION, table, attachmentId),
+                    () -> service.createTransitGatewayRoute(REGION, table, "10.99.0.0/16", attachmentId, false),
+                    () -> service.replaceTransitGatewayRoute(REGION, table, "10.98.0.0/16", attachmentId, false));
+            for (Runnable call : calls) {
+                AwsException refused = assertThrows(AwsException.class, call::run);
+                assertEquals("IncorrectState", refused.getErrorCode());
+                assertEquals("tgw-attach " + attachmentId + " is in invalid state " + state + ".",
+                        refused.getMessage());
+            }
+        }
+        assertEquals(List.of(), service.associationsOf(REGION, table));
+        assertEquals(List.of(), service.propagationsOf(REGION, table));
+        // A blackhole names no attachment, and the table, holding nothing, is deleted.
+        service.createTransitGatewayRoute(REGION, table, "10.97.0.0/16", null, true);
+        assertEquals("deleted", service.deleteTransitGatewayRouteTable(REGION, table).getState());
+    }
+
+    @Test
+    void anAcceptedAttachmentTakesARouteTable() {
+        TransitGateway gateway = gateway(null);
+        String table = service.createTransitGatewayRouteTable(REGION, gateway.getTransitGatewayId(), List.of())
+                .getTransitGatewayRouteTableId();
+        String attachmentId = consumersAttachment(gateway, "10.75.0.0/16").getTransitGatewayAttachmentId();
+        service.acceptTransitGatewayVpcAttachment(REGION, attachmentId);
+
+        service.enableTransitGatewayRouteTablePropagation(REGION, table, attachmentId);
+        assertEquals("active", service.createTransitGatewayRoute(REGION, table, "10.99.0.0/16", attachmentId, false)
+                .getState());
+        assertEquals(List.of(attachmentId), service.propagationsOf(REGION, table).stream()
+                .map(TransitGatewayRouteTablePropagation::getTransitGatewayAttachmentId).toList());
+    }
+
     private TransitGateway gateway(TransitGatewayOptions options) {
         return service.createTransitGateway(REGION, "hub", options, List.of());
     }

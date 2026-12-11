@@ -3684,8 +3684,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // Both halves together: an association state without a table would be a shape AWS never
         // serves, and the gateway's own validation keeps the pair in step.
         if ("enable".equals(gateway.getOptions().getDefaultRouteTableAssociation())
-                && gateway.getOptions().getAssociationDefaultRouteTableId() != null
-                && attachment.getAssociationRouteTableId() == null) {
+                && gateway.getOptions().getAssociationDefaultRouteTableId() != null) {
             attachment.setAssociationRouteTableId(gateway.getOptions().getAssociationDefaultRouteTableId());
             attachment.setAssociationState("associated");
         }
@@ -4009,6 +4008,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         view.setAssociationState(attachment.getAssociationState());
         view.setTags(new ArrayList<>(tagsOf(region, attachment.getTransitGatewayAttachmentId()).orElse(List.of())));
         return view;
+    }
+
+    /** Only an available attachment takes a route table (AWS's attachment lifecycle). */
+    private static void requireAvailable(TransitGatewayVpcAttachment attachment) {
+        if (!"available".equals(attachment.getState())) {
+            throw attachmentInInvalidState(attachment.getTransitGatewayAttachmentId(), attachment.getState());
+        }
     }
 
     private static void requireAttachmentStateOtherThan(TransitGatewayVpcAttachment attachment, String state) {
@@ -4340,6 +4346,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return entry;
     }
 
+    /**
+     * As {@link #requireAttachmentEntryOfSameGateway}, for a call that gives the attachment a place in a route table:
+     * associating, propagating or routing to it. Only an available attachment takes one, not one waiting for the
+     * gateway's owner or rejected by it, which carry no traffic; removing it stays open to them.
+     */
+    private AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment>
+            requireAvailableAttachmentEntryOfSameGateway(String region, TransitGatewayRouteTable routeTable,
+                                                         String attachmentId) {
+        AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry =
+                requireAttachmentEntryOfSameGateway(region, routeTable, attachmentId);
+        requireAvailable(entry.value());
+        return entry;
+    }
+
     public TransitGatewayRouteTable createTransitGatewayRouteTable(
             String region, String transitGatewayId, List<Tag> routeTableTags) {
         synchronized (attachmentTopologyLock(region)) {
@@ -4431,7 +4451,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
             TransitGatewayRouteTable routeTable = getRequiredTransitGatewayRouteTable(region, routeTableId);
             AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry =
-                    requireAttachmentEntryOfSameGateway(region, routeTable, attachmentId);
+                    requireAvailableAttachmentEntryOfSameGateway(region, routeTable, attachmentId);
             TransitGatewayVpcAttachment attachment = entry.value();
             if (attachment.getAssociationRouteTableId() != null) {
                 throw new AwsException("Resource.AlreadyAssociated", "Transit Gateway Attachment "
@@ -4533,7 +4553,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (attachmentTopologyLock(region)) {
             TransitGatewayRouteTable routeTable = getRequiredTransitGatewayRouteTable(region, routeTableId);
             AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> attachment =
-                    requireAttachmentEntryOfSameGateway(region, routeTable, attachmentId);
+                    requireAvailableAttachmentEntryOfSameGateway(region, routeTable, attachmentId);
             if (propagationEntries(region, routeTableId).stream()
                     .anyMatch(entry -> attachmentId.equals(entry.value().getTransitGatewayAttachmentId()))) {
                 throw new AwsException("TransitGatewayRouteTablePropagation.Duplicate", "Propagation "
@@ -4664,8 +4684,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             route.setState(blackhole ? "blackhole" : "active");
             route.setRegion(region);
             if (!blackhole) {
-                TransitGatewayVpcAttachment attachment = requireAttachmentOfSameGateway(region,
-                        getRequiredTransitGatewayRouteTable(region, routeTableId), attachmentId);
+                TransitGatewayVpcAttachment attachment = requireAvailableAttachmentEntryOfSameGateway(region,
+                        getRequiredTransitGatewayRouteTable(region, routeTableId), attachmentId).value();
                 route.setTransitGatewayAttachmentId(attachmentId);
                 route.setResourceId(attachment.getVpcId());
                 route.setResourceType("vpc");
@@ -4709,7 +4729,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 route.setResourceType(null);
             } else {
                 TransitGatewayVpcAttachment attachment =
-                        requireAttachmentOfSameGateway(region, routeTable, attachmentId);
+                        requireAvailableAttachmentEntryOfSameGateway(region, routeTable, attachmentId).value();
                 route.setState("active");
                 route.setTransitGatewayAttachmentId(attachmentId);
                 route.setResourceId(attachment.getVpcId());
