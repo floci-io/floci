@@ -184,7 +184,14 @@ port `24224`, is rejected at launch. A `fluentbit` or `fluentd` FireLens
 container is acted on at launch: Floci generates the router config (unix socket input, TCP forward
 on bridge/awsvpc, ECS metadata, optional include of a `config-file-type=file` or `s3` extra
 config, and one output per `awsfirelens` container), starts that router first, and points application
-containers with `logDriver: awsfirelens` at the generated unix socket. A container with
+containers with `logDriver: awsfirelens` at the generated unix socket. As the ECS agent does, the router
+starts first only while it declares no `dependsOn` of its own: a router that waits on another container
+starts in `dependsOn` order, and the containers that log to it connect once it is up. What a container
+logs before it exits is lost when it exits before the router starts. In `awsvpc` mode with a shared task
+namespace, a container started ahead of the router still gets `FLUENT_HOST=127.0.0.1` and `FLUENT_PORT`;
+without one, Floci learns the router's address only once it runs, so such a container gets neither. In
+`bridge` mode an `awsfirelens` container ordered ahead of the router fails the task, as the ECS agent
+cannot give it the router's bridge address. A container with
 `logDriver: awslogs` streams to CloudWatch Logs through Floci, in the `awslogs-group` log group
 and the `awslogs-region` region (the task's region when it is not set). The log stream is
 `<awslogs-stream-prefix>/<container-name>/<task-id>`, or the Docker container ID when no prefix is
