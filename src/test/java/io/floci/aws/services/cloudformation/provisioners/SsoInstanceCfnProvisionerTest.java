@@ -17,8 +17,10 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -130,6 +132,37 @@ class SsoInstanceCfnProvisionerTest {
 
         verify(service, never()).describeInstance(any());
         assertEquals(ARN, resource.getPhysicalId());
+    }
+
+    @Test
+    void aRolledBackUpdateOfAStubbedResourceDeletesTheInstanceItCreated() {
+        String stubId = "Instance-5a2bdb60";
+        when(service.createInstance(any(), eq(ACCOUNT), eq("us-east-1"))).thenReturn(INSTANCE);
+        when(service.describeInstance(any())).thenReturn(INSTANCE);
+        StackResource resource = resource();
+        resource.setPhysicalId(stubId);
+
+        provisioner.provision(resource, props("{\"Name\":\"first\"}"), ctx(stubId));
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(service).deleteInstance(request.capture(), eq(ACCOUNT));
+        assertEquals(ARN, request.getValue().path("InstanceArn").asString());
+        assertEquals(stubId, resource.getPhysicalId());
+    }
+
+    @Test
+    void anInPlaceUpdateLeavesRollbackToThePreviousProperties() {
+        when(service.describeInstance(any())).thenReturn(INSTANCE);
+        when(service.listTagsForResource(any())).thenReturn(new PaginatedResult<>(List.of(), null));
+        StackResource resource = resource();
+        resource.setPhysicalId(ARN);
+
+        provisioner.provision(resource, props("{\"Name\":\"second\"}"), ctx(ARN));
+
+        assertFalse(provisioner.rollbackUpdate(resource));
+        assertTrue(provisioner.rollsBackByPreviousProperties("AWS::SSO::Instance"));
+        verify(service, never()).deleteInstance(any(), anyString());
     }
 
     @Test

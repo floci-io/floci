@@ -14,6 +14,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -51,7 +52,37 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean hasReplacementUpdate(StackResource resource) {
+        return ReplacementCleanup.hasReplacement(resource);
+    }
+
+    @Override
+    public String updateCleanupPhysicalId(StackResource resource) {
+        return ReplacementCleanup.cleanupPhysicalId(resource);
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        ReplacementCleanup.clear(resource);
+    }
+
+    /** Deletes the instance an update of a stubbed resource created; an in-place update replays instead. */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        return ReplacementCleanup.rollback(resource, this::delete);
+    }
+
+    @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
+        if (ctx.isUpdate()) {
+            ReplacementCleanup.endRollbackRetry(resource);
+        }
+        Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
         String name = ctx.resolveOptional(props, "Name");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         SsoInstance instance;
@@ -77,6 +108,7 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().put("IdentityStoreId", instance.identityStoreId());
         resource.getAttributes().put("OwnerAccountId", instance.ownerAccountId());
         resource.getAttributes().put("Status", instance.status());
+        ReplacementCleanup.record(resource, ctx, attributesBefore);
     }
 
     @Override
