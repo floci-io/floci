@@ -1140,11 +1140,13 @@ class CloudFormationServiceRollbackTest {
         stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
         CloudFormationServiceFixture.create(dispatcher).resumeUpdateRollback(stack, List.of(), false, REGION);
 
+        String failedAlarmReason = synthesizedSnapshot
+                ? "Previous properties were not replayed: the stored snapshot was not saved by the failed update"
+                : "Rollback is not implemented for AWS::CloudWatch::Alarm";
         assertAll(
                 () -> verify(metrics, never()).putMetricAlarm(any(), anyString(), any(AlarmEvaluation.class)),
                 () -> assertEquals(alarmFailed ? "UPDATE_FAILED" : "UPDATE_COMPLETE", alarm.getStatus()),
-                () -> assertEquals(alarmFailed ? "Rollback is not implemented for AWS::CloudWatch::Alarm" : null,
-                        alarm.getStatusReason()));
+                () -> assertEquals(alarmFailed ? failedAlarmReason : null, alarm.getStatusReason()));
         assertEquals(alarmFailed ? "UPDATE_ROLLBACK_FAILED" : "UPDATE_ROLLBACK_COMPLETE", stack.getStatus());
         assertEquals(template, stack.getTemplateBody());
         assertEquals("UPDATE_COMPLETE", logGroup.getStatus());
