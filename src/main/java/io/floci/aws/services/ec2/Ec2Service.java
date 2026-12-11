@@ -4292,15 +4292,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     }
                 }
                 case "TransitGatewayAttachment" -> {
-                    // The caller's own attachment, or one another account made to a gateway the caller owns.
-                    Set<String> ownedGateways = ownedTransitGatewayIds(region);
-                    boolean vpcAttachment = transitGatewayVpcAttachments.get(key(region, id))
-                            .filter(attachment -> !"deleted".equals(attachment.getState())).isPresent()
-                            || allTransitGatewayVpcAttachments().stream().anyMatch(attachment ->
-                                    id.equals(attachment.getTransitGatewayAttachmentId())
-                                            && region.equals(attachment.getRegion())
-                                            && !"deleted".equals(attachment.getState())
-                                            && ownedGateways.contains(attachment.getTransitGatewayId()));
+                    boolean vpcAttachment = holdsVpcAttachment(region, id);
                     boolean peeringAttachment = findPeeringAttachment(id)
                             .filter(owned -> isPartyTo(owned.attachment(), callerAccountId(), region))
                             .filter(owned -> !"deleted".equals(owned.attachment().getState())).isPresent();
@@ -4313,6 +4305,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 }
             }
         }
+    }
+
+    /** Whether the VPC attachment {@code id}, not deleted, is the caller's, or another account's to its gateway. */
+    private boolean holdsVpcAttachment(String region, String id) {
+        Set<String> ownedGateways = ownedTransitGatewayIds(region);
+        return transitGatewayVpcAttachments.get(key(region, id))
+                .filter(attachment -> !"deleted".equals(attachment.getState())).isPresent()
+                || allTransitGatewayVpcAttachments().stream().anyMatch(attachment ->
+                        id.equals(attachment.getTransitGatewayAttachmentId())
+                                && region.equals(attachment.getRegion())
+                                && !"deleted".equals(attachment.getState())
+                                && ownedGateways.contains(attachment.getTransitGatewayId()));
     }
 
     private static AwsException peeringAttachmentNotFound(String attachmentId) {
@@ -13293,8 +13297,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             case "tgw" -> getRequiredTransitGateway(region, resourceId);
             case "tgw-rtb" -> getRequiredTransitGatewayRouteTable(region, resourceId);
             case "tgw-attach" -> {
-                if (transitGatewayVpcAttachments.get(key(region, resourceId))
-                        .filter(attachment -> !"deleted".equals(attachment.getState())).isEmpty()) {
+                // The gateway's owner tags another account's attachment to it, in its own account, as it sees it.
+                if (!holdsVpcAttachment(region, resourceId)) {
                     getRequiredPeeringAttachment(region, resourceId);
                 }
             }

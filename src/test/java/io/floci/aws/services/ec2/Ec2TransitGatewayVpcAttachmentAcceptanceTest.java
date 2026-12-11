@@ -300,6 +300,31 @@ class Ec2TransitGatewayVpcAttachmentAcceptanceTest {
         assertEquals(Set.of(created.getSubnetIds().getFirst(), added), Set.copyOf(modified.getSubnetIds()));
     }
 
+    /**
+     * The gateway's owner tags another account's attachment to its gateway in its own account, as it sees it; the VPC
+     * owner's tags stay its own, and an unrelated account can't tag it.
+     */
+    @Test
+    void theGatewaysOwnerTagsAConsumersAttachmentInItsOwnAccount() {
+        TransitGateway gateway = gateway(null);
+        String attachmentId = consumersAttachment(gateway, "10.77.0.0/16").getTransitGatewayAttachmentId();
+
+        service.createTags(REGION, List.of(attachmentId), List.of(new Tag("Name", "hub-side")));
+
+        assertEquals(List.of("hub-side"), describe(attachmentId).getTags().stream().map(Tag::getValue).toList());
+        assertEquals(List.of("consumer"), as(CONSUMER, () -> describe(attachmentId)).getTags().stream()
+                .map(Tag::getValue).toList());
+        AwsException refused = assertThrows(AwsException.class, () -> as(STRANGER, () -> {
+            service.createTags(REGION, List.of(attachmentId), List.of(new Tag("Name", "stranger")));
+            return null;
+        }));
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", refused.getErrorCode());
+        service.deleteTags(REGION, List.of(attachmentId), List.of(new Tag("Name", "hub-side")));
+        assertEquals(List.of(), describe(attachmentId).getTags());
+        assertEquals(List.of("consumer"), as(CONSUMER, () -> describe(attachmentId)).getTags().stream()
+                .map(Tag::getValue).toList());
+    }
+
     private TransitGateway gateway(TransitGatewayOptions options) {
         return service.createTransitGateway(REGION, "hub", options, List.of());
     }
