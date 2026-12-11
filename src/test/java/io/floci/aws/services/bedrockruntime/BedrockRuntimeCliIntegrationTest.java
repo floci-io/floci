@@ -21,6 +21,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 
 /**
  * Bedrock Runtime with {@code backend=cli}, end to end over HTTP: configuration, routing, error
@@ -83,7 +84,43 @@ class BedrockRuntimeCliIntegrationTest {
             .post("/model/cli-throttled/converse")
         .then()
             .statusCode(429)
+            .header("Retry-After", nullValue())
+            .header("x-amz-retry-after", nullValue())
             .body("__type", equalTo("ThrottlingException"));
+    }
+
+    @Test
+    void converse_sendsBothRetryHeadersWhenTheCommandGivesADelay() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(REQUEST)
+        .when()
+            .post("/model/cli-throttled-retry/converse")
+        .then()
+            .statusCode(429)
+            .header("Retry-After", equalTo("7"))
+            .header("x-amz-retry-after", equalTo("7000"))
+            .header("X-Amzn-Errortype", equalTo("ThrottlingException"))
+            .contentType(containsString("application/json"))
+            .body("__type", equalTo("ThrottlingException"))
+            .body("message", equalTo("Usage limit reached"));
+    }
+
+    @Test
+    void converseStream_sendsBothRetryHeadersWhenTheCommandGivesADelayBeforeTheFirstContent() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(REQUEST)
+        .when()
+            .post("/model/cli-throttled-retry/converse-stream")
+        .then()
+            .statusCode(429)
+            .header("Retry-After", equalTo("7"))
+            .header("x-amz-retry-after", equalTo("7000"))
+            .body("__type", equalTo("ThrottlingException"))
+            .body("message", equalTo("Usage limit reached"));
     }
 
     @Test
@@ -96,6 +133,8 @@ class BedrockRuntimeCliIntegrationTest {
             .post("/model/cli-throttled/converse-stream")
         .then()
             .statusCode(429)
+            .header("Retry-After", nullValue())
+            .header("x-amz-retry-after", nullValue())
             .body("__type", equalTo("ThrottlingException"));
     }
 

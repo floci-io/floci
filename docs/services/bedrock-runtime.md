@@ -160,6 +160,25 @@ The response is complete after `metadata` follows `messageStop`, or when standar
 | `modelError` | 424 `ModelErrorException` | `modelStreamErrorException` |
 | `internal` | 500 `InternalServerException` | `internalServerException` |
 
+A `throttling` error may also give `retryAfterSeconds`, the number of seconds the caller should wait before retrying. It is optional: leave it out when the command does not know.
+
+```json
+{"error":{"kind":"throttling","message":"Usage limit reached","retryAfterSeconds":30}}
+```
+
+When the error becomes an HTTP error, Floci sends the value in two headers, because AWS SDKs differ in which one they read:
+
+| Header | Value | Read by |
+|---|---|---|
+| `Retry-After` | seconds (`30`) | the AWS SDK for JavaScript v3; the standard HTTP header for a 429 (RFC 6585) |
+| `x-amz-retry-after` | milliseconds (`30000`) | botocore (boto3) and the other AWS SDKs that follow the current [retry behavior](https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html) |
+
+A browser page on another origin can read these headers only if Floci exposes them: add `Retry-After,x-amz-retry-after` to `FLOCI_SECURITY_EXTRA_CORS_EXPOSE_HEADERS`, alongside any names already listed there (see [Environment Variables](../configuration/environment-variables.md)). Like every CORS header, it takes effect only for an origin in `FLOCI_SECURITY_EXTRA_CORS_ALLOWED_ORIGINS`.
+
+How long a caller actually waits depends on its retry strategy. SDKs that implement the current AWS [retry behavior](https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html) treat `x-amz-retry-after` as a hint: they wait at least their own computed backoff and at most that backoff plus 5 seconds. Older clients and custom retry strategies may ignore the hint or wait the full delay.
+
+The value must be an integer from 0 to 2147483647; any other value on a `throttling` error is a protocol error (424 `ModelErrorException`), and JSON `null` counts as leaving it out. Floci ignores the field entirely on every other `kind`, so a malformed value there does not change the error. Once a `ConverseStream` response has started, the error becomes a `throttlingException` stream event and no header can be sent.
+
 `ConverseStream` returns HTTP 200 only once the first content event arrives, so an error printed before it reaches the caller as a regular HTTP error that SDK retries understand. An unknown `kind`, a line that is not a known event, or a non-zero exit all become `ModelErrorException` (424). When the command exits early, the last 8 KiB of its standard error come back in a separate `stderr` field of the error body or the stream exception, not in the message. Floci does not log the command's standard error. When the context is too long, use `validation` with a message containing `Input is too long for requested model.`, which SDKs such as Strands look for.
 
 When the request times out, Floci returns `ModelTimeoutException` (408), or a `modelStreamErrorException` once a `ConverseStream` response has started. On a timeout or a caller disconnect, Floci stops the command and the child processes it has seen (SIGTERM, then SIGKILL after two seconds). A command that starts its own children should still stop them when it receives SIGTERM. Windows has no SIGTERM: there, Floci ends the command and its children right away, without the two-second grace period.
