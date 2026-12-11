@@ -69,10 +69,14 @@ public final class DynamoDbTableNames {
         String account;
         try {
             account = AwsArnUtils.parse(input).accountId();
-        } catch (IllegalArgumentException malformed) {
+        } catch (IllegalArgumentException ignored) {
             // The checks that follow refuse a malformed ARN.
             return;
         }
+        requireSameAccount(account, callerAccount);
+    }
+
+    static void requireSameAccount(String account, String callerAccount) {
         if (!account.equals(callerAccount)) {
             throw new AwsException("AccessDeniedException", "Access is denied", 400);
         }

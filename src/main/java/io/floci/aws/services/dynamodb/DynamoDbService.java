@@ -1004,10 +1004,6 @@ public class DynamoDbService {
         return tableStore.get(storageKey);
     }
 
-    public String callerAccountId() {
-        return regionResolver.getAccountId();
-    }
-
     public void persistTable(String tableName, TableDefinition table, String region) {
         String canonicalTableName = canonicalTableName(region, tableName);
         tableStore.put(regionKey(region, canonicalTableName), table);
@@ -6019,9 +6015,8 @@ public class DynamoDbService {
 
     /** AWS checks the account of a backup ARN before the rest of it. */
     DynamoDbBackupArns.BackupArn requireOwnBackupArn(String backupArn) {
-        if (!DynamoDbBackupArns.split(backupArn).accountId().equals(regionResolver.getAccountId())) {
-            throw new AwsException("AccessDeniedException", "Access is denied", 400);
-        }
+        DynamoDbTableNames.requireSameAccount(DynamoDbBackupArns.split(backupArn).accountId(),
+                regionResolver.getAccountId());
         return DynamoDbBackupArns.parse(backupArn);
     }
 

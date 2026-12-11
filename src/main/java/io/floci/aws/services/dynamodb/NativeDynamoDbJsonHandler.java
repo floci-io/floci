@@ -75,12 +75,6 @@ public class NativeDynamoDbJsonHandler {
     private static final List<String> BACKUP_TYPE_FILTERS = List.of("ALL", "AWS_BACKUP", "USER", "SYSTEM");
     private static final int MAX_LIST_BACKUPS_LIMIT = 100;
     private static final int MIN_BACKUP_ARN_LENGTH = 37;
-    private static final Set<String> CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST = Set.of("CreateTable", "DeleteTable",
-            "DescribeTable", "UpdateTable", "DescribeTimeToLive", "UpdateTimeToLive", "DescribeContinuousBackups",
-            "UpdateContinuousBackups", "DescribeContributorInsights", "UpdateContributorInsights",
-            "ListContributorInsights", "CreateBackup", "ListBackups", "DescribeKinesisStreamingDestination",
-            "EnableKinesisStreamingDestination", "DisableKinesisStreamingDestination",
-            "UpdateKinesisStreamingDestination");
     private static final int MAX_BACKUP_ARN_LENGTH = 1024;
     private static final Instant MAX_TIME_RANGE_BOUND = Instant.ofEpochMilli(99_999_999_999_999L);
     private static final int MAX_RECOVERY_PERIOD_DAYS = 35;
@@ -142,10 +136,6 @@ public class NativeDynamoDbJsonHandler {
     }
 
     public Response handle(String action, JsonNode request, String region) throws Exception {
-        if (CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST.contains(action)) {
-            DynamoDbTableNames.requireCallerAccount(textOrNull(request, "TableName"),
-                    dynamoDbService.callerAccountId());
-        }
         return switch (action) {
             case "CreateTable" -> handleCreateTable(request, region);
             case "DeleteTable" -> handleDeleteTable(request, region);
