@@ -139,7 +139,7 @@ class ExtendedS3ExchangeTest {
         when(iamService.findRole("000000000000", "CopyRole")).thenReturn(Optional.of(role));
         when(iamService.resolvePrincipalContext(roleArn)).thenReturn(CallerContext.of(List.of(
                 "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\",\"Resource\":\"*\"}]}")));
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         when(s3.objectExists("b", "in/data")).thenReturn(true);
         when(s3.getObject("b", "in/data")).thenReturn(new S3Object("b", "in/data",
                 "1\n".getBytes(StandardCharsets.UTF_8), "text/plain"));

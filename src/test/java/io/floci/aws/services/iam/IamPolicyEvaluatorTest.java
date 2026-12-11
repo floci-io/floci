@@ -786,7 +786,8 @@ class IamPolicyEvaluatorTest {
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"Action":"s3:*","Resource":"*"}]}""";
         assertEquals(ResourcePolicyDecision.ALLOW, evaluator.evaluateResourcePolicy(
                 List.of(awsWildcard), "arn:aws:iam::123456789012:user/alice", "s3:GetObject", "arn:aws:s3:::b/k", null));
-        assertEquals(ResourcePolicyDecision.NEUTRAL, evaluator.evaluateResourcePolicy(
+        // IAM User Guide, "All principals": "For anonymous users, the following elements are equivalent".
+        assertEquals(ResourcePolicyDecision.ALLOW, evaluator.evaluateResourcePolicy(
                 List.of(awsWildcard), null, "s3:GetObject", "arn:aws:s3:::b/k", null));
 
         // Specific IAM user ARN

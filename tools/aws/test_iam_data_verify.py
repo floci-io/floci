@@ -52,12 +52,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(17, len(calls))
+        self.assertEqual(18, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(17, len(calls))
+        self.assertEqual(18, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -89,6 +89,14 @@ class IamDataVerifyTest(unittest.TestCase):
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(["iot-policy-variables-verify"], calls, path)
+
+    def test_the_iam_global_condition_keys_check_covers_its_fetcher_and_generator(self):
+        for path in ("tools/aws/fetch_iam_global_condition_keys.py", "tools/aws/regen_iam_global_condition_keys.py",
+                     "tools/aws/sources/iam-global-condition-keys.json"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["iam-global-condition-keys-verify"], calls, path)
 
     def assert_covers_every_source_vendored(self, generator_name, check, fetcher_expected):
         """Each module the generator imports to vendor an AWS source, with its vendored file and its tests, selects the

@@ -18,6 +18,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -25,6 +26,7 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -495,6 +497,175 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
     }
 
     @Test
+    void aCopyCarryingTheSourcesAnnotationsNeedsTheAnnotationActions() {
+        // The API reference: under the COPY annotation directive, which a copy naming none is under, a copy needs
+        // s3:GetObjectAnnotation on the source and s3:PutObjectAnnotation on the destination. A source without
+        // annotations has none to carry, and EXCLUDE, in the header or the query string, carries none.
+        Fixture f = new Fixture("copy-annotations", false);
+        f.admin().body("plain").when().put(f.path("a/plain")).then().statusCode(200);
+        f.admin().body("annotated").when().put(f.path("a/annotated")).then().statusCode(200);
+        f.admin().body("{\"label\":\"x\"}").when().put(f.path("a/annotated") + "?annotation&annotationName=labels")
+                .then().statusCode(200);
+
+        f.policy(f.allow("s3:PutObject", "s3:GetObject"));
+        f.copyOf("a/plain").when().put(f.path("a/plain-copy")).then().statusCode(200);
+        denied(f.copyOf("a/annotated").when().put(f.path("a/copy")).then(), "s3:GetObjectAnnotation");
+        denied(f.copyOf("a/annotated").header("x-amz-object-annotation-directive", "COPY")
+                .when().put(f.path("a/copy")).then(), "s3:GetObjectAnnotation");
+        f.copyOf("a/annotated").header("x-amz-object-annotation-directive", "EXCLUDE")
+                .when().put(f.path("a/excluded")).then().statusCode(200);
+        f.copyOf("a/annotated").queryParam("x-amz-object-annotation-directive", "EXCLUDE")
+                .when().put(f.path("a/excluded-by-query")).then().statusCode(200);
+        f.admin().when().get(f.path("a/excluded-by-query") + "?annotation&annotationName=labels").then()
+                .statusCode(404);
+
+        f.policy(f.allow("s3:PutObject", "s3:GetObject", "s3:GetObjectAnnotation"));
+        denied(f.copyOf("a/annotated").when().put(f.path("a/copy")).then(), "s3:PutObjectAnnotation");
+
+        f.policy(f.allow("s3:PutObject", "s3:GetObject", "s3:GetObjectAnnotation", "s3:PutObjectAnnotation"));
+        f.copyOf("a/annotated").when().put(f.path("a/copy")).then().statusCode(200);
+        f.admin().when().get(f.path("a/copy") + "?annotation&annotationName=labels").then().statusCode(200);
+    }
+
+    @Test
+    void aCopysReadsOfItsSourceCarryTheSourcesTags() {
+        // A deny on an object's tags holds for a copy's reads of it, its data and the annotations it carries, in the
+        // caller's policy and in the source bucket's policy alike, as it holds for the object's own reads.
+        Fixture f = new Fixture("copy-source-tags", false);
+        f.admin().header("x-amz-tagging", "classification=private").body("private")
+                .when().put(f.path("a/private")).then().statusCode(200);
+        f.admin().body("{\"label\":\"x\"}").when().put(f.path("a/private") + "?annotation&annotationName=labels")
+                .then().statusCode(200);
+        String copies = f.allow("s3:PutObject", "s3:GetObject", "s3:PutObjectTagging", "s3:GetObjectAnnotation",
+                "s3:PutObjectAnnotation");
+        String exclude = "x-amz-object-annotation-directive";
+
+        f.policy(copies + "," + denyPrivate("s3:GetObjectAnnotation"));
+        denied(f.copyOf("a/private").when().put(f.path("a/copy")).then(), "s3:GetObjectAnnotation");
+        f.copyOf("a/private").header(exclude, "EXCLUDE").when().put(f.path("a/copy")).then().statusCode(200);
+        f.policy(copies + "," + denyPrivate("s3:GetObject"));
+        denied(f.copyOf("a/private").header(exclude, "EXCLUDE").when().put(f.path("a/copy")).then(), "s3:GetObject");
+
+        f.policy(copies);
+        f.admin().body("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\","
+                        + "\"Action\":\"s3:GetObjectAnnotation\",\"Resource\":\"arn:aws:s3:::" + f.bucket + "/*\","
+                        + "\"Condition\":{\"StringEquals\":{\"s3:ExistingObjectTag/classification\":\"private\"}}}]}")
+                .when().put("/" + f.bucket + "?policy").then().statusCode(200);
+        denied(f.copyOf("a/private").when().put(f.path("a/copy")).then(), "s3:GetObjectAnnotation");
+        f.copyOf("a/private").header(exclude, "EXCLUDE").when().put(f.path("a/copy")).then().statusCode(200);
+    }
+
+    /** A statement denying {@code action} on any object tagged {@code classification=private}. */
+    private static String denyPrivate(String action) {
+        return "{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"s3:ExistingObjectTag/classification\":\"private\"}}}";
+    }
+
+    @Test
+    void aKeyUseThroughS3CarriesTheObjectsArnAsItsEncryptionContext() {
+        // The S3 user guide: "If you use SSE-KMS without enabling an S3 Bucket Key, the object ARN is used as the
+        // encryption context", under aws:s3:arn, so a grant limited to one object's context holds for that object.
+        Fixture f = new Fixture("kms-context", false);
+        String keyArn = f.kmsKey();
+        String objectArn = "arn:aws:s3:::" + f.bucket + "/a/granted";
+        f.policy(f.allow("s3:PutObject", "s3:GetObject") + ",{\"Effect\":\"Allow\",\"Action\":[\"kms:GenerateDataKey\","
+                + "\"kms:Decrypt\"],\"Resource\":\"" + keyArn + "\",\"Condition\":{\"StringEquals\":"
+                + "{\"kms:EncryptionContext:aws:s3:arn\":\"" + objectArn + "\"}}}");
+        f.encrypted(keyArn).body("x").when().put(f.path("a/granted")).then().statusCode(200);
+        f.user().when().get(f.path("a/granted")).then().statusCode(200);
+        denied(f.encrypted(keyArn).body("x").when().put(f.path("a/other")).then(), "kms:GenerateDataKey");
+    }
+
+    @Test
+    void aKeyUseThroughS3CarriesTheKeysTags() {
+        // A key's tags are read for a request S3 sends KMS as for the caller's own request naming the key, so a grant
+        // limited to keys tagged team=a holds for a key so tagged and for no other.
+        Fixture f = new Fixture("kms-tags", false);
+        String ours = f.kmsCall("CreateKey", "{\"Tags\":[{\"TagKey\":\"team\",\"TagValue\":\"a\"}]}").extract()
+                .path("KeyMetadata.Arn");
+        String theirs = f.kmsCall("CreateKey", "{\"Tags\":[{\"TagKey\":\"team\",\"TagValue\":\"b\"}]}").extract()
+                .path("KeyMetadata.Arn");
+        f.policy(f.allow("s3:PutObject", "s3:GetObject") + ",{\"Effect\":\"Allow\",\"Action\":[\"kms:GenerateDataKey\","
+                + "\"kms:Decrypt\"],\"Resource\":\"*\",\"Condition\":{\"StringEquals\":"
+                + "{\"aws:ResourceTag/team\":\"a\"}}}");
+        f.encrypted(ours).body("x").when().put(f.path("a/ours")).then().statusCode(200);
+        f.user().when().get(f.path("a/ours")).then().statusCode(200);
+        denied(f.encrypted(theirs).body("x").when().put(f.path("a/theirs")).then(), "kms:GenerateDataKey");
+    }
+
+    @Test
+    void anObjectUnderACustomerManagedKeyNeedsTheKeysActionsThroughS3() {
+        // The S3 user guide: a PutObject encrypting with an AWS KMS customer managed key needs kms:GenerateDataKey on
+        // it, and a GetObject, or a copy, of an object encrypted with one kms:Decrypt, which S3 asks KMS for as the
+        // caller, so kms:ViaService names S3's endpoint. The AWS managed key needs neither, and a key KMS holds
+        // nothing under is left to S3.
+        Fixture f = new Fixture("kms-object", false);
+        String keyArn = f.kmsKey();
+        String throughS3 = f.allowKey(keyArn, "s3.us-east-1.amazonaws.com", "kms:GenerateDataKey", "kms:Decrypt");
+
+        f.policy(f.allow("s3:PutObject", "s3:GetObject"));
+        denied(f.encrypted(keyArn).body("x").when().put(f.path("a/encrypted")).then(), "kms:GenerateDataKey");
+        f.user().header("x-amz-server-side-encryption", "aws:kms").body("x")
+                .when().put(f.path("a/managed")).then().statusCode(200);
+        f.user().when().get(f.path("a/managed")).then().statusCode(200);
+        f.encrypted("no-such-key").body("x").when().put(f.path("a/unheld")).then().statusCode(200);
+
+        f.policy(f.allow("s3:PutObject", "s3:GetObject") + ","
+                + f.allowKey(keyArn, "sqs.us-east-1.amazonaws.com", "kms:GenerateDataKey"));
+        denied(f.encrypted(keyArn).body("x").when().put(f.path("a/encrypted")).then(), "kms:GenerateDataKey");
+
+        f.policy(f.allow("s3:PutObject", "s3:GetObject") + "," + throughS3);
+        f.encrypted(keyArn).body("x").when().put(f.path("a/encrypted")).then().statusCode(200);
+        f.user().when().get(f.path("a/encrypted")).then().statusCode(200);
+        f.copyOf("a/encrypted").when().put(f.path("a/copy")).then().statusCode(200);
+
+        f.policy(f.allow("s3:PutObject", "s3:GetObject") + ","
+                + f.allowKey(keyArn, "s3.us-east-1.amazonaws.com", "kms:GenerateDataKey"));
+        denied(f.user().when().get(f.path("a/encrypted")).then(), "kms:Decrypt");
+        denied(f.copyOf("a/encrypted").when().put(f.path("a/copy")).then(), "kms:Decrypt");
+
+        f.policy(f.allow("s3:PutObject", "s3:GetObject") + "," + throughS3);
+        f.kmsCall("DisableKey", "{\"KeyId\": \"" + keyArn + "\"}");
+        denied(f.user().when().get(f.path("a/encrypted")).then(), "Access Denied");
+    }
+
+    @Test
+    void aBucketsDefaultCustomerManagedKeyIsAnUploadsKey() {
+        // An object written with no encryption of its own takes the bucket's default, and a multipart upload's parts
+        // and completion the key it recorded: kms:GenerateDataKey to write them, kms:Decrypt to list and complete.
+        Fixture f = new Fixture("kms-upload", false);
+        String keyArn = f.kmsKey();
+        f.admin().contentType("application/xml").body("<ServerSideEncryptionConfiguration><Rule>"
+                        + "<ApplyServerSideEncryptionByDefault><SSEAlgorithm>aws:kms</SSEAlgorithm><KMSMasterKeyID>"
+                        + keyArn + "</KMSMasterKeyID></ApplyServerSideEncryptionByDefault></Rule>"
+                        + "</ServerSideEncryptionConfiguration>")
+                .when().put("/" + f.bucket + "?encryption").then().statusCode(200);
+        String upload = f.allow("s3:PutObject", "s3:ListMultipartUploadParts");
+
+        f.policy(upload);
+        denied(f.user().body("x").when().put(f.path("a/defaulted")).then(), "kms:GenerateDataKey");
+        denied(f.user().queryParam("uploads", "").when().post(f.path("a/upload")).then(), "kms:GenerateDataKey");
+
+        f.policy(upload + "," + f.allowKey(keyArn, "s3.us-east-1.amazonaws.com", "kms:GenerateDataKey"));
+        f.user().body("x").when().put(f.path("a/defaulted")).then().statusCode(200);
+        String uploadId = f.user().queryParam("uploads", "").when().post(f.path("a/upload")).then()
+                .statusCode(200).extract().path("InitiateMultipartUploadResult.UploadId");
+        String eTag = f.user().queryParam("partNumber", 1).queryParam("uploadId", uploadId).body("part")
+                .when().put(f.path("a/upload")).then().statusCode(200).extract().header("ETag");
+        String complete = "<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + eTag
+                + "</ETag></Part></CompleteMultipartUpload>";
+        denied(f.user().queryParam("uploadId", uploadId).when().get(f.path("a/upload")).then(), "kms:Decrypt");
+        denied(f.user().queryParam("uploadId", uploadId).body(complete).when().post(f.path("a/upload")).then(),
+                "kms:Decrypt");
+
+        f.policy(upload + "," + f.allowKey(keyArn, "s3.us-east-1.amazonaws.com", "kms:GenerateDataKey",
+                "kms:Decrypt"));
+        f.user().queryParam("uploadId", uploadId).when().get(f.path("a/upload")).then().statusCode(200);
+        f.user().queryParam("uploadId", uploadId).body(complete).when().post(f.path("a/upload")).then()
+                .statusCode(200);
+    }
+
+    @Test
     void aCopyFromAMissingSourceIsReportedMissing() {
         // A source that is not there has no tags to check, and the copy answers for it.
         Fixture f = new Fixture("copy-missing", false);
@@ -524,6 +695,44 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
                 .when().put(f.path("a/retained")).then().statusCode(200);
         f.user().header("x-amz-object-lock-legal-hold", "OFF").body("held")
                 .when().put(f.path("a/held")).then().statusCode(200);
+    }
+
+    /**
+     * HeadObject returns an object's Object Lock settings only to a caller allowed to read them, as its API reference
+     * says of each header: x-amz-object-lock-mode "is only returned if the requester has the s3:GetObjectRetention
+     * permission", x-amz-object-lock-legal-hold only with s3:GetObjectLegalHold. GetObject returns the legal hold
+     * only so, the user guide marking s3:GetObjectLegalHold conditionally required for it "if you want to get an
+     * object's current Object Lock legal hold status".
+     */
+    @Test
+    void theObjectLockHeadersAreReturnedOnlyToACallerAllowedToReadThem() {
+        Fixture f = new Fixture("lock-headers", true);
+        f.admin().header("x-amz-object-lock-mode", "GOVERNANCE")
+                .header("x-amz-object-lock-retain-until-date", "2031-01-01T00:00:00Z")
+                .header("x-amz-object-lock-legal-hold", "OFF").body("x")
+                .when().put(f.path("a/locked")).then().statusCode(200);
+
+        f.policy(f.allow("s3:GetObject"));
+        f.user().when().head(f.path("a/locked")).then().statusCode(200)
+                .header("x-amz-object-lock-mode", nullValue())
+                .header("x-amz-object-lock-retain-until-date", nullValue())
+                .header("x-amz-object-lock-legal-hold", nullValue());
+        f.user().when().get(f.path("a/locked")).then().statusCode(200)
+                .header("x-amz-object-lock-legal-hold", nullValue())
+                .header("x-amz-object-lock-mode", "GOVERNANCE");
+
+        f.policy(f.allow("s3:GetObject", "s3:GetObjectRetention"));
+        f.user().when().head(f.path("a/locked")).then().statusCode(200)
+                .header("x-amz-object-lock-mode", "GOVERNANCE")
+                .header("x-amz-object-lock-retain-until-date", "2031-01-01T00:00:00Z")
+                .header("x-amz-object-lock-legal-hold", nullValue());
+
+        f.policy(f.allow("s3:GetObject", "s3:GetObjectLegalHold"));
+        f.user().when().head(f.path("a/locked")).then().statusCode(200)
+                .header("x-amz-object-lock-mode", nullValue())
+                .header("x-amz-object-lock-legal-hold", "OFF");
+        f.user().when().get(f.path("a/locked")).then().statusCode(200)
+                .header("x-amz-object-lock-legal-hold", "OFF");
     }
 
     @Test
@@ -924,6 +1133,30 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
         /** A user CopyObject request from the seeded {@code a/source}. */
         RequestSpecification copy() {
             return copyOf("a/source");
+        }
+
+        /** A new customer managed key of the account, as its ARN. */
+        String kmsKey() {
+            return kmsCall("CreateKey", "{\"Description\": \"s3ops\"}").extract().path("KeyMetadata.Arn");
+        }
+
+        ValidatableResponse kmsCall(String action, String body) {
+            return given().header("Authorization", auth(ADMIN, "kms"))
+                    .header("X-Amz-Target", "TrentService." + action)
+                    .contentType("application/x-amz-json-1.1").body(body.getBytes(StandardCharsets.UTF_8))
+                    .when().post("/").then().statusCode(200);
+        }
+
+        /** A statement allowing {@code actions} on {@code keyArn} to requests a service sends from {@code via}. */
+        String allowKey(String keyArn, String via, String... actions) {
+            return "{\"Effect\":\"Allow\",\"Action\":[\"" + String.join("\",\"", actions) + "\"],\"Resource\":\""
+                    + keyArn + "\",\"Condition\":{\"StringEquals\":{\"kms:ViaService\":\"" + via + "\"}}}";
+        }
+
+        /** A request of the user's encrypting what it writes with the KMS key {@code keyId}. */
+        RequestSpecification encrypted(String keyId) {
+            return user().header("x-amz-server-side-encryption", "aws:kms")
+                    .header("x-amz-server-side-encryption-aws-kms-key-id", keyId);
         }
 
         RequestSpecification copyOf(String key) {

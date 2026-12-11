@@ -2,6 +2,7 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestOperationResolver.ResolvedOperation;
+import io.floci.aws.services.cloudfront.CloudFrontServingController;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.s3.S3Controller;
@@ -86,6 +87,19 @@ class RequestOperationResolverTest {
         ResolvedOperation resolved = resolver.resolve(SIGNED_FOR.formatted("s3"), "s3", ctx, route);
 
         assertEquals(new ResolvedOperation("s3", "s3:GetObject", "s3:GetObject"), resolved);
+    }
+
+    @Test
+    void aViewerRequestADistributionServesMapsNoActionWhateverItIsSignedFor() {
+        // Signed for S3, the serving path would otherwise read as GetObject on a bucket named _cloudfront.
+        ContainerRequestContext ctx = request("GET", "/_cloudfront/E2EXAMPLE/index.html", new MultivaluedHashMap<>(),
+                Map.of(), ProtocolClaim.rest());
+        ResourceInfo route = mock(ResourceInfo.class);
+        doReturn(CloudFrontServingController.class).when(route).getResourceClass();
+
+        ResolvedOperation resolved = resolver.resolve(SIGNED_FOR.formatted("s3"), "s3", ctx, route);
+
+        assertEquals(new ResolvedOperation("s3", null), resolved);
     }
 
     @Test

@@ -1601,7 +1601,9 @@ public class IamPolicyEvaluator {
      * Matches a statement's {@code Principal} (or {@code NotPrincipal}) map against a typed caller.
      * {@code "*"} matches anyone. {@code {"AWS": "*"}} matches IAM identities and services alike,
      * which policies AWS writes itself rely on (an FIS Deny pausing DynamoDB replication names the
-     * replication service that way). Any other {@code AWS} entry names IAM identities only, and a
+     * replication service that way), and an anonymous caller too: the IAM User Guide says "For
+     * anonymous users, the following elements are equivalent", {@code "Principal": "*"} and
+     * {@code "Principal" : { "AWS" : "*" }}. Any other {@code AWS} entry names IAM identities only, and a
      * role session matches the role it assumed through that role's own ARN, path included.
      * {@code Service} names one service exactly; {@code {"Service": "*"}} is not a form AWS accepts
      * and matches nothing. {@code CanonicalUser}, which S3 bucket policies accept, names an account
@@ -1631,7 +1633,7 @@ public class IamPolicyEvaluator {
                     }
                 }
             } else if ("AWS".equalsIgnoreCase(type)) {
-                if (patterns.contains("*") && principal.type() != RequestPrincipal.Type.ANONYMOUS) {
+                if (patterns.contains("*")) {
                     return PrincipalMatch.CALLER;
                 }
                 if (principal.type() == RequestPrincipal.Type.IAM && principal.arn() != null) {

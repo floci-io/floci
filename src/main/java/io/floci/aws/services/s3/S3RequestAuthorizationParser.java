@@ -1,7 +1,9 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.SigV4CredentialScope;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.core.common.auth.SigV4aSignature;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -10,6 +12,7 @@ import jakarta.ws.rs.core.UriInfo;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 final class S3RequestAuthorizationParser {
@@ -37,19 +40,50 @@ final class S3RequestAuthorizationParser {
     }
 
     static S3Service.RequestAuthorization parseIfRequired(
-            boolean enforceAuth, HttpHeaders httpHeaders, UriInfo uriInfo) {
-        if (!enforceAuth) {
-            return S3Service.RequestAuthorization.unsigned();
-        }
-        return parse(httpHeaders, uriInfo);
+            boolean enforceAuth, boolean checksAccess, HttpHeaders httpHeaders, UriInfo uriInfo) {
+        return parseIfRequired(enforceAuth, checksAccess, httpHeaders.getHeaderString("Authorization"),
+                ResteasyRequests.queryParameters(uriInfo), httpHeaders.getHeaderString("X-Amz-Security-Token"));
     }
 
-    static S3Service.RequestAuthorization parseIfRequired(
-            boolean enforceAuth, String authorization, MultivaluedMap<String, String> queryParameters) {
-        if (!enforceAuth) {
+    /**
+     * The caller S3's own checks see, by which switch is on. Under {@code enforce-auth}, the request's credential,
+     * read as S3 verifies its signature ({@link #parse}). Under IAM enforcement alone, {@code IamEnforcementFilter}
+     * has already decided a request signed with SigV4 or SigV4A and S3 verifies no signature, so the credential the
+     * filter evaluated is taken as it is, its scope not held to S3's; a request the filter passed as unsigned, which
+     * names no such credential, is anonymous. One claiming SigV4 or SigV4A whose credential names no readable key and
+     * scope is malformed, as S3 answers it under {@code enforce-auth}: on a route the filter maps no action for, it has
+     * passed the filter unread, and read as signed it would skip S3's checks without IAM having decided it. With
+     * neither switch on, every request reads as unsigned, as S3 checks none.
+     *
+     * @param enforceAuth  {@code floci.services.s3.enforce-auth}
+     * @param checksAccess whether S3 checks access at all ({@link S3Service#checksAccess()})
+     */
+    static S3Service.RequestAuthorization parseIfRequired(boolean enforceAuth, boolean checksAccess,
+            String authorization, MultivaluedMap<String, String> queryParameters, String headerSessionToken) {
+        if (enforceAuth) {
+            return parse(authorization, queryParameters, headerSessionToken);
+        }
+        if (!checksAccess) {
             return S3Service.RequestAuthorization.unsigned();
         }
-        return parse(authorization, queryParameters);
+        String credential = IamEnforcementFilter.requestAuthorization(authorization, queryParameters);
+        String trimmed = credential == null ? "" : credential.trim();
+        if (!trimmed.startsWith(SIGV4_ALGORITHM + " ") && !trimmed.startsWith(SigV4aSignature.ALGORITHM + " ")) {
+            return S3Service.RequestAuthorization.unsigned();
+        }
+        Optional<String> accessKeyId = SigV4CredentialScope.accessKeyId(trimmed);
+        if (accessKeyId.isEmpty() || SigV4CredentialScope.serviceName(trimmed).isEmpty()) {
+            if (authorization != null && !authorization.isBlank()) {
+                throw new AwsException("AuthorizationHeaderMalformed",
+                        "The authorization header is malformed; the credential scope is invalid.", 400);
+            }
+            throw new AwsException(AUTHORIZATION_QUERY_PARAMETERS_ERROR_CODE,
+                    AUTHORIZATION_QUERY_PARAMETERS_ERROR_MESSAGE, AUTHORIZATION_QUERY_PARAMETERS_ERROR_STATUS);
+        }
+        String sessionToken = !isBlank(headerSessionToken)
+                ? headerSessionToken
+                : queryParameters.getFirst("X-Amz-Security-Token");
+        return new S3Service.RequestAuthorization(true, accessKeyId.get(), sessionToken);
     }
 
     static S3Service.RequestAuthorization parse(HttpHeaders httpHeaders, UriInfo uriInfo) {

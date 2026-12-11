@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.cloudfront.CloudFrontServingController;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ResourceArnBuilder;
@@ -54,6 +55,11 @@ public class RequestOperationResolver {
      */
     public ResolvedOperation resolve(String auth, String claimedScope, ContainerRequestContext ctx,
                                      ResourceInfo resourceInfo) {
+        if (resourceInfo != null && CloudFrontServingController.class.equals(resourceInfo.getResourceClass())) {
+            // A distribution serves its viewers without IAM: CloudFront evaluates no viewer signature, and one it
+            // forwards to an S3 origin is checked there, against the origin's object, not this request's path.
+            return new ResolvedOperation(claimedScope, null);
+        }
         Object claimValue = ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY);
         // Form POSTs are also recognized without a claim; GET dispatch requires the Query claim.
         if (IamActionRegistry.isQueryRequest(ctx)) {
