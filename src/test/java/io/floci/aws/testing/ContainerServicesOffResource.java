@@ -34,6 +34,11 @@ public class ContainerServicesOffResource implements QuarkusTestResourceLifecycl
         return List.of();
     }
 
+    /** The recorder the Docker host points at, once {@link #start()} has run. */
+    protected DockerApiRecorder recorder() {
+        return recorder;
+    }
+
     @Override
     public Map<String, String> start() {
         try {
