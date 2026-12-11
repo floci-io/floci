@@ -111,11 +111,11 @@ class Ec2TransitGatewayCrossAccountTest {
     }
 
     /**
-     * A copy an older Floci left under the key from before accounts doesn't show as an association: the
-     * account-scoped record, disassociated, is the one read.
+     * A copy an older Floci left under the key from before accounts doesn't steer the router or show as an
+     * association: the account-scoped record, disassociated, is the one read.
      */
     @Test
-    void anUnmigratedAttachmentCopyIsNotListed() {
+    void anUnmigratedAttachmentCopyIsNotRoutedOrListed() {
         InMemoryStorage<String, TransitGatewayVpcAttachment> raw = new InMemoryStorage<>();
         Ec2Service legacy = serviceOver(raw, new InMemoryStorage<>());
         TransitGateway hub = legacy.createTransitGateway(REGION, "hub", null, List.of());
@@ -134,6 +134,9 @@ class Ec2TransitGatewayCrossAccountTest {
         copy.setRegion(REGION);
         raw.put(REGION + "::" + attachmentId, copy);
 
+        assertEquals(List.of(new TransitGatewayRouters.Attachment(attachmentId,
+                        new VpcRouters.Side(ACCOUNT, REGION, vpc), null)),
+                legacy.transitGatewayTopology(REGION, hub.getTransitGatewayId()).orElseThrow().attachments());
         assertEquals(List.of(), legacy.associationsOf(REGION, table));
 
         // Written back, the record leaves no copy under the old key.
@@ -165,6 +168,8 @@ class Ec2TransitGatewayCrossAccountTest {
         legacy.disableTransitGatewayRouteTablePropagation(REGION, other, attachmentId);
 
         assertEquals(List.of(), legacy.propagationsOf(REGION, other));
+        assertEquals(List.of(), legacy.transitGatewayTopology(REGION, hub.getTransitGatewayId()).orElseThrow()
+                .propagations().stream().filter(propagation -> other.equals(propagation.routeTableId())).toList());
         // Neither the scoped entry nor the copy under the old key is left.
         assertEquals(List.of(), raw.keys().stream().filter(key -> key.contains(other)).toList());
     }

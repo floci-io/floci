@@ -10,9 +10,12 @@ import com.github.dockerjava.api.model.HostConfig;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import org.jboss.logging.Logger;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -25,11 +28,12 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Routers between VPCs: containers of the network helper image, each joined to the Docker networks of the VPCs it
- * routes between and holding its address on each, through which the routes to its resource (such as a VPC peering
- * connection) go. What they share: starting, adopting and removing the containers, joining and leaving the
+ * routes between and holding its address on each, through which the routes to its resource (a VPC peering connection,
+ * a transit gateway) go. What they share: starting, adopting and removing the containers, joining and leaving the
  * VPCs' networks, one change per resource at a time, retiring a deleted VPC, and forgetting every router on a reset.
  * What a router routes, and between which of the VPCs, is its subclass's {@link Plan}.
  *
@@ -83,7 +87,7 @@ public abstract class VpcRouters {
     private final String component;
     /** The label naming a router's resource. */
     private final String resourceLabel;
-    /** The resource, in log messages, such as "VPC peering connection". */
+    /** The resource, in log messages: "VPC peering connection", "transit gateway". */
     private final String noun;
     /** The nftables table whose forward chain drops everything until a router's configuration replaces it. */
     private final String forwardTable;
@@ -117,6 +121,10 @@ public abstract class VpcRouters {
      * waits on it would let the next change take a new one and run alongside.
      */
     private final Map<String, Object> locks = new ConcurrentHashMap<>();
+    /** Per resource, the VPCs its router routed last; see {@link #routedSides}. */
+    private final Map<String, Set<Side>> lastRouted = new ConcurrentHashMap<>();
+    /** The resources whose router a previous run left could not leave a network: their next set-up replaces it. */
+    private final Set<String> replace = ConcurrentHashMap.newKeySet();
 
     /** For the client proxy CDI makes of an application-scoped subclass, which delegates every call to the bean. */
     protected VpcRouters() {
@@ -190,19 +198,37 @@ public abstract class VpcRouters {
                 }
                 Routed routed = (Routed) plan;
                 String containerId = runningRouter(resourceId).orElse(null);
+                if (containerId != null && (replace.remove(resourceId)
+                        || !leave(resourceId, containerId, routed.sides()))) {
+                    // It may still be on a network it was to leave, which Docker won't remove while it is: a new
+                    // router takes its place, as removing the container takes it off every network.
+                    LOG.infov("Replacing the router of {0} {1}, which could not leave a VPC network it no longer "
+                            + "routes", noun, resourceId);
+                    if (!removeContainer(containerId)) {
+                        // Still there, perhaps on that network: a later update replaces it, its addresses held
+                        // till then, rather than one being started beside it.
+                        replace.add(resourceId);
+                        throw new IllegalStateException("its router " + containerId + " could not be removed");
+                    }
+                    containerId = null;
+                }
                 if (containerId == null) {
                     // A router gone since holds its addresses no more.
                     releaseAddresses(resourceId);
                     containerId = startRouter(resourceId, routed.sides());
-                } else {
-                    leave(resourceId, containerId, routed.sides());
                 }
                 Map<Side, String> addresses = new LinkedHashMap<>();
                 for (Side side : routed.sides()) {
                     addresses.put(side, join(resourceId, side, containerId));
                 }
-                ContainerExec.Result result = ContainerExec.run(dockerClient, containerId,
-                        new String[]{"sh", "-c", routed.script().apply(addresses)}, TIMEOUT_SECONDS);
+                String script = routed.script().apply(addresses);
+                if (!fitsInAnArgument(script)) {
+                    // Past what Linux takes in one argument: a gateway with many routes. Run from a file instead.
+                    RetryingTarCopier.copyBytes(dockerClient, containerId, "/tmp", SCRIPT_FILE,
+                            script.getBytes(StandardCharsets.UTF_8), 0600);
+                }
+                ContainerExec.Result result = ContainerExec.run(dockerClient, containerId, command(script),
+                        TIMEOUT_SECONDS);
                 if (result.timedOut() || result.exitCode() != 0) {
                     throw new IllegalStateException("its configuration failed: "
                             + (result.timedOut() ? "timed out" : result.summary()));
@@ -216,6 +242,7 @@ public abstract class VpcRouters {
                         return false;
                     }
                     Router previous = routers.put(resourceId, router);
+                    lastRouted.put(resourceId, Set.copyOf(addresses.keySet()));
                     if (adopted.remove(resourceId) || !router.equals(previous)) {
                         LOG.infov("{0} {1} routes {2}", capitalized(), resourceId, routed.routes().apply(addresses));
                     }
@@ -237,10 +264,25 @@ public abstract class VpcRouters {
         }
     }
 
+    /** The file a configuration too long for one argument is run from, in {@code /tmp}. */
+    static final String SCRIPT_FILE = "floci-router.sh";
+    /** Well within Linux's limit on one argument of an exec, 128 KiB. */
+    static final int MAX_SCRIPT_ARGUMENT_BYTES = 64 * 1024;
+
+    static boolean fitsInAnArgument(String script) {
+        return script.getBytes(StandardCharsets.UTF_8).length <= MAX_SCRIPT_ARGUMENT_BYTES;
+    }
+
+    /** The command that runs {@code script}: inline, or from {@value #SCRIPT_FILE} when it doesn't fit. */
+    static String[] command(String script) {
+        return fitsInAnArgument(script) ? new String[]{"sh", "-c", script} : new String[]{"sh", "/tmp/" + SCRIPT_FILE};
+    }
+
     /** Removes the router of {@code resourceId}, if it has one: its routes then go nowhere. */
     public void remove(String resourceId) {
         synchronized (lock(resourceId)) {
             removeRouter(resourceId);
+            lastRouted.remove(resourceId);
         }
     }
 
@@ -248,6 +290,9 @@ public abstract class VpcRouters {
      * Retires the deleted VPC {@code side}: removes every router joined to its network, or being set up to join it,
      * after waiting for that set-up, and keeps any later {@link #ensureRouter} from joining it. The resource may be
      * deleted already, and Docker won't remove a network a router holds an endpoint on.
+     *
+     * What each router routed is kept, less {@code side}, so the update that follows the deletion keeps the
+     * attachments routed already: only {@link #remove} and {@link #reset} forget it.
      *
      * @return the resources whose routers were removed
      */
@@ -262,8 +307,37 @@ public abstract class VpcRouters {
             });
         }
         List<String> removed = List.copyOf(found);
-        removed.forEach(this::remove);
+        // Only the routers that routed the VPC: another's lock may be held through a whole set-up.
+        Set<String> remembered = new HashSet<>(removed);
+        lastRouted.forEach((id, routed) -> {
+            if (routed.contains(side)) {
+                remembered.add(id);
+            }
+        });
+        for (String id : remembered) {
+            // Under the resource's lock, after any set-up holding it: one that finished meanwhile would put the
+            // deleted VPC back among what it routed.
+            synchronized (lock(id)) {
+                if (removed.contains(id)) {
+                    // Not remove(): what the router routed is kept, and so is what a subclass keeps of its last
+                    // plan, for the update that follows the deletion.
+                    removeRouter(id);
+                }
+                lastRouted.computeIfPresent(id, (key, routed) -> routed.contains(side) ? routed.stream()
+                        .filter(other -> !other.equals(side)).collect(Collectors.toUnmodifiableSet()) : routed);
+            }
+        }
         return removed;
+    }
+
+    /**
+     * The VPCs the router of {@code resourceId} routes now, or routed last: since its last set-up, even one refused or
+     * failed since, or, after a restart, those whose networks the router a previous run left is on. None when it never
+     * had one, or was removed.
+     */
+    protected Set<Side> routedSides(String resourceId) {
+        Router router = routers.get(resourceId);
+        return router != null ? Set.copyOf(router.addresses().keySet()) : lastRouted.getOrDefault(resourceId, Set.of());
     }
 
     /** Whether {@code side} is a VPC deleted since Floci started or was reset, which no router joins. */
@@ -279,6 +353,8 @@ public abstract class VpcRouters {
         synchronized (resetLock) {
             generation.incrementAndGet();
             routers.clear();
+            lastRouted.clear();
+            replace.clear();
             sides.clear();
             adopted.clear();
             retired.clear();
@@ -325,22 +401,56 @@ public abstract class VpcRouters {
      */
     protected void restoreRouter(String resourceId, List<Side> requested, Function<List<Side>, Plan> planner) {
         synchronized (lock(resourceId)) {
+            // Registered before the generation is read, so a reset in between clears it.
             sides.putIfAbsent(resourceId, List.copyOf(requested));
+            long startedIn = generation.get();
             try {
+                InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerName(resourceId)).exec();
+                if (inspect.getState() == null || !Boolean.TRUE.equals(inspect.getState().getRunning())
+                        || !ours(inspect, resourceId)) {
+                    return;
+                }
+                // The VPCs it routed, by the networks it is on, so the plan keeps them as it would a live router's.
+                Map<String, ContainerNetwork> joined = inspect.getNetworkSettings() == null
+                        || inspect.getNetworkSettings().getNetworks() == null
+                        ? Map.of() : inspect.getNetworkSettings().getNetworks();
+                Set<Side> routedThen = requested.stream()
+                        .filter(side -> networks.networkNameFor(side.accountId(), side.region(), side.vpcId())
+                                .map(joined::containsKey).orElse(false))
+                        .collect(Collectors.toUnmodifiableSet());
+                synchronized (resetLock) {
+                    if (generation.get() != startedIn) {
+                        // Floci's state was reset meanwhile: nothing of the resource is left to restore.
+                        sides.remove(resourceId);
+                        return;
+                    }
+                    lastRouted.put(resourceId, routedThen);
+                }
                 if (!(planner.apply(requested) instanceof Routed routed)) {
                     return;
                 }
-                InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerName(resourceId)).exec();
-                if (inspect.getState() != null && Boolean.TRUE.equals(inspect.getState().getRunning())
-                        && ours(inspect, resourceId)) {
-                    Map<Side, String> addresses = new LinkedHashMap<>();
-                    for (Side side : routed.sides()) {
-                        addresses.put(side, addressOn(inspect, side));
+                // Before reading its addresses, which fails when it isn't on a network it is to route now: ensure
+                // then joins it there, but knows nothing of the networks it is to leave.
+                if (!leaveOthers(inspect, routed.sides())) {
+                    // Not adopted: ensure replaces it, as it may still be on a network it was to leave.
+                    replace.add(resourceId);
+                    return;
+                }
+                Map<Side, String> addresses = new LinkedHashMap<>();
+                for (Side side : routed.sides()) {
+                    addresses.put(side, addressOn(inspect, side));
+                }
+                synchronized (resetLock) {
+                    if (generation.get() != startedIn) {
+                        sides.remove(resourceId);
+                        return;
                     }
                     addresses.forEach((side, address) -> hold(resourceId, side, address));
                     routers.putIfAbsent(resourceId, new Router(inspect.getId(), addresses));
                     adopted.add(resourceId);
                 }
+            } catch (NotFoundException expected) {
+                // None left to adopt: ensure starts one.
             } catch (RuntimeException e) {
                 // None to adopt as it is: ensure starts one.
                 LOG.debugv("No router of {0} {1} to adopt as it is: {2}", noun, resourceId, e.getMessage());
@@ -360,6 +470,12 @@ public abstract class VpcRouters {
         return Optional.empty();
     }
 
+    /** The CIDR block of {@code side}'s VPC network, for a side {@link #unroutable} found routable. */
+    protected Cidr4 cidr(Side side) {
+        return networks.effectiveVpcCidr(side.accountId(), side.region(), side.vpcId())
+                .flatMap(Cidr4::parse).orElseThrow();
+    }
+
     /** Joins the router to {@code side}'s network, holding its address there: no instance of the VPC is given it. */
     private String join(String resourceId, Side side, String containerId) {
         String address = networks.attachContainerHoldingAddress(side.accountId(), side.region(), side.vpcId(),
@@ -373,20 +489,56 @@ public abstract class VpcRouters {
      * Takes the router off the networks of the VPCs it joined that aren't among {@code staying}, giving back its
      * address there.
      */
-    private void leave(String resourceId, String containerId, List<Side> staying) {
+    private boolean leave(String resourceId, String containerId, List<Side> staying) {
         Set<Held> addresses = held.get(resourceId);
         if (addresses == null) {
-            return;
+            return true;
         }
+        boolean left = true;
         for (Held address : List.copyOf(addresses)) {
             if (!staying.contains(address.side())) {
-                networks.detach(address.side().accountId(), address.side().region(), address.side().vpcId(),
-                        containerId);
+                if (!networks.detach(address.side().accountId(), address.side().region(), address.side().vpcId(),
+                        containerId)) {
+                    // Still held, so the router's replacement gives it back.
+                    left = false;
+                    continue;
+                }
                 networks.releaseAddress(address.side().accountId(), address.side().region(), address.side().vpcId(),
                         address.address());
                 addresses.remove(address);
             }
         }
+        return left;
+    }
+
+    /**
+     * Takes a router a previous run of Floci left off the VPC networks it is on other than those of {@code staying}:
+     * a VPC it routed then, and doesn't now, or that is gone, whose network Docker would otherwise not remove.
+     */
+    private boolean leaveOthers(InspectContainerResponse inspect, List<Side> staying) {
+        Map<String, ContainerNetwork> joined = inspect.getNetworkSettings() == null
+                ? null : inspect.getNetworkSettings().getNetworks();
+        if (joined == null) {
+            return true;
+        }
+        boolean left = true;
+        Set<String> kept = new HashSet<>();
+        staying.forEach(side -> networks.networkNameFor(side.accountId(), side.region(), side.vpcId())
+                .ifPresent(kept::add));
+        for (String network : List.copyOf(joined.keySet())) {
+            if (kept.contains(network)) {
+                continue;
+            }
+            // Anything else: not a VPC network, or off it already.
+            VpcNetworkManager.Departure departure = networks.leaveVpcNetwork(network, inspect.getId());
+            if (departure == VpcNetworkManager.Departure.LEFT) {
+                LOG.infov("The router of {0} {1} left network {2}, which it no longer routes", noun,
+                        inspect.getConfig().getLabels().get(resourceLabel), network);
+            } else if (departure == VpcNetworkManager.Departure.FAILED) {
+                left = false;
+            }
+        }
+        return left;
     }
 
     /** Holds the address an adopted router has on {@code side}'s network, as {@link #join} does. */
@@ -475,34 +627,44 @@ public abstract class VpcRouters {
         sides.remove(resourceId);
         adopted.remove(resourceId);
         Router router = routers.remove(resourceId);
+        boolean removed = true;
         try {
             InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerName(resourceId)).exec();
             if (ours(inspect, resourceId)) {
-                removeContainer(inspect.getId());
+                removed = removeContainer(inspect.getId());
             } else if (router != null && !router.containerId().equals(inspect.getId())) {
-                removeContainer(router.containerId());
+                removed = removeContainer(router.containerId());
             }
         } catch (NotFoundException e) {
             if (router != null) {
-                removeContainer(router.containerId());
+                removed = removeContainer(router.containerId());
             }
         } catch (RuntimeException e) {
             LOG.warnv("Could not look up the router of {0} {1}: {2}", noun, resourceId, e.getMessage());
-            if (router != null) {
-                removeContainer(router.containerId());
-            }
+            // Unknown whether one is left: as with a removal that failed, the next update replaces any.
+            removed = router != null && removeContainer(router.containerId());
         }
-        releaseAddresses(resourceId);
+        if (removed) {
+            releaseAddresses(resourceId);
+        } else {
+            // A router Docker didn't remove may still be on a VPC network: it keeps its addresses, and the next
+            // update replaces it rather than reusing it with an endpoint nothing tracks.
+            replace.add(resourceId);
+        }
     }
 
-    private void removeContainer(String containerId) {
+    /** Removes a router container; whether it is gone, which it is too when Docker knows none by that id. */
+    private boolean removeContainer(String containerId) {
         try {
             dockerClient.removeContainerCmd(containerId).withForce(true).exec();
             LOG.infov("Removed {0} router {1}", noun, containerId);
+            return true;
         } catch (NotFoundException expected) {
             // Removed already, by Docker or an earlier removal: nothing is left to remove.
+            return true;
         } catch (RuntimeException e) {
             LOG.warnv("Could not remove {0} router {1}: {2}", noun, containerId, e.getMessage());
+            return false;
         }
     }
 
