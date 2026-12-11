@@ -3169,7 +3169,7 @@ public class CloudFormationService implements ResourceProvider {
                             replacedResourceIds);
             // The state the update started from, so a resolved value can be compared with what the
             // previous template resolved to while the loop below changes ids and attributes.
-            PreviousDeployment previous = isCreate ? new PreviousDeployment(objectMapper.missingNode(), null)
+            PreviousDeployment previous = isCreate ? new PreviousDeployment(objectMapper.missingNode(), null, objectMapper.missingNode())
                     : previousDeployment(stack, previousState, region, accountId);
             JsonNode previousResources = previous.resources();
             JsonNode template = parseTemplate(templateBody);
@@ -3245,8 +3245,8 @@ public class CloudFormationService implements ResourceProvider {
             // What the previous template resolved to under the deployment it ran in, over the state
             // the update started from; null when that deployment is not known.
             CloudFormationTemplateEngine previousEngine = previous.engine();
-            rollbackDeployment = previousEngine == null ? null : new RollbackDeployment(previousResources, resources,
-                    comparedProperties, previousEngine, engineFor.apply(physicalIds, resourceAttrs), false);
+            rollbackDeployment = previousEngine == null ? null : new RollbackDeployment(previous, resources,
+                    comparedProperties, engineFor.apply(physicalIds, resourceAttrs), false);
 
             StackResource failedResource = null;
             if (resources.isObject()) {
@@ -3986,18 +3986,30 @@ public class CloudFormationService implements ResourceProvider {
             stack.setUpdateRollbackSnapshot(hasStoredSnapshot ? previousState : null);
             stack.setUpdateRollbackResourceIds(List.copyOf(owed));
             RollbackDeployment deployment = null;
-            if (hasStoredSnapshot) {
-                try {
+            Function<StackResource, String> failureReason = CloudFormationService::unsupportedRollbackReason;
+            try {
+                // Older retries could save a snapshot of the failed deployment itself. Replaying it would reapply that update.
+                if (hasStoredSnapshot && previousState.storedByFailedUpdate()) {
                     PreviousDeployment previous = previousDeployment(stack, previousState, region, ownerAccount(stack));
                     if (previous.engine() != null) {
-                        deployment = new RollbackDeployment(previous.resources(), null, Map.of(), previous.engine(), null, true);
+                        deployment = new RollbackDeployment(previous, null, Map.of(), null, true);
+                    } else {
+                        failureReason = replayFailureReason("Could not rebuild the previous deployment: "
+                                + "the previous template or its conditions did not resolve");
                     }
-                } catch (Exception e) {
-                    LOG.errorv(e, "Could not build the previous deployment for stack {0}", stack.getStackName());
+                } else if (hasStoredSnapshot) {
+                    LOG.infov("Stack {0} skips replay of previous properties because its snapshot lacks the failed update marker",
+                            stack.getStackName());
+                    failureReason = replayFailureReason("Previous properties were not replayed: "
+                            + "the stored snapshot was not saved by the failed update");
                 }
+            } catch (Exception e) {
+                LOG.errorv(e, "Could not build the previous deployment for stack {0}", stack.getStackName());
+                String cause = Objects.requireNonNullElse(e.getMessage(), e.getClass().getSimpleName());
+                failureReason = replayFailureReason("Could not rebuild the previous deployment: " + cause);
             }
             List<String> rollbackFailures = rollbackUpdatedResources(
-                    stack, previousState.resources(), owed, region, deployment);
+                    stack, previousState.resources(), owed, region, deployment, failureReason);
             stack.setUpdateRollbackResourceIds(List.copyOf(rollbackFailures));
             finishUpdateRollback(stack, region, previousState, rollbackFailures,
                     forceRollback && !skips.isEmpty() ? FORCED_ROLLBACK_COMPLETE_REASON : null, false);
@@ -4057,7 +4069,8 @@ public class CloudFormationService implements ResourceProvider {
         stack.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
 
         List<String> rollbackFailures = rollbackUpdatedResources(
-                stack, previousState.resources(), attemptedResourceIds, region, deployment);
+                stack, previousState.resources(), attemptedResourceIds, region, deployment,
+                CloudFormationService::unsupportedRollbackReason);
         finishUpdateRollback(stack, region, previousState, rollbackFailures, null, true);
     }
 
@@ -4123,7 +4136,7 @@ public class CloudFormationService implements ResourceProvider {
             String reason = "The following resource(s) failed to roll back: ["
                     + String.join(", ", rollbackFailures) + "].";
             if (reportsCleanup) {
-                stack.setUpdateRollbackSnapshot(previousState);
+                stack.setUpdateRollbackSnapshot(previousState.storedByTheFailedUpdate());
             }
             stack.setUpdateRollbackResourceIds(owedResourceIds);
             stack.setStatusReason(reason);
@@ -4135,38 +4148,72 @@ public class CloudFormationService implements ResourceProvider {
         persistStack(stack);
     }
 
-    record RollbackDeployment(JsonNode previousResources, JsonNode attemptedResources, Map<String, JsonNode[]> comparedProperties,
-                              CloudFormationTemplateEngine previousEngine, CloudFormationTemplateEngine attemptedEngine,
-                              boolean retry) {}
+    record RollbackDeployment(PreviousDeployment previous, JsonNode attemptedResources, Map<String, JsonNode[]> comparedProperties,
+                              CloudFormationTemplateEngine attemptedEngine, boolean retry) {}
 
     /**
      * Replay resolves the previous properties again, so anything read live at that point could target another
      * resource or restore a newer value than the one the update replaced: {@code Fn::GetStackOutput} and
-     * {@code Fn::ImportValue} in the raw properties, and a dynamic reference anywhere in them once intrinsics are
-     * resolved (a parameter, mapping or {@code Fn::Sub} can carry one). Such a resource, or one whose properties no
-     * longer resolve, is not replayed.
+     * {@code Fn::ImportValue} in the raw properties or in the Mappings entries a {@code Fn::FindInMap} of the
+     * properties reads. A non-literal map name checks all of Mappings, a non-literal later key the level
+     * reached so far, and a {@code Fn::FindInMap} inside the arguments or in the entry reached checks all of Mappings.
+     * Also a dynamic reference anywhere in the properties once intrinsics are resolved (a parameter, mapping or
+     * {@code Fn::Sub} can carry one). Such a resource, or one whose properties no longer resolve, is not replayed.
+     * AWS forbids intrinsic functions in Mappings (CloudFormation User Guide, Mappings syntax). Floci resolves
+     * them, so replaying a {@code Fn::FindInMap} against a mapping with an external lookup could read a new value.
      */
     private boolean canRestorePreviousProperties(StackResource previous, StackResource resource, RollbackDeployment deployment) {
         if (deployment == null) {
             return false;
         }
-        JsonNode previousProperties = deployment.previousResources().path(resource.getLogicalId()).path("Properties");
+        JsonNode previousProperties = deployment.previous().resources().path(resource.getLogicalId()).path("Properties");
         boolean retryingFailedResource = deployment.retry() && "UPDATE_FAILED".equals(resource.getStatus());
         if (!("UPDATE_COMPLETE".equals(resource.getStatus()) || retryingFailedResource)
                 || !resource.getResourceType().equals(previous.getResourceType()) || !dispatcher.rollsBackByPreviousProperties(previous)
                 || !ProvisionContext.isUpdate(previous.getPhysicalId()) || !previous.getPhysicalId().equals(resource.getPhysicalId())
-                || CloudFormationTemplateEngine.containsGetStackOutput(previousProperties)
-                || !previousProperties.findValues("Fn::ImportValue").isEmpty()) {
+                || containsExternalLookup(previousProperties)
+                || findInMapReadsExternalLookup(previousProperties, deployment.previous().mappings())) {
             return false;
         }
         try {
-            JsonNode resolved = deployment.previousEngine().resolveNodeWithoutDynamicReferences(previousProperties);
+            JsonNode resolved = deployment.previous().engine().resolveNodeWithoutDynamicReferences(previousProperties);
             return !CfnDynamicReferences.holdsDynamicReference(resolved.toString());
         } catch (RuntimeException e) {
             LOG.warnv("Could not resolve the previous properties of {0} for rollback: {1}",
                     resource.getLogicalId(), e.getMessage());
             return false;
         }
+    }
+
+    private static boolean findInMapReadsExternalLookup(JsonNode properties, JsonNode mappings) {
+        for (JsonNode args : properties.findValues("Fn::FindInMap")) {
+            JsonNode scope = mappings;
+            for (int i = 0; i < 3; i++) {
+                JsonNode key = args.isArray() ? args.path(i) : null;
+                if (key != null && key.isTextual() && !scope.path(key.asText()).isMissingNode()) {
+                    scope = scope.path(key.asText());
+                } else if (key != null && key.isTextual()) {
+                    scope = null;
+                    break;
+                } else {
+                    break;
+                }
+            }
+            boolean chained = !args.findValues("Fn::FindInMap").isEmpty()
+                    || (scope != null && !scope.findValues("Fn::FindInMap").isEmpty());
+            if (chained ? containsExternalLookup(mappings) : scope != null && containsExternalLookup(scope)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Function<StackResource, String> replayFailureReason(String message) {
+        return resource -> dispatcher.rollsBackByPreviousProperties(resource) ? message : unsupportedRollbackReason(resource);
+    }
+
+    private static boolean containsExternalLookup(JsonNode node) {
+        return CloudFormationTemplateEngine.containsGetStackOutput(node) || !node.findValues("Fn::ImportValue").isEmpty();
     }
 
     private boolean restoreByPreviousProperties(Stack stack, StackResource resource, StackResource previous,
@@ -4176,14 +4223,15 @@ public class CloudFormationService implements ResourceProvider {
         }
         String id = resource.getLogicalId();
         String type = resource.getResourceType();
-        JsonNode props = deployment.previousEngine().omitNoValue(deployment.previousResources().path(id).path("Properties"));
+        PreviousDeployment prior = deployment.previous();
+        JsonNode props = prior.engine().omitNoValue(prior.resources().path(id).path("Properties"));
         JsonNode attempted = deployment.retry() ? null
                 : deployment.attemptedEngine().omitNoValue(deployment.attemptedResources().path(id).path("Properties"));
         JsonNode[] compared = deployment.comparedProperties().get(id);
         PropertyChanges changes = PropertyChanges.between(type, true, attempted, props,
                 compared == null ? null : compared[1], compared == null ? null : compared[0], false);
         StackResource result = dispatcher.provisionPreviousProperties(previous, props.isMissingNode() ? null : props,
-                deployment.previousEngine(), region, ownerAccount(stack), stack.getStackName(),
+                prior.engine(), region, ownerAccount(stack), stack.getStackName(),
                 event -> addEvent(stack, id, event.getPhysicalResourceId(), type,
                         event.getResourceStatus(), event.getResourceStatusReason()),
                 attempted, changes, stack.getDelegatedRoleBoundaryArn(), deployment.attemptedEngine());
@@ -4196,11 +4244,15 @@ public class CloudFormationService implements ResourceProvider {
         return true;
     }
 
+    private static String unsupportedRollbackReason(StackResource resource) {
+        return "Rollback is not implemented for " + resource.getResourceType();
+    }
+
     private List<String> rollbackUpdatedResources(
             Stack stack,
             Map<String, StackResource> previousResources,
             Set<String> attemptedResourceIds,
-            String region, RollbackDeployment deployment) {
+            String region, RollbackDeployment deployment, Function<StackResource, String> failureReason) {
         // Dependents first, in the template's order rather than the map's, as the update cleanup
         // walks it: a resource the update added sits after the resources that depend on it, so
         // reversing the map would delete a subnet the update moved a load balancer onto before the
@@ -4254,8 +4306,7 @@ public class CloudFormationService implements ResourceProvider {
                             "Resource update rolled back");
                 } else if (resource.getStatus() != null
                         && resource.getStatus().startsWith("UPDATE_")) {
-                    String reason = "Rollback is not implemented for "
-                            + resource.getResourceType();
+                    String reason = failureReason.apply(resource);
                     failures.add(resource.getLogicalId());
                     resource.setStatus("UPDATE_FAILED");
                     resource.setStatusReason(reason);
@@ -4405,7 +4456,7 @@ public class CloudFormationService implements ResourceProvider {
         return existing;
     }
 
-    private record PreviousDeployment(JsonNode resources, CloudFormationTemplateEngine engine) {}
+    private record PreviousDeployment(JsonNode resources, CloudFormationTemplateEngine engine, JsonNode mappings) {}
 
     private PreviousDeployment previousDeployment(Stack stack, StackUpdateSnapshot previousState,
                                                   String region, String accountId) {
@@ -4416,7 +4467,7 @@ public class CloudFormationService implements ResourceProvider {
         Map<String, Boolean> conditions = template.isMissingNode() ? null
                 : previousConditions(stack, template, params, region, accountId);
         if (conditions == null) {
-            return new PreviousDeployment(objectMapper.missingNode(), null);
+            return new PreviousDeployment(objectMapper.missingNode(), null, objectMapper.missingNode());
         }
         Map<String, String> physicalIds = new LinkedHashMap<>();
         Map<String, Map<String, String>> attributes = new LinkedHashMap<>();
@@ -4424,7 +4475,8 @@ public class CloudFormationService implements ResourceProvider {
         attributes.replaceAll((logicalId, resourceAttributes) -> new HashMap<>(resourceAttributes));
         CloudFormationTemplateEngine engine = deploymentEngine(stack, region, accountId, params, physicalIds, attributes,
                 conditions, templateMappings(template), parameterTypes(template), template.path("Resources"));
-        return new PreviousDeployment(previousResources(template, conditions), engine);
+        return new PreviousDeployment(previousResources(template, conditions), engine,
+                template.path("Mappings"));
     }
 
     private static void collectResourceReferences(Map<String, StackResource> resources, Map<String, String> physicalIds,
