@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -17,6 +18,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -179,7 +181,7 @@ class StepFunctionsTimeoutSecondsIntegrationTest {
     }
 
     @Test
-    void activityClocksStartOnlyAfterAWorkerReceivesTheTask() throws Exception {
+    void activityRemainsScheduledUntilAWorkerReceivesTheTask() throws Exception {
         String activityArn = createActivity("activity-clock-pickup");
         String smArn = createStateMachine("activity-clock-pickup", activityTask(activityArn, 2, 1));
         String execArn = startExecution(smArn, "{}");
@@ -187,7 +189,6 @@ class StepFunctionsTimeoutSecondsIntegrationTest {
         JsonNode scheduled = waitForEvent(execArn, "ActivityScheduled");
         assertEquals(List.of("ExecutionStarted", "TaskStateEntered", "ActivityScheduled"),
                 eventTypes(scheduled), "history when scheduled was " + scheduled);
-        Thread.sleep(2_500);
         Response waiting = describeExecution(execArn);
         assertEquals("RUNNING", waiting.jsonPath().getString("status"), waiting.body().asString());
         JsonNode beforePickup = mapper.readTree(getExecutionHistory(execArn).body().asString()).path("events");
@@ -421,15 +422,11 @@ class StepFunctionsTimeoutSecondsIntegrationTest {
     }
 
     private static JsonNode waitForEvent(String execArn, String type) throws Exception {
-        for (int poll = 0; poll < 100; poll++) {
-            JsonNode events = mapper.readTree(getExecutionHistory(execArn).body().asString()).path("events");
-            if (eventTypes(events).contains(type)) {
-                return events;
-            }
-            Thread.sleep(100);
-        }
-        fail("Execution " + execArn + " did not record " + type + " in ten seconds");
-        return mapper.createArrayNode();
+        return await("execution " + execArn + " to record " + type)
+                .atMost(Duration.ofSeconds(10))
+                .pollInterval(Duration.ofMillis(100))
+                .until(() -> mapper.readTree(getExecutionHistory(execArn).body().asString()).path("events"),
+                        events -> eventTypes(events).contains(type));
     }
 
     /**

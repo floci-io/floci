@@ -84,7 +84,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     private record PendingTask(String accountId, String resourceArn, String executionArn,
                                CompletableFuture<JsonNode> future, CompletableFuture<Long> activityPickup,
-                               TaskResult result) {}
+                               TaskResult result) {
+        PendingTask withResult(TaskResult newResult) {
+            return new PendingTask(accountId, resourceArn, executionArn, future, activityPickup, newResult);
+        }
+    }
 
     private record QueuedActivityTask(BlockingQueue<ActivityTask> queue, ActivityTask task) {}
 
@@ -225,9 +229,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             activityQueues.clear();
             queuedActivityTasks.clear();
             pendingTaskTokens.replaceAll((token, task) -> task.result() != null ? task
-                    : new PendingTask(task.accountId(), task.resourceArn(), task.executionArn(), task.future(),
-                            task.activityPickup(),
-                            new TaskResult(null,
+                    : task.withResult(new TaskResult(null,
                             new AslExecutor.FailStateException("States.TaskFailed", "StepFunctionsService cleared"))));
             pending = new HashMap<>(pendingTaskTokens);
             pendingTokensByExecution.clear();
@@ -1113,8 +1115,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     if (task == null || !arn.equals(task.executionArn()) || task.result() != null) {
                         continue;
                     }
-                    PendingTask stopped = new PendingTask(task.accountId(), task.resourceArn(), task.executionArn(),
-                            task.future(), task.activityPickup(),
+                    PendingTask stopped = task.withResult(
                             new TaskResult(null, new AslExecutor.ExecutionAbortedException()));
                     pendingTaskTokens.put(token, stopped);
                     stoppedTasks.add(stopped);
@@ -1603,9 +1604,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     CompletableFuture<JsonNode> claimPendingTask(String token, TaskResult result) {
         synchronized (this) {
             PendingTask pending = requirePendingTask(token);
-            pendingTaskTokens.put(token, new PendingTask(pending.accountId(), pending.resourceArn(),
-                    pending.executionArn(),
-                    pending.future(), pending.activityPickup(), result));
+            pendingTaskTokens.put(token, pending.withResult(result));
             unindexPendingToken(token, pending);
             taskHeartbeatNanos.remove(token);
             rememberClosed(token, pending);

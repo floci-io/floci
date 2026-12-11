@@ -12,6 +12,7 @@ import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
+import io.floci.aws.testing.ThreadStates;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -219,7 +220,7 @@ class AslExecutorExecutionBudgetTest {
         executor.executeAsync(stateMachine, execution, history, (updated, events) -> completed.countDown());
         try {
             assertTrue(enqueued.await(2, TimeUnit.SECONDS));
-            Thread.sleep(100);
+            assertEquals(Thread.State.WAITING, ThreadStates.awaitParkedOrDone(history.runningThread));
             assertEquals(0, expiryChecks.get(), "an unbounded wait should not repeatedly check expiry");
         } finally {
             if (enqueued.getCount() == 0 && completed.getCount() != 0) {
