@@ -1,17 +1,12 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.model.Container;
-import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
-import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
-import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
-import io.floci.aws.testing.TestImages;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
@@ -24,7 +19,6 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
-import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.TransitGateway;
 import software.amazon.awssdk.services.ram.RamClient;
 
@@ -83,8 +77,6 @@ class TransitGatewayDockerNightlyIntegrationTest {
     @Inject ContainerBuilder builder;
     @Inject DockerClient docker;
 
-    /** A stand-in workload: its container, and where it is. */
-    private record Workload(String containerId, String accountId, String vpcId, String subnetId, String address) {}
 
     @BeforeEach
     void requireLinuxDocker() {
@@ -94,7 +86,8 @@ class TransitGatewayDockerNightlyIntegrationTest {
     @Test
     void attachedVpcsReachEachOtherAsTheRouteTablesSay() throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
-        List<Workload> workloads = new ArrayList<>();
+        VpcWorkloads workloads = new VpcWorkloads(ec2, networks, firewall, lifecycle, builder, docker, "floci-tgw-it-",
+                "tgw-it");
         List<Runnable> cleanup = new ArrayList<>();
         Ec2Client owner = AwsTestClients.create(Ec2Client.builder(), OWNER, Region.of(REGION), endpoint);
         Ec2Client consumer = AwsTestClients.create(Ec2Client.builder(), CONSUMER, Region.of(REGION), endpoint);
@@ -153,49 +146,49 @@ class TransitGatewayDockerNightlyIntegrationTest {
             route(owner, vpcC, CIDR_A, tgw);
             route(owner, vpcC, CIDR_B, tgw);
             ec2.awaitRouterUpdates();
-            assertEquals(List.of(tgw), routers(), "one router per gateway");
+            assertEquals(List.of(tgw), routers(workloads), "one router per gateway");
 
-            Workload a = workload("a-" + suffix, OWNER, vpcA, subnetA, workloads);
-            Workload b = workload("b-" + suffix, CONSUMER, vpcB, subnetB, workloads);
-            Workload c = workload("c-" + suffix, OWNER, vpcC, subnetC, workloads);
-            program(a);
-            program(b);
-            program(c);
+            VpcWorkloads.Workload a = workloads.start("a-" + suffix, OWNER, REGION, vpcA, subnetA);
+            VpcWorkloads.Workload b = workloads.start("b-" + suffix, CONSUMER, REGION, vpcB, subnetB);
+            VpcWorkloads.Workload c = workloads.start("c-" + suffix, OWNER, REGION, vpcC, subnetC);
+            workloads.program(a);
+            workloads.program(b);
+            workloads.program(c);
 
             // Each side sees the other's own address: no NAT on the way.
-            assertEquals(a.address(), seen(fetch(a, b)));
-            assertEquals(b.address(), seen(fetch(b, a)));
-            assertEquals(c.address(), seen(fetch(c, a)));
+            assertEquals(a.address(), VpcWorkloads.seen(workloads.fetch(a, b)));
+            assertEquals(b.address(), VpcWorkloads.seen(workloads.fetch(b, a)));
+            assertEquals(c.address(), VpcWorkloads.seen(workloads.fetch(c, a)));
             // C's table has no route to B.
-            assertNotEquals(0, fetch(c, b).exitCode(), "C reached B without a route to it in its table");
+            assertNotEquals(0, workloads.fetch(c, b).exitCode(), "C reached B without a route to it in its table");
 
             // A blackhole drops C's traffic to A.
             owner.replaceTransitGatewayRoute(r -> r.transitGatewayRouteTableId(rt2).destinationCidrBlock(CIDR_A)
                     .blackhole(true));
             ec2.awaitRouterUpdates();
-            assertNotEquals(0, fetch(c, a).exitCode(), "C reached A through a blackhole");
+            assertNotEquals(0, workloads.fetch(c, a).exitCode(), "C reached A through a blackhole");
             owner.replaceTransitGatewayRoute(r -> r.transitGatewayRouteTableId(rt2).destinationCidrBlock(CIDR_A)
                     .transitGatewayAttachmentId(attachA));
             ec2.awaitRouterUpdates();
-            assertEquals(c.address(), seen(fetch(c, a)));
+            assertEquals(c.address(), VpcWorkloads.seen(workloads.fetch(c, a)));
 
             // Without an association, C's traffic goes nowhere.
             owner.disassociateTransitGatewayRouteTable(r -> r.transitGatewayRouteTableId(rt2)
                     .transitGatewayAttachmentId(attachC));
             ec2.awaitRouterUpdates();
-            assertNotEquals(0, fetch(c, a).exitCode(), "C reached A without an association");
-            assertEquals(a.address(), seen(fetch(a, b)));
+            assertNotEquals(0, workloads.fetch(c, a).exitCode(), "C reached A without an association");
+            assertEquals(a.address(), VpcWorkloads.seen(workloads.fetch(a, b)));
 
             // B's attachment deleted by its owner: B's route to the gateway stays, as a blackhole, and the router
             // leaves B's VPC.
             consumer.deleteTransitGatewayVpcAttachment(r -> r.transitGatewayAttachmentId(attachB));
             ec2.awaitRouterUpdates();
-            program(b);
-            assertEquals("blackhole " + CIDR_A, run(b, "ip -4 route show " + CIDR_A).stdout().trim());
-            assertNotEquals(0, fetch(a, b).exitCode(), "A reached B after its attachment was deleted");
+            workloads.program(b);
+            assertEquals("blackhole " + CIDR_A, workloads.run(b, "ip -4 route show " + CIDR_A).stdout().trim());
+            assertNotEquals(0, workloads.fetch(a, b).exitCode(), "A reached B after its attachment was deleted");
         } finally {
             // Attachments, routes and tables, then the gateway, subnets and VPCs, each with its network.
-            workloads.forEach(workload -> lifecycle.removeIfExists(workload.containerId()));
+            workloads.removeAll();
             for (Runnable step : cleanup.reversed()) {
                 try {
                     step.run();
@@ -207,7 +200,7 @@ class TransitGatewayDockerNightlyIntegrationTest {
                 }
             }
             ec2.awaitRouterUpdates();
-            assertEquals(List.of(), routers(), "the deleted gateway's router is gone");
+            assertEquals(List.of(), routers(workloads), "the deleted gateway's router is gone");
             owner.close();
             consumer.close();
             ownerRam.close();
@@ -224,70 +217,12 @@ class TransitGatewayDockerNightlyIntegrationTest {
 
     /** Routes {@code destination} from {@code vpcId}'s main table to the gateway. */
     private static void route(Ec2Client client, String vpcId, String destination, String tgw) {
-        String table = client.describeRouteTables(r -> r.filters(Filter.builder().name("vpc-id").values(vpcId).build(),
-                        Filter.builder().name("association.main").values("true").build()))
-                .routeTables().getFirst().routeTableId();
+        String table = VpcWorkloads.mainTable(client, vpcId);
         client.createRoute(r -> r.routeTableId(table).destinationCidrBlock(destination).transitGatewayId(tgw));
     }
 
-    /** A container on {@code vpcId}'s network serving, at {@code /cgi-bin/addr} on port 8080, its client's address. */
-    private Workload workload(String name, String accountId, String vpcId, String subnetId, List<Workload> workloads) {
-        String containerId = lifecycle.createAndStart(builder.newContainer(TestImages.BUSYBOX)
-                .withName("floci-tgw-it-" + name)
-                .withEntrypoint(List.of("sh", "-c"))
-                .withCmd(List.of("mkdir -p /www/cgi-bin"
-                        + " && printf '#!/bin/sh\\necho Content-Type: text/plain\\necho\\necho $REMOTE_ADDR\\n'"
-                        + " > /www/cgi-bin/addr && chmod +x /www/cgi-bin/addr && exec httpd -f -p 8080 -h /www"))
-                .build()).containerId();
-        String address = null;
-        try {
-            assertEquals(true, networks.attachContainer(accountId, REGION, vpcId, containerId));
-            String network = networks.networkNameFor(accountId, REGION, vpcId).orElseThrow();
-            address = docker.inspectContainerCmd(containerId).exec().getNetworkSettings().getNetworks().get(network)
-                    .getIpAddress();
-        } finally {
-            workloads.add(new Workload(containerId, accountId, vpcId, subnetId, address));
-        }
-        return workloads.getLast();
-    }
-
-    /** Gives {@code workload} its subnet's routes, as an EC2 instance gets them. */
-    private void program(Workload workload) {
-        List<VpcRoutes.Entry> routes = RequestScopes.callAs(workload.accountId(), REGION,
-                () -> VpcRoutes.resolve("test workload", workload.accountId(), REGION,
-                        VpcRoutes.applicableTables(workload.vpcId(), List.of(workload.subnetId()),
-                                ec2.describeRouteTables(workload.accountId(), REGION, List.of(),
-                                        Map.of("vpc-id", List.of(workload.vpcId())))),
-                        ec2, true));
-        ContainerExec.Result result = firewall.runInNamespace(workload.containerId(),
-                VpcRoutes.script(routes, List.of()), 60);
-        assertEquals(0, result.exitCode(), result.summary());
-    }
-
-    private ContainerExec.Result fetch(Workload from, Workload to) {
-        return run(from, "wget -q -T 5 -O - http://" + to.address() + ":8080/cgi-bin/addr");
-    }
-
-    /** The client address a workload answered with; its {@code httpd} writes an IPv4 one as IPv6-mapped. */
-    private static String seen(ContainerExec.Result fetched) {
-        assertEquals(0, fetched.exitCode(), fetched.summary());
-        return fetched.stdout().trim().replaceAll("^\\[(::ffff:)?|]$", "");
-    }
-
-    private ContainerExec.Result run(Workload workload, String command) {
-        return ContainerExec.run(docker, workload.containerId(), new String[]{"sh", "-c", command}, 30);
-    }
-
     /** The gateways this deployment's routers serve. */
-    private List<String> routers() {
-        return docker.listContainersCmd().withShowAll(true)
-                .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, TransitGatewayRouters.COMPONENT))
-                .exec().stream()
-                .map(Container::getLabels)
-                .filter(labels -> labels.get(TransitGatewayRouters.GATEWAY_LABEL) != null
-                        && "tgw-it".equals(labels.get("floci_namespace")))
-                .map(labels -> labels.get(TransitGatewayRouters.GATEWAY_LABEL))
-                .sorted()
-                .toList();
+    private static List<String> routers(VpcWorkloads workloads) {
+        return workloads.routers(TransitGatewayRouters.COMPONENT, TransitGatewayRouters.GATEWAY_LABEL);
     }
 }
