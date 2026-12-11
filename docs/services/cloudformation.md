@@ -298,7 +298,7 @@ cross-resource references.
 <!-- floci:cfn-types:end -->
 
 All other resource types are accepted without error and assigned a synthetic physical ID (with an
-`arn:aws:stub:::<logicalId>` ARN attribute), so templates with unsupported types still reach
+`arn:<partition>:stub:::<logicalId>` ARN attribute), so templates with unsupported types still reach
 `CREATE_COMPLETE` rather than failing. Nothing is created for such a resource, so each one is
 logged at `WARN` and carries a resource status reason saying so, which `DescribeStackEvents`
 returns:

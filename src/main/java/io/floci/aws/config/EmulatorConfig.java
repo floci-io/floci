@@ -3156,7 +3156,7 @@ public interface EmulatorConfig {
 
         /**
          * Whether a resource whose type Floci has no provisioner for may be stubbed: a synthetic
-         * physical id, an {@code arn:aws:stub:::} ARN attribute and {@code CREATE_COMPLETE}.
+         * physical id, an {@code arn:<partition>:stub:::} ARN attribute and {@code CREATE_COMPLETE}.
          *
          * <p>Defaults to {@code true}, because Floci implements a fraction of the CloudFormation
          * registry and failing every other type would reject templates that are valid to AWS. The
