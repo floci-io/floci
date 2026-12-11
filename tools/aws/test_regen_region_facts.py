@@ -348,6 +348,17 @@ def test_regional_saml_urls_accept_native_markdown(tmp_path, partition, domain, 
     assert r.parse_saml_regional_sign_in_urls(guides)[partition] == f"https://{{region}}.signin.{domain}/saml"
 
 
+@pytest.mark.parametrize("url", [
+    "`https://{{region-code}}.signin.aws.amazon.com/saml",
+    "https://{{region-code}}.signin.aws.amazon.com/saml`",
+])
+def test_regional_saml_sign_in_rejects_an_unpaired_code_delimiter(url):
+    page, pattern = r.SAML_REGIONAL_SIGN_IN_SENTENCES["aws"]
+    document = f"sign-in URL format with the optional `region-code`.\n\n{url}\n"
+    with pytest.raises(ValueError, match="expected one value"):
+        r.parse_guide_sentence(document, pattern, page)
+
+
 @pytest.mark.parametrize("placeholder", ["{{region-code}", "{region-code}}"])
 def test_regional_saml_acs_rejects_unbalanced_replaceable_placeholders(placeholder):
     page, pattern = r.SAML_REGIONAL_ACS_SENTENCES["aws"]

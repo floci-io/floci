@@ -137,7 +137,8 @@ SAML_REGIONAL_ACS_SENTENCES = {
 # page calls the region code optional, the EUSC one required; the example after that sentence is the URL.
 SAML_REGIONAL_SIGN_IN = re.compile(
     r"sign-in URL format with the (?:optional|required)\s+(?:region-code|`region-code`)\s*\.\s*"
-    r"`?https://\s*" + SAML_REGION_PLACEHOLDER + r"\s*\.signin\.([a-z0-9.-]+?)/saml`?\s")
+    r"(?P<delimiter>`?)https://\s*" + SAML_REGION_PLACEHOLDER
+    + r"\s*\.signin\.(?P<value>[a-z0-9.-]+?)/saml(?P=delimiter)\s")
 SAML_REGIONAL_SIGN_IN_SENTENCES = {
     "aws": ("aws/id_roles_providers_create_saml_assertions.md", SAML_REGIONAL_SIGN_IN),
     "aws-eusc": ("eusc/id_roles_providers_create_saml_assertions.md", SAML_REGIONAL_SIGN_IN),
@@ -268,7 +269,8 @@ def parse_vpc_endpoint_exceptions(text: str) -> tuple[dict[str, list[str]], dict
 def parse_guide_sentence(text: str, sentence: re.Pattern[str], page: str) -> str:
     """The one value `sentence` states in a guide page; a page that lost the sentence, or states two
     different values with it, is an error rather than a guess."""
-    values = sorted({match.group(1).rstrip(".") for match in sentence.finditer(text)})
+    value_group = sentence.groupindex.get("value", 1)
+    values = sorted({match.group(value_group).rstrip(".") for match in sentence.finditer(text)})
     if len(values) != 1:
         raise ValueError(f"{page}: expected one value from /{sentence.pattern}/, found {values}")
     return values[0]
