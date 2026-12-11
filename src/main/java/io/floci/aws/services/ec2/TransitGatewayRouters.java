@@ -200,15 +200,6 @@ public class TransitGatewayRouters extends VpcRouters {
     record Tunnel(String attachmentId, String address, Cidr4 block, String routeTableId) {}
 
     /**
-     * The router's configuration, given its {@code tunnels}, one per routed attachment, in order ({@code tgw0},
-     * {@code tgw1}, ...): the tunnels; a routing table per route table, numbered from {@value #FIRST_TABLE} (past the kernel's own) in the
-     * order of their ids, with its routes; a rule sending what comes out of an associated attachment's tunnel to its
-     * table; and a forward policy letting through only tunnel to tunnel traffic from the sending attachment's block.
-     * A static route to an attachment that isn't routed is a blackhole; one whose destination reaches beyond the
-     * attachment's VPC block goes into its tunnel for what that block covers, unless a more specific route of the
-     * table covering the block takes it, and is a blackhole for the rest. Run again, it sets them up anew.
-     */
-    /**
      * The kernel routing table of the {@code index}th route table, from {@value #FIRST_TABLE}, past the kernel's own
      * tables 253 to 255 (default, main and local), which every packet's lookup reaches.
      */
@@ -217,6 +208,15 @@ public class TransitGatewayRouters extends VpcRouters {
         return number < 253 ? number : number + 3;
     }
 
+    /**
+     * The router's configuration, given its {@code tunnels}, one per routed attachment, in order ({@code tgw0},
+     * {@code tgw1}, ...): the tunnels; a routing table per route table ({@link #tableNumber}, in the order of their
+     * ids), with its routes; a rule sending what comes out of an associated attachment's tunnel to its table; and a
+     * forward policy letting through only tunnel to tunnel traffic from the sending attachment's block. A static route
+     * to an attachment that isn't routed is a blackhole; one whose destination reaches beyond the attachment's VPC
+     * block goes into its tunnel for what that block covers, unless a more specific route of the table covering the
+     * block takes it, and is a blackhole for the rest. Run again, it sets them up anew.
+     */
     static String script(List<Tunnel> tunnels, List<StaticRoute> routes, List<Propagation> propagations) {
         Map<String, Integer> tunnelOf = new LinkedHashMap<>();
         for (int i = 0; i < tunnels.size(); i++) {

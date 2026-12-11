@@ -170,35 +170,21 @@ public final class VpcRoutes {
                 } else if (isSet(route.getVpcPeeringConnectionId())) {
                     Optional<String> router = ec2Service.vpcPeeringRouterAddress(route.getVpcPeeringConnectionId(),
                             accountId != null ? accountId : table.getOwnerId(), region, table.getVpcId());
-                    if (router.isEmpty() || !isValidIpv4Address(router.get())) {
-                        if (blackhole(resolved, dest, null, blackholes)) {
-                            continue;
-                        }
-                        LOG.warnv("Cannot program route {0} for {1}: VPC peering connection {2} has no router: it is "
-                                        + "not active, or its VPCs have no Docker network to join",
-                                dest, programmedFor, route.getVpcPeeringConnectionId());
-                        continue;
-                    }
-                    String canonicalDest = Cidr4.parse(dest).map(Cidr4::toString).orElse(dest.trim());
-                    resolved.put(canonicalDest, new Entry(canonicalDest, router.get(), null, true));
+                    putThroughRouter(resolved, dest, router, blackholes, () -> LOG.warnv(
+                            "Cannot program route {0} for {1}: VPC peering connection {2} has no router: it is not "
+                                    + "active, or its VPCs have no Docker network to join",
+                            dest, programmedFor, route.getVpcPeeringConnectionId()));
                     continue;
                 } else if (isSet(route.getTransitGatewayId())) {
                     // A blackhole once the gateway has no available attachment in the table's VPC, as AWS shows it.
                     Optional<String> router = "blackhole".equals(route.getState()) ? Optional.empty()
                             : ec2Service.transitGatewayRouterAddress(route.getTransitGatewayId(),
                                     accountId != null ? accountId : table.getOwnerId(), region, table.getVpcId());
-                    if (router.isEmpty() || !isValidIpv4Address(router.get())) {
-                        if (blackhole(resolved, dest, null, blackholes)) {
-                            continue;
-                        }
-                        LOG.warnv("Cannot program route {0} for {1}: transit gateway {2} has no router on the VPC: it "
-                                        + "has no available attachment in it, fewer than two attachments to route "
-                                        + "between, or their VPCs have no Docker network to join",
-                                dest, programmedFor, route.getTransitGatewayId());
-                        continue;
-                    }
-                    String canonicalDest = Cidr4.parse(dest).map(Cidr4::toString).orElse(dest.trim());
-                    resolved.put(canonicalDest, new Entry(canonicalDest, router.get(), null, true));
+                    putThroughRouter(resolved, dest, router, blackholes, () -> LOG.warnv(
+                            "Cannot program route {0} for {1}: transit gateway {2} has no router on the VPC: it has no "
+                                    + "available attachment in it, fewer than two attachments to route between, or "
+                                    + "their VPCs have no Docker network to join",
+                            dest, programmedFor, route.getTransitGatewayId()));
                     continue;
                 } else if (isSet(route.getNetworkInterfaceId())) {
                     try {
@@ -243,6 +229,23 @@ public final class VpcRoutes {
         }
 
         return new ArrayList<>(resolved.values());
+    }
+
+    /**
+     * Puts the route to {@code destination} through the router of a VPC peering connection or a transit gateway at
+     * {@code router}, over its tunnel. Without a valid address: a blackhole when {@code blackholes} asks for them,
+     * otherwise {@code unprogrammable} logs why the route is left out.
+     */
+    private static void putThroughRouter(Map<String, Entry> resolved, String destination, Optional<String> router,
+            boolean blackholes, Runnable unprogrammable) {
+        if (router.isEmpty() || !isValidIpv4Address(router.get())) {
+            if (!blackhole(resolved, destination, null, blackholes)) {
+                unprogrammable.run();
+            }
+            return;
+        }
+        String canonical = Cidr4.parse(destination).map(Cidr4::toString).orElse(destination.trim());
+        resolved.put(canonical, new Entry(canonical, router.get(), null, true));
     }
 
     /** Records {@code destination} as a blackhole when {@code blackholes} asks for them; whether it did. */
