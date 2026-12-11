@@ -37,26 +37,22 @@ final class BedrockTokenCounter {
                     "input must specify exactly one of converse or invokeModel.", 400);
         }
         if (hasConverse) {
-            return countConverseTokens(input.path("converse"), objectMapper);
+            return countConverseTokens(input.path("converse"));
         }
         return countInvokeModelTokens(input.path("invokeModel"), objectMapper);
     }
 
-    private static int countConverseTokens(JsonNode converse, ObjectMapper objectMapper) {
+    private static int countConverseTokens(JsonNode converse) {
         if (!converse.isObject()) {
             throw new AwsException("ValidationException", "input.converse must be an object.", 400);
         }
-        JsonNode messages = converse.path("messages");
-        if (!messages.isArray() || messages.isEmpty()) {
-            throw new AwsException("ValidationException",
-                    "messages is required and must be a non-empty array.", 400);
-        }
+        JsonNode messages = BedrockRuntimeController.validateMessages(converse);
 
         int tokens = 0;
         JsonNode system = converse.path("system");
         if (system.isArray()) {
             for (JsonNode block : system) {
-                tokens += countContentBlock(block, objectMapper);
+                tokens += countContentBlock(block);
             }
         }
         for (JsonNode message : messages) {
@@ -67,17 +63,17 @@ final class BedrockTokenCounter {
             JsonNode content = message.path("content");
             if (content.isArray()) {
                 for (JsonNode block : content) {
-                    tokens += countContentBlock(block, objectMapper);
+                    tokens += countContentBlock(block);
                 }
             }
         }
         JsonNode toolConfig = converse.path("toolConfig");
         if (toolConfig.isObject()) {
-            tokens += countJsonTokens(toolConfig, objectMapper);
+            tokens += countJsonTokens(toolConfig);
         }
         JsonNode additionalFields = converse.path("additionalModelRequestFields");
         if (additionalFields.isObject() && !additionalFields.isEmpty()) {
-            tokens += countJsonTokens(additionalFields, objectMapper);
+            tokens += countJsonTokens(additionalFields);
         }
         return Math.max(1, tokens);
     }
@@ -105,16 +101,16 @@ final class BedrockTokenCounter {
 
         try {
             JsonNode parsed = objectMapper.readTree(decoded);
-            return Math.max(1, countInvokeModelJson(parsed, objectMapper));
+            return Math.max(1, countInvokeModelJson(parsed));
         } catch (Exception ignored) {
             // Non-JSON opaque model payload: estimate directly from UTF-8 text/byte length.
             return Math.max(1, estimateTextTokens(new String(decoded, StandardCharsets.UTF_8)));
         }
     }
 
-    private static int countInvokeModelJson(JsonNode payload, ObjectMapper objectMapper) {
+    private static int countInvokeModelJson(JsonNode payload) {
         if (!payload.isObject()) {
-            return countJsonTokens(payload, objectMapper);
+            return countJsonTokens(payload);
         }
         int tokens = 0;
         if (payload.hasNonNull("system")) {
@@ -123,7 +119,7 @@ final class BedrockTokenCounter {
                 tokens += estimateTextTokens(system.asString(""));
             } else if (system.isArray()) {
                 for (JsonNode block : system) {
-                    tokens += countContentBlock(block, objectMapper);
+                    tokens += countContentBlock(block);
                 }
             }
         }
@@ -135,7 +131,7 @@ final class BedrockTokenCounter {
                     tokens += estimateTextTokens(content.asString(""));
                 } else if (content.isArray()) {
                     for (JsonNode block : content) {
-                        tokens += countContentBlock(block, objectMapper);
+                        tokens += countContentBlock(block);
                     }
                 }
             }
@@ -147,15 +143,15 @@ final class BedrockTokenCounter {
             tokens += estimateTextTokens(payload.path("inputText").asString(""));
         }
         if (payload.path("tools").isArray()) {
-            tokens += countJsonTokens(payload.path("tools"), objectMapper);
+            tokens += countJsonTokens(payload.path("tools"));
         }
         if (tokens == 0) {
-            tokens = countJsonTokens(payload, objectMapper);
+            tokens = countJsonTokens(payload);
         }
         return tokens;
     }
 
-    private static int countContentBlock(JsonNode block, ObjectMapper objectMapper) {
+    private static int countContentBlock(JsonNode block) {
         if (block == null || block.isNull() || block.isMissingNode()) {
             return 0;
         }
@@ -163,7 +159,7 @@ final class BedrockTokenCounter {
             return estimateTextTokens(block.asString(""));
         }
         if (!block.isObject()) {
-            return countJsonTokens(block, objectMapper);
+            return countJsonTokens(block);
         }
         if (block.hasNonNull("text")) {
             return estimateTextTokens(block.path("text").asString(""));
@@ -189,7 +185,7 @@ final class BedrockTokenCounter {
         if (block.hasNonNull("video")) {
             return estimateMediaBlockTokens(block.path("video").path("source").path("bytes"));
         }
-        return countJsonTokens(block, objectMapper);
+        return countJsonTokens(block);
     }
 
     private static int estimateMediaBlockTokens(JsonNode bytesNode) {
@@ -201,7 +197,7 @@ final class BedrockTokenCounter {
         return Math.max(1, (approxBytes + BYTES_PER_MEDIA_TOKEN - 1) / BYTES_PER_MEDIA_TOKEN);
     }
 
-    private static int countJsonTokens(JsonNode node, ObjectMapper objectMapper) {
+    private static int countJsonTokens(JsonNode node) {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return 0;
         }
@@ -214,7 +210,7 @@ final class BedrockTokenCounter {
         if (node.isArray()) {
             int total = 0;
             for (JsonNode child : node) {
-                total += countJsonTokens(child, objectMapper);
+                total += countJsonTokens(child);
             }
             return total;
         }
@@ -224,7 +220,7 @@ final class BedrockTokenCounter {
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 total += estimateTextTokens(entry.getKey());
-                total += countJsonTokens(entry.getValue(), objectMapper);
+                total += countJsonTokens(entry.getValue());
             }
             return total;
         }

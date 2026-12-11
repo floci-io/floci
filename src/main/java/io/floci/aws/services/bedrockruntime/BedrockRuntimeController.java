@@ -115,7 +115,7 @@ public class BedrockRuntimeController {
         return new GenericEntity<>(stream::accept, StreamingOutput.class);
     }
 
-    private static JsonNode validateMessages(ObjectNode request) {
+    static JsonNode validateMessages(JsonNode request) {
         JsonNode messages = request.path("messages");
         if (!messages.isArray() || messages.isEmpty()) {
             throw new AwsException("ValidationException",
