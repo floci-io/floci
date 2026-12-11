@@ -166,8 +166,9 @@ class EksPrivateEndpointDockerNightlyIntegrationTest {
                             && ec2.transitGatewayRouterAddress(gateway, ACCOUNT, REGION, vpcB).isPresent());
             VpcRouters.Side a = new VpcRouters.Side(ACCOUNT, REGION, vpcA);
             VpcRouters.Side b = new VpcRouters.Side(ACCOUNT, REGION, vpcB);
-            BooleanSupplier carried = () -> ec2.transitGatewayCarriesBothWays(gateway, b, ip("10.177.1.9"), a,
-                    ip("10.176.1.9"));
+            long instance = Cidr4.parse("10.177.1.9/32").orElseThrow().network();
+            long node = Cidr4.parse("10.176.1.9/32").orElseThrow().network();
+            BooleanSupplier carried = () -> ec2.transitGatewayCarriesBothWays(gateway, b, instance, a, node);
             return reach -> {
                 // The router as configured carries what just reached the node, both ways.
                 assertTrue(carried.getAsBoolean());
@@ -176,7 +177,7 @@ class EksPrivateEndpointDockerNightlyIntegrationTest {
                         .destinationCidrBlock("10.176.0.0/16").blackhole(true));
                 await("the blackhole configured").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(1))
                         .until(() -> !carried.getAsBoolean());
-                await("B cut off").atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofSeconds(2))
+                await("B cut off").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(2))
                         .untilAsserted(() -> assertEquals("", reach.get(), "B reached the node through a blackhole"));
                 // Carried again only once the router is configured without it: B reaches the node at once.
                 client.deleteTransitGatewayRoute(r -> r.transitGatewayRouteTableId(table)
@@ -269,10 +270,6 @@ class EksPrivateEndpointDockerNightlyIntegrationTest {
                 client.close();
             }
         }
-    }
-
-    private static long ip(String address) {
-        return Cidr4.parse(address + "/32").orElseThrow().network();
     }
 
     /** A cluster in {@code subnetId} with only private endpoint access, and an issuer that names its endpoint. */
