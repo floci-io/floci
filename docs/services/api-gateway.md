@@ -446,10 +446,56 @@ handling; a hand-rolled signer must include it.
 > the full check.
 
 > [!NOTE]
-> Floci authenticates the caller but does not authorize the call: it does not evaluate
+> By default Floci authenticates the caller but does not authorize the call: it does not evaluate
 > `execute-api:Invoke` against the caller's IAM policies or a resource policy, so any validly
-> signed, known caller is let through. `principalOrgId` and `cognitoIdentity` are always null -
+> signed, known caller is let through. With IAM enforcement on, a REST API that has a resource
+> policy does authorize the call, see [Resource policies](#resource-policies); an API without
+> one, and every HTTP API, still lets any validly signed, known caller through.
+> `principalOrgId` and `cognitoIdentity` are always null -
 > Organizations membership and identity-pool federation are not modelled.
+
+### Resource Policies {#resource-policies}
+
+A REST API's `policy` is stored as it was sent and returned by `GetRestApi`. With
+[IAM enforcement](iam.md#iam-enforcement-mode) on it is also evaluated on the execute path, as
+`execute-api:Invoke` on the ARN of the method being called:
+`arn:aws:execute-api:<region>:<account>:<api-id>/<stage>/<VERB>/<path>`. `<VERB>` is the verb of
+the request, also on an `ANY` method, and `<path>` is the concrete request path. A `Resource` or
+`NotResource` in the short form `execute-api:/<stage>/<VERB>/<path>` stands for that ARN under the
+API that holds the policy; the stored policy is not rewritten.
+
+Who the caller is depends on the method's `authorizationType`:
+
+| Method | Caller | What has to allow the call |
+|---|---|---|
+| `AWS_IAM` | The signing IAM user, role session or account root, checked once the signature has been verified | The caller's own policies or the API's policy within the API's account, both across accounts. An explicit `Deny` in either refuses |
+| `NONE` | Anonymous, even when the request is signed | The API's policy alone, through a statement whose `Principal` is `"*"` |
+| `CUSTOM`, `COGNITO_USER_POOLS` | Not checked against the policy | The authorizer decides |
+
+The request carries the caller's address as `aws:SourceIp`, and a signed caller's principal keys
+such as `aws:PrincipalArn`, which is the role's ARN for a role session. `aws:SecureTransport`,
+`aws:SourceVpc` and `aws:SourceVpce` are not set, so a statement conditioned on one of them sees a
+request without that key.
+
+A refused call is answered with `403`, `x-amzn-ErrorType: AccessDeniedException` and the message
+under `Message`, with the account of the method's ARN masked to its last four digits, as measured
+on AWS (eu-west-1, 2026-10-02):
+
+```json
+{"Message":"User: arn:aws:sts::111122223333:assumed-role/reader/session is not authorized to perform: execute-api:Invoke on resource: arn:aws:execute-api:eu-west-1:********3333:abc123/v1/GET/x with an explicit deny in a resource-based policy"}
+```
+
+An anonymous caller is named `User: anonymous`. A call that no statement allows ends with
+`because no resource-based policy allows the execute-api:Invoke action` for an anonymous caller,
+and with the policy type IAM enforcement names for a signed one; those two endings were not
+measured on AWS. An `ACCESS_DENIED` (or `DEFAULT_4XX`) [gateway response](#gateway-responses)
+shapes the answer, with the message as `$context.error.messageString`. A request that fails
+authentication on an `AWS_IAM` method is answered as before, ahead of the policy.
+
+Not evaluated: an API without a policy, where any validly signed, known caller reaches an
+`AWS_IAM` method whatever its own policies say; HTTP and WebSocket APIs; private APIs and their
+VPC endpoint conditions; and every call while IAM enforcement is off. The local-dev `test` access
+key is not checked, as elsewhere under enforcement.
 
 ### Request Model Validation
 
