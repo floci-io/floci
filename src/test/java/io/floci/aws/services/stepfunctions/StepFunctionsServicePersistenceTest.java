@@ -35,6 +35,7 @@ import java.util.function.BiConsumer;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -155,7 +156,16 @@ class StepFunctionsServicePersistenceTest {
         ActivityTask task = assertTimeoutPreemptively(Duration.ofSeconds(5),
                 () -> beforeRestart.getActivityTask(activity.getActivityArn(), "worker"));
         String taskToken = task.getTaskToken();
-        List<HistoryEvent> expectedHistory = new ArrayList<>(beforeRestart.getExecutionHistory(started.getExecutionArn()));
+        List<HistoryEvent> liveHistory = beforeRestart.getExecutionHistory(started.getExecutionArn());
+        await().atMost(Duration.ofSeconds(5)).until(() -> {
+            synchronized (liveHistory) {
+                return "ActivityStarted".equals(liveHistory.getLast().getType());
+            }
+        });
+        List<HistoryEvent> expectedHistory;
+        synchronized (liveHistory) {
+            expectedHistory = new ArrayList<>(liveHistory);
+        }
         storage.flushAll();
         realExecutor.stop();
 

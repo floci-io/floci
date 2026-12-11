@@ -74,6 +74,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private final Map<String, BlockingQueue<ActivityTask>> activityQueues = new ConcurrentHashMap<>();
     private final Map<String, QueuedActivityTask> queuedActivityTasks = new HashMap<>();
     private final Map<String, PendingTask> pendingTaskTokens = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> pendingTokensByExecution = new HashMap<>();
     private int tokenResetsInProgress;
     // Only recent closures are classified as TaskTimedOut: five minutes, at most 1,024 tokens.
     // Evicted/older tokens remain InvalidToken. No task payloads are retained.
@@ -81,12 +82,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private static final long CLOSED_TOKEN_RETENTION_NANOS = TimeUnit.MINUTES.toNanos(5);
     private static final int MAX_CLOSED_TOKENS = 1024;
 
-    private record PendingTask(String accountId, String resourceArn,
-                               CompletableFuture<JsonNode> future, TaskResult result) {}
+    private record PendingTask(String accountId, String resourceArn, String executionArn,
+                               CompletableFuture<JsonNode> future, CompletableFuture<Long> activityPickup,
+                               TaskResult result) {
+        PendingTask withResult(TaskResult newResult) {
+            return new PendingTask(accountId, resourceArn, executionArn, future, activityPickup, newResult);
+        }
+    }
 
     private record QueuedActivityTask(BlockingQueue<ActivityTask> queue, ActivityTask task) {}
 
-    record TaskResult(JsonNode output, AslExecutor.FailStateException failure) {
+    record TaskResult(JsonNode output, RuntimeException failure) {
         JsonNode get() {
             if (failure != null) {
                 throw failure;
@@ -223,9 +229,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             activityQueues.clear();
             queuedActivityTasks.clear();
             pendingTaskTokens.replaceAll((token, task) -> task.result() != null ? task
-                    : new PendingTask(task.accountId(), task.resourceArn(), task.future(), new TaskResult(null,
+                    : task.withResult(new TaskResult(null,
                             new AslExecutor.FailStateException("States.TaskFailed", "StepFunctionsService cleared"))));
             pending = new HashMap<>(pendingTaskTokens);
+            pendingTokensByExecution.clear();
             closedTaskTokens.clear();
             taskHeartbeatNanos.clear();
         }
@@ -1098,6 +1105,29 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             return;
         }
         executionStore.put(arn, exec);
+        List<PendingTask> stoppedTasks = new ArrayList<>();
+        List<QueuedActivityTask> queuedTasks = new ArrayList<>();
+        synchronized (this) {
+            Set<String> tokens = pendingTokensByExecution.remove(arn);
+            if (tokens != null) {
+                for (String token : tokens) {
+                    PendingTask task = pendingTaskTokens.get(token);
+                    if (task == null || !arn.equals(task.executionArn()) || task.result() != null) {
+                        continue;
+                    }
+                    PendingTask stopped = task.withResult(
+                            new TaskResult(null, new AslExecutor.ExecutionAbortedException()));
+                    pendingTaskTokens.put(token, stopped);
+                    stoppedTasks.add(stopped);
+                    QueuedActivityTask queued = queuedActivityTasks.remove(token);
+                    if (queued != null) {
+                        queuedTasks.add(queued);
+                    }
+                }
+            }
+        }
+        queuedTasks.forEach(this::removeRetiredActivityTask);
+        stoppedTasks.forEach(task -> task.result().complete(task.future()));
         if (StepFunctionsEventPublisher.isStandard(exec)) {
             eventPublisher.emitStatusChange(exec);
         }
@@ -1313,7 +1343,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     }
                     queuedActivityTasks.remove(task.getTaskToken());
                     PendingTask pending = pendingTaskTokens.get(task.getTaskToken());
-                    if (pending != null && pending.result() == null && activityArn.equals(pending.resourceArn())) {
+                    if (pending != null && pending.result() == null && activityArn.equals(pending.resourceArn())
+                            && executionStillRunning(pending.accountId(), pending.executionArn())) {
+                        long pickedUpAt = System.nanoTime();
+                        taskHeartbeatNanos.put(task.getTaskToken(), pickedUpAt);
+                        pending.activityPickup().complete(pickedUpAt);
                         return task;
                     }
                 }
@@ -1321,6 +1355,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
+        }
+    }
+
+    private boolean executionStillRunning(String accountId, String executionArn) {
+        if (executionArn == null || executionStore == null) {
+            return true;
+        }
+        Optional<Execution> execution = AccountAwareStorageBackend.getInAccount(executionStore,
+                accountId, executionArn);
+        if (execution.isEmpty()) {
+            return false;
+        }
+        synchronized (execution.get()) {
+            return "RUNNING".equals(execution.get().getStatus());
         }
     }
 
@@ -1342,19 +1390,44 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     public CompletableFuture<JsonNode> registerPendingToken(String token, String accountId, String resourceArn) {
+        return registerPendingToken(token, accountId, resourceArn, null);
+    }
+
+    public CompletableFuture<JsonNode> registerPendingToken(String token, String accountId,
+                                                            String resourceArn, String executionArn) {
         Objects.requireNonNull(accountId);
         QualifiedStateMachineArn qualified = parseQualifiedStateMachineArn(Objects.requireNonNull(resourceArn));
         String authorizationArn = qualified == null ? resourceArn : qualified.baseArn();
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
+        CompletableFuture<Long> activityPickup = AwsArnUtils.isArnFor(authorizationArn, "states")
+                && AwsArnUtils.parse(authorizationArn).resource().startsWith("activity:")
+                ? new CompletableFuture<>() : null;
         synchronized (this) {
             if (tokenResetsInProgress == 0) {
-                pendingTaskTokens.put(token, new PendingTask(accountId, authorizationArn, future, null));
+                if (!executionStillRunning(accountId, executionArn)) {
+                    future.completeExceptionally(new AslExecutor.ExecutionAbortedException());
+                    return future;
+                }
+                PendingTask previous = pendingTaskTokens.put(token,
+                        new PendingTask(accountId, authorizationArn, executionArn, future, activityPickup, null));
+                unindexPendingToken(token, previous);
+                if (executionArn != null) {
+                    pendingTokensByExecution.computeIfAbsent(executionArn, key -> new HashSet<>()).add(token);
+                }
                 taskHeartbeatNanos.put(token, System.nanoTime());
                 return future;
             }
         }
         future.completeExceptionally(new AslExecutor.FailStateException("States.TaskFailed", "StepFunctionsService cleared"));
         return future;
+    }
+
+    /** Completed when GetActivityTask selects this token for a worker. */
+    CompletableFuture<Long> activityPickup(String token) {
+        synchronized (this) {
+            PendingTask pending = pendingTaskTokens.get(token);
+            return pending != null ? pending.activityPickup() : null;
+        }
     }
 
     @Override
@@ -1401,9 +1474,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     /**
-     * When the token last showed progress: the moment its task was scheduled, then every
-     * SendTaskHeartbeat that named it. A token that is no longer pending reads as having just
-     * reported, so a task whose result already arrived is never failed on a heartbeat gap.
+     * When the token last showed progress: registration for a callback task, pickup for an
+     * Activity task, then every SendTaskHeartbeat. A closed token reads as having just reported,
+     * so a result already claimed is never failed on a heartbeat gap.
      */
     public long lastTaskHeartbeatNanos(String taskToken) {
         Long reportedAt = taskToken != null ? taskHeartbeatNanos.get(taskToken) : null;
@@ -1427,9 +1500,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             }
             if (now >= executionDeadlineNanos) {
                 expired = TokenTimeout.EXECUTION;
-            } else if (now >= timeoutDeadlineNanos) {
+            } else if ((pending.activityPickup() == null || pending.activityPickup().isDone())
+                    && now >= timeoutDeadlineNanos) {
                 expired = TokenTimeout.TASK;
-            } else if (heartbeatSeconds > 0 && now >= lastTaskHeartbeatNanos(taskToken)
+            } else if (heartbeatSeconds > 0
+                    && (pending.activityPickup() == null || pending.activityPickup().isDone())
+                    && now >= lastTaskHeartbeatNanos(taskToken)
                     + TimeUnit.SECONDS.toNanos(heartbeatSeconds)) {
                 expired = TokenTimeout.HEARTBEAT;
             } else {
@@ -1455,12 +1531,26 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             return null;
         }
         PendingTask pending = pendingTaskTokens.remove(taskToken);
+        unindexPendingToken(taskToken, pending);
         taskHeartbeatNanos.remove(taskToken);
         QueuedActivityTask queued = queuedActivityTasks.remove(taskToken);
         if (pending != null) {
             rememberClosed(taskToken, pending);
         }
         return queued;
+    }
+
+    private void unindexPendingToken(String token, PendingTask pending) {
+        if (pending == null || pending.executionArn() == null) {
+            return;
+        }
+        Set<String> tokens = pendingTokensByExecution.get(pending.executionArn());
+        if (tokens != null) {
+            tokens.remove(token);
+            if (tokens.isEmpty()) {
+                pendingTokensByExecution.remove(pending.executionArn());
+            }
+        }
     }
 
     private void removeRetiredActivityTask(QueuedActivityTask queued) {
@@ -1484,7 +1574,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         PendingTask pending = token == null ? null : pendingTaskTokens.get(token);
         if (pending != null) {
             requireTokenScope(pending.accountId(), pending.resourceArn(), accountId, regionResolver.getRegion());
-            if (pending.result() != null) {
+            if (pending.result() != null
+                    || !executionStillRunning(pending.accountId(), pending.executionArn())) {
                 throw new AwsException("TaskTimedOut", "The associated task has already been closed.", 400);
             }
             return pending;
@@ -1513,8 +1604,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     CompletableFuture<JsonNode> claimPendingTask(String token, TaskResult result) {
         synchronized (this) {
             PendingTask pending = requirePendingTask(token);
-            pendingTaskTokens.put(token, new PendingTask(pending.accountId(), pending.resourceArn(),
-                    pending.future(), result));
+            pendingTaskTokens.put(token, pending.withResult(result));
+            unindexPendingToken(token, pending);
             taskHeartbeatNanos.remove(token);
             rememberClosed(token, pending);
             return pending.future();
