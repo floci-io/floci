@@ -194,6 +194,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             + "domain name can only be accomplished through API Gateway's V2 DomainName interface. Currently, "
             + "WebSocket APIs can only be attached to a domain name with other WebSocket APIs. This must also occur "
             + "through API Gateway's V2 DomainName interface.";
+    /** The patch paths UpdateBasePathMapping takes, as AWS lists them when it refuses another. */
+    private static final String BASE_PATH_MAPPING_PATCH_PATHS = "[/basePath, /restapiId, /stage]";
     /** What AWS answers for a v2 domain created or updated with the EDGE endpoint type. */
     private static final String V2_EDGE_ENDPOINT_TYPE_MESSAGE =
             "EDGE endpoint type is not supported for APIGatewayV2 domainName";
@@ -3386,6 +3388,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         // only applied once the whole patch is known to be good.
         String newRestApiId = mapping.getRestApiId();
         String newStage = mapping.getStage();
+        String newStoredPath = normalizedPath;
         if (patchOperations != null) {
             for (Map<String, String> op : patchOperations) {
                 if (op == null) {
@@ -3393,21 +3396,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 }
                 String path = op.get("path");
                 String value = op.get("value");
-
-                if (path == null || value == null) {
+                requireBasePathMappingPatch(path, op.get("op"));
+                if (value == null) {
                     throw new AwsException("BadRequestException", "Invalid patch operation", 400);
                 }
-
-                if (!"add".equals(op.get("op")) && !"replace".equals(op.get("op"))) {
-                    throw new AwsException("BadRequestException", "Unsupported operation: " + op.get("op"), 400);
-                }
-
-                if ("/restApiId".equals(path)) {
-                    newRestApiId = value;
-                } else if ("/stage".equals(path)) {
-                    newStage = value;
-                } else {
-                    throw new AwsException("BadRequestException", "Unsupported path: " + path, 400);
+                switch (path) {
+                    case "/restapiId" -> newRestApiId = value;
+                    case "/stage" -> newStage = value;
+                    default -> newStoredPath = movedBasePath(value);
                 }
             }
         }
@@ -3423,8 +3419,53 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
         mapping.setRestApiId(newRestApiId);
         mapping.setStage(newStage);
-        basePathMappingStore.put(mappingKey(region, domainName, normalizedPath), mapping);
+        // AWS moves the mapping, and one already at the new base path is replaced (measured).
+        storeMapping(region, domainName, normalizedPath, mapping, newStoredPath);
         return mapping;
+    }
+
+    /**
+     * Stores {@code mapping}, read from the record under {@code storedPath}, under {@code basePath}, and
+     * answers the path it is stored under. A mapping that moves keeps its id, pinned before the record
+     * leaves the path a legacy id was derived from. A record already at {@code basePath} is replaced, so
+     * a caller that must not replace one checks first.
+     */
+    private String storeMapping(String region, String domainName, String storedPath, BasePathMapping mapping,
+                                String basePath) {
+        String key = storedPath;
+        if (!basePath.equals(canonicalBasePath(storedPath))) {
+            mapping.setApiMappingId(new StoredMapping(storedPath, mapping).apiMappingId());
+            basePathMappingStore.delete(mappingKey(region, domainName, storedPath));
+            mapping.setBasePath(basePath);
+            key = basePath;
+        }
+        basePathMappingStore.put(mappingKey(region, domainName, key), mapping);
+        return key;
+    }
+
+    /**
+     * Refuses a patch operation UpdateBasePathMapping does not take, with AWS's messages (measured,
+     * us-east-1, 2026-12-11): only {@code replace}, of {@code /basePath}, {@code /restapiId} or
+     * {@code /stage}, spelled so.
+     */
+    private static void requireBasePathMappingPatch(String path, String op) {
+        if (!"/basePath".equals(path) && !"/restapiId".equals(path) && !"/stage".equals(path)) {
+            throw UsagePlanLimits.invalidPatchPath(op, path, "Must be one of: " + BASE_PATH_MAPPING_PATCH_PATHS);
+        }
+        if (!"replace".equals(op)) {
+            throw UsagePlanLimits.invalidPatchPath(op, path, "Please choose supported operations");
+        }
+    }
+
+    /**
+     * The path a {@code /basePath} patch moves a mapping to. AWS takes {@code (none)} for the root and
+     * answers an empty base path, or one with more than one level, as a mapping it cannot find (measured).
+     */
+    private static String movedBasePath(String value) {
+        if (value.isEmpty() || value.contains("/")) {
+            throw new AwsException("NotFoundException", "Invalid base path mapping identifier specified", 404);
+        }
+        return canonicalBasePath(value);
     }
 
     // ──────────────────────────── Custom Domains and API Mappings (v2) ────────────────────────────
@@ -3637,20 +3678,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             requireMappingAllowed(domain, basePath, target.apiType());
             requireProtocolTypesCompatible(region, domainName, target.apiType(), found.storedPath());
             BasePathMapping mapping = found.mapping();
-            String storedPath = found.storedPath();
-            if (!basePath.equals(canonicalBasePath(storedPath))) {
+            if (!basePath.equals(canonicalBasePath(found.storedPath()))) {
                 requireApiMappingKeyFree(region, domainName, basePath);
-                // Pinned before the record leaves the path a legacy id was derived from.
-                mapping.setApiMappingId(found.apiMappingId());
-                basePathMappingStore.delete(mappingKey(region, domainName, storedPath));
-                mapping.setBasePath(basePath);
-                storedPath = basePath;
             }
             mapping.setRestApiId(target.apiId());
             mapping.setStage(target.stage());
             mapping.setApiType(target.apiType());
-            basePathMappingStore.put(mappingKey(region, domainName, storedPath), mapping);
-            return new StoredMapping(storedPath, mapping);
+            return new StoredMapping(storeMapping(region, domainName, found.storedPath(), mapping, basePath), mapping);
         }
     }
 
