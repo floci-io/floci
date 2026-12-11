@@ -428,7 +428,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private Ec2InstanceRoutes instanceRoutes;
     /** The routers of active VPC peering connections; null on the hand-built constructors. */
     private VpcPeeringRouters peeringRouters;
-    /** Sets up and removes peering routers off the request thread; started by the first change. */
+    /** The routers of transit gateways with VPC attachments; null on the hand-built constructors. */
+    private TransitGatewayRouters transitGatewayRouters;
+    /** Sets up and removes peering and transit gateway routers off the request thread; started by the first change. */
     private ExecutorService routerUpdates;
     // Fully qualified to tell the CDI Instance from the EC2 model Instance. Only the CDI constructor
     // receives it; null on the hand-built constructors, which reads as "nothing else uses a subnet".
@@ -795,12 +797,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                       jakarta.enterprise.inject.Instance<ResourceGroupsService> resourceGroupsServices,
                       jakarta.enterprise.inject.Instance<Ec2LaunchTemplateSelections> launchTemplateSelections,
                       RegionResolver regionResolver, RamService ramService, Clock clock,
-                      VpcPeeringRouters peeringRouters,
+                      VpcPeeringRouters peeringRouters, TransitGatewayRouters transitGatewayRouters,
                       jakarta.enterprise.inject.Instance<Ec2TaggableResourceProvider> taggableResourceProviders) {
         this(config, containerManager, portForwardManager, amiImageResolver, imageCatalog,
                 instanceTypeCatalog, storageFactory, requestContextInstance, iamService, volumeBlockDeviceManager,
                 ramService);
         this.peeringRouters = peeringRouters;
+        this.transitGatewayRouters = transitGatewayRouters;
         this.vpcNetworkManager = vpcNetworkManager;
         this.clusterNodeInstanceProviders = clusterNodeInstanceProviders;
         this.routeTableListenersInstance = routeTableListenersInstance;
@@ -1376,6 +1379,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
         restoreVpcNetworks();
         restorePeeringRouters();
+        restoreTransitGatewayRouters();
 
         int restored = 0;
         Set<String> registered = new HashSet<>();
@@ -1980,13 +1984,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (instanceRoutes != null) {
             instanceRoutes.clear();
         }
-        if (peeringRouters != null && peeringRouters.enabled()) {
-            peeringRouters.reset();
-            // Their containers on the thread router set-ups run on, after those queued, which the store no longer has.
-            try {
-                routerUpdates().execute(() -> peeringRouters.retainOnly(Set.of()));
-            } catch (RejectedExecutionException e) {
-                LOG.warnv("Could not remove the VPC peering routers: {0}", e.getMessage());
+        for (VpcRouters routers : Arrays.asList(peeringRouters, transitGatewayRouters)) {
+            if (routers != null && routers.enabled()) {
+                routers.reset();
+                // Their containers on the thread router set-ups run on, after those queued, which the store no longer
+                // has.
+                try {
+                    routerUpdates().execute(() -> routers.retainOnly(Set.of()));
+                } catch (RejectedExecutionException e) {
+                    LOG.warnv("Could not remove the VPC routers: {0}", e.getMessage());
+                }
             }
         }
         seedDefaultRegionIfEnabled();
@@ -3443,6 +3450,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             transitGateways.delete(key(region, transitGatewayId));
             removeTags(region, transitGatewayId);
             gateway.setState("deleted");
+            updateTransitGatewayRouter(region, transitGatewayId);
             return gateway;
         }
         }
@@ -3659,6 +3667,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if ("enable".equals(gateway.getOptions().getDefaultRouteTablePropagation()) && propagationTableId != null) {
             storePropagation(callerAccountId(), region, propagationTableId, attachmentId, vpcId);
         }
+        updateTransitGatewayRouter(region, gateway.getTransitGatewayId());
         return attachment;
     }
 
@@ -3819,6 +3828,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             attachment.setSubnetIds(subnetIds);
             applyAttachmentOptionChanges(attachment.getOptions(), changes);
             transitGatewayVpcAttachments.put(key(region, attachmentId), attachment);
+            updateTransitGatewayRouter(region, attachment.getTransitGatewayId());
             return attachment;
         }
     }
@@ -3878,6 +3888,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             attachment.setTags(List.of());
             transitGatewayVpcAttachments.put(key(region, attachmentId), attachment);
             removeTags(region, attachmentId);
+            updateTransitGatewayRouter(region, attachment.getTransitGatewayId());
             return attachment;
         }
     }
@@ -4276,6 +4287,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             transitGatewayRouteTables.delete(key(region, routeTableId));
             removeTags(region, routeTableId);
             routeTable.setState("deleted");
+            updateTransitGatewayRouter(region, routeTable.getTransitGatewayId());
             return routeTable;
         }
     }
@@ -4304,6 +4316,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             attachment.setAssociationRouteTableId(routeTableId);
             attachment.setAssociationState("associated");
             putAttachment(entry);
+            updateTransitGatewayRouter(region, attachment.getTransitGatewayId());
             return attachment;
         }
     }
@@ -4322,6 +4335,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             attachment.setAssociationRouteTableId(null);
             attachment.setAssociationState(null);
             putAttachment(entry);
+            updateTransitGatewayRouter(region, attachment.getTransitGatewayId());
             return attachment;
         }
     }
@@ -4402,6 +4416,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // shared through RAM.
             TransitGatewayRouteTablePropagation propagation = storePropagation(attachment.accountId(), region,
                     routeTableId, attachmentId, attachment.value().getVpcId());
+            updateTransitGatewayRouter(region, routeTable.getTransitGatewayId());
             return propagation;
         }
     }
@@ -4430,6 +4445,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             deleteInRecordAccount(transitGatewayPropagations, entry.accountId(), entry.key());
             TransitGatewayRouteTablePropagation propagation = entry.value();
             propagation.setState("disabled");
+            updateTransitGatewayRouter(region, routeTable.getTransitGatewayId());
             return propagation;
         }
     }
@@ -4531,6 +4547,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw dryRunOperation();
             }
             transitGatewayRoutes.put(routeKey(region, routeTableId, destinationCidrBlock), route);
+            updateTransitGatewayRouter(region, gatewayOfRouteTable(region, routeTableId));
             return route;
         }
     }
@@ -4572,6 +4589,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 route.setResourceType("vpc");
             }
             transitGatewayRoutes.put(routeKey(region, routeTableId, destinationCidrBlock), route);
+            updateTransitGatewayRouter(region, routeTable.getTransitGatewayId());
             return route;
         }
     }
@@ -4586,6 +4604,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             + destinationCidrBlock + " does not exist in Transit Gateway Route Table "
                             + routeTableId + ".", 400));
             transitGatewayRoutes.delete(routeKey(region, routeTableId, destinationCidrBlock));
+            updateTransitGatewayRouter(region, gatewayOfRouteTable(region, routeTableId));
             route.setState("deleted");
             route.setTransitGatewayAttachmentId(null);
             route.setResourceId(null);
@@ -8244,6 +8263,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         // A router holds an endpoint on the network, which Docker would refuse to remove.
         removePeeringRoutersOf(callerAccountId(), region, vpcId);
+        removeTransitGatewayRoutersOf(callerAccountId(), region, vpcId);
         if (vpcNetworkManager != null) {
             vpcNetworkManager.deleteVpcNetwork(callerAccountId(), region, vpcId);
         }
@@ -15557,6 +15577,177 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return Optional.of(new PeeringSides(
                 new VpcPeeringRouters.Side(requester.getOwnerId(), requester.getRegion(), requester.getVpcId()),
                 new VpcPeeringRouters.Side(accepter.getOwnerId(), accepter.getRegion(), accepter.getVpcId())));
+    }
+
+    // ─── Transit gateway data plane ───────────────────────────────────────────
+
+    /**
+     * The address of the router of the transit gateway {@code transitGatewayId} on the network of {@code accountId}'s
+     * (any account's, when null) VPC {@code vpcId} in {@code region}, which a route to the gateway goes through
+     * ({@link TransitGatewayRouters}); empty while the gateway has none, or routes nothing of that VPC: it has no
+     * available attachment in it, or fewer than two attachments to route between.
+     */
+    public Optional<String> transitGatewayRouterAddress(String transitGatewayId, String accountId, String region,
+                                                        String vpcId) {
+        return transitGatewayRouters == null ? Optional.empty()
+                : transitGatewayRouters.address(transitGatewayId, accountId, region, vpcId);
+    }
+
+    /** The transit gateway of the route table {@code routeTableId}, which exists. */
+    private String gatewayOfRouteTable(String region, String routeTableId) {
+        return getRequiredTransitGatewayRouteTable(region, routeTableId).getTransitGatewayId();
+    }
+
+    /**
+     * Brings the router of the transit gateway {@code transitGatewayId} to the gateway's attachments, associations,
+     * propagations and static routes as they are when the update runs, off the request thread: set up while it has
+     * attachments to route between, removed once it has not, or is deleted. Then the instances and EKS clusters of
+     * every VPC whose tables route to the gateway, in any account, are programmed again.
+     */
+    private void updateTransitGatewayRouter(String region, String transitGatewayId) {
+        if (transitGatewayRouters == null || !transitGatewayRouters.enabled() || transitGatewayId == null) {
+            return;
+        }
+        try {
+            routerUpdates().execute(() -> {
+                try {
+                    Optional<TransitGatewayRouters.Topology> topology = transitGatewayTopology(region,
+                            transitGatewayId);
+                    if (topology.isPresent()) {
+                        transitGatewayRouters.ensure(transitGatewayId, topology.get());
+                    } else {
+                        transitGatewayRouters.remove(transitGatewayId);
+                    }
+                } catch (RuntimeException e) {
+                    LOG.warnv("Could not update the router of transit gateway {0}: {1}", transitGatewayId,
+                            e.getMessage());
+                }
+                reprogramTransitGatewayRoutes(region, transitGatewayId);
+            });
+        } catch (RejectedExecutionException e) {
+            LOG.warnv("Could not update the router of transit gateway {0}: {1}", transitGatewayId, e.getMessage());
+        }
+    }
+
+    /**
+     * What the transit gateway {@code transitGatewayId} routes, read from every account: an attachment is its VPC
+     * owner's, and the gateway, its route tables and routes are the gateway owner's. Only available attachments of
+     * VPCs that still exist count; empty when the gateway is gone.
+     */
+    Optional<TransitGatewayRouters.Topology> transitGatewayTopology(String region, String transitGatewayId) {
+        boolean exists = inRegionInEveryAccount(transitGateways, region, TransitGateway::getRegion).stream()
+                .anyMatch(gateway -> transitGatewayId.equals(gateway.value().getTransitGatewayId()));
+        if (!exists) {
+            return Optional.empty();
+        }
+        Set<String> routeTableIds = inRegionInEveryAccount(transitGatewayRouteTables, region,
+                TransitGatewayRouteTable::getRegion).stream()
+                .map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(routeTable -> transitGatewayId.equals(routeTable.getTransitGatewayId()))
+                .map(TransitGatewayRouteTable::getTransitGatewayRouteTableId)
+                .collect(Collectors.toSet());
+        List<TransitGatewayRouters.Attachment> attachments = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry : inRegionInEveryAccount(
+                transitGatewayVpcAttachments, region, TransitGatewayVpcAttachment::getRegion)) {
+            TransitGatewayVpcAttachment attachment = entry.value();
+            if (!transitGatewayId.equals(attachment.getTransitGatewayId())
+                    || !"available".equals(attachment.getState())) {
+                continue;
+            }
+            String owner = vpcOwnerOf(entry);
+            if (owner == null || AccountAwareStorageBackend.readInAccount(vpcs, owner,
+                    key(region, attachment.getVpcId())).isEmpty()) {
+                continue;
+            }
+            String associated = routeTableIds.contains(attachment.getAssociationRouteTableId())
+                    ? attachment.getAssociationRouteTableId() : null;
+            attachments.add(new TransitGatewayRouters.Attachment(attachment.getTransitGatewayAttachmentId(),
+                    new VpcRouters.Side(owner, region, attachment.getVpcId()), associated));
+        }
+        List<TransitGatewayRouters.StaticRoute> routes = inRegionInEveryAccount(transitGatewayRoutes, region,
+                TransitGatewayRoute::getRegion).stream()
+                .map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(route -> routeTableIds.contains(route.getTransitGatewayRouteTableId())
+                        && ("active".equals(route.getState()) || "blackhole".equals(route.getState())))
+                .map(route -> new TransitGatewayRouters.StaticRoute(route.getTransitGatewayRouteTableId(),
+                        route.getDestinationCidrBlock(),
+                        "blackhole".equals(route.getState()) ? null : route.getTransitGatewayAttachmentId()))
+                .toList();
+        List<TransitGatewayRouters.Propagation> propagations = inRegionInEveryAccount(transitGatewayPropagations,
+                region, TransitGatewayRouteTablePropagation::getRegion).stream()
+                .map(AccountAwareStorageBackend.AccountEntry::value)
+                .filter(propagation -> routeTableIds.contains(propagation.getTransitGatewayRouteTableId()))
+                .map(propagation -> new TransitGatewayRouters.Propagation(
+                        propagation.getTransitGatewayRouteTableId(), propagation.getTransitGatewayAttachmentId()))
+                .toList();
+        return Optional.of(new TransitGatewayRouters.Topology(attachments, routes, propagations));
+    }
+
+    /**
+     * Tells the route table listeners (EC2 instances, EKS clusters) of every VPC, in any account, with a table routing
+     * to the transit gateway {@code transitGatewayId} that it changed, as the router its routes go through did; once
+     * per VPC, as they program a whole VPC.
+     */
+    private void reprogramTransitGatewayRoutes(String region, String transitGatewayId) {
+        Set<String> programmed = new HashSet<>();
+        for (AccountAwareStorageBackend.AccountEntry<RouteTable> entry
+                : inRegionInEveryAccount(routeTables, region, RouteTable::getRegion)) {
+            RouteTable table = entry.value();
+            if (table.getRoutes() == null || table.getRoutes().stream()
+                    .noneMatch(route -> transitGatewayId.equals(route.getTransitGatewayId()))
+                    || !programmed.add(entry.accountId() + "/" + table.getVpcId())) {
+                continue;
+            }
+            try {
+                RequestScopes.runAs(entry.accountId(), region, () -> notifyRouteTableUpdated(region, table));
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not program the routes of VPC {0} to transit gateway {1}: {2}", table.getVpcId(),
+                        transitGatewayId, e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Adopts the routers of the transit gateways still attached to VPCs, as a previous run of Floci left them, and
+     * removes the rest.
+     */
+    void restoreTransitGatewayRouters() {
+        if (transitGatewayRouters == null) {
+            return;
+        }
+        Map<String, String> regions = new LinkedHashMap<>();
+        Map<String, TransitGatewayRouters.Topology> active = new LinkedHashMap<>();
+        if (transitGatewayRouters.enabled()) {
+            for (TransitGateway gateway : entriesOnceInEveryAccount(transitGateways, defaultAccountId,
+                    storeKey -> true).stream().map(AccountAwareStorageBackend.AccountEntry::value).toList()) {
+                transitGatewayTopology(gateway.getRegion(), gateway.getTransitGatewayId())
+                        .filter(topology -> !topology.attachments().isEmpty())
+                        .ifPresent(topology -> {
+                            regions.put(gateway.getTransitGatewayId(), gateway.getRegion());
+                            active.put(gateway.getTransitGatewayId(), topology);
+                        });
+            }
+        }
+        transitGatewayRouters.retainOnly(active.keySet());
+        active.forEach(transitGatewayRouters::restoring);
+        regions.forEach((transitGatewayId, region) -> updateTransitGatewayRouter(region, transitGatewayId));
+    }
+
+    /**
+     * Removes the transit gateway routers joined to {@code accountId}'s VPC {@code vpcId} in {@code region}, deleted
+     * already, before its network goes, and then brings them up again without it.
+     */
+    private void removeTransitGatewayRoutersOf(String accountId, String region, String vpcId) {
+        if (transitGatewayRouters == null || !transitGatewayRouters.enabled()) {
+            return;
+        }
+        transitGatewayRouters.retire(new VpcRouters.Side(accountId, region, vpcId))
+                .forEach(transitGatewayId -> updateTransitGatewayRouter(region, transitGatewayId));
+    }
+
+    /** Gives the service transit gateway routers; for tests built without CDI. */
+    void setTransitGatewayRouters(TransitGatewayRouters transitGatewayRouters) {
+        this.transitGatewayRouters = transitGatewayRouters;
     }
 
     private synchronized ExecutorService routerUpdates() {

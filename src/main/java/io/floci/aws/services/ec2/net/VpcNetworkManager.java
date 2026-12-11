@@ -954,28 +954,92 @@ public class VpcNetworkManager {
      *
      * <p>A container that was never attached, or whose network is already gone, is not an error
      * here; both are the ordinary shape of a launch that failed early.
+     *
+     * @return false only when Docker failed to disconnect a container still on the network
      */
-    public void detach(String accountId, String region, String vpcId, String containerId) {
+    public boolean detach(String accountId, String region, String vpcId, String containerId) {
         if (!enabled() || containerId == null) {
-            return;
+            return true;
         }
         VpcBinding vpc = bindings.get(key(accountId, region, vpcId));
         if (vpc == null || !vpc.created) {
-            return;
+            return true;
         }
-        disconnect(vpc.networkName, containerId);
+        return disconnect(vpc.networkName, containerId) != Disconnect.FAILED;
     }
 
-    private void disconnect(String networkId, String containerId) {
+    /**
+     * Disconnects a container from the network {@code networkName} when that is a VPC network of this deployment, by
+     * its labels: for a router a previous run of Floci left on a VPC it no longer routes, whose network Docker would
+     * otherwise refuse to remove.
+     *
+     * @return what came of it; a failure is logged
+     */
+    public Departure leaveVpcNetwork(String networkName, String containerId) {
+        if (!enabled() || networkName == null || containerId == null) {
+            return Departure.NOT_LEFT;
+        }
+        try {
+            Map<String, String> labels = dockerClient.inspectNetworkCmd().withNetworkId(networkName).exec()
+                    .getLabels();
+            if (labels == null || !COMPONENT_VALUE.equals(labels.get(ContainerStorageHelper.COMPONENT_LABEL))
+                    || !ownedByThisDeployment(labels)) {
+                return Departure.NOT_LEFT;
+            }
+        } catch (RuntimeException e) {
+            LOG.debugv("Could not inspect network {0}: {1}", networkName, e.getMessage());
+            return Departure.NOT_LEFT;
+        }
+        return switch (disconnect(networkName, containerId)) {
+            case DISCONNECTED -> Departure.LEFT;
+            case ALREADY_OFF -> Departure.NOT_LEFT;
+            case FAILED -> {
+                LOG.warnv("Could not take container {0} off VPC network {1}, which it no longer uses", containerId,
+                        networkName);
+                yield Departure.FAILED;
+            }
+        };
+    }
+
+    /** What came of {@link #leaveVpcNetwork}. */
+    public enum Departure {
+        /** Docker took the container off the network now. */
+        LEFT,
+        /** Not a VPC network of this deployment's, or the container was off it already, or gone. */
+        NOT_LEFT,
+        /** Docker failed to take the container off it: it may still be on it. */
+        FAILED
+    }
+
+    /** What a disconnect came to. */
+    private enum Disconnect {
+        /** Docker took the container off the network. */
+        DISCONNECTED,
+        /** Docker found it off already, or found the container or the network gone. */
+        ALREADY_OFF,
+        FAILED
+    }
+
+    /** @return what came of it; a failure is logged at debug, as most callers expect some */
+    private Disconnect disconnect(String networkId, String containerId) {
         try {
             dockerClient.disconnectFromNetworkCmd()
                     .withNetworkId(networkId)
                     .withContainerId(containerId)
                     .withForce(true)
                     .exec();
+            return Disconnect.DISCONNECTED;
+        } catch (NotFoundException e) {
+            LOG.debugv("{0} is off VPC network {1} already: {2}", containerId, networkId, e.getMessage());
+            return Disconnect.ALREADY_OFF;
         } catch (Exception e) {
+            if (e.getMessage() != null && e.getMessage().contains("is not connected")) {
+                LOG.debugv("{0} is off VPC network {1} already: {2}", containerId, networkId, e.getMessage());
+                return Disconnect.ALREADY_OFF;
+            }
             LOG.debugv("Could not disconnect {0} from VPC network {1}: {2}",
                     containerId, networkId, e.getMessage());
+            return Disconnect.FAILED;
         }
     }
 
