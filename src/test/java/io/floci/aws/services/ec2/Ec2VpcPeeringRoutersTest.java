@@ -63,11 +63,11 @@ class Ec2VpcPeeringRoutersTest {
         service.createRoute(REGION, tableA, "10.62.0.0/16", null, null, null, null, null, pcx);
         service.createRoute(PEER_REGION, tableB, "10.61.0.0/16", null, null, null, null, null, pcx);
         service.addRouteTableListener((region, table) -> programmed.add(region + " " + table.getRouteTableId()));
-        service.awaitPeeringRouterUpdates();
+        service.awaitRouterUpdates();
         verify(routers, never()).ensure(anyString(), any(), any());
 
         service.acceptVpcPeeringConnection(PEER_REGION, pcx);
-        service.awaitPeeringRouterUpdates();
+        service.awaitRouterUpdates();
 
         verify(routers).ensure(pcx, new VpcPeeringRouters.Side(ACCOUNT, REGION, vpcA),
                 new VpcPeeringRouters.Side(ACCOUNT, PEER_REGION, vpcB));
@@ -75,7 +75,7 @@ class Ec2VpcPeeringRoutersTest {
 
         programmed.clear();
         service.deleteVpcPeeringConnection(REGION, pcx);
-        service.awaitPeeringRouterUpdates();
+        service.awaitRouterUpdates();
 
         InOrder order = inOrder(routers);
         order.verify(routers).ensure(anyString(), any(), any());
@@ -89,7 +89,7 @@ class Ec2VpcPeeringRoutersTest {
         service.clear();
         verify(routers).reset();
 
-        service.awaitPeeringRouterUpdates();
+        service.awaitRouterUpdates();
         InOrder order = inOrder(routers);
         order.verify(routers).reset();
         order.verify(routers).retainOnly(Set.of());
@@ -102,11 +102,11 @@ class Ec2VpcPeeringRoutersTest {
         String pcx = service.createVpcPeeringConnection(REGION, vpc, vpcB, null, PEER_REGION, List.of())
                 .getVpcPeeringConnectionId();
         service.acceptVpcPeeringConnection(PEER_REGION, pcx);
-        service.awaitPeeringRouterUpdates();
+        service.awaitRouterUpdates();
         when(routers.retire(new VpcPeeringRouters.Side(ACCOUNT, REGION, vpc))).thenReturn(List.of(pcx));
 
         service.deleteVpc(REGION, vpc);
-        service.awaitPeeringRouterUpdates();
+        service.awaitRouterUpdates();
 
         // Its routers retired before the network goes; the connection's update then removes, not sets up, its router.
         InOrder order = inOrder(routers);
@@ -133,7 +133,7 @@ class Ec2VpcPeeringRoutersTest {
         restarted.setVpcPeeringRouters(restartedRouters);
 
         restarted.restorePeeringRouters();
-        restarted.awaitPeeringRouterUpdates();
+        restarted.awaitRouterUpdates();
 
         InOrder order = inOrder(restartedRouters);
         order.verify(restartedRouters).retainOnly(Set.of(active));

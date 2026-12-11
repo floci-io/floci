@@ -428,7 +428,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     /** The routers of active VPC peering connections; null on the hand-built constructors. */
     private VpcPeeringRouters peeringRouters;
     /** Sets up and removes peering routers off the request thread; started by the first change. */
-    private ExecutorService peeringRouterUpdates;
+    private ExecutorService routerUpdates;
     // Fully qualified to tell the CDI Instance from the EC2 model Instance. Only the CDI constructor
     // receives it; null on the hand-built constructors, which reads as "nothing else uses a subnet".
     private jakarta.enterprise.inject.Instance<VpcDependencyProvider> vpcDependencyProviders;
@@ -1983,7 +1983,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             peeringRouters.reset();
             // Their containers on the thread router set-ups run on, after those queued, which the store no longer has.
             try {
-                peeringRouterUpdates().execute(() -> peeringRouters.retainOnly(Set.of()));
+                routerUpdates().execute(() -> peeringRouters.retainOnly(Set.of()));
             } catch (RejectedExecutionException e) {
                 LOG.warnv("Could not remove the VPC peering routers: {0}", e.getMessage());
             }
@@ -10659,8 +10659,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             instanceRoutes.close();
         }
         synchronized (this) {
-            if (peeringRouterUpdates != null) {
-                peeringRouterUpdates.shutdownNow();
+            if (routerUpdates != null) {
+                routerUpdates.shutdownNow();
             }
         }
     }
@@ -15258,7 +15258,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         String id = pcx.getVpcPeeringConnectionId();
         try {
-            peeringRouterUpdates().execute(() -> {
+            routerUpdates().execute(() -> {
                 Optional<VpcPeeringConnection> current = Optional.empty();
                 try {
                     current = allVpcPeeringConnections().stream()
@@ -15370,20 +15370,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 new VpcPeeringRouters.Side(accepter.getOwnerId(), accepter.getRegion(), accepter.getVpcId())));
     }
 
-    private synchronized ExecutorService peeringRouterUpdates() {
-        if (peeringRouterUpdates == null) {
-            peeringRouterUpdates = Executors.newSingleThreadExecutor(runnable -> {
-                Thread thread = new Thread(runnable, "ec2-vpc-peering-routers");
+    private synchronized ExecutorService routerUpdates() {
+        if (routerUpdates == null) {
+            routerUpdates = Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "ec2-vpc-routers");
                 thread.setDaemon(true);
                 return thread;
             });
         }
-        return peeringRouterUpdates;
+        return routerUpdates;
     }
 
     /** Waits until the peering router updates queued so far have run; for tests. */
-    void awaitPeeringRouterUpdates() throws Exception {
-        peeringRouterUpdates().submit(() -> { }).get(120, TimeUnit.SECONDS);
+    void awaitRouterUpdates() throws Exception {
+        routerUpdates().submit(() -> { }).get(120, TimeUnit.SECONDS);
     }
 
     /** Gives the service peering routers; for tests built without CDI. */
