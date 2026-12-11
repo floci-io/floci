@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ecs.model.CapacityProvider;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -10,6 +11,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -46,6 +48,37 @@ class EcsCapacityProviderLegacyKeyTest {
         assertEquals(List.of(LEGACY_ARN), arns(service.describeCapacityProviders(List.of(NAME), REGION)));
         assertEquals(List.of(other.getCapacityProviderArn()),
                 arns(service.describeCapacityProviders(List.of(NAME), OTHER)));
+    }
+
+    @Test
+    void deletingALegacyProviderRetainsItsStateAcrossReloadUntilItsNameIsReused() {
+        AccountAwareStorageBackend<CapacityProvider> providers =
+                AccountAwareStorageBackend.inMemory(EcsServiceFixtures.ACCOUNT);
+        providers.put(NAME, legacyProvider());
+        InMemoryStorageFactory storage = new InMemoryStorageFactory(EcsServiceFixtures.ACCOUNT)
+                .withStore("ecs-capacity-providers.json", providers);
+        EcsService service = EcsServiceFixtures.builder().storageFactory(storage).build();
+        CapacityProvider response = service.deleteCapacityProvider(LEGACY_ARN, REGION);
+        assertEquals("ACTIVE", response.getStatus());
+        assertEquals("DELETE_IN_PROGRESS", response.getUpdateStatus());
+        assertEquals(Set.of(REGION + "::" + NAME), Set.copyOf(providers.keys()));
+
+        EcsService restored = EcsServiceFixtures.builder().storageFactory(storage).build();
+        CapacityProvider deleted = restored.describeCapacityProviders(List.of(NAME), REGION).getFirst();
+        assertEquals(LEGACY_ARN, deleted.getCapacityProviderArn());
+        assertEquals("INACTIVE", deleted.getStatus());
+        assertEquals("DELETE_COMPLETE", deleted.getUpdateStatus());
+        assertTrue(restored.describeCapacityProviders(List.of(), REGION).stream()
+                .noneMatch(provider -> NAME.equals(provider.getName())));
+        AwsException update = assertThrows(AwsException.class,
+                () -> restored.updateCapacityProvider(NAME, Map.of(), REGION));
+        assertEquals("InvalidParameterException", update.getErrorCode());
+
+        restored.createCapacityProvider(NAME, Map.of(), Map.of(), REGION);
+        List<CapacityProvider> replacements = restored.describeCapacityProviders(List.of(LEGACY_ARN), REGION);
+        assertEquals(1, replacements.size());
+        assertEquals("ACTIVE", replacements.getFirst().getStatus());
+        assertEquals("CREATE_COMPLETE", replacements.getFirst().getUpdateStatus());
     }
 
     @Test

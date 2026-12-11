@@ -2266,7 +2266,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterException",
                     "A capacity provider strategy entry must name a capacity provider.", 400);
         }
-        if (!FARGATE_CAPACITY_PROVIDERS.contains(name) && findCapacityProvider(name, region) == null) {
+        if (!FARGATE_CAPACITY_PROVIDERS.contains(name) && findActiveCapacityProvider(name, region) == null) {
             throw new AwsException("ClientException",
                     "The specified capacity provider '" + name + "' was not found. "
                             + "Specify a valid capacity provider and try again.", 400);
@@ -3874,7 +3874,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             case "capacity-provider" -> readInAccount(capacityProvidersStore, capacityProviders, account,
                             capacityProviderKey(region, id))
                     .or(() -> readInAccount(capacityProvidersStore, capacityProviders, account, id))
-                    .filter(cp -> arn.equals(cp.getCapacityProviderArn())).map(CapacityProvider::getTags);
+                    .filter(cp -> !cp.deleted() && arn.equals(cp.getCapacityProviderArn()))
+                    .map(CapacityProvider::getTags);
             case "task" -> Optional.ofNullable(tasks.get(arn)).map(EcsTask::getTags);
             case "task-set" -> Optional.ofNullable(taskSets.get(arn))
                     .filter(ts -> arn.equals(ts.getTaskSetArn())).map(TaskSet::getTags);
@@ -3905,7 +3906,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (arn.equals(ci.getContainerInstanceArn())) { return ci; }
         }
         for (CapacityProvider cp : capacityProviders.values()) {
-            if (arn.equals(cp.getCapacityProviderArn())) { return cp; }
+            if (!cp.deleted() && arn.equals(cp.getCapacityProviderArn())) { return cp; }
         }
         return null;
     }
@@ -4577,10 +4578,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     /** The only provider type Floci mints: a created provider always wraps an Auto Scaling group. */
     private static final String CAPACITY_PROVIDER_TYPE_EC2 = "EC2_AUTOSCALING";
 
-    public CapacityProvider createCapacityProvider(String name, Map<String, Object> asgProvider,
-                                                    Map<String, String> tags, String region) {
+    public synchronized CapacityProvider createCapacityProvider(String name, Map<String, Object> asgProvider,
+                                                                Map<String, String> tags, String region) {
         validateCapacityProviderName(name);
-        if (findCapacityProvider(name, region) != null) {
+        if (findActiveCapacityProvider(name, region) != null) {
             throw new AwsException("InvalidParameterException",
                     "A capacity provider with name " + name + " already exists.", 400);
         }
@@ -4598,7 +4599,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return cp;
     }
 
-    public CapacityProvider updateCapacityProvider(String name, Map<String, Object> asgProvider, String region) {
+    public synchronized CapacityProvider updateCapacityProvider(String name, Map<String, Object> asgProvider,
+                                                                String region) {
         CapacityProvider cp = resolveCapacityProviderOrThrow(name, region);
         cp.setAutoScalingGroupProvider(asgProvider);
         cp.setUpdateStatus("UPDATE_COMPLETE");
@@ -4614,9 +4616,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * <p>The deleted provider is reported with {@code updateStatus: DELETE_IN_PROGRESS} and an
      * unchanged {@code status}: DELETE_IN_PROGRESS is not one of the four values
      * {@code CapacityProviderStatus} takes, so reporting it there hands the SDK an enum it
-     * cannot map.
+     * cannot map. Subsequent explicit descriptions return its completed, inactive state.
      */
-    public CapacityProvider deleteCapacityProvider(String nameOrArn, String region) {
+    public synchronized CapacityProvider deleteCapacityProvider(String nameOrArn, String region) {
         if (RESERVED_CAPACITY_PROVIDERS.contains(nameOrArn)) {
             throw new AwsException("InvalidParameterException",
                     "The " + nameOrArn + " capacity provider is reserved and can't be deleted.", 400);
@@ -4637,10 +4639,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                             + "from the service's capacity provider strategy with UpdateService "
                             + "first.", 400);
         }
-        cp.setUpdateStatus("DELETE_IN_PROGRESS");
-        removeLegacyCapacityProvider(cp);
-        capacityProviders.remove(capacityProviderKey(region, cp.getName()));
-        return cp;
+        storeCapacityProvider(cp.withStatus(STATUS_INACTIVE, "DELETE_COMPLETE"));
+        return cp.withStatus(cp.getStatus(), STATUS_DELETE_IN_PROGRESS);
     }
 
     public record DescribeCapacityProvidersResult(List<CapacityProvider> capacityProviders,
@@ -4659,7 +4659,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (providers == null || providers.isEmpty()) {
             List<CapacityProvider> result =
                     new ArrayList<>(List.of(builtInFargate(region), builtInFargateSpot(region)));
-            capacityProvidersIn(region).forEach(result::add);
+            capacityProvidersIn(region).filter(cp -> !cp.deleted()).forEach(result::add);
             return new DescribeCapacityProvidersResult(result, List.of());
         }
         List<CapacityProvider> found = new ArrayList<>();
@@ -4668,7 +4668,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             CapacityProvider cp = switch (ref) {
                 case "FARGATE" -> builtInFargate(region);
                 case "FARGATE_SPOT" -> builtInFargateSpot(region);
-                default -> findCapacityProvider(ref, region);
+                default -> lookupCapacityProvider(ref, region);
             };
             if (cp == null) {
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(ref) ? ref
@@ -6817,8 +6817,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 .filter(cp -> region.equals(regionResolver.regionOf(cp.getCapacityProviderArn())));
     }
 
-    /** The region's created provider with this name or ARN, or {@code null}; FARGATE and FARGATE_SPOT are not stored. */
-    private CapacityProvider findCapacityProvider(String nameOrArn, String region) {
+    /** Finds a live custom provider, including one stored before its key included the region. */
+    private CapacityProvider findActiveCapacityProvider(String nameOrArn, String region) {
+        CapacityProvider provider = lookupCapacityProvider(nameOrArn, region);
+        return provider == null || provider.deleted() ? null : provider;
+    }
+
+    private CapacityProvider lookupCapacityProvider(String nameOrArn, String region) {
         if (nameOrArn == null) {
             return null;
         }
@@ -6922,7 +6927,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private CapacityProvider resolveCapacityProviderOrThrow(String nameOrArn, String region) {
-        CapacityProvider cp = findCapacityProvider(nameOrArn, region);
+        CapacityProvider cp = findActiveCapacityProvider(nameOrArn, region);
         if (cp == null) {
             throw new AwsException("InvalidParameterException",
                     "Capacity provider not found: " + nameOrArn, 400);

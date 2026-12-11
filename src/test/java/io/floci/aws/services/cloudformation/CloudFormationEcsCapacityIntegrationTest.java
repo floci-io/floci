@@ -11,7 +11,6 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.ecs.model.CapacityProvider;
 import software.amazon.awssdk.services.ecs.model.DescribeCapacityProvidersResponse;
-import software.amazon.awssdk.services.ecs.model.Failure;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -125,7 +124,7 @@ class CloudFormationEcsCapacityIntegrationTest {
     }
 
     @Test
-    void stackDeleteRemovesProviderAndAssociations() {
+    void stackDeletionLeavesTheCapacityProviderInactive() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-ecscap-del-" + suffix;
         String clusterName = "cap-cluster-del-" + suffix;
@@ -147,11 +146,12 @@ class CloudFormationEcsCapacityIntegrationTest {
 
             DescribeCapacityProvidersResponse after = ecs.describeCapacityProviders(
                     request -> request.capacityProviders(providerName));
-            assertThat(after.capacityProviders(), empty());
-            assertThat(after.failures(), hasSize(1));
-            Failure failure = after.failures().getFirst();
-            assertThat(failure.arn(), equalTo(provider.capacityProviderArn()));
-            assertThat(failure.reason(), equalTo("MISSING"));
+            assertThat(after.failures(), empty());
+            assertThat(after.capacityProviders(), hasSize(1));
+            CapacityProvider deleted = after.capacityProviders().getFirst();
+            assertThat(deleted.capacityProviderArn(), equalTo(provider.capacityProviderArn()));
+            assertThat(deleted.statusAsString(), equalTo("INACTIVE"));
+            assertThat(deleted.updateStatusAsString(), equalTo("DELETE_COMPLETE"));
         }
     }
 

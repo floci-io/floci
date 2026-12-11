@@ -176,6 +176,26 @@ class EcsCapacityCfnProvisionerTest {
     }
 
     @Test
+    void aRetainedInactiveProviderIsAlreadyDeletedAndCanBeRecreatedOnUpdate() {
+        CapacityProvider deleted = stored("the-provider", ASG_ARN, Map.of());
+        deleted.setStatus("INACTIVE");
+        deleted.setUpdateStatus("DELETE_COMPLETE");
+        when(ecs.describeCapacityProviders(List.of("the-provider"), "us-east-1")).thenReturn(List.of(deleted));
+
+        provisioner.delete(PROVIDER_TYPE, "the-provider", "us-east-1");
+        verify(ecs, never()).deleteCapacityProvider(anyString(), anyString());
+
+        StackResource resource = resource(PROVIDER_TYPE, "Provider");
+        resource.setPhysicalId("the-provider");
+        ObjectNode props = mapper.createObjectNode();
+        props.put("Name", "the-provider");
+        props.putObject("AutoScalingGroupProvider").put("AutoScalingGroupArn", ASG_ARN);
+        provisioner.provision(resource, props, ctx());
+        verify(ecs).createCapacityProvider(eq("the-provider"), any(), any(), eq("us-east-1"));
+        verify(ecs, never()).updateCapacityProvider(anyString(), any(), anyString());
+    }
+
+    @Test
     void changingNameIsRejectedAsAReplacement() {
         StackResource r = resource(PROVIDER_TYPE, "Provider");
         r.setPhysicalId("the-provider");
