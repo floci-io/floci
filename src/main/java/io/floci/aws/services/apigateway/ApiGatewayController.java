@@ -2566,7 +2566,9 @@ public class ApiGatewayController {
     private ObjectNode toMethodSettingNode(MethodSetting setting) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("metricsEnabled", setting.isMetricsEnabled());
-        node.put("loggingLevel", setting.getLoggingLevel());
+        if (setting.getLoggingLevel() != null) {
+            node.put("loggingLevel", setting.getLoggingLevel());
+        }
         node.put("dataTraceEnabled", setting.isDataTraceEnabled());
         node.put("throttlingBurstLimit", setting.getThrottlingBurstLimit());
         node.put("throttlingRateLimit", setting.getThrottlingRateLimit());
