@@ -116,7 +116,6 @@ import io.floci.aws.services.ram.RamService;
 import io.floci.aws.services.resourcegroups.ResourceGroupsService;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
-import io.floci.core.storage.StorageBatch;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -183,6 +182,10 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.deleteInRecordAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.entriesOnceInEveryAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.entryInAnyAccount;
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.putInRecordAccount;
 import static io.floci.aws.services.ec2.Ec2Ids.randomHex;
 
 @ApplicationScoped
@@ -3466,7 +3469,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** Every account's VPC attachments, each once, as {@link #entriesOnceInEveryAccount} reads them. */
+    /**
+     * Every account's VPC attachments, each once, as {@link AccountAwareStorageBackend#entriesOnceInEveryAccount}
+     * reads them.
+     */
     private List<TransitGatewayVpcAttachment> allTransitGatewayVpcAttachments() {
         return entriesOnceInEveryAccount(transitGatewayVpcAttachments, defaultAccountId, storeKey -> true).stream()
                 .map(AccountAwareStorageBackend.AccountEntry::value)
@@ -3474,31 +3480,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Every account's entries whose key {@code keyFilter} accepts, each once, with the account storing it, read as that
-     * account reads it: its account-scoped entry over an unmigrated copy under the key from before accounts, which the
-     * scan lists too.
+     * As {@link AccountAwareStorageBackend#entriesOnceInEveryAccount}, the records of {@code region}: under its key
+     * prefix, and naming it.
      */
-    static <V> List<AccountAwareStorageBackend.AccountEntry<V>> entriesOnceInEveryAccount(
-            StorageBackend<String, V> store, String defaultAccountId, Predicate<String> keyFilter) {
-        return onceEach(store, AccountAwareStorageBackend.entriesInEveryAccount(store, defaultAccountId, keyFilter));
-    }
-
-    /** Each (account, key) of {@code listed} once, read as that account reads it: its scoped entry over a legacy copy. */
-    private static <V> List<AccountAwareStorageBackend.AccountEntry<V>> onceEach(
-            StorageBackend<String, V> store, List<AccountAwareStorageBackend.AccountEntry<V>> listed) {
-        Set<String> seen = new HashSet<>();
-        List<AccountAwareStorageBackend.AccountEntry<V>> entries = new ArrayList<>();
-        for (AccountAwareStorageBackend.AccountEntry<V> entry : listed) {
-            if (seen.add(entry.accountId() + "/" + entry.key())) {
-                AccountAwareStorageBackend.readInAccount(store, entry.accountId(), entry.key())
-                        .ifPresent(value -> entries.add(
-                                new AccountAwareStorageBackend.AccountEntry<>(entry.accountId(), entry.key(), value)));
-            }
-        }
-        return entries;
-    }
-
-    /** As {@link #entriesOnceInEveryAccount}, the records of {@code region}: under its key prefix, and naming it. */
     private <V> List<AccountAwareStorageBackend.AccountEntry<V>> inRegionInEveryAccount(
             StorageBackend<String, V> store, String region, Function<V, String> regionOf) {
         return inRegionInEveryAccount(store, region, region + "::", regionOf);
@@ -3511,38 +3495,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .stream()
                 .filter(entry -> region.equals(regionOf.apply(entry.value())))
                 .toList();
-    }
-
-    /**
-     * Writes a record into {@code accountId}, which stores it, dropping its copy under the key from before accounts in
-     * the same batch, so the copy never shows alone.
-     */
-    private static <V> void putInRecordAccount(StorageBackend<String, V> store, String accountId, String key,
-                                               V value) {
-        if (hasLegacyCopy(store, accountId, key)) {
-            ((AccountAwareStorageBackend<V>) store).applyRemovingLegacy(accountId,
-                    StorageBatch.of(Map.of(key, value), Set.of()), Set.of(key));
-        } else {
-            AccountAwareStorageBackend.putInAccount(store, accountId, key, value);
-        }
-    }
-
-    /**
-     * Deletes a record from {@code accountId}, which stores it, with its copy under the key from before accounts in
-     * the same batch: a batch the store refuses leaves both.
-     */
-    private static <V> void deleteInRecordAccount(StorageBackend<String, V> store, String accountId, String key) {
-        if (hasLegacyCopy(store, accountId, key)) {
-            ((AccountAwareStorageBackend<V>) store).applyRemovingLegacy(accountId,
-                    StorageBatch.of(Map.of(), Set.of(key)), Set.of(key));
-        } else {
-            AccountAwareStorageBackend.deleteInAccount(store, accountId, key);
-        }
-    }
-
-    private static <V> boolean hasLegacyCopy(StorageBackend<String, V> store, String accountId, String key) {
-        return accountId != null && store instanceof AccountAwareStorageBackend<V> aware
-                && aware.getLegacyForAccount(accountId, key).isPresent();
     }
 
     private TransitGateway getRequiredTransitGateway(String region, String transitGatewayId) {
@@ -4494,21 +4446,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             updateTransitGatewayRouter(region, attachment.getTransitGatewayId());
             return attachment;
         }
-    }
-
-    /**
-     * The first entry under {@code key}, in any account, that {@code accept}s, read as its account reads it: the
-     * account-scoped entry over an unmigrated copy under the key from before accounts, which the scan lists too.
-     */
-    static <V> Optional<AccountAwareStorageBackend.AccountEntry<V>> entryInAnyAccount(
-            StorageBackend<String, V> store, String defaultAccountId, String key, Predicate<V> accept) {
-        // One get per account storing entries, where the store keeps that index, rather than a scan of every key.
-        List<AccountAwareStorageBackend.AccountEntry<V>> listed = store instanceof AccountAwareStorageBackend<V> aware
-                ? aware.findAllAccountEntries(key)
-                : AccountAwareStorageBackend.entriesInEveryAccount(store, defaultAccountId, key::equals);
-        return onceEach(store, listed).stream()
-                .filter(entry -> accept.test(entry.value()))
-                .findFirst();
     }
 
     /** Writes an attachment back into the account it was read from: another's, for a shared gateway. */
