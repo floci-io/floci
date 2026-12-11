@@ -2018,17 +2018,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * or none.
      */
     private static Optional<String> tunnelRouterFor(List<EksVpcRouteProgramming.VpcRouteEntry> routes, long address) {
-        EksVpcRouteProgramming.VpcRouteEntry best = null;
-        int bestPrefix = -1;
-        for (EksVpcRouteProgramming.VpcRouteEntry route : routes) {
-            Optional<Cidr4> destination = Cidr4.parse(route.destinationCidrBlock());
-            if (destination.isPresent() && destination.get().containsAddress(address)
-                    && destination.get().prefix() > bestPrefix) {
-                best = route;
-                bestPrefix = destination.get().prefix();
-            }
-        }
-        return best == null || !best.tunnel() ? Optional.empty() : Optional.ofNullable(best.gatewayIp());
+        return Cidr4.mostSpecific(routes, EksVpcRouteProgramming.VpcRouteEntry::destinationCidrBlock, address)
+                .filter(EksVpcRouteProgramming.VpcRouteEntry::tunnel)
+                .map(EksVpcRouteProgramming.VpcRouteEntry::gatewayIp);
     }
 
     /** The cluster {@code name} in the request's Region. */

@@ -107,17 +107,9 @@ public class TransitGatewayRouters extends VpcRouters {
                     || !tunnels.get(out).block().containsAddress(toAddress)) {
                 return false;
             }
-            Integer best = null;
-            int bestPrefix = -1;
-            for (Map.Entry<String, Integer> route : table.entrySet()) {
-                Optional<Cidr4> destination = Cidr4.parse(route.getKey());
-                if (destination.isPresent() && destination.get().containsAddress(toAddress)
-                        && destination.get().prefix() > bestPrefix) {
-                    best = route.getValue();
-                    bestPrefix = destination.get().prefix();
-                }
-            }
-            return best != null && best == out;
+            return Cidr4.mostSpecific(table.entrySet(), Map.Entry::getKey, toAddress)
+                    .map(route -> Integer.valueOf(out).equals(route.getValue()))
+                    .orElse(false);
         }
     }
 

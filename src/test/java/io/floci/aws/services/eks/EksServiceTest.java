@@ -89,6 +89,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -276,9 +277,7 @@ class EksServiceTest {
         String account = "000000000000";
         Ec2Service ec2 = spy(realEc2Service());
         EksClusterManager nodes = mock(EksClusterManager.class);
-        EksService service = new EksService(storageFactory, testConfig(), regionResolver, nodes, ec2,
-                new EksOidcService(storageFactory, JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
-                mock(EksPodIdentityAssociationService.class));
+        EksService service = routedService(ec2, nodes);
         Vpc clusterVpc = ec2.createVpc(region, "10.70.0.0/16", false);
         Vpc callerVpc = ec2.createVpc(region, "10.71.0.0/16", false);
         Subnet nodeSubnet = ec2.createSubnet(region, clusterVpc.getVpcId(), "10.70.1.0/24", "us-east-1a");
@@ -297,15 +296,7 @@ class EksServiceTest {
         doReturn(Optional.of("10.70.255.2")).when(ec2)
                 .vpcPeeringRouterAddress(pcxId, account, region, clusterVpc.getVpcId());
 
-        Cluster cluster = new Cluster();
-        cluster.setName("peered");
-        cluster.setArn("arn:aws:eks:us-east-1:" + account + ":cluster/peered");
-        ResourcesVpcConfig vpcConfig = new ResourcesVpcConfig();
-        vpcConfig.setVpcId(clusterVpc.getVpcId());
-        vpcConfig.setSubnetIds(List.of(nodeSubnet.getSubnetId(), otherClusterSubnet.getSubnetId()));
-        cluster.setResourcesVpcConfig(vpcConfig);
-        cluster.setNodePrivateIp("10.70.1.10");
-        cluster.setNodeSubnetId(nodeSubnet.getSubnetId());
+        Cluster cluster = clusterWithNode("peered", clusterVpc, "10.70.1.10", nodeSubnet, otherClusterSubnet);
         ClientVpc caller = new ClientVpc(account, region, callerVpc.getVpcId());
         String callerAddress = "172.17.0.9";
         VpcRoutes.Entry toTheCluster = new VpcRoutes.Entry("10.70.0.0/16", "10.71.255.2", null, true);
@@ -315,10 +306,7 @@ class EksServiceTest {
         // No instance there: an ECS task or anything else Floci programs no routes for.
         assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
         // The instance calls Floci from its bridge address; over the tunnel the node sees its VPC address.
-        Instance instance = new Instance();
-        instance.setInstanceId("i-peered");
-        instance.setPrivateIpAddress("10.71.1.20");
-        doReturn(Optional.of(instance)).when(ec2).instanceAt(account, region, callerVpc.getVpcId(), callerAddress);
+        Instance instance = callerInstance(ec2, caller, callerAddress, "i-peered", "10.71.1.20");
         doReturn(Optional.of(List.of(toTheCluster))).when(ec2).programmedRoutesOf(instance);
         assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress), "no route back");
 
@@ -387,9 +375,7 @@ class EksServiceTest {
         String account = "000000000000";
         Ec2Service ec2 = spy(realEc2Service());
         EksClusterManager nodes = mock(EksClusterManager.class);
-        EksService service = new EksService(storageFactory, testConfig(), regionResolver, nodes, ec2,
-                new EksOidcService(storageFactory, JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
-                mock(EksPodIdentityAssociationService.class));
+        EksService service = routedService(ec2, nodes);
         Vpc clusterVpc = ec2.createVpc(region, "10.72.0.0/16", false);
         Vpc callerVpc = ec2.createVpc(region, "10.73.0.0/16", false);
         Subnet nodeSubnet = ec2.createSubnet(region, clusterVpc.getVpcId(), "10.72.1.0/24", "us-east-1a");
@@ -414,21 +400,10 @@ class EksServiceTest {
         doReturn(true).when(ec2).transitGatewayCarriesBothWays(gateway, callerSide, instanceAddress, clusterSide,
                 nodeAddress);
 
-        Cluster cluster = new Cluster();
-        cluster.setName("hub-spoke");
-        cluster.setArn("arn:aws:eks:us-east-1:" + account + ":cluster/hub-spoke");
-        ResourcesVpcConfig vpcConfig = new ResourcesVpcConfig();
-        vpcConfig.setVpcId(clusterVpc.getVpcId());
-        vpcConfig.setSubnetIds(List.of(nodeSubnet.getSubnetId()));
-        cluster.setResourcesVpcConfig(vpcConfig);
-        cluster.setNodePrivateIp("10.72.1.10");
-        cluster.setNodeSubnetId(nodeSubnet.getSubnetId());
+        Cluster cluster = clusterWithNode("hub-spoke", clusterVpc, "10.72.1.10", nodeSubnet);
         ClientVpc caller = new ClientVpc(account, region, callerVpc.getVpcId());
         String callerAddress = "172.17.0.9";
-        Instance instance = new Instance();
-        instance.setInstanceId("i-spoke");
-        instance.setPrivateIpAddress("10.73.1.20");
-        doReturn(Optional.of(instance)).when(ec2).instanceAt(account, region, callerVpc.getVpcId(), callerAddress);
+        Instance instance = callerInstance(ec2, caller, callerAddress, "i-spoke", "10.73.1.20");
         doReturn(Optional.of(List.of(new VpcRoutes.Entry("10.72.0.0/16", "10.73.255.2", null, true))))
                 .when(ec2).programmedRoutesOf(instance);
         when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
@@ -459,6 +434,41 @@ class EksServiceTest {
         doReturn(Optional.empty()).when(ec2)
                 .transitGatewayRouterAddress(gateway, account, region, clusterVpc.getVpcId());
         assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
+    }
+
+    /** A service on {@code ec2} whose cluster nodes are {@code nodes}, to ask which callers reach a node. */
+    private EksService routedService(Ec2Service ec2, EksClusterManager nodes) {
+        return new EksService(storageFactory, testConfig(), regionResolver, nodes, ec2,
+                new EksOidcService(storageFactory, JacksonConfig.jsonMapper()), mock(EksAccessEntryService.class),
+                mock(EksPodIdentityAssociationService.class));
+    }
+
+    /** A cluster {@code name} in {@code vpc} on {@code subnets}, whose node is at {@code nodeAddress} in the first. */
+    private static Cluster clusterWithNode(String name, Vpc vpc, String nodeAddress, Subnet... subnets) {
+        Cluster cluster = new Cluster();
+        cluster.setName(name);
+        cluster.setArn("arn:aws:eks:us-east-1:000000000000:cluster/" + name);
+        ResourcesVpcConfig vpcConfig = new ResourcesVpcConfig();
+        vpcConfig.setVpcId(vpc.getVpcId());
+        vpcConfig.setSubnetIds(Arrays.stream(subnets).map(Subnet::getSubnetId).toList());
+        cluster.setResourcesVpcConfig(vpcConfig);
+        cluster.setNodePrivateIp(nodeAddress);
+        cluster.setNodeSubnetId(subnets[0].getSubnetId());
+        return cluster;
+    }
+
+    /**
+     * The instance {@code instanceId} at {@code vpcAddress} in the caller's VPC, which {@code ec2} finds there when
+     * it calls Floci from {@code callerAddress}.
+     */
+    private static Instance callerInstance(Ec2Service ec2, ClientVpc caller, String callerAddress, String instanceId,
+                                           String vpcAddress) {
+        Instance instance = new Instance();
+        instance.setInstanceId(instanceId);
+        instance.setPrivateIpAddress(vpcAddress);
+        doReturn(Optional.of(instance)).when(ec2)
+                .instanceAt(caller.accountId(), caller.region(), caller.vpcId(), callerAddress);
+        return instance;
     }
 
     /** A service whose requests are in {@code region}, sharing the EC2 service of {@link #eksService}. */
