@@ -172,6 +172,7 @@ floci:
       reconcile-containers-on-startup: true
       container-drain-timeout-seconds: 15
       docker-flags: ""
+      scale-cpu-with-memory: false
       honour-architectures: false
       zip-max-entries: 100000
       async-retry-delay-seconds: 1

@@ -369,7 +369,12 @@ public class ContainerBuilder {
          * 1024 CPU units is one vCPU.
          */
         public Builder withCpuUnits(int cpuUnits) {
-            this.nanoCpus = cpuUnits * 1_000_000_000L / 1024L;
+            return withNanoCpus(cpuUnits * 1_000_000_000L / 1024L);
+        }
+
+        /** Sets the CPU quota in billionths of a CPU. */
+        public Builder withNanoCpus(long nanoCpus) {
+            this.nanoCpus = nanoCpus;
             return this;
         }
 

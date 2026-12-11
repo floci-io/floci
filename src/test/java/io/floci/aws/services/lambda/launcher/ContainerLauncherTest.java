@@ -403,6 +403,7 @@ class ContainerLauncherTest {
 
         ContainerSpec spec = captureRealContainerSpec();
         assertEquals(256L * 1024 * 1024, spec.memoryBytes());
+        assertNull(spec.nanoCpus());
         assertEquals(256L * 1024 * 1024, spec.linuxOptions().memorySwapBytes(),
                 "memory plus swap equal to the memory limit: no swap");
     }
@@ -421,6 +422,25 @@ class ContainerLauncherTest {
         assertEquals(128L * 1024 * 1024, spec.memoryBytes());
         assertEquals(128L * 1024 * 1024, spec.linuxOptions().memorySwapBytes(),
                 "memory plus swap equal to the memory limit: no swap");
+    }
+
+    @ParameterizedTest
+    @CsvSource({", 72357263", "1536, 868287167", "1769, 1000000000", "10240, 5788581119"})
+    void launchScalesCpuQuotaWithFunctionMemory(Integer memorySize, long expectedNanoCpus) {
+        EmulatorConfig.LambdaServiceConfig lambda = config.services().lambda();
+        when(lambda.scaleCpuWithMemory()).thenReturn(true);
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("cpu-fn");
+        fn.setHotReloadHostPath("/home/ci/code");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        if (memorySize != null) {
+            fn.setMemorySize(memorySize);
+        }
+
+        launcher.launch(fn);
+
+        assertEquals(expectedNanoCpus, captureRealContainerSpec().nanoCpus());
     }
 
     @Test
