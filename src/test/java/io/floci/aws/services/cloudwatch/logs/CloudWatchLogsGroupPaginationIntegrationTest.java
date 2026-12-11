@@ -121,6 +121,25 @@ class CloudWatchLogsGroupPaginationIntegrationTest {
                 .body("message", equalTo(streamError));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1", "51", "1.5", "\"one\"", "999999999999999999999"})
+    void describeLogStreamsRejectsInvalidLimits(String limit) {
+        createGroups(1);
+        given().contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "Logs_20140328.DescribeLogStreams")
+                .body("{\"logGroupName\":\"" + groups.getFirst() + "\",\"limit\":" + limit + "}")
+                .post("/").then().statusCode(400)
+                .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 50})
+    void describeLogStreamsAcceptsLimitBounds(int limit) {
+        createGroups(1);
+        logs("DescribeLogStreams", Map.of("logGroupName", groups.getFirst(), "limit", limit))
+                .then().statusCode(200);
+    }
+
     @Test
     void resumesAfterADeletedCursorAndHandlesEmptyResults() {
         createGroups(3);

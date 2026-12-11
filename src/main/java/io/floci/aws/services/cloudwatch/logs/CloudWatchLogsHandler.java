@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cloudwatch.logs.model.AccountPolicy;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
@@ -403,7 +404,20 @@ public class CloudWatchLogsHandler {
         String prefix = JsonNodes.asText(request.path("logStreamNamePrefix"), null);
         String orderBy = JsonNodes.asText(request.path("orderBy"), null);
         boolean descending = JsonNodes.asBoolean(request.path("descending"), false);
-        int limit = JsonNodes.asInt(request.path("limit"), 0);
+        int limit = 0;
+        if (request.hasNonNull("limit")) {
+            JsonNode value = request.get("limit");
+            if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
+                throw new AwsException("InvalidParameterException", "limit must be an integer.", 400);
+            }
+            limit = JsonNodes.intValue(value);
+            if (limit < 1 || limit > 50) {
+                String constraint = limit < 1 ? "greater than or equal to 1" : "less than or equal to 50";
+                throw SmithyValidationErrors.exception("InvalidParameterException",
+                        "Value '" + limit + "' at 'limit' failed to satisfy constraint: "
+                                + "Member must have value " + constraint);
+            }
+        }
         String nextToken = request.has("nextToken") ? JsonNodes.asText(request.path("nextToken"), null) : null;
         CloudWatchLogsService.DescribeLogStreamsResult result =
                 logsService.describeLogStreams(groupName, prefix, orderBy, descending, limit, nextToken, region);
