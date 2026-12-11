@@ -490,6 +490,23 @@ falls back to UTF-8. HTTPS keeps certificate and hostname verification enabled.
 HTTP resolver callbacks use separate batches so independent query fields can run concurrently;
 root mutation fields retain their selection order.
 
+VTL response templates render JSON. If the upstream body is a JSON object and the GraphQL
+field returns an object, a template can emit the body directly with `$ctx.result.body`.
+For a GraphQL `String` field that should contain the original HTTP response text, encode the
+body as a JSON string:
+
+```vtl
+$util.toJson($ctx.result.body)
+```
+
+To extract a value from a JSON response body, parse the body inside the template and encode
+the value the field should return:
+
+```vtl
+#set($body = $util.parseJson($ctx.result.body))
+$util.toJson($body.status)
+```
+
 Unsigned requests support public HTTP(S) endpoints and local development services on localhost
 or private container networks. Floci rejects IPv4 and IPv6 link-local addresses
 (`169.254.0.0/16` and `fe80::/10`) and the AWS IPv6 metadata address (`fd00:ec2::254`),
