@@ -7213,6 +7213,28 @@ class Ec2ServiceTest {
     }
 
     @Test
+    void aDisabledEc2LeavesTheDockerNetworksAndContainersOfAPreviousRunAlone() {
+        // Any bean may create the service, at shutdown included, so the restore checks the setting itself.
+        EmulatorConfig config = mockConfig(false);
+        when(config.services().ec2().enabled()).thenReturn(false);
+        AccountAwareStorageBackend<Instance> instanceStore = AccountAwareStorageBackend.inMemory("000000000000");
+        instanceStore.put("us-east-1::i-alive", persistedInstance("i-alive", "10.0.1.10", InstanceState.running()));
+        VpcNetworkManager vpcNetworks = mock(VpcNetworkManager.class);
+        when(vpcNetworks.enabled()).thenReturn(true);
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        Ec2Service service = new Ec2Service(config, containerManager,
+                mock(Ec2PortForwardManager.class), mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class),
+                new Ec2InstanceTypeCatalog(),
+                new InMemoryStorageFactory(Map.of("ec2-instances.json", instanceStore)), vpcNetworks);
+
+        service.restoreMetadataRegistrations();
+
+        verify(vpcNetworks, never()).reconcileOrphans(any());
+        verify(containerManager, never()).reconcileOrphanedContainers(any());
+        verify(containerManager, never()).restoreMetadataRegistration(any());
+    }
+
+    @Test
     void restoreRebuildsTheVpcNetworkPlanOfEveryAccount() {
         // Startup runs with no request account, so an account-scoped keys() sees only the default
         // account's VPCs: every other account's VPC network was never re-declared after a restart.
@@ -10770,6 +10792,7 @@ class Ec2ServiceTest {
         when(config.services()).thenReturn(services);
         when(services.ec2()).thenReturn(ec2);
         when(ec2.mock()).thenReturn(ec2Mock);
+        when(ec2.enabled()).thenReturn(true);
         when(ec2.mockPublicAddresses()).thenReturn(EmulatorConfig.Ec2ServiceConfig.MockPublicAddresses.DOCUMENTATION);
         when(ec2.mockPublicAddress()).thenReturn(Optional.empty());
         return config;

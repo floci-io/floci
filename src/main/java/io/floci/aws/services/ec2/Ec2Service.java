@@ -1381,7 +1381,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             addRouteTableListener(instanceRoutes);
         }
         stampUntimedTerminatedRecords();
-        if (config.services().ec2().mock()) {
+        // The rest restores the runtime from Docker: it lists, reconciles and removes networks and containers, which
+        // a disabled EC2 leaves alone, as it does in mock mode. Any bean may create this one, at shutdown included.
+        if (config.services().ec2().mock() || !config.services().ec2().enabled()) {
             return;
         }
 

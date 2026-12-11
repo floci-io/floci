@@ -2,6 +2,8 @@
 
 Floci spawns real Docker containers for services that need them: Lambda, RDS, ElastiCache, OpenSearch, MSK, and ECS. All of these share the same Docker client configuration, controlled under `floci.docker`.
 
+A disabled service (`FLOCI_SERVICES_<NAME>_ENABLED=false`) leaves the daemon alone: it neither restores nor reconciles the containers and networks an earlier run left, at startup or at shutdown. With every container-backed service disabled, the services make no Docker call at startup. Floci itself still makes one read-only call: in a container, its DNS server inspects that container for its address; on a Linux host, listening on loopback, the bridge gateway relay inspects the default bridge network.
+
 ## Built-in helper build inputs
 
 Built-in helper Dockerfiles may declare additional source files in a sibling
