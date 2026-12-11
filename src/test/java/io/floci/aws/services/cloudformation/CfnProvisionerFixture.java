@@ -563,7 +563,8 @@ final class CfnProvisionerFixture {
                 discovered.add(new DsqlCfnProvisioner(dsqlService));
             }
             if (ssoAdminService != null) {
-                discovered.add(new SsoInstanceCfnProvisioner(ssoAdminService));
+                discovered.add(new SsoInstanceCfnProvisioner(ssoAdminService,
+                        new RegionResolver("us-east-1", "000000000000")));
             }
             if (sqsService != null) {
                 discovered.add(new SqsCfnProvisioner(sqsService));

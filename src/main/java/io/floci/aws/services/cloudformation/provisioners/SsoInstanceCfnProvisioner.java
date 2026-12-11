@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.ssoadmin.model.SsoInstance;
@@ -30,10 +31,12 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final SsoAdminService ssoAdminService;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public SsoInstanceCfnProvisioner(SsoAdminService ssoAdminService) {
+    public SsoInstanceCfnProvisioner(SsoAdminService ssoAdminService, RegionResolver regionResolver) {
         this.ssoAdminService = ssoAdminService;
+        this.regionResolver = regionResolver;
     }
 
     @Override
@@ -81,11 +84,13 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
         if (!AwsArnUtils.isArn(instanceArn)) {
             return;
         }
-        // DeleteInstance answers a missing instance with AccessDeniedException, the code it also
-        // uses for a refusal, so the DescribeInstance before it is what tells an instance already gone.
+        // Stack operations and Cloud Control both run in the caller's account, so DeleteInstance
+        // refuses an instance that account does not own. It answers a missing instance with the
+        // same AccessDeniedException, so the DescribeInstance before it tells one already gone.
+        String callerAccountId = regionResolver.getAccountId();
         CfnDeletes.safeDelete("IAM Identity Center instance", instanceArn, () -> {
-            SsoInstance instance = ssoAdminService.describeInstance(instanceRequest(instanceArn));
-            ssoAdminService.deleteInstance(instanceRequest(instanceArn), instance.ownerAccountId());
+            ssoAdminService.describeInstance(instanceRequest(instanceArn));
+            ssoAdminService.deleteInstance(instanceRequest(instanceArn), callerAccountId);
         }, "ResourceNotFoundException");
     }
 

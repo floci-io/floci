@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
@@ -35,8 +36,15 @@ class SsoInstanceCfnProvisionerTest {
     private static final SsoInstance INSTANCE = new SsoInstance(ARN, "d-0123456789", "first", ACCOUNT,
             "us-east-1", 0L, "ACTIVE", null, true, Map.of());
 
+    private static final String OTHER_ACCOUNT = "210987654321";
+
     private final SsoAdminService service = mock(SsoAdminService.class);
-    private final SsoInstanceCfnProvisioner provisioner = new SsoInstanceCfnProvisioner(service);
+    private final RegionResolver regionResolver = mock(RegionResolver.class);
+    private final SsoInstanceCfnProvisioner provisioner = new SsoInstanceCfnProvisioner(service, regionResolver);
+
+    {
+        when(regionResolver.getAccountId()).thenReturn(ACCOUNT);
+    }
 
     private static ProvisionContext ctx(String priorPhysicalId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
@@ -125,7 +133,7 @@ class SsoInstanceCfnProvisionerTest {
     }
 
     @Test
-    void deleteUsesTheOwnerAccountOfTheInstance() {
+    void deleteRunsAsTheRequestAccount() {
         when(service.describeInstance(any())).thenReturn(INSTANCE);
         StackResource resource = resource();
         resource.setPhysicalId(ARN);
@@ -135,6 +143,19 @@ class SsoInstanceCfnProvisionerTest {
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).deleteInstance(request.capture(), eq(ACCOUNT));
         assertEquals(ARN, request.getValue().path("InstanceArn").asString());
+    }
+
+    @Test
+    void deleteByAnotherAccountIsRefused() {
+        when(regionResolver.getAccountId()).thenReturn(OTHER_ACCOUNT);
+        when(service.describeInstance(any())).thenReturn(INSTANCE);
+        AwsException refusal = new AwsException("AccessDeniedException", "not the owner", 400);
+        doThrow(refusal).when(service).deleteInstance(any(), eq(OTHER_ACCOUNT));
+        StackResource resource = resource();
+        resource.setPhysicalId(ARN);
+
+        assertSame(refusal, assertThrows(AwsException.class, () -> provisioner.delete(resource, "us-east-1")));
+        verify(service, never()).deleteInstance(any(), eq(ACCOUNT));
     }
 
     @Test

@@ -28,6 +28,8 @@ class CloudFormationSsoInstanceIntegrationTest {
     private static final String ACCOUNT = "417263958024";
     private static final String ROLLBACK_ACCOUNT = "417263958025";
     private static final String UPDATE_ROLLBACK_ACCOUNT = "417263958026";
+    private static final String OWNER_ACCOUNT = "417263958027";
+    private static final String OTHER_ACCOUNT = "417263958028";
 
     private static final String TEMPLATE = """
             {"Resources":{"Instance":{"Type":"AWS::SSO::Instance","Properties":{
@@ -126,6 +128,29 @@ class CloudFormationSsoInstanceIntegrationTest {
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }
+        }
+    }
+
+    @Test
+    void cloudControlDeleteFromAnotherAccountLeavesTheOwnersInstance() {
+        String instanceArn = ssoAdmin(OWNER_ACCOUNT, "CreateInstance", "{\"Name\":\"owned\"}")
+                .statusCode(200).extract().path("InstanceArn");
+        try {
+            given()
+                    .contentType("application/x-amz-json-1.0")
+                    .header("Authorization",
+                            "AWS4-HMAC-SHA256 Credential=" + OTHER_ACCOUNT + "/20260101/us-east-1/cloudcontrolapi/aws4_request")
+                    .header("X-Amz-Target", "CloudApiService.DeleteResource")
+                    .body("{\"TypeName\":\"AWS::SSO::Instance\",\"Identifier\":\"" + instanceArn + "\"}")
+                .when()
+                    .post("/")
+                .then()
+                    .statusCode(200);
+
+            ssoAdmin(OWNER_ACCOUNT, "DescribeInstance", "{\"InstanceArn\":\"" + instanceArn + "\"}")
+                    .statusCode(200).body("Name", equalTo("owned"));
+        } finally {
+            ssoAdmin(OWNER_ACCOUNT, "DeleteInstance", "{\"InstanceArn\":\"" + instanceArn + "\"}");
         }
     }
 
