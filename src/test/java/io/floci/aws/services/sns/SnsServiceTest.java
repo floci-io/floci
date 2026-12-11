@@ -1,5 +1,6 @@
 package io.floci.aws.services.sns;
 
+import com.sun.management.ThreadMXBean;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
@@ -26,6 +27,7 @@ import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.lang.management.ManagementFactory;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Collections;
@@ -865,6 +867,31 @@ class SnsServiceTest {
         Subscription twoEmpty = subscriptionWithPolicy("{\"a...b\":[\"x\"]}", "MessageBody");
         assertTrue(snsService.matchesFilterPolicy(twoEmpty, body("{\"a\":{\"\":{\"\":{\"b\":\"x\"}}}}"), null));
         assertTrue(snsService.matchesFilterPolicy(twoEmpty, body("{\"a...b\":\"x\"}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_aLongDottedBodyKeyIsCutOncePerLevel() {
+        // 49,999 characters, under Jackson's 50,000-character name limit, with 24,999 dots. Indexing it
+        // by every dot would copy over a billion characters; cutting it once per level the policy
+        // descends copies about two keys' worth. Measured in bytes the match allocates, which unlike a
+        // timing does not depend on the machine.
+        String key = "a.".repeat(24_999) + "z";
+        Subscription sub = subscriptionWithPolicy("{\"a\":{\"a\":[\"x\"]},\"b\":{\"c\":[\"y\"]}}", "MessageBody");
+        JsonNode message = body("{\"" + key + "\":\"x\"}");
+        ThreadMXBean threads = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+
+        long before = threads.getCurrentThreadAllocatedBytes();
+        assertFalse(snsService.matchesFilterPolicy(sub, message, null));
+        long allocated = threads.getCurrentThreadAllocatedBytes() - before;
+
+        assertTrue(allocated < 20_000_000, "the match allocated " + allocated + " bytes");
+    }
+
+    @Test
+    void filterPolicy_messageBody_aKeyEndingWithADotReadsTheDottedKeysUnderIt() {
+        Subscription sub = subscriptionWithPolicy("{\"a.\":{\"b\":[\"x\"]}}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a..b\":\"x\"}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a.\":{\"c\":\"x\"}}"), null));
     }
 
     @Test
