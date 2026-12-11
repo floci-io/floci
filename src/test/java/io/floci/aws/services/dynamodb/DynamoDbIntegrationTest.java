@@ -1929,6 +1929,9 @@ class DynamoDbIntegrationTest {
                                                "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"},
                                                              {"AttributeName": "g", "KeyType": "RANGE"}],
                                                "Projection": {"ProjectionType": "ALL"}}],
+                    "VectorIndexes": [{"IndexName": "vec1", "VectorAttribute": {"AttributeName": "emb"},
+                                       "Projection": {"ProjectionType": "ALL"}, "Dimensions": 3,
+                                       "DistanceFunction": "COSINE"}],
                     "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "KEYS_ONLY"}
                 }
                 """)
@@ -1936,7 +1939,8 @@ class DynamoDbIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("TableDescription.TableStatus", equalTo("ACTIVE"));
+            .body("TableDescription.TableStatus", equalTo("ACTIVE"))
+            .body("TableDescription.VectorIndexes.size()", equalTo(1));
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DeleteTable")
@@ -1954,12 +1958,13 @@ class DynamoDbIntegrationTest {
             .body("TableDescription.BillingModeSummary.BillingMode", equalTo("PAY_PER_REQUEST"))
             .body("TableDescription.StreamSpecification.StreamViewType", equalTo("KEYS_ONLY"))
             .body("TableDescription.LatestStreamArn", notNullValue())
-            .body("TableDescription.KeySchema", nullValue())
-            .body("TableDescription.AttributeDefinitions", nullValue())
-            .body("TableDescription.CreationDateTime", nullValue())
-            .body("TableDescription.WarmThroughput", nullValue())
-            .body("TableDescription.GlobalSecondaryIndexes", nullValue())
-            .body("TableDescription.LocalSecondaryIndexes", nullValue());
+            .body("TableDescription", not(hasKey("KeySchema")))
+            .body("TableDescription", not(hasKey("AttributeDefinitions")))
+            .body("TableDescription", not(hasKey("CreationDateTime")))
+            .body("TableDescription", not(hasKey("WarmThroughput")))
+            .body("TableDescription", not(hasKey("GlobalSecondaryIndexes")))
+            .body("TableDescription", not(hasKey("LocalSecondaryIndexes")))
+            .body("TableDescription", not(hasKey("VectorIndexes")));
     }
 
     @Test
