@@ -13345,6 +13345,7 @@ class RdsServiceTest {
         // A created instance always carries its subnet group's zones, and they need not be the
         // region's first ones, so the standby has to come from the group rather than the modelling.
         DbInstance instance = new DbInstance();
+        instance.setMultiAz(true);
         instance.setAvailabilityZone("us-east-1c");
         instance.setSubnetAvailabilityZones(Map.of("subnet-c", "us-east-1c", "subnet-d", "us-east-1d"));
 
@@ -13354,9 +13355,34 @@ class RdsServiceTest {
     @Test
     void standbyAvailabilityZoneFallsBackToTheRegionWithoutASubnetGroup() {
         DbInstance instance = new DbInstance();
+        instance.setMultiAz(true);
         instance.setAvailabilityZone("us-east-1a");
 
         assertEquals("us-east-1b", rdsService.standbyAvailabilityZone(instance));
+    }
+
+    @Test
+    void standbyAvailabilityZoneSkipsASingleAzInstance() {
+        DbInstance instance = new DbInstance();
+        instance.setAvailabilityZone("us-east-1a");
+
+        assertNull(rdsService.standbyAvailabilityZone(instance));
+    }
+
+    @Test
+    void standbyAvailabilityZoneSkipsAClusterMemberOrABlankClusterIdentifier() {
+        // A blank identifier means standalone in dbInstanceInnerXml, so it has to mean standalone here.
+        DbInstance member = new DbInstance();
+        member.setMultiAz(true);
+        member.setAvailabilityZone("us-east-1a");
+        member.setDbClusterIdentifier("cluster-1");
+        assertNull(rdsService.standbyAvailabilityZone(member));
+
+        DbInstance blank = new DbInstance();
+        blank.setMultiAz(true);
+        blank.setAvailabilityZone("us-east-1a");
+        blank.setDbClusterIdentifier("");
+        assertEquals("us-east-1b", rdsService.standbyAvailabilityZone(blank));
     }
 
     @Test

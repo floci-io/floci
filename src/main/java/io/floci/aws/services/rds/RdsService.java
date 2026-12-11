@@ -3403,6 +3403,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
      * and a cluster cannot disagree about which zone comes first.
      */
     public String standbyAvailabilityZone(DbInstance instance) {
+        // A cluster member takes its zone from the cluster, which reports the pairing on its own, and a
+        // blank identifier means standalone everywhere else, so it has to mean standalone here too.
+        if (!instance.isMultiAz() || isClusterMember(instance)) {
+            return null;
+        }
         String region = instance.getDbInstanceArn() != null
                 ? regionResolver.regionOf(instance.getDbInstanceArn()) : regionResolver.getDefaultRegion();
         String primary = instance.getAvailabilityZone() != null
@@ -3411,6 +3416,11 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 .filter(zone -> !zone.equals(primary))
                 .findFirst()
                 .orElse(null);
+    }
+
+    private static boolean isClusterMember(DbInstance instance) {
+        String clusterIdentifier = instance.getDbClusterIdentifier();
+        return clusterIdentifier != null && !clusterIdentifier.isBlank();
     }
 
     /**

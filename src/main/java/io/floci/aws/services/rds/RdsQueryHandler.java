@@ -3486,11 +3486,6 @@ public class RdsQueryHandler {
         return xml.end("DBClusterAutomatedBackup").build();
     }
 
-    /** The standby zone of a Multi-AZ instance; see {@link RdsService#standbyAvailabilityZone}. */
-    private String secondaryAvailabilityZone(DbInstance i) {
-        return service.standbyAvailabilityZone(i);
-    }
-
     private String dbInstanceXml(DbInstance i) {
         return new XmlBuilder().start("DBInstance").raw(dbInstanceInnerXml(i)).end("DBInstance").build();
     }
@@ -3631,9 +3626,7 @@ public class RdsQueryHandler {
            .elem("StorageThroughput", storageThroughput(i))
            .elem("PubliclyAccessible", i.isPubliclyAccessible())
            .elem("AvailabilityZone", i.getAvailabilityZone() != null ? i.getAvailabilityZone() : config.defaultAvailabilityZone());
-        // A cluster member takes its zone from the cluster, which reports the pairing on its own.
-        String secondaryZone = i.isMultiAz() && i.getDbClusterIdentifier() == null
-                ? secondaryAvailabilityZone(i) : null;
+        String secondaryZone = service.standbyAvailabilityZone(i);
         if (secondaryZone != null) {
             xml.elem("SecondaryAvailabilityZone", secondaryZone);
         }
