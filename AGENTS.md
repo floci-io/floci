@@ -133,7 +133,7 @@ ARNs handled by hand: `"arn:" + ...` concatenation (`arn-concat`, except a patte
 segment such as `contains(":sns:")`, `indexOf(":role/")` or `endsWith(":root")` (`arn-contains`),
 `lastIndexOf('/')`, `lastIndexOf(':')` or `split("/")` on an ARN-named value (`arn-slice`), an
 `"arn:%s..."` format string, `append("arn:")`, `String.join(":", "arn", ...)` or a constant
-`"arn:"` (`arn-format`), and `buildArn("iam"|"sts"|"cloudfront"|"organizations"|"route53", region, ...)`
+`"arn:"` (`arn-format`), and `buildArn` or `Arn.of("iam"|"sts"|"cloudfront"|"organizations"|"route53", region, ...)`
 or `new Arn(partition, service, "", ...)` (`global-arn-region`). The sites that predate a category
 are recorded per file in the baseline, and a count only shrinks: a site in a file with no row
 fails, growth in a file fails, and a drop fails until you

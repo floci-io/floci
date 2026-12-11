@@ -560,7 +560,7 @@ public class KinesisEventSourcePoller implements Resettable {
     static String streamNameFromArn(String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         if (!STREAM.equals(parsed.resourceType())) {
-            return parsed.resourceId();
+            return parsed.resource().indexOf('/') < 0 ? arn : parsed.resourceId();
         }
         String after = parsed.resource().substring(STREAM.length() + 1);
         int consumer = after.indexOf("/consumer/");

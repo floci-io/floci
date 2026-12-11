@@ -108,7 +108,7 @@ public class PipesTargetInvoker {
             payload = applyInputTemplate(JsonNodes.asText(tp.get("InputTemplate")), payload);
         }
 
-        if (targetArn.contains(":lambda:") || targetArn.contains(":function:")) {
+        if (AwsArnUtils.isArnFor(targetArn, "lambda")) {
             invokeLambda(targetArn, payload, region);
         } else if (AwsArnUtils.isArnFor(targetArn, "sqs")) {
             invokeSqs(targetArn, payload, region, tp, event);
@@ -141,7 +141,7 @@ public class PipesTargetInvoker {
         if (ep != null && ep.path("InputTemplate").isString()) {
             payload = applyInputTemplate(JsonNodes.asText(ep.get("InputTemplate")), payload);
         }
-        if (enrichment.contains(":lambda:") || enrichment.contains(":function:")) {
+        if (AwsArnUtils.isArnFor(enrichment, "lambda")) {
             String fnName = LambdaArnUtils.invokeReference(enrichment);
             String fnRegion = AwsArnUtils.regionOrDefault(enrichment, region);
             InvokeResult result = lambdaService.invoke(

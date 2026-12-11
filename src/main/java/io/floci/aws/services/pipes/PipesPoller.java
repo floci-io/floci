@@ -1116,8 +1116,7 @@ public class PipesPoller implements Resettable {
     // ──────────────────────────── Utilities ────────────────────────────
 
     private static boolean isLambdaTarget(Pipe pipe) {
-        String targetArn = pipe.getTarget();
-        return targetArn.contains(":lambda:") || targetArn.contains(":function:");
+        return AwsArnUtils.isArnFor(pipe.getTarget(), "lambda");
     }
 
     private static boolean isStateMachineTarget(Pipe pipe) {

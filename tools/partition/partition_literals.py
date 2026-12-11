@@ -248,6 +248,8 @@ CATEGORIES: tuple[Category, ...] = (
         # blank Region, which bypasses the partition Arn.global asks for.
         re.compile(
             r'\bbuildArn\(\s*"(?:iam|sts|cloudfront|organizations|route53)"\s*,'
+            # Arn.of with a Region; a blank one is blank-region-arn's.
+            r'|\bArn\.of\(\s*"(?:iam|sts|cloudfront|organizations|route53)"\s*,(?!\s*(?:""|null)\s*,)'
             r'|\bnew\s+(?:AwsArnUtils\s*\.\s*)?Arn\(\s*' + ARGUMENT + "," + ARGUMENT + r',\s*""\s*,'
         ),
         True,

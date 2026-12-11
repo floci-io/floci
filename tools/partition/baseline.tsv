@@ -21,8 +21,6 @@ arn-contains	src/main/java/io/floci/aws/services/iot/IotTagHandler.java	1
 arn-contains	src/main/java/io/floci/aws/services/kms/KmsJsonHandler.java	1
 arn-contains	src/main/java/io/floci/aws/services/kms/KmsService.java	1
 arn-contains	src/main/java/io/floci/aws/services/oam/OamService.java	7
-arn-contains	src/main/java/io/floci/aws/services/pipes/PipesPoller.java	2
-arn-contains	src/main/java/io/floci/aws/services/pipes/PipesTargetInvoker.java	4
 arn-contains	src/main/java/io/floci/aws/services/s3/S3AccessLogFilter.java	1
 arn-contains	src/main/java/io/floci/aws/services/s3/S3Service.java	1
 arn-contains	src/main/java/io/floci/aws/services/servicecatalog/ServiceCatalogService.java	1

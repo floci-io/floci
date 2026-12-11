@@ -209,7 +209,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
     /**
      * Inbound: the stream's own ARN with its partition field emptied names no stream, and Kinesis's model patterns
      * StreamARN as {@code arn:aws.*:kinesis:...}. The same ARN respelled in another partition is not asserted here:
-     * it is accepted today (BL-864).
+     * it is accepted today.
      */
     @ParameterizedTest
     @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)

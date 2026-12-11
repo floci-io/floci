@@ -34,7 +34,6 @@ public final class LambdaArnUtils {
     private static final String NAME_REGEX = "(arn:(aws[a-zA-Z-]*)?:lambda:)?"
             + "((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?"
             + "(\\d{12}:)?(function:)?([a-zA-Z0-9-_]+)(:(\\$LATEST|[a-zA-Z0-9-_]+))?";
-    private static final String FUNCTION_MARKER = ":function:";
     private static final Pattern ACCOUNT_PATTERN = Pattern.compile("\\d{12}");
     private static final Pattern QUALIFIER_PATTERN = Pattern.compile("\\$LATEST|[a-zA-Z0-9-_]+");
 
@@ -62,8 +61,8 @@ public final class LambdaArnUtils {
         if (reference == null) {
             return null;
         }
-        int marker = reference.indexOf(FUNCTION_MARKER);
-        return marker >= 0 ? reference.substring(marker + FUNCTION_MARKER.length()) : reference;
+        int at = reference.indexOf(":function:"); // partition-literal[arn-contains]: a partial function ARN has no arn: prefix to parse
+        return at >= 0 ? reference.substring(at + ":function:".length()) : reference;
     }
 
     /** A function ARN without its version or alias: {@code ...:function:name} of {@code ...:function:name:7}. */
@@ -196,7 +195,7 @@ public final class LambdaArnUtils {
         if (AwsArnUtils.looksLikeArn(input)) {
             return parseFullArn(input);
         }
-        if (input.contains(FUNCTION_MARKER)) {
+        if (input.contains(":function:")) { // partition-literal[arn-contains]: a partial function ARN has no arn: prefix to parse
             return parsePartialArn(input);
         }
         return parseNameWithOptionalQualifier(input);
