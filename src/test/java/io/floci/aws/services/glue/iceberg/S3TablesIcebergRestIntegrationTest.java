@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.glue.iceberg.S3TablesIcebergCatalog.arnPrefix;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -57,7 +58,7 @@ class S3TablesIcebergRestIntegrationTest {
         String name = "iceberg-" + System.nanoTime();
         bucket = RequestScopes.callAs(ACCOUNT, REGION,
                 () -> s3Tables.createTableBucket(name, null, null, Map.of(), REGION));
-        prefix = "/iceberg/v1/" + encoded(bucket.getArn());
+        prefix = "/iceberg/v1/" + arnPrefix(bucket.getArn());
     }
 
     @AfterEach
@@ -88,14 +89,14 @@ class S3TablesIcebergRestIntegrationTest {
     @Test
     void theWarehouseIsATableBucketArnAndThePrefixThatArnEncoded() {
         send("GET", "/iceberg/v1/config?warehouse=" + encoded(bucket.getArn()), null).then().statusCode(200)
-                .body("overrides.prefix", equalTo(encoded(bucket.getArn())))
+                .body("overrides.prefix", equalTo(arnPrefix(bucket.getArn())))
                 .body("endpoints", hasItem("HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}"))
                 .body("endpoints", not(hasItem("POST /v1/{prefix}/tables/rename")));
         send("GET", "/iceberg/v1/config?warehouse=" + encoded(bucket.getArn() + "-gone"), null).then()
                 .statusCode(404).body("error.type", equalTo("NoSuchWarehouseException"));
         send("GET", "/iceberg/v1/config?warehouse=" + ACCOUNT, null).then()
                 .statusCode(400).body("error.type", equalTo("BadRequestException"));
-        send("GET", "/iceberg/v1/" + encoded(bucket.getArn() + "-gone") + "/namespaces", null).then()
+        send("GET", "/iceberg/v1/" + arnPrefix(bucket.getArn() + "-gone") + "/namespaces", null).then()
                 .statusCode(404).body("error.type", equalTo("NoSuchWarehouseException"));
     }
 

@@ -73,7 +73,7 @@ public class S3TablesIcebergCatalog {
         AwsArnUtils.Arn bucket = existingBucket(bucketArn(warehouse));
         ObjectNode config = mapper.createObjectNode();
         config.putObject("defaults");
-        config.putObject("overrides").put("prefix", URLEncoder.encode(bucket.toString(), StandardCharsets.UTF_8));
+        config.putObject("overrides").put("prefix", arnPrefix(bucket.toString()));
         ArrayNode endpoints = config.putArray("endpoints");
         ENDPOINTS.forEach(endpoints::add);
         return config;
@@ -190,6 +190,11 @@ public class S3TablesIcebergCatalog {
         } catch (IllegalArgumentException e) {
             throw notABucket(prefix);
         }
+    }
+
+    /** The path {@code {prefix}} that names the table bucket {@code arn}: the ARN URL-encoded. */
+    public static String arnPrefix(String arn) {
+        return URLEncoder.encode(arn, StandardCharsets.UTF_8);
     }
 
     /** The table bucket ARN {@code value} is, refused when it is no table bucket's ARN. */
