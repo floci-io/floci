@@ -20,6 +20,7 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `DescribeEventBus` | Return an event bus's name, description, configuration, state and times |
 | `DeleteEventBus` | Delete an event bus that has no subscribers or event sources that are not revoked |
 | `ListEventBuses` | List the Region's event buses in name order, filtered by name prefix, a page at a time |
+| `UpdateEventBus` | Change an event bus's description, KMS key or retention period, keeping those the request leaves out |
 | `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue, an Amazon SNS topic or an AWS Lambda function |
 | `DescribeSubscriber` | Return a subscriber's target, filters, transformer, delivery settings, state and times |
 | `ListSubscribers` | List the Region's subscribers, or one event bus's, filtered by name prefix, a page at a time |
@@ -43,8 +44,6 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `PutRawEvents` | Publish events of your own shape, JSON or bytes, to an event bus |
 <!-- floci:actions:end -->
 
-Every other EventBridge V2 operation answers `UnsupportedOperation`.
-
 ## Event buses
 
 - A new bus is `ACTIVE` at once. AWS creates it in the `CREATING` state first; the `EventBusActive`
@@ -57,15 +56,21 @@ Every other EventBridge V2 operation answers `UnsupportedOperation`.
 - `ListEventBuses` lists only your own buses. Floci does not share buses across accounts, so an
   `EventBusAccountId` naming another account lists none.
 - `EncryptionConfiguration.KmsKeyIdentifier` is stored and returned as given. AWS returns the key's ARN.
-  `CreateEventBus` and a CloudFormation update look the key up. A key that does not exist, or an ARN
+  `CreateEventBus`, `UpdateEventBus` and a CloudFormation update look the key up. A key that does not exist, or an ARN
   of another Region, fails with `AccessDeniedException` and
   `KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.`
   An ARN of another account, or an AWS managed key, fails with `AccessDeniedException` and
   `KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.`
   An empty value is accepted. The state of the key is not checked.
-- `StorageConfiguration.RetentionPeriodInDays` is stored and returned. No default retention period
-  is applied when it is omitted, and `RetentionWindowStartTime` is not returned. Events are not
-  retained, so they cannot be replayed.
+- `StorageConfiguration.RetentionPeriodInDays` is stored and returned, and is 1 when it was never set.
+  `RetentionWindowStartTime` is the time the bus was created. Events are not retained, so they cannot
+  be replayed.
+- `UpdateEventBus` applies at once and changes only the settings the request gives. An empty
+  `Description` clears the description. An empty `EncryptionConfiguration`, or an empty
+  `KmsKeyIdentifier`, removes the key. `LastModifiedTime` moves only when a value changes.
+  AWS moves a bus to `UPDATING` while it changes the key. Floci changes the key at once, so the bus stays
+  `ACTIVE`. AWS refuses to update a bus that is being deleted with `InvalidStateException`. Floci deletes
+  a bus at once, so it never answers that.
 
 ## Resource policies
 
@@ -393,7 +398,7 @@ event source cannot be tagged or untagged, and still lists its tags. `TagResourc
 
 Under IAM enforcement, EventBridge V2 operations are authorized as the `events` actions of the same
 name, as on AWS, and checked on the resource their request names: `PutEvents`, `PutRawEvents`,
-`DescribeEventBus` and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber operations on the
+`DescribeEventBus`, `UpdateEventBus` and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber operations on the
 `subscriber` ARN in `SubscriberArn`, and `CreateSubscriber` on its bus and on
 `subscriber/<name>/*`, and `CreateEventBus` on `event-busv2/<name>/*`. A V2 request is never
 checked on the default [EventBridge](eventbridge.md) bus.
