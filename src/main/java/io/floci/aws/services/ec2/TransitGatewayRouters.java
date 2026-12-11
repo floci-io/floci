@@ -77,6 +77,47 @@ public class TransitGatewayRouters extends VpcRouters {
     /** Per gateway, the attachments its last plan left out and why: each is logged when that changes only. */
     private final Map<String, Map<String, String>> refused = new ConcurrentHashMap<>();
 
+    /**
+     * What a router is configured with: its tunnels, the VPC each reaches, in the same order, and its route tables'
+     * routes ({@link #routingTables}).
+     */
+    record Routing(List<Tunnel> tunnels, List<Side> sides, Map<String, Map<String, Integer>> tables) {
+
+        /**
+         * Whether it carries a packet from {@code fromAddress} in the VPC of {@code from} to {@code toAddress} in the
+         * VPC of {@code to}, one way: the packet comes out of the tunnel of {@code from}'s attachment, from that VPC's
+         * block, and the most specific route of the route table associated with that attachment sends it into the
+         * tunnel of {@code to}'s attachment, whose block holds it.
+         */
+        boolean carries(Side from, long fromAddress, Side to, long toAddress) {
+            int in = sides.indexOf(from);
+            int out = sides.indexOf(to);
+            if (in < 0 || out < 0 || in == out) {
+                return false;
+            }
+            Tunnel source = tunnels.get(in);
+            Map<String, Integer> table = source.routeTableId() == null ? null : tables.get(source.routeTableId());
+            if (table == null || !source.block().containsAddress(fromAddress)
+                    || !tunnels.get(out).block().containsAddress(toAddress)) {
+                return false;
+            }
+            Integer best = null;
+            int bestPrefix = -1;
+            for (Map.Entry<String, Integer> route : table.entrySet()) {
+                Optional<Cidr4> destination = Cidr4.parse(route.getKey());
+                if (destination.isPresent() && destination.get().containsAddress(toAddress)
+                        && destination.get().prefix() > bestPrefix) {
+                    best = route.getValue();
+                    bestPrefix = destination.get().prefix();
+                }
+            }
+            return best != null && best == out;
+        }
+    }
+
+    /** Per gateway, what its router was last configured with. */
+    private final Map<String, Routing> routing = new ConcurrentHashMap<>();
+
     /** For the client proxy. */
     protected TransitGatewayRouters() {
     }
@@ -118,12 +159,14 @@ public class TransitGatewayRouters extends VpcRouters {
     public void remove(String transitGatewayId) {
         super.remove(transitGatewayId);
         refused.remove(transitGatewayId);
+        routing.remove(transitGatewayId);
     }
 
     @Override
     public void reset() {
         super.reset();
         refused.clear();
+        routing.clear();
     }
 
     /** The attachments in the order of their ids, which numbers their tunnels. */
@@ -188,9 +231,16 @@ public class TransitGatewayRouters extends VpcRouters {
         }
         List<Side> sides = routed.stream().map(Attachment::side).toList();
         return new Routed(sides,
-                addresses -> script(routed.stream().map(attachment -> new Tunnel(attachment.attachmentId(),
-                        addresses.get(attachment.side()), blocks.get(attachment.attachmentId()),
-                        attachment.routeTableId())).toList(), topology.routes(), topology.propagations()),
+                addresses -> {
+                    List<Tunnel> tunnels = routed.stream().map(attachment -> new Tunnel(attachment.attachmentId(),
+                            addresses.get(attachment.side()), blocks.get(attachment.attachmentId()),
+                            attachment.routeTableId())).toList();
+                    Map<String, Map<String, Integer>> tables = routingTables(tunnels, topology.routes(),
+                            topology.propagations());
+                    // Recorded as the router is configured with it: whether it is, its addresses tell (carries).
+                    routing.put(transitGatewayId, new Routing(tunnels, sides, tables));
+                    return script(tunnels, tables);
+                },
                 addresses -> "between " + routed.stream().map(attachment -> attachment.attachmentId() + " ("
                         + attachment.side().vpcId() + ", " + blocks.get(attachment.attachmentId()) + ", router "
                         + addresses.get(attachment.side()) + ")").collect(Collectors.joining(", ")));
@@ -209,15 +259,38 @@ public class TransitGatewayRouters extends VpcRouters {
     }
 
     /**
+     * Whether the router of {@code transitGatewayId}, as last configured, carries a packet from {@code fromAddress} in
+     * the VPC of {@code from} to {@code toAddress} in the VPC of {@code to}, one way ({@link Routing#carries}); false
+     * while the gateway has no router on {@code from}'s network.
+     */
+    public boolean carries(String transitGatewayId, Side from, long fromAddress, Side to, long toAddress) {
+        Routing configured = transitGatewayId == null ? null : routing.get(transitGatewayId);
+        return configured != null && from != null && to != null
+                && address(transitGatewayId, from.accountId(), from.region(), from.vpcId()).isPresent()
+                && configured.carries(from, fromAddress, to, toAddress);
+    }
+
+    /**
      * The router's configuration, given its {@code tunnels}, one per routed attachment, in order ({@code tgw0},
      * {@code tgw1}, ...): the tunnels; a routing table per route table ({@link #tableNumber}, in the order of their
-     * ids), with its routes; a rule sending what comes out of an associated attachment's tunnel to its table; and a
-     * forward policy letting through only tunnel to tunnel traffic from the sending attachment's block. A static route
-     * to an attachment that isn't routed is a blackhole; one whose destination reaches beyond the attachment's VPC
-     * block goes into its tunnel for what that block covers, unless a more specific route of the table covering the
-     * block takes it, and is a blackhole for the rest. Run again, it sets them up anew.
+     * ids), with its routes ({@link #routingTables}); a rule sending what comes out of an associated attachment's
+     * tunnel to its table; and a forward policy letting through only tunnel to tunnel traffic from the sending
+     * attachment's block. Run again, it sets them up anew.
      */
     static String script(List<Tunnel> tunnels, List<StaticRoute> routes, List<Propagation> propagations) {
+        return script(tunnels, routingTables(tunnels, routes, propagations));
+    }
+
+    /**
+     * The routes of each route table, by its id, in the order of the ids: each destination, and the index among
+     * {@code tunnels} of the tunnel it goes into, or null for a blackhole. A propagation sends its attachment's block
+     * into that tunnel, and a static route to the same destination replaces it. A static route to an attachment that
+     * isn't routed is a blackhole; one whose destination reaches beyond the attachment's VPC block goes into its
+     * tunnel for what that block covers, unless a more specific route of the table covering the block takes it, and is
+     * a blackhole for the rest.
+     */
+    static Map<String, Map<String, Integer>> routingTables(List<Tunnel> tunnels, List<StaticRoute> routes,
+                                                          List<Propagation> propagations) {
         Map<String, Integer> tunnelOf = new LinkedHashMap<>();
         for (int i = 0; i < tunnels.size(); i++) {
             tunnelOf.put(tunnels.get(i).attachmentId(), i);
@@ -226,40 +299,26 @@ public class TransitGatewayRouters extends VpcRouters {
         tunnels.stream().map(Tunnel::routeTableId).filter(id -> id != null).forEach(routeTableIds::add);
         routes.forEach(route -> routeTableIds.add(route.routeTableId()));
         propagations.forEach(propagation -> routeTableIds.add(propagation.routeTableId()));
-        Map<String, Integer> tableOf = new LinkedHashMap<>();
+        Map<String, Map<String, Integer>> tables = new LinkedHashMap<>();
         for (String routeTableId : routeTableIds) {
-            tableOf.put(routeTableId, tableNumber(tableOf.size()));
-        }
-        StringBuilder script = new StringBuilder("set -e\n")
-                .append("for device in $(ip -o link show type ipip | sed -n 's/^[0-9]*: \\(").append(TUNNEL_PREFIX)
-                .append("[0-9]*\\)[@:].*/\\1/p'); do ip link del \"$device\"; done\n")
-                .append("ip route flush table all proto ").append(VpcRoutes.ROUTE_PROTOCOL).append(" 2>/dev/null")
-                .append(" || true\n")
-                .append("while ip rule del pref ").append(RULE_PRIORITY).append(" 2>/dev/null; do :; done\n");
-        for (int i = 0; i < tunnels.size(); i++) {
-            script.append("ip link add ").append(TUNNEL_PREFIX).append(i).append(" type ipip local ")
-                    .append(tunnels.get(i).address()).append("\n")
-                    .append("ip link set ").append(TUNNEL_PREFIX).append(i).append(" up\n");
-        }
-        for (Map.Entry<String, Integer> table : tableOf.entrySet()) {
             // Propagated first, so a static route to the same destination replaces it.
-            Map<String, String> via = new LinkedHashMap<>();
+            Map<String, Integer> via = new LinkedHashMap<>();
             // The static routes wider than their attachment's block: the wide destination, and that tunnel.
             Map<Cidr4, Integer> wide = new LinkedHashMap<>();
             for (Propagation propagation : propagations) {
                 Integer tunnel = tunnelOf.get(propagation.attachmentId());
-                if (table.getKey().equals(propagation.routeTableId()) && tunnel != null) {
-                    via.put(tunnels.get(tunnel).block().toString(), device(tunnels, tunnel));
+                if (routeTableId.equals(propagation.routeTableId()) && tunnel != null) {
+                    via.put(tunnels.get(tunnel).block().toString(), tunnel);
                 }
             }
             for (StaticRoute route : routes) {
                 Optional<Cidr4> destination = Cidr4.parse(route.destinationCidrBlock());
-                if (!table.getKey().equals(route.routeTableId()) || destination.isEmpty()) {
+                if (!routeTableId.equals(route.routeTableId()) || destination.isEmpty()) {
                     continue;
                 }
                 Integer tunnel = route.attachmentId() == null ? null : tunnelOf.get(route.attachmentId());
                 if (tunnel == null || tunnels.get(tunnel).block().contains(destination.get())) {
-                    via.put(destination.get().toString(), tunnel == null ? null : device(tunnels, tunnel));
+                    via.put(destination.get().toString(), tunnel);
                     continue;
                 }
                 // A tunnel reaches its own VPC only: with remote any, a packet for an address outside the VPC's block
@@ -278,12 +337,36 @@ public class TransitGatewayRouters extends VpcRouters {
                         .anyMatch(other -> !other.equals(route.getKey()) && !other.equals(block)
                                 && route.getKey().contains(other) && other.contains(block));
                 if (!narrower) {
-                    via.putIfAbsent(block.toString(), device(tunnels, route.getValue()));
+                    via.putIfAbsent(block.toString(), route.getValue());
                 }
             }
-            via.forEach((destination, device) -> script.append("ip route replace ")
-                    .append(device == null ? "blackhole " + destination : destination + " " + device)
-                    .append(" table ").append(table.getValue()).append(" proto ").append(VpcRoutes.ROUTE_PROTOCOL)
+            tables.put(routeTableId, via);
+        }
+        return tables;
+    }
+
+    /** As above, with each route table's routes worked out ({@link #routingTables}). */
+    private static String script(List<Tunnel> tunnels, Map<String, Map<String, Integer>> tables) {
+        Map<String, Integer> tableOf = new LinkedHashMap<>();
+        for (String routeTableId : tables.keySet()) {
+            tableOf.put(routeTableId, tableNumber(tableOf.size()));
+        }
+        StringBuilder script = new StringBuilder("set -e\n")
+                .append("for device in $(ip -o link show type ipip | sed -n 's/^[0-9]*: \\(").append(TUNNEL_PREFIX)
+                .append("[0-9]*\\)[@:].*/\\1/p'); do ip link del \"$device\"; done\n")
+                .append("ip route flush table all proto ").append(VpcRoutes.ROUTE_PROTOCOL).append(" 2>/dev/null")
+                .append(" || true\n")
+                .append("while ip rule del pref ").append(RULE_PRIORITY).append(" 2>/dev/null; do :; done\n");
+        for (int i = 0; i < tunnels.size(); i++) {
+            script.append("ip link add ").append(TUNNEL_PREFIX).append(i).append(" type ipip local ")
+                    .append(tunnels.get(i).address()).append("\n")
+                    .append("ip link set ").append(TUNNEL_PREFIX).append(i).append(" up\n");
+        }
+        for (Map.Entry<String, Map<String, Integer>> table : tables.entrySet()) {
+            int number = tableOf.get(table.getKey());
+            table.getValue().forEach((destination, tunnel) -> script.append("ip route replace ")
+                    .append(tunnel == null ? "blackhole " + destination : destination + " " + device(tunnels, tunnel))
+                    .append(" table ").append(number).append(" proto ").append(VpcRoutes.ROUTE_PROTOCOL)
                     .append("\n"));
         }
         for (int i = 0; i < tunnels.size(); i++) {
