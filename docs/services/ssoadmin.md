@@ -139,7 +139,7 @@ and [AWS customer managed policy requirements](https://docs.aws.amazon.com/singl
 
 ## CloudFormation
 
-`AWS::SSO::Instance` creates an account instance through `CreateInstance` in the stack's account and Region. `Ref` and `Fn::GetAtt InstanceArn` return the instance ARN; `IdentityStoreId`, `OwnerAccountId` and `Status` are also available. An update renames the instance through `UpdateInstance` and brings its tags to the template's set; a template that drops `Name` keeps the current name. Deleting the stack deletes the instance.
+`AWS::SSO::Instance` creates an account instance through `CreateInstance` in the stack's account and Region. `Ref` and `Fn::GetAtt InstanceArn` return the instance ARN; `IdentityStoreId`, `OwnerAccountId` and `Status` are also available. An update renames the instance through `UpdateInstance` and brings its tags to the template's set; a template that drops `Name` keeps the current name. A failed update puts the previous `Name` and `Tags` back. Deleting the stack deletes the instance.
 
 ## AWS-compatible failures and state
 

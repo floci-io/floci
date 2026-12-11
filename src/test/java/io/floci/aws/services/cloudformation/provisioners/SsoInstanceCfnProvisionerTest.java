@@ -114,10 +114,21 @@ class SsoInstanceCfnProvisionerTest {
     }
 
     @Test
-    void deleteUsesTheOwnerAccountStoredAtCreate() {
+    void updateOfAStubbedResourceCreatesTheInstance() {
+        when(service.createInstance(any(), eq(ACCOUNT), eq("us-east-1"))).thenReturn(INSTANCE);
+        StackResource resource = resource();
+
+        provisioner.provision(resource, props("{\"Name\":\"first\"}"), ctx("Instance-5a2bdb60"));
+
+        verify(service, never()).describeInstance(any());
+        assertEquals(ARN, resource.getPhysicalId());
+    }
+
+    @Test
+    void deleteUsesTheOwnerAccountOfTheInstance() {
+        when(service.describeInstance(any())).thenReturn(INSTANCE);
         StackResource resource = resource();
         resource.setPhysicalId(ARN);
-        resource.getAttributes().put("OwnerAccountId", ACCOUNT);
 
         provisioner.delete(resource, "us-east-1");
 
@@ -132,7 +143,6 @@ class SsoInstanceCfnProvisionerTest {
                 .thenThrow(new AwsException("ResourceNotFoundException", "gone", 400));
         StackResource resource = resource();
         resource.setPhysicalId(ARN);
-        resource.getAttributes().put("OwnerAccountId", ACCOUNT);
 
         provisioner.delete(resource, "us-east-1");
 
@@ -142,10 +152,10 @@ class SsoInstanceCfnProvisionerTest {
     @Test
     void deletePropagatesARefusal() {
         AwsException conflict = new AwsException("ConflictException", "regions remain", 400);
+        when(service.describeInstance(any())).thenReturn(INSTANCE);
         doThrow(conflict).when(service).deleteInstance(any(), anyString());
         StackResource resource = resource();
         resource.setPhysicalId(ARN);
-        resource.getAttributes().put("OwnerAccountId", ACCOUNT);
 
         assertSame(conflict, assertThrows(AwsException.class, () -> provisioner.delete(resource, "us-east-1")));
     }

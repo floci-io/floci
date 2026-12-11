@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -40,12 +41,19 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
         return Set.of("AWS::SSO::Instance");
     }
 
+    /** An update writes Name and the whole tag set, so replaying the previous properties restores them. */
+    @Override
+    public boolean rollsBackByPreviousProperties(String resourceType) {
+        return true;
+    }
+
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         String name = ctx.resolveOptional(props, "Name");
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
         SsoInstance instance;
-        if (ctx.isUpdate()) {
+        // A stack written before this type had a provisioner holds the stub's made-up id, not an ARN.
+        if (ctx.isUpdate() && AwsArnUtils.isArn(ctx.priorPhysicalId())) {
             instance = ssoAdminService.describeInstance(instanceRequest(ctx.priorPhysicalId()));
             if (name != null) {
                 ObjectNode update = instanceRequest(instance.instanceArn());
@@ -69,17 +77,15 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
-    public void delete(StackResource resource, String region) {
-        String instanceArn = resource.getPhysicalId();
-        String ownerAccountId = resource.getAttributes().get("OwnerAccountId");
-        if (instanceArn == null || instanceArn.isBlank() || ownerAccountId == null) {
+    public void delete(String resourceType, String instanceArn, String region) {
+        if (!AwsArnUtils.isArn(instanceArn)) {
             return;
         }
         // DeleteInstance answers a missing instance with AccessDeniedException, the code it also
         // uses for a refusal, so the DescribeInstance before it is what tells an instance already gone.
         CfnDeletes.safeDelete("IAM Identity Center instance", instanceArn, () -> {
-            ssoAdminService.describeInstance(instanceRequest(instanceArn));
-            ssoAdminService.deleteInstance(instanceRequest(instanceArn), ownerAccountId);
+            SsoInstance instance = ssoAdminService.describeInstance(instanceRequest(instanceArn));
+            ssoAdminService.deleteInstance(instanceRequest(instanceArn), instance.ownerAccountId());
         }, "ResourceNotFoundException");
     }
 

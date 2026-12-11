@@ -27,6 +27,7 @@ class CloudFormationSsoInstanceIntegrationTest {
     /** An account no other test creates an instance in: IAM Identity Center allows one per account. */
     private static final String ACCOUNT = "417263958024";
     private static final String ROLLBACK_ACCOUNT = "417263958025";
+    private static final String UPDATE_ROLLBACK_ACCOUNT = "417263958026";
 
     private static final String TEMPLATE = """
             {"Resources":{"Instance":{"Type":"AWS::SSO::Instance","Properties":{
@@ -95,6 +96,33 @@ class CloudFormationSsoInstanceIntegrationTest {
                 CfnStackWaits.createStack(cfn, stack, template, "ROLLBACK_COMPLETE");
                 ssoAdmin(ROLLBACK_ACCOUNT, "ListInstances", "{}").statusCode(200)
                         .body("Instances", empty());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stack);
+            }
+        }
+    }
+
+    @Test
+    void aFailedUpdateRestoresTheNameAndTags() {
+        String stack = "cfn-sso-instance-update-rollback-" + UUID.randomUUID();
+        String template = """
+                {"Resources":{"Instance":{"Type":"AWS::SSO::Instance","Properties":{
+                   "Name":"%s","Tags":[{"Key":"team","Value":"%s"}]}}%s}}
+                """;
+        try (CloudFormationClient cfn = AwsTestClients.create(
+                CloudFormationClient.builder(), UPDATE_ROLLBACK_ACCOUNT, Region.US_EAST_1)) {
+            try {
+                CfnStackWaits.createStack(cfn, stack, template.formatted("kept", "blue", ""), "CREATE_COMPLETE");
+                String instanceArn = cfn.describeStackResource(r -> r.stackName(stack).logicalResourceId("Instance"))
+                        .stackResourceDetail().physicalResourceId();
+
+                CfnStackWaits.updateStack(cfn, stack, template.formatted("changed", "green",
+                        CfnStackWaits.failingResourceAfter("Instance")), "UPDATE_ROLLBACK_COMPLETE");
+
+                ssoAdmin(UPDATE_ROLLBACK_ACCOUNT, "DescribeInstance", "{\"InstanceArn\":\"" + instanceArn + "\"}")
+                        .statusCode(200).body("Name", equalTo("kept"));
+                ssoAdmin(UPDATE_ROLLBACK_ACCOUNT, "ListTagsForResource", "{\"ResourceArn\":\"" + instanceArn + "\"}")
+                        .statusCode(200).body("Tags[0].Value", equalTo("blue"));
             } finally {
                 CfnStackWaits.deleteStack(cfn, stack);
             }
