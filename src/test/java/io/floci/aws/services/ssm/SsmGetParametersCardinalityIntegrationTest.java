@@ -33,7 +33,8 @@ class SsmGetParametersCardinalityIntegrationTest {
 
     @Test
     void nonArrayNamesAreRejected() {
-        getParameters("\"/getparameters-bounds\"").statusCode(400);
+        getParameters("\"/getparameters-bounds\"").statusCode(400)
+                .body("__type", equalTo("SerializationException"));
     }
 
     @Test
