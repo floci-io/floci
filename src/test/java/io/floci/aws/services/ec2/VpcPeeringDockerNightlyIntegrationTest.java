@@ -78,7 +78,6 @@ class VpcPeeringDockerNightlyIntegrationTest {
     @Inject ContainerBuilder builder;
     @Inject DockerClient docker;
 
-
     @BeforeEach
     void requireLinuxDocker() {
         DockerAvailability.assumeLinuxDocker(docker);
