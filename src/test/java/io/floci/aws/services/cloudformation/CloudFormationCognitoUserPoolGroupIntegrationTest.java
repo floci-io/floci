@@ -238,7 +238,7 @@ class CloudFormationCognitoUserPoolGroupIntegrationTest {
             .statusCode(200)
             .body("Groups.GroupName", contains(name));
 
-        deleteStackAndWait(stackName);
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
 
         cognito("ListGroups", "{\"UserPoolId\": \"" + firstPool + "\"}")
             .statusCode(200)
@@ -285,7 +285,7 @@ class CloudFormationCognitoUserPoolGroupIntegrationTest {
             .statusCode(200)
             .body("Groups.GroupName", contains(generated));
 
-        deleteStackAndWait(stackName);
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
 
         cognito("ListGroups", "{\"UserPoolId\": \"" + poolId + "\"}")
             .statusCode(200)
@@ -324,7 +324,7 @@ class CloudFormationCognitoUserPoolGroupIntegrationTest {
         updateStack(stackName, describedGroupTemplate(7, ", \"Description\": \"back\""));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
         assertEquals("back", cognitoService.getGroup(poolId, "admin").getDescription());
-        deleteStackAndWait(stackName);
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
     }
 
     @Test
@@ -340,7 +340,7 @@ class CloudFormationCognitoUserPoolGroupIntegrationTest {
         cognito("GetGroup", "{\"UserPoolId\": \"" + poolId + "\", \"GroupName\": \"admin\"}")
             .statusCode(200)
             .body("Group.Description", nullValue());
-        deleteStackAndWait(stackName);
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
     }
 
     @Test
@@ -359,7 +359,7 @@ class CloudFormationCognitoUserPoolGroupIntegrationTest {
         updateStack(stackName, describedGroupTemplate(7, ""));
         CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
         assertNull(cognitoService.getGroup(poolId, "admin").getDescription());
-        deleteStackAndWait(stackName);
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
     }
 
     @Test
@@ -374,7 +374,7 @@ class CloudFormationCognitoUserPoolGroupIntegrationTest {
         CognitoGroup stored = cognitoService.getGroup(poolId, "admin");
         assertEquals("outside", stored.getDescription());
         assertEquals(Integer.valueOf(9), stored.getPrecedence());
-        deleteStackAndWait(stackName);
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
     }
 
     @Test
@@ -388,7 +388,7 @@ class CloudFormationCognitoUserPoolGroupIntegrationTest {
         CognitoGroup stored = cognitoService.getGroup(poolId, "admin");
         assertEquals(Integer.valueOf(7), stored.getPrecedence());
         assertEquals("arn:aws:iam::000000000000:role/group-admins", stored.getRoleArn());
-        deleteStackAndWait(stackName);
+        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
     }
 
     /** One pool and an admin group with a fixed role; {@code extraGroupProperties} is appended to its properties. */
@@ -475,19 +475,6 @@ class CloudFormationCognitoUserPoolGroupIntegrationTest {
             .statusCode(200);
         CfnStackWaits.StackState state = CfnStackWaits.awaitTerminal(stackName);
         assertEquals("CREATE_COMPLETE", state.status(), state.reason());
-    }
-
-    private void deleteStackAndWait(String stackName) {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
-        CfnStackWaits.awaitStackDeleted(stackName);
     }
 
     private String createPool(String poolName) {

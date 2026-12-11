@@ -262,7 +262,10 @@ public final class CfnStackWaits {
         return child == null ? "" : child.value();
     }
 
-    /** Deletes an authenticated stack by name, waits for the name to disappear, and checks the retained stack by ID. */
+    /**
+     * Deletes the stack by name, waits for the name to disappear, and checks the retained stack by ID.
+     * A {@code null} authorization sends all requests unsigned.
+     */
     public static void deleteStackAndVerifyStatus(String stackName, String stackId, String authorization) {
         deleteStack(stackName, authorization);
         XmlPath retained = CfnRequests.describe(stackId, authorization);
