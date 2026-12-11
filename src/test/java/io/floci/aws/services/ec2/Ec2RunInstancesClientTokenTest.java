@@ -90,6 +90,8 @@ class Ec2RunInstancesClientTokenTest {
                 "Placement.AvailabilityZone", "us-east-1b"));
 
         assertNotEquals(reservationId(first), reservationId(other));
+        assertEquals("us-east-1a", XmlParser.extractFirst(first, "availabilityZone", null));
+        assertEquals("us-east-1b", XmlParser.extractFirst(other, "availabilityZone", null));
         assertEquals(reservationId(first), reservationId(ok(handler, "RunInstances", launch(TOKEN, AMI, "t3.micro",
                 "1", "Placement.AvailabilityZone", "us-east-1a"))));
     }
