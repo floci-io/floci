@@ -217,13 +217,7 @@ class CloudFormationIamInlinePolicyIntegrationTest {
         updateStack(stackName, inlinePolicyForExistingRole(policyName, newRole, "s3:PutObject"));
         assertStackStatus(stackName, "UPDATE_COMPLETE");
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", IAM_AUTH)
-            .formParam("Action", "GetRolePolicy")
-            .formParam("RoleName", oldRole)
-            .formParam("PolicyName", policyName)
-        .when().post("/").then().statusCode(404).body(containsString("NoSuchEntity"));
+        assertRolePolicyMissing(oldRole, policyName);
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -658,13 +652,7 @@ class CloudFormationIamInlinePolicyIntegrationTest {
         assertTrue(events.contains(missingRole) && events.contains("cannot be found"),
                 "failure reason should identify the missing role: " + events);
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", IAM_AUTH)
-            .formParam("Action", "GetRolePolicy")
-            .formParam("RoleName", existingRole)
-            .formParam("PolicyName", policyName)
-        .when().post("/").then().statusCode(404).body(containsString("NoSuchEntity"));
+        assertRolePolicyMissing(existingRole, policyName);
 
         given()
             .contentType("application/x-www-form-urlencoded")
