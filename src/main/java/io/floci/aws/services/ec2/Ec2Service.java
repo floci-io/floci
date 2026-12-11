@@ -14108,10 +14108,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Optional<CapacityReservation> replay = Ec2ClientTokens.replay(clientToken,
                     () -> capacityReservations.scan(k -> k.startsWith(region + "::")).stream()
                             .filter(existing -> callerAccountId().equals(existing.getOwnerId())),
-                    CapacityReservation::getClientToken,
-                    first -> parameters.equals(first.getRequestParameters())
-                            && requestTags.equals(first.getRequestTags()),
-                    "Parameters differ from the previous request with this ClientToken.");
+                    CapacityReservation::getClientToken, parameters, requestTags,
+                    CapacityReservation::getRequestParameters, CapacityReservation::getRequestTags);
             if (replay.isPresent()) {
                 reconcileCapacityMembership(region);
                 return new CapacityReservation(getRequiredCapacityReservation(region,
@@ -16119,10 +16117,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return Ec2ClientTokens.replay(token,
                 () -> natGateways.scan(k -> k.startsWith(region + "::")).stream()
                         .filter(existing -> !"deleted".equals(existing.getState())),
-                NatGateway::getClientToken,
-                first -> requestParameters.equals(first.getRequestParameters())
-                        && requestTags.equals(first.getRequestTags()),
-                "Parameters differ from the previous request with this ClientToken.");
+                NatGateway::getClientToken, requestParameters, requestTags,
+                NatGateway::getRequestParameters, NatGateway::getRequestTags);
     }
 
     /**
@@ -18147,10 +18143,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             .filter(existing -> vol.getAvailabilityZone().equals(existing.getAvailabilityZone())
                                     && token.equals(existing.getClientToken()))
                             .flatMap(existing -> settleEndedHolders(region, existing).stream()),
-                    Volume::getClientToken,
-                    first -> parameters.equals(first.getRequestParameters())
-                            && requestTags.equals(first.getRequestTags()),
-                    "Parameters differ from the previous request with this ClientToken.");
+                    Volume::getClientToken, parameters, requestTags,
+                    Volume::getRequestParameters, Volume::getRequestTags);
             if (replay.isPresent()) {
                 return replay.get();
             }

@@ -1,18 +1,14 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.XmlParser;
-import jakarta.ws.rs.core.Response;
+import io.floci.aws.testing.StartGate;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.queryHandler;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.send;
@@ -22,12 +18,14 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
  * CreateNatGateway's ClientToken. The AWS SDKs and CLI fill it in on every call, as Terraform's aws_nat_gateway
- * does, and resend it when they retry, so a retry with the token and the first call's request returns the first call's gateway and creates no other. The token
- * with other parameters or other creation tags fails with IdempotentParameterMismatch; without a token every call
- * creates a gateway.
+ * does, and resend it when they retry, so a retry with the token and the first call's request returns the first
+ * call's gateway and creates no other. The token with other parameters or other creation tags fails with
+ * IdempotentParameterMismatch; without a token every call creates a gateway.
  */
 class Ec2NatGatewayClientTokenTest {
 
+    private static final String MISMATCH_CODE = "IdempotentParameterMismatch";
+    private static final String MISMATCH = "Parameters differ from the previous request with this ClientToken.";
     private static final String TOKEN = "a3c0f6d2-58b4-4e0f-9b0e-2c4d7e1f9a63";
 
     private final Ec2QueryHandler handler = queryHandler(mockModeService());
@@ -94,14 +92,17 @@ class Ec2NatGatewayClientTokenTest {
         String first = natGatewayId(ok(handler, "CreateNatGateway", privateGateway(TOKEN, subnetId, "web")));
         String otherSubnet = subnetIds(handler).get(1);
 
-        assertMismatch(send(handler, "CreateNatGateway", privateGateway(TOKEN, otherSubnet, "web")));
-        assertMismatch(send(handler, "CreateNatGateway", privateGateway(TOKEN, subnetId, "api")));
-        assertMismatch(send(handler, "CreateNatGateway", "SubnetId", subnetId, "ConnectivityType", "private",
-                "ClientToken", TOKEN));
-        assertMismatch(send(handler, "CreateNatGateway", "SubnetId", subnetId, "ConnectivityType", "private",
+        assertError(send(handler, "CreateNatGateway", privateGateway(TOKEN, otherSubnet, "web")),
+                MISMATCH_CODE, MISMATCH);
+        assertError(send(handler, "CreateNatGateway", privateGateway(TOKEN, subnetId, "api")),
+                MISMATCH_CODE, MISMATCH);
+        assertError(send(handler, "CreateNatGateway", "SubnetId", subnetId, "ConnectivityType", "private",
+                "ClientToken", TOKEN), MISMATCH_CODE, MISMATCH);
+        assertError(send(handler, "CreateNatGateway", "SubnetId", subnetId, "ConnectivityType", "private",
                 "SecondaryPrivateIpAddressCount", "2", "ClientToken", TOKEN,
                 "TagSpecification.1.ResourceType", "natgateway",
-                "TagSpecification.1.Tag.1.Key", "Name", "TagSpecification.1.Tag.1.Value", "web"));
+                "TagSpecification.1.Tag.1.Key", "Name", "TagSpecification.1.Tag.1.Value", "web"),
+                MISMATCH_CODE, MISMATCH);
         assertEquals(List.of(first), natGatewayIds());
     }
 
@@ -140,30 +141,18 @@ class Ec2NatGatewayClientTokenTest {
 
     @Test
     void concurrentCreatesWithOneClientTokenMakeOneGateway() throws Exception {
-        ExecutorService pool = Executors.newFixedThreadPool(8);
-        try {
-            for (int round = 0; round < 20; round++) {
-                Ec2QueryHandler racing = queryHandler(mockModeService());
-                String racingSubnet = subnetIds(racing).get(0);
-                CountDownLatch go = new CountDownLatch(1);
-                List<Future<String>> ids = new ArrayList<>();
-                for (int i = 0; i < 8; i++) {
-                    ids.add(pool.submit(() -> {
-                        go.await();
-                        return natGatewayId(ok(racing, "CreateNatGateway", privateGateway(TOKEN, racingSubnet, "web")));
-                    }));
-                }
-                go.countDown();
-                Set<String> distinct = ConcurrentHashMap.newKeySet();
-                for (Future<String> id : ids) {
-                    distinct.add(id.get());
-                }
-                assertEquals(1, distinct.size(), "round " + round + ": " + distinct);
-                assertEquals(List.copyOf(distinct),
-                        XmlParser.extractAll(ok(racing, "DescribeNatGateways"), "natGatewayId"));
-            }
-        } finally {
-            pool.shutdownNow();
+        for (int round = 0; round < 20; round++) {
+            Ec2QueryHandler racing = queryHandler(mockModeService());
+            String racingSubnet = subnetIds(racing).get(0);
+
+            StartGate.Results<String> results = StartGate.runConcurrently(8, index ->
+                    natGatewayId(ok(racing, "CreateNatGateway", privateGateway(TOKEN, racingSubnet, "web"))));
+
+            assertEquals(List.of(), results.errors(), "round " + round);
+            Set<String> distinct = Set.copyOf(results.values());
+            assertEquals(1, distinct.size(), "round " + round + ": " + distinct);
+            assertEquals(List.copyOf(distinct),
+                    XmlParser.extractAll(ok(racing, "DescribeNatGateways"), "natGatewayId"));
         }
     }
 
@@ -188,11 +177,5 @@ class Ec2NatGatewayClientTokenTest {
 
     private static String natGatewayId(String body) {
         return XmlParser.extractFirst(body, "natGatewayId", null);
-    }
-
-    private static void assertMismatch(Response response) {
-        String body = String.valueOf(response.getEntity());
-        assertEquals(400, response.getStatus(), body);
-        assertEquals("IdempotentParameterMismatch", XmlParser.extractFirst(body, "Code", null), body);
     }
 }
