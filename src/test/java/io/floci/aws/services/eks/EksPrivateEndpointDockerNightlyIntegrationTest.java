@@ -9,6 +9,8 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.VpcRouters;
+import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.eks.model.Cluster;
@@ -57,10 +59,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A cluster with only private endpoint access, in VPC A, is reached from VPC B, peered with A, at port 443 of the
- * address its endpoint's host name resolves to, with a certificate for that name; a container of B without the route
- * to the peering connection doesn't reach it, and once private access is off, neither does the one with it. It pulls
- * k3s and runs a cluster, so it runs with the nightly checks.
+ * A cluster with only private endpoint access, in VPC A, is reached from VPC B, peered with A or attached with it to
+ * the same transit gateway, at port 443 of the address its endpoint's host name resolves to, with a certificate for
+ * that name; a container of B without the route to the connection or the gateway doesn't reach it, and once private
+ * access is off, neither does the one with it. It pulls k3s and runs a cluster, so it runs with the nightly checks.
  */
 @QuarkusTest
 @TestProfile(EksPrivateEndpointDockerNightlyIntegrationTest.Profile.class)
@@ -82,8 +84,6 @@ class EksPrivateEndpointDockerNightlyIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
-    private static final String CIDR_A = "10.174.0.0/16";
-    private static final String CIDR_B = "10.175.0.0/16";
     private static final String CLIENT_IMAGE = "alpine:3.21";
     private static final Duration API_SERVER_TIMEOUT = Duration.ofMinutes(4);
 
@@ -102,33 +102,86 @@ class EksPrivateEndpointDockerNightlyIntegrationTest {
         DockerAvailability.assumeLinuxDocker(docker);
     }
 
+    /**
+     * Sets up what joins {@code vpcA} and {@code vpcB}, adding its cleanup to {@code cleanup}, and returns what to check
+     * once B reaches the node.
+     */
+    @FunctionalInterface
+    private interface Connector {
+        Runnable connect(Ec2Client client, String vpcA, String vpcB, List<String> subnets, List<Runnable> cleanup);
+    }
+
     @Test
     void aPeeredVpcReachesAPrivateClustersApiServerAtItsEndpoint() throws Exception {
+        reachesAPrivateCluster("10.174", "10.175", (client, vpcA, vpcB, subnets, cleanup) -> {
+            String pcx = client.createVpcPeeringConnection(r -> r.vpcId(vpcA).peerVpcId(vpcB))
+                    .vpcPeeringConnection().vpcPeeringConnectionId();
+            cleanup.add(() -> client.deleteVpcPeeringConnection(r -> r.vpcPeeringConnectionId(pcx)));
+            client.acceptVpcPeeringConnection(r -> r.vpcPeeringConnectionId(pcx));
+            client.createRoute(r -> r.routeTableId(mainTable(client, vpcA)).destinationCidrBlock("10.175.0.0/16")
+                    .vpcPeeringConnectionId(pcx));
+            client.createRoute(r -> r.routeTableId(mainTable(client, vpcB)).destinationCidrBlock("10.174.0.0/16")
+                    .vpcPeeringConnectionId(pcx));
+            // The connection's router, which the cluster's routes to B go through, set up off the request thread.
+            await("the connection's router").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(1))
+                    .until(() -> ec2.vpcPeeringRouterAddress(pcx, ACCOUNT, REGION, vpcA).isPresent());
+            return () -> { };
+        });
+    }
+
+    /**
+     * Through a transit gateway both VPCs are attached to, associated with its default route table and propagating
+     * into it: its route tables carry B's traffic to the node and the node's back, as the EKS endpoint check reads them.
+     */
+    @Test
+    void aVpcAttachedToTheSameTransitGatewayReachesAPrivateClustersApiServerAtItsEndpoint() throws Exception {
+        reachesAPrivateCluster("10.176", "10.177", (client, vpcA, vpcB, subnets, cleanup) -> {
+            String gateway = client.createTransitGateway(r -> r.description("eks-private-it"))
+                    .transitGateway().transitGatewayId();
+            cleanup.add(() -> client.deleteTransitGateway(r -> r.transitGatewayId(gateway)));
+            for (int i = 0; i < 2; i++) {
+                String vpcId = i == 0 ? vpcA : vpcB;
+                String subnetId = subnets.get(i);
+                String attachment = client.createTransitGatewayVpcAttachment(r -> r.transitGatewayId(gateway)
+                        .vpcId(vpcId).subnetIds(subnetId)).transitGatewayVpcAttachment().transitGatewayAttachmentId();
+                cleanup.add(() -> client.deleteTransitGatewayVpcAttachment(r -> r.transitGatewayAttachmentId(
+                        attachment)));
+            }
+            client.createRoute(r -> r.routeTableId(mainTable(client, vpcA)).destinationCidrBlock("10.177.0.0/16")
+                    .transitGatewayId(gateway));
+            client.createRoute(r -> r.routeTableId(mainTable(client, vpcB)).destinationCidrBlock("10.176.0.0/16")
+                    .transitGatewayId(gateway));
+            // The gateway's router, set up off the request thread.
+            await("the gateway's router").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(1))
+                    .until(() -> ec2.transitGatewayRouterAddress(gateway, ACCOUNT, REGION, vpcA).isPresent()
+                            && ec2.transitGatewayRouterAddress(gateway, ACCOUNT, REGION, vpcB).isPresent());
+            VpcRouters.Side a = new VpcRouters.Side(ACCOUNT, REGION, vpcA);
+            VpcRouters.Side b = new VpcRouters.Side(ACCOUNT, REGION, vpcB);
+            return () -> {
+                // The router as configured carries what just reached the node, both ways.
+                assertTrue(ec2.transitGatewayCarries(gateway, b, ip("10.177.1.9"), a, ip("10.176.1.9")));
+                assertTrue(ec2.transitGatewayCarries(gateway, a, ip("10.176.1.9"), b, ip("10.177.1.9")));
+            };
+        });
+    }
+
+    /** Runs a private cluster in A ({@code prefixA}.0.0/16) and reaches it from B, joined to A by {@code connector}. */
+    private void reachesAPrivateCluster(String prefixA, String prefixB, Connector connector) throws Exception {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         List<String> clients = new ArrayList<>();
         List<Runnable> cleanup = new ArrayList<>();
         Cluster cluster = null;
         Ec2Client client = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.of(REGION), endpoint);
         try {
-            String vpcA = client.createVpc(r -> r.cidrBlock(CIDR_A)).vpc().vpcId();
+            String vpcA = client.createVpc(r -> r.cidrBlock(prefixA + ".0.0/16")).vpc().vpcId();
             cleanup.add(() -> client.deleteVpc(r -> r.vpcId(vpcA)));
-            String subnetA = client.createSubnet(r -> r.vpcId(vpcA).cidrBlock("10.174.1.0/24")).subnet().subnetId();
+            String subnetA = client.createSubnet(r -> r.vpcId(vpcA).cidrBlock(prefixA + ".1.0/24")).subnet().subnetId();
             cleanup.add(() -> client.deleteSubnet(r -> r.subnetId(subnetA)));
-            String vpcB = client.createVpc(r -> r.cidrBlock(CIDR_B)).vpc().vpcId();
+            String vpcB = client.createVpc(r -> r.cidrBlock(prefixB + ".0.0/16")).vpc().vpcId();
             cleanup.add(() -> client.deleteVpc(r -> r.vpcId(vpcB)));
-            String subnetB = client.createSubnet(r -> r.vpcId(vpcB).cidrBlock("10.175.1.0/24")).subnet().subnetId();
+            String subnetB = client.createSubnet(r -> r.vpcId(vpcB).cidrBlock(prefixB + ".1.0/24")).subnet().subnetId();
             cleanup.add(() -> client.deleteSubnet(r -> r.subnetId(subnetB)));
-            String pcx = client.createVpcPeeringConnection(r -> r.vpcId(vpcA).peerVpcId(vpcB))
-                    .vpcPeeringConnection().vpcPeeringConnectionId();
-            cleanup.add(() -> client.deleteVpcPeeringConnection(r -> r.vpcPeeringConnectionId(pcx)));
-            client.acceptVpcPeeringConnection(r -> r.vpcPeeringConnectionId(pcx));
-            client.createRoute(r -> r.routeTableId(mainTable(client, vpcA)).destinationCidrBlock(CIDR_B)
-                    .vpcPeeringConnectionId(pcx));
-            client.createRoute(r -> r.routeTableId(mainTable(client, vpcB)).destinationCidrBlock(CIDR_A)
-                    .vpcPeeringConnectionId(pcx));
-            // The connection's router, which the cluster's routes to B go through, set up off the request thread.
-            await("the connection's router").atMost(Duration.ofMinutes(1)).pollInterval(Duration.ofSeconds(1))
-                    .until(() -> ec2.vpcPeeringRouterAddress(pcx, ACCOUNT, REGION, vpcA).isPresent());
+            Runnable connected = connector.connect(client, vpcA, vpcB, List.of(subnetA, subnetB), cleanup);
 
             cluster = privateCluster("private-" + suffix, vpcA, subnetA);
             EksTestNode.start(docker, eks, cluster, API_SERVER_TIMEOUT);
@@ -155,6 +208,7 @@ class EksPrivateEndpointDockerNightlyIntegrationTest {
                     .pollInterval(Duration.ofSeconds(2))
                     .untilAsserted(() -> assertTrue(status(routed, address).matches("HTTP/1[.]1 (200|401)"),
                             () -> "from B: " + status(routed, address)));
+            connected.run();
             assertEquals("", status(unrouted, address), "a container of B without the route reached the API server");
 
             if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("linux")) {
@@ -192,6 +246,10 @@ class EksPrivateEndpointDockerNightlyIntegrationTest {
                 client.close();
             }
         }
+    }
+
+    private static long ip(String address) {
+        return Cidr4.parse(address + "/32").orElseThrow().network();
     }
 
     /** A cluster in {@code subnetId} with only private endpoint access, and an issuer that names its endpoint. */

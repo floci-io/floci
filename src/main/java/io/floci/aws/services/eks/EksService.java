@@ -24,6 +24,7 @@ import io.floci.aws.services.ec2.Ec2InstanceLaunchListener;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ipv4Cidrs;
 import io.floci.aws.services.ec2.SecurityGroupPolicy;
+import io.floci.aws.services.ec2.VpcRouters;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
@@ -1880,7 +1881,8 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     /**
      * As above; a caller in another VPC gets the private endpoint too when {@code reachesNode} holds for it, as for
-     * one whose traffic reaches the node through a VPC peering connection ({@link #reachesNodeThroughPeering}).
+     * one whose traffic reaches the node through a VPC peering connection or a transit gateway
+     * ({@link #reachesNodeThroughRouter}).
      * {@code caller} is null for one no VPC source claims.
      */
     public static String reportedEndpoint(Cluster cluster, ClientVpc caller, Predicate<ClientVpc> reachesNode) {
@@ -1901,17 +1903,20 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
 
     /**
      * Whether the traffic of {@code caller}, a client at {@code callerAddress} in another VPC of the cluster's
-     * Region, reaches the cluster's node through a VPC peering connection, both ways, by the routes Floci programs.
-     * The caller is a running EC2 instance there whose most specific route to the node's address, among those its
-     * namespace holds from Floci's last programming that succeeded ({@link Ec2Service#programmedRoutesOf}), goes to
-     * an active connection's router on its VPC's network. The most specific route back to the instance's private address,
-     * among the routes the node holds from Floci's last programming that succeeded
-     * ({@link EksClusterManager#programmedVpcRoutes}, from the tables of every subnet of the cluster), goes to the
-     * same connection's router on the cluster's VPC's network. A caller that isn't an EC2 instance (an ECS task, in
-     * which Floci programs no routes, or a node of another cluster, whose routes aren't looked up here), a node not
-     * programmed yet, a blackhole, or a route to anything else leaves the caller with the published endpoint.
+     * Region, reaches the cluster's node through a VPC peering connection or a transit gateway, both ways, by the
+     * routes Floci programs. The caller is a running EC2 instance there whose most specific route to the node's
+     * address, among those its namespace holds from Floci's last programming that succeeded
+     * ({@link Ec2Service#programmedRoutesOf}), goes to a router's tunnel on its VPC's network. The most specific route
+     * back to the instance's private address, among the routes the node holds from Floci's last programming that
+     * succeeded ({@link EksClusterManager#programmedVpcRoutes}, from the tables of every subnet of the cluster), goes
+     * to the same router's tunnel on the cluster's VPC's network. That router is an active peering connection's, or a
+     * transit gateway's whose route tables, as its router was last configured with them, carry the instance's traffic
+     * to the node and the node's back ({@link Ec2Service#transitGatewayCarries}); either is one a route of the
+     * cluster's VPC goes to. A caller that isn't an EC2 instance (an ECS task, in which Floci programs no routes, or a
+     * node of another cluster, whose routes aren't looked up here), a node not programmed yet, a blackhole, or a route
+     * to anything else leaves the caller with the published endpoint.
      */
-    public boolean reachesNodeThroughPeering(Cluster cluster, ClientVpc caller, String callerAddress) {
+    public boolean reachesNodeThroughRouter(Cluster cluster, ClientVpc caller, String callerAddress) {
         ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
         String nodeAddress = cluster.getNodePrivateIp();
         if (ec2Service == null || caller == null || callerAddress == null || vpc == null || vpc.getVpcId() == null
@@ -1954,10 +1959,12 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             }
             List<RouteTable> clusterTables = ec2Service.describeRouteTables(arn.accountId(), arn.region(), List.of(),
                     Map.of("vpc-id", List.of(vpc.getVpcId())));
+            List<Route> clusterRoutes = clusterTables.stream()
+                    .flatMap(table -> table.getRoutes() == null ? Stream.<Route>empty() : table.getRoutes().stream())
+                    .toList();
             // The active connection whose router has those two addresses: routes of the cluster's VPC go to it. A
             // deleted one keeps its router until its removal runs, and its tunnel goes with it.
-            return clusterTables.stream()
-                    .flatMap(table -> table.getRoutes() == null ? Stream.<Route>empty() : table.getRoutes().stream())
+            boolean throughPeering = clusterRoutes.stream()
                     .map(Route::getVpcPeeringConnectionId)
                     .filter(id -> id != null && !id.isBlank())
                     .distinct()
@@ -1966,8 +1973,26 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                                     caller.region(), caller.vpcId()))
                             && back.equals(ec2Service.vpcPeeringRouterAddress(id, arn.accountId(), arn.region(),
                                     vpc.getVpcId())));
+            if (throughPeering) {
+                return true;
+            }
+            // The transit gateway whose router has those two addresses, and whose route tables send the instance's
+            // traffic into the cluster's VPC's attachment and the node's back into the caller's.
+            VpcRouters.Side callerSide = new VpcRouters.Side(caller.accountId(), caller.region(), caller.vpcId());
+            VpcRouters.Side clusterSide = new VpcRouters.Side(arn.accountId(), arn.region(), vpc.getVpcId());
+            return clusterRoutes.stream()
+                    .map(Route::getTransitGatewayId)
+                    .filter(id -> id != null && !id.isBlank())
+                    .distinct()
+                    .anyMatch(id -> out.equals(ec2Service.transitGatewayRouterAddress(id, caller.accountId(),
+                                    caller.region(), caller.vpcId()))
+                            && back.equals(ec2Service.transitGatewayRouterAddress(id, arn.accountId(),
+                                    arn.region(), vpc.getVpcId()))
+                            && ec2Service.transitGatewayCarries(id, callerSide, from.get(), clusterSide, to.get())
+                            && ec2Service.transitGatewayCarries(id, clusterSide, to.get(), callerSide, from.get()));
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not tell whether {0} reaches EKS cluster {1} through a peering connection;"
+            LOG.warnv(e, "Could not tell whether {0} reaches EKS cluster {1} through a peering connection or a"
+                    + " transit gateway;"
                     + " it is given the published endpoint", callerAddress, cluster.getName());
             return false;
         }
@@ -1979,8 +2004,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     }
 
     /**
-     * The router a peering route of {@code routes} takes {@code address} to: the address of the most specific route
-     * that holds it, when that route goes over a peering connection's tunnel; empty for any other route, or none.
+     * The router a route of {@code routes} takes {@code address} to: the address of the most specific route that holds
+     * it, when that route goes over a peering connection's or a transit gateway's tunnel; empty for any other route,
+     * or none.
      */
     private static Optional<String> tunnelRouterFor(List<EksVpcRouteProgramming.VpcRouteEntry> routes, long address) {
         EksVpcRouteProgramming.VpcRouteEntry best = null;
