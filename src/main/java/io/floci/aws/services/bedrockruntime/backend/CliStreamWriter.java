@@ -10,18 +10,36 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 
 /**
- * Writes a cli command's events to a ConverseStream response, filling in what a minimal command
+ * Writes a cli command's events to a streaming response, filling in what a minimal command
  * leaves out: {@code messageStart}, a {@code contentBlockStop} for every open block, a
  * {@code messageStop} ({@code tool_use} after a tool-use block, otherwise {@code end_turn}) and a
  * {@code metadata} event with zero usage. Other fields the command puts in {@code messageStop} and
  * {@code metadata}, such as {@code additionalModelResponseFields} or {@code trace}, are forwarded;
  * Floci only fills in usage and measures {@code metrics.latencyMs} itself. Text and reasoning blocks get no
  * {@code contentBlockStart}, as in Bedrock, where only tool use has a start event.
+ *
+ * <p>The completed ConverseStream events go to a {@link Sink}: {@link #eventStream} frames them as a
+ * ConverseStream response, and the InvokeModelWithResponseStream formats translate them into their
+ * model's own stream events.
  */
 final class CliStreamWriter {
 
+    /**
+     * Receives the ConverseStream events of one response, in order, each as soon as it is known.
+     * After {@code messageStop} only {@code metadata} or an exception follows, and an exception is
+     * always the last call.
+     */
+    interface Sink {
+
+        /** One ConverseStream event: its name and the body the Bedrock API defines for it. */
+        void event(String eventType, ObjectNode payload);
+
+        /** A stream exception, named as in ConverseStream; InvokeModelWithResponseStream has the same members. */
+        void exception(String exceptionType, ObjectNode payload);
+    }
+
     private final ObjectMapper mapper;
-    private final OutputStream out;
+    private final Sink sink;
     private final long startNanos;
     private final SortedSet<Integer> openBlocks = new TreeSet<>();
     private boolean started;
@@ -29,10 +47,26 @@ final class CliStreamWriter {
     private boolean stopped;
     private boolean finished;
 
-    CliStreamWriter(ObjectMapper mapper, OutputStream out, long startNanos) {
+    /** {@code startNanos} is when the request started on {@link System#nanoTime}, for the reported latency. */
+    CliStreamWriter(ObjectMapper mapper, Sink sink, long startNanos) {
         this.mapper = mapper;
-        this.out = out;
+        this.sink = sink;
         this.startNanos = startNanos;
+    }
+
+    /** A sink that writes each event and exception to {@code out} as a ConverseStream event stream frame. */
+    static Sink eventStream(ObjectMapper mapper, OutputStream out) {
+        return new Sink() {
+            @Override
+            public void event(String eventType, ObjectNode payload) {
+                AwsEventStreamWriter.writeEvent(mapper, out, eventType, payload);
+            }
+
+            @Override
+            public void exception(String exceptionType, ObjectNode payload) {
+                AwsEventStreamWriter.writeException(mapper, out, exceptionType, payload);
+            }
+        };
     }
 
     /** Writes one event. Returns true once the response is complete and later events are ignored. */
@@ -53,7 +87,7 @@ final class CliStreamWriter {
                 ObjectNode payload = body.deepCopy();
                 payload.put("contentBlockIndex", index);
                 openBlocks.add(index);
-                AwsEventStreamWriter.writeEvent(mapper, out, event.name(), payload);
+                sink.event(event.name(), payload);
             }
             case CliProtocol.CONTENT_BLOCK_STOP -> {
                 int index = CliProtocol.blockIndex(body, lineNumber);
@@ -104,7 +138,7 @@ final class CliStreamWriter {
         if (!stderr.isEmpty()) {
             payload.put("stderr", stderr);
         }
-        AwsEventStreamWriter.writeException(mapper, out, exceptionType, payload);
+        sink.exception(exceptionType, payload);
         finished = true;
     }
 
@@ -115,13 +149,13 @@ final class CliStreamWriter {
         started = true;
         ObjectNode payload = mapper.createObjectNode();
         payload.put("role", "assistant");
-        AwsEventStreamWriter.writeEvent(mapper, out, CliProtocol.MESSAGE_START, payload);
+        sink.event(CliProtocol.MESSAGE_START, payload);
     }
 
     private void writeBlockStop(int index) {
         ObjectNode payload = mapper.createObjectNode();
         payload.put("contentBlockIndex", index);
-        AwsEventStreamWriter.writeEvent(mapper, out, CliProtocol.CONTENT_BLOCK_STOP, payload);
+        sink.event(CliProtocol.CONTENT_BLOCK_STOP, payload);
     }
 
     /** Writes the command's messageStop, or a filled-in one when {@code supplied} is null. */
@@ -139,7 +173,7 @@ final class CliStreamWriter {
         if (!payload.path("stopReason").isString()) {
             payload.put("stopReason", sawToolUse ? "tool_use" : "end_turn");
         }
-        AwsEventStreamWriter.writeEvent(mapper, out, CliProtocol.MESSAGE_STOP, payload);
+        sink.event(CliProtocol.MESSAGE_STOP, payload);
     }
 
     /** Writes the command's metadata with usage filled in and Floci's own latency, or a filled-in one. */
@@ -148,7 +182,7 @@ final class CliStreamWriter {
         payload.set("usage", normalizeUsage(mapper, payload.get("usage")));
         ObjectNode metrics = payload.get("metrics") instanceof ObjectNode reported ? reported : payload.putObject("metrics");
         metrics.put("latencyMs", (System.nanoTime() - startNanos) / 1_000_000);
-        AwsEventStreamWriter.writeEvent(mapper, out, CliProtocol.METADATA, payload);
+        sink.event(CliProtocol.METADATA, payload);
         finished = true;
     }
 

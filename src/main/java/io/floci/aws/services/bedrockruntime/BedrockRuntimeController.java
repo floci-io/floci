@@ -75,13 +75,22 @@ public class BedrockRuntimeController {
         return Response.ok(response, MediaType.APPLICATION_JSON).build();
     }
 
+    /**
+     * Only the {@code cli} backend streams an answer; the others reject the request with 501 (see
+     * {@link io.floci.aws.services.bedrockruntime.backend.BedrockBackend#invokeModelWithResponseStream}).
+     */
     @POST
+    @Blocking
     @Path("/{modelId:.+}/invoke-with-response-stream")
     @Consumes(MediaType.WILDCARD)
-    public Response invokeModelWithResponseStream(@PathParam("modelId") String modelId) {
-        throw new AwsException("UnsupportedOperationException",
-                "InvokeModelWithResponseStream is not supported by Floci yet. "
-                        + "Use InvokeModel or Converse instead.", 501);
+    public Response invokeModelWithResponseStream(@PathParam("modelId") String modelId, byte[] body) {
+        Consumer<OutputStream> stream = service.buildInvokeModelWithResponseStreamResponse(modelId, body);
+        LOG.debugv("Bedrock InvokeModelWithResponseStream: modelId={0}, bodyBytes={1}",
+                modelId, body == null ? 0 : body.length);
+        return Response.ok(streaming(stream))
+                .header("Content-Type", "application/vnd.amazon.eventstream")
+                .header("X-Amzn-Bedrock-Content-Type", MediaType.APPLICATION_JSON)
+                .build();
     }
 
     @POST

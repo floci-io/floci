@@ -19,7 +19,7 @@ case "$request" in
     echo 'session expired' >&2
     exit 2
     ;;
-  *'"modelId":"cli-slow"'*)
+  *'"modelId":"cli-slow"'* | *'"modelId":"anthropic.cli-slow"'*)
     # Start the child and record it before the delta that tells the test to disconnect.
     sleep 60 &
     echo $! > "$1"

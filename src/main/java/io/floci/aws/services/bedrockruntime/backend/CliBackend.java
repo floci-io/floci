@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -36,7 +37,8 @@ import java.util.function.Supplier;
  * the command does: it might call a local model, a script, or a CLI that is already signed in.
  * Floci never reads, stores or forwards that command's credentials. At most
  * {@code max-concurrency} commands run at once; further requests wait in order (see {@link CliSlots}).
- * InvokeModel reaches the command as a Converse call (see {@link #invokeModel}).
+ * InvokeModel reaches the command as a Converse call (see {@link #invokeModel}), and
+ * InvokeModelWithResponseStream as a ConverseStream call (see {@link #invokeModelWithResponseStream}).
  */
 @ApplicationScoped
 public class CliBackend implements BedrockBackend {
@@ -150,7 +152,7 @@ public class CliBackend implements BedrockBackend {
     public byte[] invokeModel(String modelId, byte[] body) {
         ObjectNode request = InvokeModelFormat.readBody(objectMapper, body);
         InvokeModelFormat format = InvokeModelFormat.select(modelId, applicationProfileModels);
-        ObjectNode response = converse(modelId, format.toConverseRequest(objectMapper, modelId, request));
+        ObjectNode response = converse(modelId, format.toConverseRequest(objectMapper, modelId, request, false));
         try {
             return objectMapper.writeValueAsBytes(format.toInvokeModelResponse(objectMapper, modelId, response));
         } catch (JacksonException e) {
@@ -160,6 +162,36 @@ public class CliBackend implements BedrockBackend {
 
     @Override
     public Consumer<OutputStream> converseStream(String modelId, ObjectNode bedrockRequest) {
+        return startStream(modelId, bedrockRequest,
+                (output, startNanos) -> CliStreamWriter.eventStream(objectMapper, output));
+    }
+
+    /**
+     * Answers InvokeModelWithResponseStream through the ConverseStream path: the body is translated to
+     * a Converse request (see {@link InvokeModelFormat}), so the command receives an ordinary
+     * {@code ConverseStream} call, and each event of its answer is written as the model format's own
+     * stream event in a {@code chunk} frame. The concurrency limit, timeout, cancellation, the read up
+     * to the first content event and the error mapping are those of ConverseStream. The format is
+     * chosen as for {@link #invokeModel}, including application inference profiles, and the command
+     * receives the model ID from the request path. A body that cannot be translated, or a model of
+     * another family, fails with 400, and an unknown application inference profile with 404, before
+     * any command starts.
+     */
+    @Override
+    public Consumer<OutputStream> invokeModelWithResponseStream(String modelId, byte[] body) {
+        ObjectNode request = InvokeModelFormat.readBody(objectMapper, body);
+        InvokeModelFormat format = InvokeModelFormat.select(modelId, applicationProfileModels);
+        ObjectNode converseRequest = format.toConverseRequest(objectMapper, modelId, request, true);
+        return startStream(modelId, converseRequest,
+                (output, startNanos) -> format.streamSink(objectMapper, modelId, request, output, startNanos));
+    }
+
+    /**
+     * Starts a ConverseStream call and returns the consumer that writes its response through the sink
+     * {@code sinks} opens on the response stream and the request's start time.
+     */
+    private Consumer<OutputStream> startStream(String modelId, ObjectNode bedrockRequest,
+            BiFunction<OutputStream, Long, CliStreamWriter.Sink> sinks) {
         Run run = start(true, modelId, bedrockRequest);
         CliProcess process = run.process();
         // Read up to the first content event before returning: once the Consumer runs, JAX-RS has
@@ -213,12 +245,12 @@ public class CliBackend implements BedrockBackend {
             throw e;
         }
         boolean endedBeforeStreaming = ended;
-        return output -> stream(run, buffered, endedBeforeStreaming, output);
+        return output -> stream(run, buffered, endedBeforeStreaming,
+                new CliStreamWriter(objectMapper, sinks.apply(output, run.startNanos()), run.startNanos()));
     }
 
-    private void stream(Run run, List<CliProtocol.Event> buffered, boolean ended, OutputStream output) {
+    private void stream(Run run, List<CliProtocol.Event> buffered, boolean ended, CliStreamWriter writer) {
         CliProcess process = run.process();
-        CliStreamWriter writer = new CliStreamWriter(objectMapper, output, run.startNanos());
         try (process) {
             for (CliProtocol.Event event : buffered) {
                 writer.write(event, 0);
