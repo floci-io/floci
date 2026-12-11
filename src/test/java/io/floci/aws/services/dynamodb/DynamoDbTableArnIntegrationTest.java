@@ -13,6 +13,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class DynamoDbTableArnIntegrationTest {
@@ -429,25 +430,73 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     @Test
-    void createTableRejectsArnInput() {
-        String bogusArn = "arn:aws:dynamodb:us-east-1:000000000000:table/bogus-" + UUID.randomUUID().toString().substring(0, 8);
-        given()
-            .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
-            .contentType(DYNAMODB_CONTENT_TYPE)
-            .body("""
-                {
-                    "TableName": "%s",
-                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
-                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
-                    "BillingMode": "PAY_PER_REQUEST"
-                }
-                """.formatted(bogusArn))
+    void createTableByArnCreatesTheTableTheArnNames() {
+        String tableName = tableName("create-by-arn");
+        String tableArn = "arn:aws:dynamodb:us-east-1:000000000000:table/" + tableName;
+
+        assertEquals(tableArn, createTable(tableArn));
+        ddb("DescribeTable", """
+                {"TableName": "%s"}
+                """.formatted(tableName))
+            .statusCode(200)
+            .body("Table.TableName", equalTo(tableName))
+            .body("Table.TableArn", equalTo(tableArn));
+
+        createTableRequest(tableArn)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ResourceInUseException"))
+            .body("message", equalTo("Table already exists: " + tableName));
+
+        ddb("DeleteTable", """
+                {"TableName": "%s"}
+                """.formatted(tableArn))
+            .statusCode(200)
+            .body("TableDescription.TableName", equalTo(tableName));
+    }
+
+    @Test
+    void createTableByArnRefusesAnotherRegion() {
+        String tableName = tableName("create-elsewhere");
+
+        createTableRequest("arn:aws:dynamodb:eu-west-1:000000000000:table/" + tableName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"));
+        ddb("DescribeTable", """
+                {"TableName": "%s"}
+                """.formatted(tableName))
+            .statusCode(400)
+            .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void createTableByArnRefusesAnotherPartition() {
+        String tableName = tableName("create-partition");
+        String chinaArn = "arn:aws-cn:dynamodb:us-east-1:000000000000:table/" + tableName;
+
+        createTableRequest(chinaArn)
         .when()
             .post("/")
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
-            .body("message", containsString("must be a short name, not an ARN"));
+            .body("message", equalTo("1 validation error detected: Invalid AWS partition in '" + chinaArn + "'"));
+        createTableRequest("arn::dynamodb:us-east-1:000000000000:table/" + tableName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"));
+        ddb("DescribeTable", """
+                {"TableName": "%s"}
+                """.formatted(tableName))
+            .statusCode(400)
+            .body("__type", equalTo("ResourceNotFoundException"));
     }
 
     @Test
@@ -495,23 +544,14 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     private static String createTable(String tableName, String authorization) {
-        RequestSpecification request = given()
-            .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
-            .contentType(DYNAMODB_CONTENT_TYPE);
+        RequestSpecification request = createTableRequest(tableName);
         if (authorization != null) {
             request.header("Authorization", authorization)
                     .header("X-Amz-Date", "20260215T120000Z")
                     .header("X-Amz-Security-Token", "session-token");
         }
 
-        return request.body("""
-                {
-                    "TableName": "%s",
-                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
-                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
-                    "BillingMode": "PAY_PER_REQUEST"
-                }
-                """.formatted(tableName))
+        return request
         .when()
             .post("/")
         .then()
@@ -519,6 +559,20 @@ class DynamoDbTableArnIntegrationTest {
             .extract()
             .jsonPath()
             .getString("TableDescription.TableArn");
+    }
+
+    private static RequestSpecification createTableRequest(String tableName) {
+        return given()
+            .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body("""
+                {
+                    "TableName": "%s",
+                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                    "BillingMode": "PAY_PER_REQUEST"
+                }
+                """.formatted(tableName));
     }
 
     private static String createKinesisStream(String streamName) {
