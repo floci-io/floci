@@ -218,12 +218,26 @@ public final class EnforcementFixtures {
      * admit the caller.
      */
     public static Session assumeRole(int port, String callerAccessKeyId, String roleArn) {
+        SignedSession session = assumeRoleForSigning(port, callerAccessKeyId, roleArn, SESSION_NAME);
+        return new Session(session.accessKeyId(), session.sessionToken());
+    }
+
+    /** A role session's credentials with their secret, for a request that has to carry a real signature. */
+    public record SignedSession(String accessKeyId, String secretAccessKey, String sessionToken) {
+    }
+
+    /**
+     * Assumes {@code roleArn} as {@link #assumeRole} does, in a session named {@code sessionName}, keeping the secret
+     * the session signs with.
+     */
+    public static SignedSession assumeRoleForSigning(int port, String callerAccessKeyId, String roleArn,
+                                                     String sessionName) {
         XmlPath credentials = query(port, auth(callerAccessKeyId, "sts"), "AssumeRole",
-                "RoleArn", roleArn, "RoleSessionName", SESSION_NAME)
+                "RoleArn", roleArn, "RoleSessionName", sessionName)
                 .statusCode(200).extract().xmlPath();
-        return new Session(
-                credentials.getString("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId"),
-                credentials.getString("AssumeRoleResponse.AssumeRoleResult.Credentials.SessionToken"));
+        String prefix = "AssumeRoleResponse.AssumeRoleResult.Credentials.";
+        return new SignedSession(credentials.getString(prefix + "AccessKeyId"),
+                credentials.getString(prefix + "SecretAccessKey"), credentials.getString(prefix + "SessionToken"));
     }
 
     /**
