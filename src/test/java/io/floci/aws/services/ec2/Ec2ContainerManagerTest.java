@@ -19,11 +19,13 @@ import com.github.dockerjava.api.command.StartContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import com.github.dockerjava.api.command.WaitContainerCmd;
 import com.github.dockerjava.api.exception.DockerException;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.DeviceRequest;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Info;
@@ -52,6 +54,7 @@ import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
+import io.floci.aws.testing.GpuFixtures;
 import io.floci.aws.testing.HelperShellFixture;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
@@ -3783,6 +3786,37 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
+    void theDevicesAContainerWasCreatedWithAreReadFromTheDaemon() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-gpu-read");
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        InspectContainerResponse response = mock(InspectContainerResponse.class);
+        HostConfig hostConfig = mock(HostConfig.class);
+        when(harness.dockerClient().inspectContainerCmd(anyString())).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(response);
+        when(response.getHostConfig()).thenReturn(hostConfig);
+
+        when(hostConfig.getDeviceRequests()).thenReturn(List.of(new DeviceRequest().withDriver("cdi")
+                .withDeviceIds(List.of("nvidia.com/gpu=GPU-a", "nvidia.com/gpu=GPU-b"))));
+        assertEquals(Optional.of(List.of("nvidia.com/gpu=GPU-a", "nvidia.com/gpu=GPU-b")),
+                harness.manager().gpuDevicesOfContainer(instance));
+
+        // Given by count: the daemon chose the devices, and the request does not say which.
+        when(hostConfig.getDeviceRequests()).thenReturn(List.of(new DeviceRequest().withCount(1)));
+        assertEquals(Optional.empty(), harness.manager().gpuDevicesOfContainer(instance));
+
+        when(hostConfig.getDeviceRequests()).thenReturn(null);
+        assertEquals(Optional.of(List.of()), harness.manager().gpuDevicesOfContainer(instance));
+
+        when(inspect.exec()).thenThrow(new NotFoundException("no such container"));
+        assertEquals(Optional.of(List.of()), harness.manager().gpuDevicesOfContainer(instance));
+
+        // Unreachable is not the same as absent: the container may be there with its devices.
+        doThrow(new RuntimeException("daemon unreachable")).when(inspect).exec();
+        assertEquals(Optional.empty(), harness.manager().gpuDevicesOfContainer(instance));
+    }
+
+    @Test
     void metadataOnlyInstanceStopsStartsAndTerminatesWithoutAContainer() throws Exception {
         LaunchHarness harness = launchHarness();
         stubDockerPing(harness.dockerClient(), false);
@@ -4048,10 +4082,7 @@ class Ec2ContainerManagerTest {
     }
 
     private static void enableGpus(LaunchHarness harness, EmulatorConfig.GpuRequestMode mode, List<String> devices) {
-        EmulatorConfig.GpuConfig gpu = mock(EmulatorConfig.GpuConfig.class);
-        when(gpu.enabled()).thenReturn(true);
-        when(gpu.mode()).thenReturn(mode);
-        when(gpu.devices()).thenReturn(Optional.ofNullable(devices));
+        EmulatorConfig.GpuConfig gpu = GpuFixtures.gpu(mode, devices);
         when(harness.config().services().ec2().gpu()).thenReturn(gpu);
     }
 

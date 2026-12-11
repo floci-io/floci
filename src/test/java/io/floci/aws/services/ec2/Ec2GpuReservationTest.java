@@ -9,6 +9,7 @@ import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.testing.Ec2LifecycleFixtures;
+import io.floci.aws.testing.GpuFixtures;
 import io.floci.aws.testing.StorageFactories;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -36,8 +37,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -150,17 +155,138 @@ class Ec2GpuReservationTest {
         assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
     }
 
+    /** Terminated records are removed after an hour, which must not free devices a container still has. */
     @Test
-    void aLiveGpuInstanceWithNoRecordedDevicesHoldsTheFirstAllowedOnes() {
-        Node node = new Node(List.of(DEVICE_A, DEVICE_B));
-        // As stored before Floci recorded devices, when every launch took the first allowed ones.
-        Instance unrecorded = node.launch("g4dn.xlarge");
-        node.service.getInstance(REGION, unrecorded.getInstanceId()).orElseThrow().setGpuDevices(null);
-        assertNull(node.service.getInstance(REGION, unrecorded.getInstanceId()).orElseThrow().getGpuDevices());
+    void aTerminatedInstanceWhoseContainerIsNotGoneIsKeptPastItsRetentionWithItsDevices() {
+        Node node = new Node(List.of(DEVICE_A));
+        doAnswer(invocation -> {
+            invocation.<Instance>getArgument(0).markTerminated(Instant.now().toEpochMilli());
+            return null;
+        }).when(node.manager).terminate(any(), any());
+        Instance first = node.launch("g4dn.xlarge");
+        node.service.terminateInstances(REGION, List.of(first.getInstanceId()));
+        Instant pastRetention = Instant.now().plus(Ec2Service.TERMINATED_INSTANCE_RETENTION).plusSeconds(60);
 
-        assertEquals(List.of(DEVICE_B), node.launch("g4dn.xlarge").getGpuDevices());
+        when(node.manager.releaseGpuDevicesOfLeftover(any())).thenReturn(false);
+        node.service.pruneTerminatedInstances(pastRetention);
+        assertTrue(node.service.getInstance(REGION, first.getInstanceId()).isPresent());
         AwsException refused = assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge"));
         assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
+
+        when(node.manager.releaseGpuDevicesOfLeftover(any())).thenReturn(true);
+        node.service.pruneTerminatedInstances(pastRetention);
+        assertTrue(node.service.getInstance(REGION, first.getInstanceId()).isEmpty());
+        assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
+    }
+
+    /** The terminated record is what holds the devices of a stuck container, so it outlives a restart. */
+    @Test
+    void aTerminatedInstanceWhoseContainerIsNotGoneKeepsItsDevicesAcrossARestart() {
+        Node before = new Node(List.of(DEVICE_A));
+        doAnswer(invocation -> {
+            invocation.<Instance>getArgument(0).markTerminated(Instant.now().toEpochMilli());
+            return null;
+        }).when(before.manager).terminate(any(), any());
+        Instance stuck = before.launch("g4dn.xlarge");
+        before.service.terminateInstances(REGION, List.of(stuck.getInstanceId()));
+        before.storage.shutdownAll();
+
+        Node after = new Node(List.of(DEVICE_A));
+        when(after.manager.releaseGpuDevicesOfLeftover(any())).thenThrow(new IllegalStateException("daemon gone"));
+        assertThrows(IllegalStateException.class, () -> after.launch("g4dn.xlarge"));
+        doReturn(false).when(after.manager).releaseGpuDevicesOfLeftover(any());
+        AwsException refused = assertThrows(AwsException.class, () -> after.launch("g4dn.xlarge"));
+        assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
+
+        doReturn(true).when(after.manager).releaseGpuDevicesOfLeftover(any());
+        assertEquals(List.of(DEVICE_A), after.launch("g4dn.xlarge").getGpuDevices());
+    }
+
+    /** As AWS fills a launch up to MaxCount while it has capacity, the capacity here being free devices. */
+    @Test
+    void aLaunchIsGivenAsManyInstancesUpToMaxCountAsThereAreFreeDevices() {
+        Node node = new Node(List.of(DEVICE_A, DEVICE_B, DEVICE_C));
+        node.launch("g4dn.xlarge");
+
+        List<Instance> launched = node.launch("g4dn.xlarge", 1, 3);
+
+        assertEquals(List.of(List.of(DEVICE_B), List.of(DEVICE_C)),
+                launched.stream().map(Instance::getGpuDevices).toList());
+        assertEquals(3, node.instanceCount());
+    }
+
+    @Test
+    void aCpuLaunchStillStartsItsMinCountWhateverItsMaxCount() {
+        Node node = new Node(List.of(DEVICE_A, DEVICE_B));
+
+        assertEquals(1, node.launch("t3.micro", 1, 3).size());
+    }
+
+    /** Index 0 and a UUID can be one card, so a list with both gives no instance a device at all. */
+    @Test
+    void aListNamingOneCardTwoWaysGivesItToNoInstanceRatherThanToTwo() {
+        Node node = new Node(List.of("nvidia.com/gpu=0", DEVICE_A));
+
+        AwsException refused = assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge"));
+        assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("can be the same card named twice"), refused.getMessage());
+        assertEquals(0, node.instanceCount());
+    }
+
+    /**
+     * An instance stored before Floci recorded devices: its container still has the devices it was
+     * created with, running or stopped, and they are read from it rather than guessed.
+     */
+    @Test
+    void anInstanceStoredWithoutItsDevicesIsGivenThoseItsContainerHas() throws Exception {
+        Instance running = unrecorded("i-0running", InstanceState.running());
+        Instance stopped = unrecorded("i-0stopped", InstanceState.stopped());
+        Ec2LifecycleFixtures.seed(Ec2LifecycleFixtures.config(dir, false, true), Ec2LifecycleFixtures.ACCOUNT, running, stopped);
+        Node node = new Node(List.of(DEVICE_A, DEVICE_B, DEVICE_C));
+        // Not the first of the list, which is what a guess from the list would have said.
+        containerHas(node, "i-0running", Optional.of(List.of(DEVICE_B)));
+        containerHas(node, "i-0stopped", Optional.of(List.of(DEVICE_C)));
+
+        assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
+        AwsException refused = assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge"));
+        assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
+
+        // Recorded where a restart finds them, so the container is asked once.
+        assertEquals(List.of(DEVICE_B), node.service.getInstance(REGION, "i-0running").orElseThrow().getGpuDevices());
+        assertEquals(DEVICE_C, Ec2LifecycleFixtures.persistedRecord(dir, "ec2-instances.json", "i-0stopped")
+                .get("gpuDevices").get(0).asString());
+        verify(node.manager, times(1)).gpuDevicesOfContainer(argThat(asked -> "i-0running".equals(
+                asked.getInstanceId())));
+    }
+
+    @Test
+    void anInstanceWhoseContainerCannotSayWhichDevicesItHasKeepsALaunchFromTheFreeOnes() {
+        Ec2LifecycleFixtures.seed(Ec2LifecycleFixtures.config(dir, false, true), Ec2LifecycleFixtures.ACCOUNT,
+                unrecorded("i-0bycount", InstanceState.running()));
+        Node node = new Node(List.of(DEVICE_A, DEVICE_B));
+        // Given its GPU by count, so the daemon chose which.
+        containerHas(node, "i-0bycount", Optional.empty());
+
+        assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
+        AwsException refused = assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge"));
+        assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("Floci cannot tell which of the devices allowed by "
+                + "floci.services.ec2.gpu.devices i-0bycount holds"), refused.getMessage());
+        assertTrue(refused.getMessage().endsWith("Terminate i-0bycount to free them."), refused.getMessage());
+
+        node.service.terminateInstances(REGION, List.of("i-0bycount"));
+        assertEquals(List.of(DEVICE_B), node.launch("g4dn.xlarge").getGpuDevices());
+    }
+
+    @Test
+    void anInstanceStoredWithoutDevicesWhoseContainerHasNoneHoldsNone() {
+        // Launched while the feature was off, or its container is gone.
+        Ec2LifecycleFixtures.seed(Ec2LifecycleFixtures.config(dir, false, true), Ec2LifecycleFixtures.ACCOUNT,
+                unrecorded("i-0nogpu", InstanceState.running()));
+        Node node = new Node(List.of(DEVICE_A));
+        containerHas(node, "i-0nogpu", Optional.of(List.of()));
+
+        assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
     }
 
     @Test
@@ -253,6 +379,19 @@ class Ec2GpuReservationTest {
         }
     }
 
+    /** A GPU instance as stored before Floci recorded the devices it gives out. */
+    private static Instance unrecorded(String id, InstanceState state) {
+        Instance instance = Ec2LifecycleFixtures.instance(id, state, "container-of-" + id);
+        instance.setInstanceType("g4dn.xlarge");
+        return instance;
+    }
+
+    /** What the daemon says the instance's container was created with. */
+    private static void containerHas(Node node, String instanceId, Optional<List<String>> devices) {
+        when(node.manager.gpuDevicesOfContainer(argThat(asked -> asked != null
+                && instanceId.equals(asked.getInstanceId())))).thenReturn(devices);
+    }
+
     /** One Floci process over the shared directory, with GPUs on in {@code cdi} mode. */
     private final class Node {
         final Ec2ContainerManager manager = mock(Ec2ContainerManager.class);
@@ -262,20 +401,11 @@ class Ec2GpuReservationTest {
         @SuppressWarnings("unchecked")
         Node(List<String> devices) {
             EmulatorConfig config = Ec2LifecycleFixtures.config(dir, false, true);
-            EmulatorConfig.GpuConfig gpu = mock(EmulatorConfig.GpuConfig.class);
-            when(gpu.enabled()).thenReturn(true);
-            when(gpu.mode()).thenReturn(GpuRequestMode.CDI);
-            when(gpu.devices()).thenReturn(Optional.of(devices));
+            EmulatorConfig.GpuConfig gpu = GpuFixtures.gpu(GpuRequestMode.CDI, devices);
             when(config.services().ec2().gpu()).thenReturn(gpu);
 
             when(manager.isDockerAvailable()).thenReturn(true);
-            // As the real manager does when the container is removed: the devices are freed with it.
-            doAnswer(invocation -> {
-                Instance terminated = invocation.getArgument(0);
-                terminated.setGpuDevices(null);
-                terminated.markTerminated(Instant.now().toEpochMilli());
-                return null;
-            }).when(manager).terminate(any(), any());
+            GpuFixtures.terminateFreesGpuDevices(manager);
             AmiImageResolver images = mock(AmiImageResolver.class);
             when(images.resolveImage(anyString())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
 
@@ -297,7 +427,11 @@ class Ec2GpuReservationTest {
         }
 
         List<Instance> launch(String instanceType, int count) {
-            return service.runInstances(REGION, "ami-amazonlinux2023", instanceType, count, count, null,
+            return launch(instanceType, count, count);
+        }
+
+        List<Instance> launch(String instanceType, int minCount, int maxCount) {
+            return service.runInstances(REGION, "ami-amazonlinux2023", instanceType, minCount, maxCount, null,
                     List.of(), null, null, List.of(), null, null).getInstances();
         }
 

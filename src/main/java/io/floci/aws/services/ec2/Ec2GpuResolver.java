@@ -6,10 +6,12 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.GpuDeviceSelection;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -87,21 +89,42 @@ final class Ec2GpuResolver {
      * {@code minimum}. The caller must hold a lock across this call and the store of the instances,
      * or two launches could be given the same free device.
      *
-     * @param inUse the devices live instances hold, read only when this launch takes devices
+     * <p>An instance whose devices cannot be matched to the allowlist is not guessed at: every GPU
+     * it holds is taken to be one of the free devices, and a launch that would need one of those
+     * is refused. That is an instance whose container was given GPUs by count, so the daemon chose
+     * them, and one recorded with a device the allowlist no longer names.
+     *
+     * @param inUse what the other instances hold, read only when this launch takes devices
      * @throws AwsException {@code InsufficientInstanceCapacity} when fewer than {@code minimum}
      *                      instances can be given their devices
      */
     List<List<String>> reserve(String instanceType, int minimum, int maximum,
-                               Supplier<? extends Collection<String>> inUse) {
-        int requested = enabled() ? gpusOf(instanceType) : 0;
-        EmulatorConfig.GpuConfig gpu = config.services().ec2().gpu();
-        if (requested == 0 || gpu.mode() == EmulatorConfig.GpuRequestMode.COUNT) {
+                               Supplier<Ec2GpuDeviceHolds.Held> inUse) {
+        if (!choosesDevices(instanceType)) {
             return Collections.nCopies(maximum, List.of());
         }
-        Set<String> held = new HashSet<>(inUse.get());
+        int requested = gpusOf(instanceType);
+        EmulatorConfig.GpuConfig gpu = config.services().ec2().gpu();
+        Set<String> allowed = new LinkedHashSet<>(gpu.devices().orElse(List.of()));
+        Ec2GpuDeviceHolds.Held others = inUse.get();
+        Set<String> held = new HashSet<>();
+        Map<String, Integer> unidentified = new LinkedHashMap<>(others.unidentified());
+        others.devices().forEach((instanceId, devices) -> {
+            held.addAll(devices);
+            int outside = (int) devices.stream().filter(device -> !allowed.contains(device)).count();
+            if (outside > 0) {
+                unidentified.merge(instanceId, outside, Integer::sum);
+            }
+        });
+        int unidentifiedGpus = unidentified.values().stream().mapToInt(Integer::intValue).sum();
         List<List<String>> given = new ArrayList<>();
         while (given.size() < maximum) {
             try {
+                long free = allowed.stream().filter(device -> !held.contains(device)).count();
+                if (unidentifiedGpus > 0 && free >= requested && free - unidentifiedGpus < requested) {
+                    throw new GpuDeviceSelection.UnavailableException(
+                            unidentifiedRefusal(instanceType, requested, free, unidentified));
+                }
                 List<String> devices = GpuDeviceSelection.select(gpu, requested, held, instanceType, SETTINGS_PREFIX)
                         .devices();
                 held.addAll(devices);
@@ -120,22 +143,26 @@ final class Ec2GpuResolver {
     }
 
     /**
-     * The devices a live instance holds when none were recorded on it: those of a GPU instance
-     * launched before Floci recorded them, which was given the first devices of the allowlist.
-     * Empty for a type with no GPU. Only meaningful in {@code cdi} and {@code device-ids} modes.
+     * Whether Floci chooses the devices of this type's instances, and so shares them out: the
+     * feature is on, the type has GPUs and the mode names devices. In {@code count} mode the daemon
+     * chooses, and Floci cannot know which.
+     *
+     * @throws AwsException {@code Unsupported} for an accelerated type the table does not list
      */
-    List<String> devicesHeldWithoutRecord(String instanceType) {
-        int count = enabled() ? catalog.gpuCount(instanceType).orElse(0) : 0;
-        if (count == 0) {
-            return List.of();
-        }
-        EmulatorConfig.GpuConfig gpu = config.services().ec2().gpu();
-        try {
-            return GpuDeviceSelection.select(gpu, count, instanceType, SETTINGS_PREFIX).devices();
-        } catch (GpuDeviceSelection.UnavailableException e) {
-            // The allowlist has changed since and no longer covers the type.
-            return List.of();
-        }
+    boolean choosesDevices(String instanceType) {
+        return enabled() && gpusOf(instanceType) > 0
+                && config.services().ec2().gpu().mode() != EmulatorConfig.GpuRequestMode.COUNT;
+    }
+
+    private static String unidentifiedRefusal(String instanceType, int requested, long free,
+                                              Map<String, Integer> unidentified) {
+        int gpus = unidentified.values().stream().mapToInt(Integer::intValue).sum();
+        String instances = String.join(", ", unidentified.keySet());
+        return "Instance type " + instanceType + " needs " + requested + " GPU(s), but Floci cannot tell which of "
+                + "the devices allowed by " + SETTINGS_PREFIX + ".devices " + instances + " holds: " + gpus
+                + " GPU(s) given by count, where the daemon chose them, or under a name the list no longer has. "
+                + "Any of the " + free + " device(s) that look free may be among them, so none is given out. "
+                + "Terminate " + instances + " to free them.";
     }
 
     /**

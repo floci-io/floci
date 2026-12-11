@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
+import static io.floci.aws.testing.GpuFixtures.gpu;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -145,11 +146,34 @@ class GpuDeviceSelectionTest {
                 .count());
     }
 
-    private static EmulatorConfig.GpuConfig gpu(GpuRequestMode mode, List<String> devices) {
-        EmulatorConfig.GpuConfig gpu = mock(EmulatorConfig.GpuConfig.class);
-        when(gpu.mode()).thenReturn(mode);
-        when(gpu.devices()).thenReturn(Optional.of(devices));
-        return gpu;
+    @Test
+    void aListThatNamesCardsByIndexAndByUuidIsRefusedAsItCanNameOneCardTwice() {
+        // Index 0 and the UUID can be the same card, which must not pass for the two a type needs.
+        GpuDeviceSelection.UnavailableException cdi = assertThrows(GpuDeviceSelection.UnavailableException.class,
+                () -> GpuDeviceSelection.select(gpu(GpuRequestMode.CDI,
+                        List.of("nvidia.com/gpu=0", "nvidia.com/gpu=GPU-aaaaaaaa")), 2, "x.large", PREFIX));
+        assertEquals(PREFIX + ".devices lists nvidia.com/gpu=0 by index and nvidia.com/gpu=GPU-aaaaaaaa by UUID, "
+                + "which can be the same card named twice. Name every device the same way.", cdi.getMessage());
+
+        // Nor for one card each of two containers.
+        assertThrows(GpuDeviceSelection.UnavailableException.class,
+                () -> GpuDeviceSelection.select(gpu(GpuRequestMode.DEVICE_IDS, List.of("GPU-aaaaaaaa", "0")), 1,
+                        "x.large", PREFIX));
+        assertThrows(GpuDeviceSelection.UnavailableException.class,
+                () -> GpuDeviceSelection.select(gpu(GpuRequestMode.CDI,
+                        List.of("nvidia.com/gpu=0", "nvidia.com/gpu=front")), 1, "x.large", PREFIX));
+    }
+
+    @Test
+    void aListThatKeepsToOneWayOfNamingIsAccepted() {
+        assertEquals(List.of("1"), GpuDeviceSelection.select(gpu(GpuRequestMode.DEVICE_IDS, List.of("0", "1")), 1,
+                Set.of("0"), "x.large", PREFIX).devices());
+        assertEquals(2, GpuDeviceSelection.select(gpu(GpuRequestMode.CDI,
+                List.of("nvidia.com/gpu=GPU-aaaaaaaa", "nvidia.com/gpu=MIG-bbbbbbbb")), 2, "x.large", PREFIX)
+                .devices().size());
+        // Count mode names no device, so its list is not read.
+        assertEquals(1, GpuDeviceSelection.select(gpu(GpuRequestMode.COUNT, List.of("0", "GPU-aaaaaaaa")), 1,
+                "x.large", PREFIX).count());
     }
 
     private static DeviceRequest applied(GpuDeviceSelection selection) {

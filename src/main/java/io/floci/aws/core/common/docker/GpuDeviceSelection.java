@@ -72,6 +72,7 @@ public final class GpuDeviceSelection {
         GpuRequestMode mode = gpu.mode();
         if (mode != GpuRequestMode.COUNT) {
             requireSingleDevices(devices, settingsPrefix);
+            requireOneNaming(devices, settingsPrefix);
         }
         if (mode != GpuRequestMode.COUNT && !devices.isEmpty() && devices.size() < requested) {
             throw new UnavailableException(
@@ -158,6 +159,43 @@ public final class GpuDeviceSelection {
                                 + "to let the daemon choose.");
             }
         }
+    }
+
+    /**
+     * A card can be named by its index or by its UUID, and Floci cannot ask the host which index
+     * goes with which UUID. A list that uses both could name one card twice, which would count it
+     * as two devices and give it to two containers, so the list has to keep to one way of naming.
+     */
+    private static void requireOneNaming(List<String> devices, String settingsPrefix) {
+        String first = null;
+        for (String device : devices) {
+            if (first != null && naming(first) != naming(device)) {
+                throw new UnavailableException(
+                        settingsPrefix + ".devices lists " + first + " " + naming(first).described + " and "
+                                + device + " " + naming(device).described + ", which can be the same card "
+                                + "named twice. Name every device the same way.");
+            }
+            first = first == null ? device : first;
+        }
+    }
+
+    private enum Naming {
+        INDEX("by index"), UUID("by UUID"), OTHER("by name");
+
+        private final String described;
+
+        Naming(String described) {
+            this.described = described;
+        }
+    }
+
+    /** How an allowlist entry names its device; for a CDI name, the part after {@code =}. */
+    private static Naming naming(String device) {
+        String name = device.substring(device.lastIndexOf('=') + 1);
+        if (!name.isEmpty() && name.chars().allMatch(Character::isDigit)) {
+            return Naming.INDEX;
+        }
+        return name.startsWith("GPU-") || name.startsWith("MIG-") ? Naming.UUID : Naming.OTHER;
     }
 
     /**

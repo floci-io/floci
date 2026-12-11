@@ -976,7 +976,8 @@ floci:
         # count while attaching no device, so cdi fails loudly instead.
         mode: cdi
         # Required for cdi and device-ids modes; unset allows no device.
-        # Each device is given to one instance at a time.
+        # Each device is given to one instance at a time. Name them all the
+        # same way (all by index or all by UUID): a mixed list is refused.
         # devices:
         #   - nvidia.com/gpu=GPU-<uuid>
       aws-faithful-private-ip: false

@@ -8,7 +8,9 @@ import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.DeviceRequest;
 import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import io.floci.aws.config.EmulatorConfig;
@@ -2234,6 +2236,37 @@ public class Ec2ContainerManager {
         }
         persist(instance);
         return true;
+    }
+
+    /**
+     * The GPU devices the instance's container was created with, read from the daemon, for an
+     * instance that has none recorded. A stopped container still has its request, and gets the
+     * same devices when it starts again.
+     *
+     * @return the devices, none when the instance has no container or its container was given no
+     *         GPU; empty when they cannot be told, because the container was given GPUs by count
+     *         and the daemon chose them, or the daemon could not be asked
+     */
+    Optional<List<String>> gpuDevicesOfContainer(Instance instance) {
+        String container = ContainerStorageHelper.resourceName(config, "ec2", null, instance.getInstanceId());
+        List<DeviceRequest> requests;
+        try {
+            HostConfig hostConfig = dockerClient.inspectContainerCmd(container).exec().getHostConfig();
+            requests = hostConfig == null ? null : hostConfig.getDeviceRequests();
+        } catch (NotFoundException e) {
+            return Optional.of(List.of());
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not read the GPU devices of EC2 container {0}: {1}", container, e.getMessage());
+            return Optional.empty();
+        }
+        List<String> devices = new ArrayList<>();
+        for (DeviceRequest request : requests == null ? List.<DeviceRequest>of() : requests) {
+            if (request.getDeviceIds() == null || request.getDeviceIds().isEmpty()) {
+                return Optional.empty();
+            }
+            devices.addAll(request.getDeviceIds());
+        }
+        return Optional.of(List.copyOf(devices));
     }
 
     /**

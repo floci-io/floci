@@ -2,21 +2,26 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.testing.ContainerBackedEc2Profile;
 import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.GpuFixtures;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
@@ -42,6 +47,8 @@ class Ec2GpuIntegrationTest {
 
     private static final AtomicLong ACCOUNTS = new AtomicLong(727100000000L);
 
+    private final List<String> owners = new ArrayList<>();
+
     @InjectMock
     Ec2ContainerManager containerManager;
 
@@ -51,13 +58,32 @@ class Ec2GpuIntegrationTest {
     @BeforeEach
     void resolveEveryAmiToABaseImage() {
         when(amiImageResolver.resolveImage(anyString())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
-        // No container outlives an instance here, so a terminated one holds no device.
+        // No container outlives an instance here, so a terminated one holds no device. In a
+        // hardware run this class shares the one allowed device with Ec2GpuDockerIntegrationTest,
+        // which a terminated instance of this class must not keep from it.
+        GpuFixtures.terminateFreesGpuDevices(containerManager);
         when(containerManager.releaseGpuDevicesOfLeftover(any())).thenReturn(true);
+    }
+
+    /**
+     * Runs whether the test passed or not. In a hardware run this class and
+     * {@link Ec2GpuDockerIntegrationTest} share one store and one allowed device, so an instance
+     * left behind here would hold the device the hardware test needs.
+     */
+    @AfterEach
+    void terminateWhatTheTestLaunched() {
+        for (String owner : owners) {
+            for (String instance : instanceIds(owner)) {
+                request("TerminateInstances", owner).formParam("InstanceId.1", instance).post("/").then()
+                        .statusCode(200);
+            }
+        }
+        owners.clear();
     }
 
     @Test
     void gpuTypeMissingFromTheTableIsRefusedNamingTheTable() {
-        String owner = Long.toString(ACCOUNTS.incrementAndGet());
+        String owner = newOwner();
         when(containerManager.isDockerAvailable()).thenReturn(true);
 
         runInstances(owner, "g6f.large", 1).statusCode(400)
@@ -70,7 +96,7 @@ class Ec2GpuIntegrationTest {
 
     @Test
     void gpuTypeIsRefusedRatherThanRunAsMetadataOnlyWhenNoDaemonIsReachable() {
-        String owner = Long.toString(ACCOUNTS.incrementAndGet());
+        String owner = newOwner();
         when(containerManager.isDockerAvailable()).thenReturn(false);
 
         runInstances(owner, "g5.xlarge", 2).statusCode(400)
@@ -83,19 +109,17 @@ class Ec2GpuIntegrationTest {
     /** Enabling the feature must not change what a CPU instance type does, with a daemon or without one. */
     @Test
     void cpuInstanceTypeIsNotRefusedWhenGpuSupportIsEnabled() {
-        String owner = Long.toString(ACCOUNTS.incrementAndGet());
+        String owner = newOwner();
         when(containerManager.isDockerAvailable()).thenReturn(false);
 
-        String instance = runInstances(owner, "t3.micro", 1).statusCode(200)
-                .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
-        assertEquals(1, instanceCount(owner));
+        runInstances(owner, "t3.micro", 1).statusCode(200);
 
-        terminate(owner, instance);
+        assertEquals(1, instanceCount(owner));
     }
 
     @Test
     void typeChangeThatWouldChangeTheGpuCountIsRefusedAndASameCountChangeIsNot() {
-        String owner = Long.toString(ACCOUNTS.incrementAndGet());
+        String owner = newOwner();
         when(containerManager.isDockerAvailable()).thenReturn(true);
         String instance = runInstances(owner, "g5.xlarge", 1).statusCode(200)
                 .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
@@ -110,7 +134,6 @@ class Ec2GpuIntegrationTest {
         assertEquals("g5.2xlarge", request("DescribeInstances", owner).formParam("InstanceId.1", instance)
                 .post("/").then().statusCode(200).extract()
                 .path("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceType"));
-        terminate(owner, instance);
     }
 
     /**
@@ -123,13 +146,17 @@ class Ec2GpuIntegrationTest {
         // The profile switches to cdi mode when a hardware run names a device.
         String cdiDevice = System.getProperty(ContainerBackedEc2Profile.EC2_GPU_CDI_DEVICE_PROPERTY);
         Assumptions.assumeTrue(cdiDevice == null || cdiDevice.isBlank(), "count mode only");
-        String owner = Long.toString(ACCOUNTS.incrementAndGet());
+        String owner = newOwner();
         when(containerManager.isDockerAvailable()).thenReturn(true);
 
-        runInstances(owner, "g4dn.xlarge", 2).statusCode(200);
-        runInstances(owner, "g4dn.xlarge", 1).statusCode(200);
+        List<String> first = runInstances(owner, "g4dn.xlarge", 2).statusCode(200)
+                .extract().xmlPath().getList("RunInstancesResponse.instancesSet.item.instanceId");
+        String second = runInstances(owner, "g4dn.xlarge", 1).statusCode(200)
+                .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
 
-        assertEquals(2, instanceCount(owner));
+        assertEquals(2, first.size(), "the first launch came up in full");
+        assertNotNull(second, "and the second was not refused for it");
+        assertEquals(3, instanceCount(owner));
     }
 
     private static ValidatableResponse runInstances(String owner, String instanceType, int count) {
@@ -143,13 +170,21 @@ class Ec2GpuIntegrationTest {
                 .formParam("InstanceType.Value", instanceType).post("/").then();
     }
 
-    private static void terminate(String owner, String instance) {
-        request("TerminateInstances", owner).formParam("InstanceId.1", instance).post("/").then().statusCode(200);
+    /** An account of its own for a test, whose instances are terminated when the test ends. */
+    private String newOwner() {
+        String owner = Long.toString(ACCOUNTS.incrementAndGet());
+        owners.add(owner);
+        return owner;
     }
 
+    private static List<String> instanceIds(String owner) {
+        return request("DescribeInstances", owner).post("/").then().statusCode(200).extract().xmlPath()
+                .getList("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceId");
+    }
+
+    /** The instances of every reservation, so a launch of several counts as several. */
     private static int instanceCount(String owner) {
-        return request("DescribeInstances", owner).post("/").then().statusCode(200)
-                .extract().xmlPath().getList("DescribeInstancesResponse.reservationSet.item").size();
+        return instanceIds(owner).size();
     }
 
     private static RequestSpecification request(String action, String owner) {

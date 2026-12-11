@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
+import io.floci.aws.testing.GpuFixtures;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -195,15 +196,12 @@ class SageMakerGpuResolverTest {
             EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
             EmulatorConfig.SageMakerServiceConfig sagemaker =
                     mock(EmulatorConfig.SageMakerServiceConfig.class);
-            EmulatorConfig.GpuConfig gpu = mock(EmulatorConfig.GpuConfig.class);
+            EmulatorConfig.GpuConfig gpu = GpuFixtures.gpu(enabled, mode, devices);
             EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
 
             when(config.services()).thenReturn(services);
             when(services.sagemaker()).thenReturn(sagemaker);
             when(sagemaker.gpu()).thenReturn(gpu);
-            when(gpu.enabled()).thenReturn(enabled);
-            when(gpu.mode()).thenReturn(mode);
-            when(gpu.devices()).thenReturn(Optional.of(devices));
             when(config.docker()).thenReturn(docker);
             when(docker.imageRegistryBase()).thenReturn(Optional.empty());
 

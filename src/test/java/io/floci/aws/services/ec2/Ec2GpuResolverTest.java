@@ -9,11 +9,13 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.testing.GpuFixtures;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -149,7 +151,7 @@ class Ec2GpuResolverTest {
 
     @Test
     void mockModeHasNoContainerSoTheSettingsAreNotConsulted() {
-        Fixture fixture = new Fixture(Fixture.gpu(true, GpuRequestMode.CDI, List.of()), true);
+        Fixture fixture = new Fixture(GpuFixtures.gpu(true, GpuRequestMode.CDI, List.of()), true);
 
         assertFalse(fixture.resolver.requestsGpu("g5.xlarge"));
         assertFalse(fixture.resolver.requestsGpu("g7e.2xlarge"));
@@ -224,7 +226,7 @@ class Ec2GpuResolverTest {
         Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B, UUID_C));
 
         assertEquals(List.of(List.of(UUID_A), List.of(UUID_B), List.of(UUID_C)),
-                fixture.resolver.reserve("g4dn.xlarge", 3, 3, Set::of));
+                fixture.resolver.reserve("g4dn.xlarge", 3, 3, Ec2GpuDeviceHolds.Held::none));
     }
 
     @Test
@@ -233,7 +235,7 @@ class Ec2GpuResolverTest {
 
         // g3.8xlarge has two GPUs: the first two free ones, in allowlist order.
         assertEquals(List.of(List.of(UUID_A, UUID_C)),
-                fixture.resolver.reserve("g3.8xlarge", 1, 1, () -> Set.of(UUID_B)));
+                fixture.resolver.reserve("g3.8xlarge", 1, 1, held(UUID_B)));
     }
 
     @Test
@@ -241,7 +243,7 @@ class Ec2GpuResolverTest {
         Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B));
 
         AwsException thrown = assertThrows(AwsException.class,
-                () -> fixture.resolver.reserve("g4dn.xlarge", 1, 1, () -> Set.of(UUID_A, UUID_B)));
+                () -> fixture.resolver.reserve("g4dn.xlarge", 1, 1, held(UUID_A, UUID_B)));
 
         assertEquals("InsufficientInstanceCapacity", thrown.getErrorCode());
         assertEquals(400, thrown.getHttpStatus());
@@ -257,10 +259,10 @@ class Ec2GpuResolverTest {
 
         // As AWS does with MinCount and MaxCount: launch what fits, as long as MinCount does.
         assertEquals(List.of(List.of(UUID_B), List.of(UUID_C)),
-                fixture.resolver.reserve("g4dn.xlarge", 1, 5, () -> Set.of(UUID_A)));
+                fixture.resolver.reserve("g4dn.xlarge", 1, 5, held(UUID_A)));
 
         AwsException thrown = assertThrows(AwsException.class,
-                () -> fixture.resolver.reserve("g4dn.xlarge", 3, 5, () -> Set.of(UUID_A)));
+                () -> fixture.resolver.reserve("g4dn.xlarge", 3, 5, held(UUID_A)));
         assertEquals("InsufficientInstanceCapacity", thrown.getErrorCode());
         assertTrue(thrown.getMessage().startsWith("Only 2 of the 3 g4dn.xlarge instances MinCount asks for "
                 + "can be given GPUs. Instance type g4dn.xlarge needs 1 GPU(s) but only 0 of the 3 device(s)"),
@@ -272,10 +274,53 @@ class Ec2GpuResolverTest {
         Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B));
 
         AwsException thrown = assertThrows(AwsException.class,
-                () -> fixture.resolver.reserve("p3.8xlarge", 1, 1, () -> Set.of(UUID_A)));
+                () -> fixture.resolver.reserve("p3.8xlarge", 1, 1, held(UUID_A)));
 
         assertEquals("InsufficientInstanceCapacity", thrown.getErrorCode());
         assertTrue(thrown.getMessage().contains("needs 4 GPUs but only 2 device(s) are allowed"), thrown.getMessage());
+    }
+
+    @Test
+    void aLaunchIsRefusedRatherThanGivenADeviceAnInstanceWithUnknownDevicesMayHold() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A, UUID_B, UUID_C));
+        // i-old holds one GPU the daemon chose, so any of the three may be its.
+        Ec2GpuDeviceHolds.Held others = new Ec2GpuDeviceHolds.Held(Map.of(), Map.of("i-old", 1));
+
+        // Two of the three are free whichever it holds.
+        assertEquals(List.of(List.of(UUID_A), List.of(UUID_B)),
+                fixture.resolver.reserve("g4dn.xlarge", 1, 3, () -> others));
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> fixture.resolver.reserve("g4dn.xlarge", 3, 3, () -> others));
+        assertEquals("InsufficientInstanceCapacity", thrown.getErrorCode());
+        assertEquals(400, thrown.getHttpStatus());
+        assertEquals("Only 2 of the 3 g4dn.xlarge instances MinCount asks for can be given GPUs. Instance type "
+                + "g4dn.xlarge needs 1 GPU(s), but Floci cannot tell which of the devices allowed by "
+                + "floci.services.ec2.gpu.devices i-old holds: 1 GPU(s) given by count, where the daemon chose "
+                + "them, or under a name the list no longer has. Any of the 1 device(s) that look free may be "
+                + "among them, so none is given out. Terminate i-old to free them.", thrown.getMessage());
+    }
+
+    @Test
+    void aDeviceRecordedUnderANameTheAllowlistNoLongerHasCountsAsOneOfTheFreeOnes() {
+        // The list named the card by index when i-old was launched, and names it by UUID now.
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A));
+        Ec2GpuDeviceHolds.Held others = new Ec2GpuDeviceHolds.Held(
+                Map.of("i-old", List.of("nvidia.com/gpu=0")), Map.of());
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> fixture.resolver.reserve("g4dn.xlarge", 1, 1, () -> others));
+
+        assertEquals("InsufficientInstanceCapacity", thrown.getErrorCode());
+        assertTrue(thrown.getMessage().contains("i-old holds: 1 GPU(s)"), thrown.getMessage());
+    }
+
+    @Test
+    void onlyATypeWhoseDevicesFlociChoosesIsSharedOut() {
+        assertTrue(new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A)).resolver.choosesDevices("g4dn.xlarge"));
+        assertFalse(new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A)).resolver.choosesDevices("t3.micro"));
+        assertFalse(new Fixture(true, GpuRequestMode.COUNT, List.of()).resolver.choosesDevices("g4dn.xlarge"));
+        assertFalse(new Fixture(false, GpuRequestMode.CDI, List.of(UUID_A)).resolver.choosesDevices("g4dn.xlarge"));
     }
 
     @Test
@@ -284,7 +329,7 @@ class Ec2GpuResolverTest {
 
         // The daemon picks the devices, so Floci cannot know which an instance holds.
         assertEquals(List.of(List.of(), List.of()),
-                fixture.resolver.reserve("g4dn.xlarge", 2, 2, () -> Set.of(UUID_A)));
+                fixture.resolver.reserve("g4dn.xlarge", 2, 2, held(UUID_A)));
         assertEquals(1, fixture.resolve("g4dn.xlarge", List.of()).deviceRequests().get(0).getCount());
     }
 
@@ -293,8 +338,8 @@ class Ec2GpuResolverTest {
         Fixture off = new Fixture(false, GpuRequestMode.CDI, List.of(UUID_A));
         Fixture on = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A));
 
-        assertEquals(List.of(List.of(), List.of()), off.resolver.reserve("g4dn.xlarge", 2, 2, () -> Set.of(UUID_A)));
-        assertEquals(List.of(List.of()), on.resolver.reserve("t3.micro", 1, 1, () -> Set.of(UUID_A)));
+        assertEquals(List.of(List.of(), List.of()), off.resolver.reserve("g4dn.xlarge", 2, 2, held(UUID_A)));
+        assertEquals(List.of(List.of()), on.resolver.reserve("t3.micro", 1, 1, held(UUID_A)));
         assertEquals(List.of(), off.resolve("g4dn.xlarge", List.of(UUID_A)).deviceRequests());
     }
 
@@ -330,13 +375,18 @@ class Ec2GpuResolverTest {
         assertEquals(Optional.empty(), catalog.gpuCount(null));
     }
 
+    /** Another instance holding {@code devices}. */
+    private static Supplier<Ec2GpuDeviceHolds.Held> held(String... devices) {
+        return () -> new Ec2GpuDeviceHolds.Held(Map.of("i-other", List.of(devices)), Map.of());
+    }
+
     /** Wires a real ContainerBuilder so the assertions see the request actually built. */
     private static final class Fixture {
         private final Ec2GpuResolver resolver;
         private final ContainerBuilder containerBuilder;
 
         private Fixture(boolean enabled, GpuRequestMode mode, List<String> devices) {
-            this(gpu(enabled, mode, devices), false);
+            this(GpuFixtures.gpu(enabled, mode, devices), false);
         }
 
         private Fixture(EmulatorConfig.GpuConfig gpu) {
@@ -361,17 +411,9 @@ class Ec2GpuResolverTest {
             this.resolver = new Ec2GpuResolver(config, new Ec2InstanceTypeCatalog());
         }
 
-        private static EmulatorConfig.GpuConfig gpu(boolean enabled, GpuRequestMode mode, List<String> devices) {
-            EmulatorConfig.GpuConfig gpu = mock(EmulatorConfig.GpuConfig.class);
-            when(gpu.enabled()).thenReturn(enabled);
-            when(gpu.mode()).thenReturn(mode);
-            when(gpu.devices()).thenReturn(Optional.of(devices));
-            return gpu;
-        }
-
         /** The container of the one instance a launch with no other instance holding a device would start. */
         private ContainerSpec resolve(String instanceType) {
-            return resolve(instanceType, resolver.reserve(instanceType, 1, 1, Set::of).getFirst());
+            return resolve(instanceType, resolver.reserve(instanceType, 1, 1, Ec2GpuDeviceHolds.Held::none).getFirst());
         }
 
         private ContainerSpec resolve(String instanceType, List<String> devices) {

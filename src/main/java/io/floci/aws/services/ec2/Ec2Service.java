@@ -325,6 +325,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private final Ec2ImageCatalog imageCatalog;
     private final Ec2InstanceTypeCatalog instanceTypeCatalog;
     private final Ec2GpuResolver gpuResolver;
+    private final Ec2GpuDeviceHolds gpuDeviceHolds;
 
     // region::id → resource (persisted via StorageFactory so state survives a restart in
     // persistent/hybrid/wal modes; see #1297 — CloudFormation persists stacks/exports that
@@ -1323,6 +1324,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         this.keyPairs = keyPairs;
         this.addresses = addresses;
         this.instances = instances;
+        this.gpuDeviceHolds = new Ec2GpuDeviceHolds(instances, config.defaultAccountId(), containerManager,
+                instanceTypeCatalog);
         this.volumes = volumes;
         this.registeredImages = registeredImages;
         this.snapshots = snapshots;
@@ -1977,6 +1980,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             capacityGroupInstanceIds.clear();
         }
         seededAccountRegions.clear();
+        gpuDeviceHolds.forgetAll();
         if (instanceRoutes != null) {
             instanceRoutes.clear();
         }
@@ -5337,12 +5341,20 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     getRequiredSecurityGroup(region, group.getGroupId());
                 }
                 synchronized (privateIpAllocationLock) {
+                    // A launch whose devices Floci chooses is given as many instances, up to MaxCount,
+                    // as there are free devices for, as AWS fills a launch while capacity lasts. One
+                    // that names its address, its interface or its host keeps the count it had.
+                    boolean placed = privateIpAddress != null || suppliedEni != null || hostId != null
+                            || "host".equals(tenancy);
+                    int ceiling = !placed && gpuResolver.choosesDevices(effectiveInstanceType)
+                            ? capacityMaxCount : count;
                     int admitted = !config.services().ec2().enforceVcpuQuotas() || spot || "host".equals(tenancy)
-                            ? count : admittedInstanceCount(region, effectiveInstanceType, minCount, capacityMaxCount);
+                            ? ceiling
+                            : admittedInstanceCount(region, effectiveInstanceType, minCount, capacityMaxCount);
                     // Chosen under this lock, which every launch holds until its instances are stored,
                     // so two launches cannot both take the same free device.
                     List<List<String>> gpuDevices = gpuResolver.reserve(effectiveInstanceType,
-                            Math.min(Math.max(minCount, 1), admitted), admitted, this::gpuDevicesInUse);
+                            Math.min(Math.max(minCount, 1), admitted), admitted, gpuDeviceHolds::held);
                     admitted = gpuDevices.size();
                     synchronized (hostLock) {
                         if (hostId != null) {
@@ -5488,6 +5500,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             }
 
                             storeInstance(region, inst);
+                            if (inst.getGpuDevices() != null) {
+                                gpuDeviceHolds.add(key(region, instanceId));
+                            }
                             launched.add(inst);
                             reservation.getInstances().add(inst);
                         }
@@ -5711,36 +5726,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             + "give its container one. Start the daemon, or launch a type without a GPU.",
                     400);
         }
-    }
-
-    /**
-     * The GPU devices held by the instances of every account and region, as the devices are the
-     * host's. An instance holds its devices for as long as its container can exist: a stopped
-     * instance keeps its container, and a terminated one whose container Docker has not removed
-     * yet keeps them until it has.
-     */
-    private Set<String> gpuDevicesInUse() {
-        Set<String> inUse = new HashSet<>();
-        for (Instance instance : AccountAwareStorageBackend.valuesInEveryAccount(instances, key -> true)) {
-            List<String> held;
-            boolean terminated;
-            synchronized (instance) {
-                if (instance.getState() == null) {
-                    continue;
-                }
-                held = instance.getGpuDevices();
-                terminated = "terminated".equals(instance.getState().getName());
-            }
-            if (terminated) {
-                if (held == null || containerManager.releaseGpuDevicesOfLeftover(instance)) {
-                    continue;
-                }
-            } else if (held == null) {
-                held = gpuResolver.devicesHeldWithoutRecord(instance.getInstanceType());
-            }
-            inUse.addAll(held);
-        }
-        return inUse;
     }
 
     private void validateArchitectureCompatibility(String region, String imageId, String instanceType) {
@@ -6940,6 +6925,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     || !"terminated".equals(inst.getState().getName())
                     || inst.getTerminatedAt() <= 0
                     || inst.getTerminatedAt() >= cutoff) {
+                continue;
+            }
+            // The record is all that says its devices are taken, so it stays until the container
+            // that has them could be removed.
+            if (inst.getGpuDevices() != null && !containerManager.releaseGpuDevicesOfLeftover(inst)) {
                 continue;
             }
             // A record that cannot be removed must not keep the others from expiring, so every
