@@ -118,9 +118,8 @@ class StsCloudTrailEventsTest {
                 .put("provider", "https://issuer.example.com/tenant")
                 .put("audience", "sts.amazonaws.com")
                 .put("subjectFromWebIdentityToken", "user-42");
-        ObjectNode caller = StsCloudTrailEvents.federatedCaller("AssumeRoleWithWebIdentity",
-                params("RoleArn", "arn:aws:iam::111122223333:role/web"), result);
         String provider = "arn:aws:iam::111122223333:oidc-provider/issuer.example.com/tenant";
+        ObjectNode caller = StsCloudTrailEvents.federatedCaller("AssumeRoleWithWebIdentity", result, provider);
         assertThat(caller.path("type").asString(), equalTo("WebIdentityUser"));
         assertThat(caller.path("identityProvider").asString(), equalTo(provider));
         assertThat(caller.path("principalId").asString(), equalTo(provider + ":sts.amazonaws.com:user-42"));
@@ -128,9 +127,31 @@ class StsCloudTrailEventsTest {
     }
 
     @Test
+    void aWebIdentityCallerOfAnIssuerIamDoesNotHoldIsNamedUnderTheIssuersName() {
+        ObjectNode result = MAPPER.createObjectNode()
+                .put("provider", "accounts.google.com")
+                .put("audience", "app-id.apps.googleusercontent.com")
+                .put("subjectFromWebIdentityToken", "user-42");
+        ObjectNode caller = StsCloudTrailEvents.federatedCaller("AssumeRoleWithWebIdentity", result,
+                "accounts.google.com");
+        assertThat(caller.path("identityProvider").asString(), equalTo("accounts.google.com"));
+        assertThat(caller.path("principalId").asString(),
+                equalTo("accounts.google.com:app-id.apps.googleusercontent.com:user-42"));
+    }
+
+    @Test
+    void aWebIdentityCallerWithoutAKnownProviderIsNotNamed() {
+        ObjectNode result = MAPPER.createObjectNode()
+                .put("provider", "accounts.google.com")
+                .put("audience", "sts.amazonaws.com")
+                .put("subjectFromWebIdentityToken", "user-42");
+        assertThat(StsCloudTrailEvents.federatedCaller("AssumeRoleWithWebIdentity", result, null), nullValue());
+    }
+
+    @Test
     void aSamlCallerIsNamedUnderItsNameQualifier() {
         ObjectNode result = MAPPER.createObjectNode().put("subject", "alice").put("nameQualifier", "bdGOnTe=");
-        ObjectNode caller = StsCloudTrailEvents.federatedCaller("AssumeRoleWithSAML", params(), result);
+        ObjectNode caller = StsCloudTrailEvents.federatedCaller("AssumeRoleWithSAML", result, null);
         assertThat(caller.path("type").asString(), equalTo("SAMLUser"));
         assertThat(caller.path("principalId").asString(), equalTo("bdGOnTe=:alice"));
         assertThat(caller.path("userName").asString(), equalTo("alice"));

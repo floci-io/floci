@@ -266,6 +266,27 @@ class StsCloudTrailIntegrationTest {
         assertThat(record.path("userIdentity").path("type").asString(), equalTo("WebIdentityUser"));
     }
 
+    /**
+     * A web identity caller whose issuer is not an IAM OIDC identity provider of the role's account is named by the
+     * issuer: the userIdentity reference gives {@code identityProvider} as the provider's ARN "if the role trusts an
+     * IAM OIDC identity provider", and "Otherwise, this is the issuer name of the web identity federation provider".
+     */
+    @Test
+    void aWebIdentityCallerFromAnIssuerIamDoesNotHoldIsNamedByTheIssuer() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String logs = "ct-sts-logs-" + suffix;
+        startTrail("ct-sts-" + suffix, logs, true);
+        String issuer = oidc.newIssuerUrl("us-east-1");
+        String roleArn = assumeWithWebIdentity(suffix, issuer);
+
+        JsonNode identity = webIdentityRecord(stsRecords(logs), roleArn).path("userIdentity");
+        String issuerName = issuer.substring("https://".length());
+        assertThat(identity.path("identityProvider").asString(), equalTo(issuerName));
+        assertThat(identity.path("principalId").asString(),
+                equalTo(issuerName + ":sts.amazonaws.com:system:serviceaccount:default:app"));
+        assertThat(identity.path("userName").asString(), equalTo("system:serviceaccount:default:app"));
+    }
+
     /** Assumes a role of {@link #ACCOUNT} with a token {@code issuer} signs, unsigned, and returns the role's ARN. */
     private String assumeWithWebIdentity(String suffix, String issuer) {
         String issuerName = issuer.substring("https://".length());

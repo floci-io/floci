@@ -116,14 +116,17 @@ public class StsCloudTrailEvents {
     private final AccountResolver accounts;
     private final RequestContext requestContext;
     private final CurrentVertxRequest currentRequest;
+    private final IamService iamService;
 
     @Inject
     public StsCloudTrailEvents(CloudTrailService cloudTrail, AccountResolver accounts,
-                               RequestContext requestContext, CurrentVertxRequest currentRequest) {
+                               RequestContext requestContext, CurrentVertxRequest currentRequest,
+                               IamService iamService) {
         this.cloudTrail = cloudTrail;
         this.accounts = accounts;
         this.requestContext = requestContext;
         this.currentRequest = currentRequest;
+        this.iamService = iamService;
     }
 
     /**
@@ -155,7 +158,7 @@ public class StsCloudTrailEvents {
         ObjectNode result = errorCode == null && recordsResult(action) ? result(action, xml) : null;
         ObjectNode federatedCaller = null;
         if (isFederated(action)) {
-            federatedCaller = result == null ? null : federatedCaller(action, params, result);
+            federatedCaller = result == null ? null : federatedCaller(action, result, webIdentityProvider(result));
             if (federatedCaller == null) {
                 return;
             }
@@ -358,11 +361,25 @@ public class StsCloudTrailEvents {
     }
 
     /**
-     * The federated caller as the page's examples name it: a {@code SAMLUser} by the assertion's
-     * subject under its name qualifier, a {@code WebIdentityUser} by the token's subject under its
-     * provider and audience. Null when the result does not say who it is.
+     * The identity provider the web identity session {@code result} opened was recorded with: the ARN of the IAM
+     * OIDC identity provider of the role's account that vouched for its token, else the issuer's name, as STS works
+     * it out when it opens the session. Null for a result that opened no such session.
      */
-    static ObjectNode federatedCaller(String action, MultivaluedMap<String, String> params, ObjectNode result) {
+    private String webIdentityProvider(ObjectNode result) {
+        String accessKeyId = JsonNodes.asText(result.path("credentials").path("accessKeyId"), null);
+        return accessKeyId == null ? null : iamService.findSessionOrigin(accessKeyId)
+                .map(IamService.SessionOrigin::webIdentityProvider).orElse(null);
+    }
+
+    /**
+     * The federated caller as the page's examples name it: a {@code SAMLUser} by the assertion's
+     * subject under its name qualifier, a {@code WebIdentityUser} by the token's subject under
+     * {@code webIdentityProvider} and its audience. The CloudTrail userIdentity reference gives a web
+     * identity user's provider as "the ARN of that provider" when "the role trusts an IAM OIDC identity
+     * provider", and "Otherwise, this is the issuer name of the web identity federation provider". Null
+     * when the result does not say who it is.
+     */
+    static ObjectNode federatedCaller(String action, ObjectNode result, String webIdentityProvider) {
         ObjectNode identity = MAPPER.createObjectNode();
         if ("AssumeRoleWithSAML".equals(action)) {
             String subject = JsonNodes.asText(result.path("subject"), null);
@@ -378,32 +395,14 @@ public class StsCloudTrailEvents {
         }
         String subject = JsonNodes.asText(result.path("subjectFromWebIdentityToken"), null);
         String audience = JsonNodes.asText(result.path("audience"), null);
-        String provider = oidcProvider(JsonNodes.asText(result.path("provider"), null), params.getFirst("RoleArn"));
-        if (subject == null || audience == null || provider == null) {
+        if (subject == null || audience == null || webIdentityProvider == null) {
             return null;
         }
         identity.put("type", "WebIdentityUser");
-        identity.put("principalId", provider + ":" + audience + ":" + subject);
+        identity.put("principalId", webIdentityProvider + ":" + audience + ":" + subject);
         identity.put("userName", subject);
-        identity.put("identityProvider", provider);
+        identity.put("identityProvider", webIdentityProvider);
         return identity;
-    }
-
-    /**
-     * The IAM OIDC provider of an issuer, in the role's account, as the page's example names it
-     * ({@code arn:aws:iam::444455556666:oidc-provider/<issuer url>}).
-     */
-    private static String oidcProvider(String issuer, String roleArn) {
-        if (issuer == null || !AwsArnUtils.isArn(roleArn)) {
-            return null;
-        }
-        if (AwsArnUtils.isArn(issuer)) {
-            return issuer;
-        }
-        int schemeEnd = issuer.indexOf("://");
-        AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
-        return AwsArnUtils.Arn.global(role.partition(), "iam", role.accountId(),
-                "oidc-provider/" + (schemeEnd < 0 ? issuer : issuer.substring(schemeEnd + 3))).toString();
     }
 
     private static String host(HttpServerRequest request) {
