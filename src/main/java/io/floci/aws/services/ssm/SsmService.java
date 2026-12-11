@@ -17,6 +17,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.eks.EksAmiReleaseVersions;
+import io.floci.aws.services.eventbridge.ScheduleExpressionParser;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -1975,6 +1976,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         validateTagKeys(tags);
         SsmDocument document = associatedDocument(name, region);
         validateDocumentVersion(document, documentVersion);
+        validateScheduleAndCronFlag(scheduleExpression, applyOnlyAtCronInterval);
 
         if (instanceId != null && !instanceId.isBlank()) {
             boolean duplicate = listAssociations(region).stream()
@@ -2017,7 +2019,6 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             association.setStatus(new SsmAssociation.AssociationStatus("Success", "Success", now, null));
             association.setOverview(new SsmAssociation.AssociationOverview("Success", "Success"));
             association.setLastExecutionDate(now);
-            association.setLastSuccessfulExecutionDate(now);
         }
         association.setCreatedDate(now);
         association.setLastUpdateAssociationDate(now);
@@ -2064,6 +2065,11 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             validateDocumentVersion(associatedDocument(association.getName(), region), documentVersion);
         }
 
+        String effectiveSchedule = scheduleExpression != null ? scheduleExpression : association.getScheduleExpression();
+        boolean effectiveApplyOnlyAtCron = applyOnlyAtCronInterval != null
+                ? applyOnlyAtCronInterval : association.isApplyOnlyAtCronInterval();
+        validateScheduleAndCronFlag(effectiveSchedule, effectiveApplyOnlyAtCron);
+
         if (associationName != null) {
             association.setAssociationName(associationName);
         }
@@ -2106,6 +2112,53 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
             return;
         }
         associationStore.put(regionKey(region, association.getAssociationId()), association);
+    }
+
+    record StoredAssociation(String accountId, String region, SsmAssociation association) {}
+
+    List<StoredAssociation> listAllStoredAssociations() {
+        List<StoredAssociation> result = new ArrayList<>();
+        if (associationStore instanceof AccountAwareStorageBackend<SsmAssociation> aware) {
+            for (AccountAwareStorageBackend.AccountEntry<SsmAssociation> entry : aware.scanAllAccountEntries(k -> true)) {
+                String region = regionFromKey(entry.key());
+                if (region != null && entry.value() != null) {
+                    result.add(new StoredAssociation(entry.accountId(), region, entry.value()));
+                }
+            }
+            return result;
+        }
+        String accountId = regionResolver != null ? regionResolver.getAccountId() : "000000000000";
+        for (String key : associationStore.keys()) {
+            String region = regionFromKey(key);
+            if (region != null) {
+                associationStore.get(key).ifPresent(assoc -> result.add(new StoredAssociation(accountId, region, assoc)));
+            }
+        }
+        return result;
+    }
+
+    private static String regionFromKey(String storageKey) {
+        if (storageKey == null) {
+            return null;
+        }
+        int sep = storageKey.indexOf("::");
+        return sep > 0 ? storageKey.substring(0, sep) : null;
+    }
+
+    private static void validateScheduleAndCronFlag(String scheduleExpression, boolean applyOnlyAtCronInterval) {
+        if (!applyOnlyAtCronInterval) {
+            return;
+        }
+        if (scheduleExpression == null || !ScheduleExpressionParser.isCronExpression(scheduleExpression)) {
+            throw new AwsException("InvalidSchedule",
+                    "ApplyOnlyAtCronInterval can only be enabled with a cron schedule expression.", 400);
+        }
+        try {
+            ScheduleExpressionParser.validate(scheduleExpression);
+        } catch (IllegalArgumentException e) {
+            throw new AwsException("InvalidSchedule",
+                    "Invalid cron schedule expression: " + e.getMessage(), 400);
+        }
     }
 
     private static long parseAssociationVersion(String version) {

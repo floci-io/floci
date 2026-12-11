@@ -161,9 +161,12 @@ request is made in.
 
 `CreateAssociation` resolves `Name` against the AWS-managed documents as well as the caller's own, so an
 association to `AWS-UpdateSSMAgent` needs no document of its own. Only a managed `Command` document takes that
-path; a managed session document still answers `InvalidDocument`. Scheduled `rate(...)` associations are also
-evaluated periodically by the State Manager scheduler, and each instance's latest `AssociationStatus` and
-`AssociationOverview` are reflected in `DescribeInstanceInformation`.
+path; a managed session document still answers `InvalidDocument`. Per-node State Manager execution, `MaxErrors`
+enforcement, and compliance reporting are simulated for `AWS-UpdateSSMAgent` associations (other documents remain
+control-plane only without fabricating per-node compliance). Both `rate(...)` and `cron(...)` schedules are
+evaluated from persisted association state (surviving restarts); `ApplyOnlyAtCronInterval` requires a `cron(...)`
+expression. Each instance's latest `AssociationStatus` and `AssociationOverview` are reflected in
+`DescribeInstanceInformation` and recomputed when an association is deleted.
 
 ### Service settings and maintenance windows
 

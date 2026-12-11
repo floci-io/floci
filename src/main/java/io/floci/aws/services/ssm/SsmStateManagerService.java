@@ -3,7 +3,6 @@ package io.floci.aws.services.ssm;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.storage.StorageFactory;
@@ -11,6 +10,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.eventbridge.ScheduleExpressionParser;
 import io.floci.aws.services.ssm.model.AssociationExecution;
 import io.floci.aws.services.ssm.model.AssociationExecutionTarget;
 import io.floci.aws.services.ssm.model.InstanceInformation;
@@ -23,32 +23,37 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.math.BigDecimal;
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Simulates SSM State Manager association execution, scheduling, and compliance reporting.
+ * Simulates SSM State Manager association execution, scheduling, and compliance reporting for
+ * {@code AWS-UpdateSSMAgent}.
  *
- * <p>Associations are evaluated against registered managed instances in {@link SsmCommandService}
- * (matched by {@code InstanceId}, {@code InstanceIds}, {@code tag:<key>}, or {@code tag-key}).
- * For {@code AWS-UpdateSSMAgent}, agent version upgrades and {@code allowDowngrade} rules are
- * applied directly to each matching {@link InstanceInformation}.
+ * <p>Associations for {@code AWS-UpdateSSMAgent} are evaluated against registered managed instances
+ * in {@link SsmCommandService} (matched by {@code InstanceId}, {@code InstanceIds},
+ * {@code tag:<key>}, or {@code tag-key}). Agent version upgrades, {@code allowDowngrade} rules,
+ * and {@code MaxErrors} thresholds are applied directly to each matching {@link InstanceInformation}.
+ * Associations for other documents are not simulated, so no synthetic per-node execution targets or
+ * compliance items are fabricated for them.
  */
 @ApplicationScoped
 public class SsmStateManagerService implements Resettable {
@@ -62,9 +67,9 @@ public class SsmStateManagerService implements Resettable {
     private static final int MAX_START_ASSOCIATIONS_ONCE = 10;
     private static final int DEFAULT_PAGE_SIZE = 50;
     private static final int MAX_PAGE_SIZE = 50;
-    private static final Pattern RATE_PATTERN = Pattern.compile(
-            "^rate\\(\\s*(\\d+)\\s+(minute|minutes|hour|hours|day|days)\\s*\\)$",
-            Pattern.CASE_INSENSITIVE);
+    private static final Pattern VERSION_PATTERN = Pattern.compile("^\\d+(\\.\\d+){1,3}$");
+    private static final Set<String> EXECUTION_FILTER_KEYS = Set.of("ExecutionId", "Status", "CreatedTime");
+    private static final Set<String> EXECUTION_FILTER_TYPES = Set.of("EQUAL", "LESS_THAN", "GREATER_THAN");
     private static final List<String> SEVERITY_RANK = List.of(
             "CRITICAL", "HIGH", "MEDIUM", "LOW", "INFORMATIONAL", "UNSPECIFIED");
 
@@ -73,11 +78,9 @@ public class SsmStateManagerService implements Resettable {
     private final SsmService ssmService;
     private final SsmCommandService commandService;
     private final Ec2Service ec2Service;
-    private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final ScheduledExecutorService scheduler;
-    private final Map<ScheduleKey, ScheduledRun> scheduledRuns = new ConcurrentHashMap<>();
 
     @Inject
     public SsmStateManagerService(
@@ -85,7 +88,6 @@ public class SsmStateManagerService implements Resettable {
             SsmService ssmService,
             SsmCommandService commandService,
             Ec2Service ec2Service,
-            RegionResolver regionResolver,
             ObjectMapper objectMapper) {
         this(
                 storageFactory.create("ssm", "ssm-association-executions.json", new TypeReference<>() {}),
@@ -93,7 +95,6 @@ public class SsmStateManagerService implements Resettable {
                 ssmService,
                 commandService,
                 ec2Service,
-                regionResolver,
                 objectMapper,
                 Clock.systemUTC(),
                 true);
@@ -105,7 +106,6 @@ public class SsmStateManagerService implements Resettable {
             SsmService ssmService,
             SsmCommandService commandService,
             Ec2Service ec2Service,
-            RegionResolver regionResolver,
             ObjectMapper objectMapper,
             Clock clock,
             boolean startScheduler) {
@@ -114,7 +114,6 @@ public class SsmStateManagerService implements Resettable {
         this.ssmService = ssmService;
         this.commandService = commandService;
         this.ec2Service = ec2Service;
-        this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.clock = clock;
         if (startScheduler) {
@@ -138,40 +137,58 @@ public class SsmStateManagerService implements Resettable {
 
     @Override
     public void clear() {
-        scheduledRuns.clear();
+        // Execution and target stores are cleared by StorageFactory; schedules are derived from stored associations.
+    }
+
+    static boolean isSimulatedDocument(SsmAssociation association) {
+        return association != null && UPDATE_SSM_AGENT_DOCUMENT.equals(association.getName());
     }
 
     // ── Association lifecycle hooks ─────────────────────────────────────────
 
     public synchronized SsmAssociation onAssociationCreated(SsmAssociation association, String region) {
-        registerSchedule(association, region, clock.instant());
-        if (!association.isApplyOnlyAtCronInterval()) {
-            executeAssociation(association, region);
-        }
-        return association;
+        return applyIfImmediate(association, region);
     }
 
     public synchronized SsmAssociation onAssociationUpdated(SsmAssociation association, String region) {
-        registerSchedule(association, region, clock.instant());
-        if (!association.isApplyOnlyAtCronInterval()) {
-            executeAssociation(association, region);
+        return applyIfImmediate(association, region);
+    }
+
+    private SsmAssociation applyIfImmediate(SsmAssociation association, String region) {
+        if (isSimulatedDocument(association) && !association.isApplyOnlyAtCronInterval()) {
+            executeAssociationLocked(association, region);
         }
         return association;
     }
 
-    public synchronized void onAssociationDeleted(String associationId, String region) {
-        String accountId = currentAccountId();
-        scheduledRuns.remove(new ScheduleKey(accountId, region, associationId));
-        String execPrefix = executionPrefix(region, associationId);
+    /**
+     * Deletes an association, its recorded executions and targets, and recomputes every affected
+     * managed instance's association status under the same lock used by execution.
+     */
+    public synchronized void deleteAssociation(String associationId, String name, String instanceId, String region) {
+        SsmAssociation assoc = ssmService.describeAssociation(associationId, name, instanceId, region);
+        String resolvedId = assoc.getAssociationId();
+        ssmService.deleteAssociation(resolvedId, null, null, region);
+
+        String execPrefix = executionPrefix(region, resolvedId);
         for (String key : executionStore.keys()) {
             if (key.startsWith(execPrefix)) {
                 executionStore.delete(key);
             }
         }
-        String targetPrefix = targetPrefix(region, associationId);
+        Set<String> affectedInstances = new LinkedHashSet<>();
+        String targetPrefix = targetPrefix(region, resolvedId);
         for (String key : targetStore.keys()) {
             if (key.startsWith(targetPrefix)) {
+                targetStore.get(key).ifPresent(target -> affectedInstances.add(target.getResourceId()));
                 targetStore.delete(key);
+            }
+        }
+        if (!affectedInstances.isEmpty()) {
+            for (InstanceInformation info : commandService.describeInstanceInformation(region)) {
+                if (affectedInstances.contains(info.getInstanceId())) {
+                    refreshInstanceAssociationState(info, region);
+                }
             }
         }
     }
@@ -191,20 +208,51 @@ public class SsmStateManagerService implements Resettable {
             associations.add(ssmService.describeAssociation(associationId, null, null, region));
         }
         for (SsmAssociation association : associations) {
-            executeAssociation(association, region);
+            if (isSimulatedDocument(association)) {
+                executeAssociationLocked(association, region);
+            }
         }
     }
 
     public synchronized AssociationExecution executeAssociation(SsmAssociation association, String region) {
-        Instant now = clock.instant();
+        return executeAssociationLocked(association, region);
+    }
+
+    private synchronized boolean executeAssociationIfPresent(String associationId, String region, Instant now) {
+        SsmAssociation association;
+        try {
+            association = ssmService.describeAssociation(associationId, null, null, region);
+        } catch (AwsException e) {
+            if ("AssociationDoesNotExist".equals(e.getErrorCode())) {
+                return false;
+            }
+            throw e;
+        }
+        if (!isSimulatedDocument(association)) {
+            return false;
+        }
+        Optional<Instant> dueAt = nextScheduledRun(association);
+        if (dueAt.isEmpty() || dueAt.get().isAfter(now)) {
+            return false;
+        }
+        executeAssociationLocked(association, region);
+        return true;
+    }
+
+    private AssociationExecution executeAssociationLocked(SsmAssociation association, String region) {
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MILLIS);
         String executionId = UUID.randomUUID().toString();
         List<InstanceInformation> targets = resolveMatchingInstances(association, region);
+        int maxErrorsLimit = resolveMaxErrorsLimit(association.getMaxErrors(), targets.size());
 
         Map<String, Integer> statusCounts = new LinkedHashMap<>();
         int failedCount = 0;
 
         for (InstanceInformation info : targets) {
-            TargetEvaluation evaluation = evaluateTarget(association, info, region);
+            if (maxErrorsLimit >= 0 && failedCount > maxErrorsLimit) {
+                break;
+            }
+            TargetEvaluation evaluation = evaluateUpdateSsmAgent(association, info, region);
             if ("Failed".equals(evaluation.status())) {
                 failedCount++;
             }
@@ -231,7 +279,7 @@ public class SsmStateManagerService implements Resettable {
 
             targetStore.put(targetKey(region, association.getAssociationId(), executionId, info.getInstanceId()),
                     targetRecord);
-            refreshInstanceAssociationState(info, now, region);
+            refreshInstanceAssociationState(info, region);
         }
 
         String aggregateStatus = failedCount > 0 ? "Failed" : "Success";
@@ -265,31 +313,19 @@ public class SsmStateManagerService implements Resettable {
 
     int runDueScheduledAssociations(Instant now) {
         int executed = 0;
-        for (Map.Entry<ScheduleKey, ScheduledRun> entry : new ArrayList<>(scheduledRuns.entrySet())) {
-            ScheduleKey key = entry.getKey();
-            ScheduledRun run = entry.getValue();
-            if (run.nextRunAt().isAfter(now)) {
+        for (SsmService.StoredAssociation stored : ssmService.listAllStoredAssociations()) {
+            SsmAssociation candidate = stored.association();
+            if (!isSimulatedDocument(candidate)) {
                 continue;
             }
-            boolean ran = RequestScopes.callAs(key.accountId(), key.region(), () -> {
-                try {
-                    SsmAssociation association = ssmService.describeAssociation(
-                            key.associationId(), null, null, key.region());
-                    executeAssociation(association, key.region());
-                    return true;
-                } catch (AwsException e) {
-                    if ("AssociationDoesNotExist".equals(e.getErrorCode())) {
-                        scheduledRuns.remove(key);
-                        return false;
-                    }
-                    LOG.warnv("Scheduled execution failed for association {0} in {1}: {2}",
-                            key.associationId(), key.region(), e.getMessage());
-                    return false;
-                }
-            });
+            Optional<Instant> dueAt = nextScheduledRun(candidate);
+            if (dueAt.isEmpty() || dueAt.get().isAfter(now)) {
+                continue;
+            }
+            boolean ran = RequestScopes.callAs(stored.accountId(), stored.region(), () ->
+                    executeAssociationIfPresent(candidate.getAssociationId(), stored.region(), now));
             if (ran) {
                 executed++;
-                scheduledRuns.put(key, new ScheduledRun(run.interval(), now.plus(run.interval())));
             }
         }
         return executed;
@@ -299,7 +335,7 @@ public class SsmStateManagerService implements Resettable {
         try {
             runDueScheduledAssociations(clock.instant());
         } catch (Exception e) {
-            LOG.warnv("SSM State Manager scheduled tick failed: {0}", e.getMessage());
+            LOG.warnv(e, "SSM State Manager scheduled tick failed: {0}", e.getMessage());
         }
     }
 
@@ -312,6 +348,7 @@ public class SsmStateManagerService implements Resettable {
             String nextToken,
             String region) {
         ssmService.describeAssociation(associationId, null, null, region);
+        validateExecutionFilters(filters);
         String prefix = executionPrefix(region, associationId);
         List<AssociationExecution> matching = executionStore.scan(key -> key.startsWith(prefix)).stream()
                 .filter(exec -> matchesExecutionFilters(exec, filters))
@@ -399,27 +436,29 @@ public class SsmStateManagerService implements Resettable {
 
     // ── Document evaluation ─────────────────────────────────────────────────
 
-    private TargetEvaluation evaluateTarget(SsmAssociation association, InstanceInformation info, String region) {
-        if (UPDATE_SSM_AGENT_DOCUMENT.equals(association.getName())) {
-            return evaluateUpdateSsmAgent(association, info, region);
-        }
-        return new TargetEvaluation(
-                "Success",
-                "Success",
-                "Association " + association.getName() + " applied to " + info.getInstanceId(),
-                null);
-    }
-
     private TargetEvaluation evaluateUpdateSsmAgent(SsmAssociation association, InstanceInformation info, String region) {
         String currentVersion = info.getAgentVersion() == null || info.getAgentVersion().isBlank()
                 ? DEFAULT_AGENT_VERSION : info.getAgentVersion();
         String requestedVersion = firstParameterValue(association.getParameters(), "version");
         boolean allowDowngrade = "true".equalsIgnoreCase(
                 firstParameterValue(association.getParameters(), "allowDowngrade"));
-        String targetVersion = requestedVersion != null ? requestedVersion : LATEST_SSM_AGENT_VERSION;
+
+        String targetVersion;
+        if (requestedVersion == null || "latest".equalsIgnoreCase(requestedVersion)) {
+            targetVersion = LATEST_SSM_AGENT_VERSION;
+        } else {
+            if (!isValidAgentVersion(requestedVersion)) {
+                return new TargetEvaluation(
+                        "Failed",
+                        "Failed",
+                        "Invalid amazon-ssm-agent target version: " + requestedVersion,
+                        "InvalidParameters");
+            }
+            targetVersion = requestedVersion;
+        }
 
         int cmp = compareVersions(targetVersion, currentVersion);
-        if (requestedVersion != null && cmp < 0 && !allowDowngrade) {
+        if (requestedVersion != null && !"latest".equalsIgnoreCase(requestedVersion) && cmp < 0 && !allowDowngrade) {
             return new TargetEvaluation(
                     "Failed",
                     "Failed",
@@ -443,25 +482,59 @@ public class SsmStateManagerService implements Resettable {
                 null);
     }
 
+    static boolean isValidAgentVersion(String version) {
+        if (version == null || !VERSION_PATTERN.matcher(version).matches()) {
+            return false;
+        }
+        for (String part : version.split("\\.")) {
+            try {
+                Long.parseLong(part);
+            } catch (NumberFormatException ignored) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     static int compareVersions(String left, String right) {
         String[] leftParts = left.split("\\.");
         String[] rightParts = right.split("\\.");
         int len = Math.max(leftParts.length, rightParts.length);
         for (int i = 0; i < len; i++) {
-            int l = i < leftParts.length ? parseVersionPart(leftParts[i]) : 0;
-            int r = i < rightParts.length ? parseVersionPart(rightParts[i]) : 0;
+            long l = i < leftParts.length ? parseVersionPart(leftParts[i]) : 0L;
+            long r = i < rightParts.length ? parseVersionPart(rightParts[i]) : 0L;
             if (l != r) {
-                return Integer.compare(l, r);
+                return Long.compare(l, r);
             }
         }
         return 0;
     }
 
-    private static int parseVersionPart(String part) {
+    private static long parseVersionPart(String part) {
         try {
-            return Integer.parseInt(part.trim());
+            return Long.parseLong(part.trim());
         } catch (NumberFormatException ignored) {
-            return 0;
+            return 0L;
+        }
+    }
+
+    static int resolveMaxErrorsLimit(String maxErrors, int totalTargets) {
+        if (maxErrors == null || maxErrors.isBlank()) {
+            return -1;
+        }
+        String trimmed = maxErrors.trim();
+        try {
+            if (trimmed.endsWith("%")) {
+                int pct = Integer.parseInt(trimmed.substring(0, trimmed.length() - 1).trim());
+                if (pct < 0) {
+                    return -1;
+                }
+                return (totalTargets * pct) / 100;
+            }
+            int absolute = Integer.parseInt(trimmed);
+            return Math.max(0, absolute);
+        } catch (NumberFormatException ignored) {
+            return -1;
         }
     }
 
@@ -559,22 +632,38 @@ public class SsmStateManagerService implements Resettable {
 
     // ── Instance association summary & compliance helpers ───────────────────
 
-    private void refreshInstanceAssociationState(InstanceInformation info, Instant now, String region) {
+    private void refreshInstanceAssociationState(InstanceInformation info, String region) {
         List<AssociationExecutionTarget> latest = latestTargetsForInstance(info.getInstanceId(), region);
+        if (latest.isEmpty()) {
+            info.setAssociationStatus(null);
+            info.setLastAssociationExecutionDate(null);
+            info.setLastSuccessfulAssociationExecutionDate(null);
+            info.setAssociationOverview(null);
+            commandService.saveInstanceInformation(info, region);
+            return;
+        }
         Map<String, Integer> counts = new LinkedHashMap<>();
         boolean anyFailed = false;
+        Instant lastExec = null;
+        Instant lastSuccess = null;
         for (AssociationExecutionTarget record : latest) {
             counts.merge(record.getStatus(), 1, Integer::sum);
             if ("Failed".equals(record.getStatus())) {
                 anyFailed = true;
             }
+            Instant execDate = record.getLastExecutionDate();
+            if (execDate != null) {
+                if (lastExec == null || execDate.isAfter(lastExec)) {
+                    lastExec = execDate;
+                }
+                if ("Success".equals(record.getStatus()) && (lastSuccess == null || execDate.isAfter(lastSuccess))) {
+                    lastSuccess = execDate;
+                }
+            }
         }
-        String overall = anyFailed ? "Failed" : "Success";
-        info.setAssociationStatus(overall);
-        info.setLastAssociationExecutionDate(now);
-        if (!anyFailed) {
-            info.setLastSuccessfulAssociationExecutionDate(now);
-        }
+        info.setAssociationStatus(anyFailed ? "Failed" : "Success");
+        info.setLastAssociationExecutionDate(lastExec);
+        info.setLastSuccessfulAssociationExecutionDate(lastSuccess);
         info.setAssociationOverview(counts);
         commandService.saveInstanceInformation(info, region);
     }
@@ -710,44 +799,59 @@ public class SsmStateManagerService implements Resettable {
         return second.getLastExecutionDate().isAfter(first.getLastExecutionDate()) ? second : first;
     }
 
-    // ── Schedule parsing ────────────────────────────────────────────────────
+    // ── Schedule calculation (derived from persisted association state) ─────
 
-    private void registerSchedule(SsmAssociation association, String region, Instant now) {
-        ScheduleKey key = new ScheduleKey(currentAccountId(), region, association.getAssociationId());
-        Optional<Duration> interval = parseScheduleInterval(association.getScheduleExpression());
-        if (interval.isPresent()) {
-            scheduledRuns.put(key, new ScheduledRun(interval.get(), now.plus(interval.get())));
-        } else {
-            scheduledRuns.remove(key);
-        }
-    }
-
-    static Optional<Duration> parseScheduleInterval(String expression) {
-        if (expression == null || expression.isBlank()) {
+    static Optional<Instant> nextScheduledRun(SsmAssociation association) {
+        String expr = association.getScheduleExpression();
+        if (expr == null || expr.isBlank()) {
             return Optional.empty();
         }
-        Matcher matcher = RATE_PATTERN.matcher(expression.trim());
-        if (!matcher.matches()) {
+        Instant base = association.getLastExecutionDate() != null
+                ? association.getLastExecutionDate()
+                : association.getCreatedDate();
+        if (base == null) {
             return Optional.empty();
         }
-        long amount = Long.parseLong(matcher.group(1));
-        if (amount <= 0) {
+        try {
+            if (ScheduleExpressionParser.isRateExpression(expr)) {
+                long millis = ScheduleExpressionParser.parseRateToMillis(expr);
+                return Optional.of(base.plusMillis(millis));
+            }
+            if (ScheduleExpressionParser.isCronExpression(expr)) {
+                ZonedDateTime next = ScheduleExpressionParser.getNextFireTime(expr, base.atZone(ZoneOffset.UTC));
+                return Optional.ofNullable(next).map(ZonedDateTime::toInstant);
+            }
+        } catch (IllegalArgumentException ignored) {
             return Optional.empty();
-        }
-        String unit = matcher.group(2).toLowerCase(Locale.ROOT);
-        if (unit.startsWith("minute")) {
-            return Optional.of(Duration.ofMinutes(amount));
-        }
-        if (unit.startsWith("hour")) {
-            return Optional.of(Duration.ofHours(amount));
-        }
-        if (unit.startsWith("day")) {
-            return Optional.of(Duration.ofDays(amount));
         }
         return Optional.empty();
     }
 
     // ── Filters & pagination ────────────────────────────────────────────────
+
+    private static void validateExecutionFilters(List<ExecutionFilter> filters) {
+        if (filters == null) {
+            return;
+        }
+        for (ExecutionFilter filter : filters) {
+            if (filter.key() == null || !EXECUTION_FILTER_KEYS.contains(filter.key())) {
+                throw new AwsException("ValidationException",
+                        "Invalid association execution filter key: " + filter.key(), 400);
+            }
+            if (filter.value() == null || filter.value().isBlank()) {
+                throw new AwsException("ValidationException",
+                        "Association execution filter value must not be empty.", 400);
+            }
+            String type = filter.type() == null ? "EQUAL" : filter.type();
+            if (!EXECUTION_FILTER_TYPES.contains(type)) {
+                throw new AwsException("ValidationException",
+                        "Invalid association execution filter type: " + type, 400);
+            }
+            if ("CreatedTime".equals(filter.key())) {
+                parseFilterInstantStrict(filter.value());
+            }
+        }
+    }
 
     private static boolean matchesExecutionFilters(AssociationExecution exec, List<ExecutionFilter> filters) {
         if (filters == null || filters.isEmpty()) {
@@ -765,9 +869,10 @@ public class SsmStateManagerService implements Resettable {
                 if (!value.equalsIgnoreCase(exec.getStatus())) {
                     return false;
                 }
-            } else if ("CreatedTime".equals(key) && exec.getCreatedTime() != null) {
-                Instant filterTime = parseFilterInstant(value);
-                if (filterTime != null && !matchesInstantComparison(exec.getCreatedTime(), filterTime, type)) {
+            } else if ("CreatedTime".equals(key)) {
+                Instant filterTime = parseFilterInstantStrict(value);
+                if (exec.getCreatedTime() == null
+                        || !matchesInstantComparison(exec.getCreatedTime(), filterTime, type)) {
                     return false;
                 }
             }
@@ -849,21 +954,29 @@ public class SsmStateManagerService implements Resettable {
     }
 
     private static boolean matchesInstantComparison(Instant actual, Instant target, String type) {
+        Instant actualMs = actual.truncatedTo(ChronoUnit.MILLIS);
+        Instant targetMs = target.truncatedTo(ChronoUnit.MILLIS);
         return switch (type) {
-            case "LESS_THAN" -> actual.isBefore(target);
-            case "GREATER_THAN" -> actual.isAfter(target);
-            default -> actual.equals(target);
+            case "LESS_THAN" -> actualMs.isBefore(targetMs);
+            case "GREATER_THAN" -> actualMs.isAfter(targetMs);
+            default -> actualMs.equals(targetMs);
         };
     }
 
-    private static Instant parseFilterInstant(String value) {
+    private static Instant parseFilterInstantStrict(String value) {
         try {
             return Instant.parse(value);
         } catch (Exception ignored) {
             try {
-                return Instant.ofEpochSecond((long) Double.parseDouble(value));
-            } catch (NumberFormatException ignoredAgain) {
-                return null;
+                BigDecimal seconds = new BigDecimal(value.trim());
+                long wholeSeconds = seconds.longValue();
+                long nanos = seconds.subtract(BigDecimal.valueOf(wholeSeconds))
+                        .movePointRight(9)
+                        .longValue();
+                return Instant.ofEpochSecond(wholeSeconds, nanos);
+            } catch (Exception e) {
+                throw new AwsException("ValidationException",
+                        "Invalid CreatedTime filter value: " + value, 400);
             }
         }
     }
@@ -886,10 +999,6 @@ public class SsmStateManagerService implements Resettable {
     }
 
     // ── Key & serialization helpers ─────────────────────────────────────────
-
-    private String currentAccountId() {
-        return regionResolver != null ? regionResolver.getAccountId() : "000000000000";
-    }
 
     private String serializeStatusCounts(Map<String, Integer> statusCounts) {
         try {
@@ -960,10 +1069,6 @@ public class SsmStateManagerService implements Resettable {
                                                 int nonCompliantCount, SeverityCounts nonCompliantSeverity) {}
 
     private record TargetEvaluation(String status, String detailedStatus, String executionSummary, String errorCode) {}
-
-    private record ScheduleKey(String accountId, String region, String associationId) {}
-
-    private record ScheduledRun(Duration interval, Instant nextRunAt) {}
 
     private record IndexedItem<T>(String cursor, T value) {}
 }

@@ -1039,9 +1039,7 @@ public class SsmJsonHandler {
                     "Either AssociationId or both Name and InstanceId must be specified.", 400);
         }
 
-        SsmAssociation assoc = ssmService.describeAssociation(associationId, name, instanceId, region);
-        ssmService.deleteAssociation(assoc.getAssociationId(), null, null, region);
-        stateManagerService.onAssociationDeleted(assoc.getAssociationId(), region);
+        stateManagerService.deleteAssociation(associationId, name, instanceId, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -1068,9 +1066,7 @@ public class SsmJsonHandler {
                 String key = JsonNodes.asText(filter.path("Key"), null);
                 String value = JsonNodes.asText(filter.path("Value"), null);
                 String type = JsonNodes.asText(filter.path("Type"), "EQUAL");
-                if (key != null && value != null) {
-                    filters.add(new SsmStateManagerService.ExecutionFilter(key, value, type));
-                }
+                filters.add(new SsmStateManagerService.ExecutionFilter(key, value, type));
             }
         }
         Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", "ValidationException");

@@ -20,6 +20,7 @@ import software.amazon.awssdk.services.ssm.model.ComplianceStatus;
 import software.amazon.awssdk.services.ssm.model.InstanceAssociationStatusInfo;
 import software.amazon.awssdk.services.ssm.model.InstanceInformation;
 import software.amazon.awssdk.services.ssm.model.ResourceComplianceSummaryItem;
+import software.amazon.awssdk.services.ssm.model.SsmException;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -29,6 +30,8 @@ import java.util.UUID;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -175,10 +178,13 @@ class SsmStateManagerIntegrationTest {
         assertEquals("3.0.0.0", downgraded.agentVersion());
         assertEquals("Success", downgraded.associationStatus());
 
-        // Deleting the association removes its compliance records.
+        // Deleting the association removes its compliance records and clears instance association status.
         ssm.deleteAssociation(r -> r.associationId(associationId));
         createdAssociationIds.remove(associationId);
         assertTrue(ssm.listComplianceItems(r -> r.resourceIds(instanceId)).complianceItems().isEmpty());
+        InstanceInformation afterDelete = ssm.describeInstanceInformation(r -> r.filters(
+                f -> f.key("InstanceIds").values(instanceId))).instanceInformationList().get(0);
+        assertNull(afterDelete.associationStatus());
     }
 
     @Test
@@ -195,10 +201,18 @@ class SsmStateManagerIntegrationTest {
         createdEc2InstanceIds.add(ec2InstanceId);
         registerManagedInstance(ec2InstanceId, "3.1.10.0");
 
+        // Rate schedule with applyOnlyAtCronInterval=true is rejected with InvalidSchedule.
+        SsmException rateWithCronOnly = assertThrows(SsmException.class, () -> ssm.createAssociation(r -> r
+                .name(AGENT_DOCUMENT)
+                .targets(t -> t.key("tag:Role").values("state-manager-web"))
+                .scheduleExpression("rate(1 hour)")
+                .applyOnlyAtCronInterval(true)));
+        assertEquals("InvalidSchedule", rateWithCronOnly.awsErrorDetails().errorCode());
+
         String associationId = ssm.createAssociation(r -> r
                         .name(AGENT_DOCUMENT)
                         .targets(t -> t.key("tag:Role").values("state-manager-web"))
-                        .scheduleExpression("rate(1 hour)")
+                        .scheduleExpression("cron(0 2 ? * SUN *)")
                         .applyOnlyAtCronInterval(true))
                 .associationDescription().associationId();
         createdAssociationIds.add(associationId);
