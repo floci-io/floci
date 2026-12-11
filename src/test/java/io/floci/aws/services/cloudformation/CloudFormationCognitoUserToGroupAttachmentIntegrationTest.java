@@ -12,7 +12,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -125,6 +127,8 @@ class CloudFormationCognitoUserToGroupAttachmentIntegrationTest {
         CfnStackWaits.awaitStatus(stackId, "UPDATE_ROLLBACK_COMPLETE", CFN_AUTH);
         assertEquals(aliasRef, outputValue(stackId, "AttachRef"));
         groupsOf(poolId).body("Groups.GroupName", contains("grp-a"));
+        assertThat(CfnStackWaits.failedResourceReason(stackId, CFN_AUTH),
+                containsString("User with name " + USER + " already exists in Group grp-a."));
 
         deleteStackAndWait(stackName, stackId);
         groupsOf(poolId).body("Groups", empty());
