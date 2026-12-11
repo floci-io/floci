@@ -20,9 +20,11 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Catalog of AWS managed policies, loaded from {@code iam/managed-policies.yaml}.
@@ -95,9 +97,11 @@ final class AwsManagedPolicies {
      * @param createDate       when AWS first published the policy, or {@code null} if unknown
      * @param updateDate       when AWS published the current default version, or {@code null}
      *                         if unknown
+     * @param attachable       false for a policy AWS refuses to attach to users, groups and roles,
+     *                         as its page of the AWS managed policy reference says
      */
     record ManagedPolicyDef(String partition, String name, String path, String description, String document,
-                            String defaultVersionId, Instant createDate, Instant updateDate) {
+                            String defaultVersionId, Instant createDate, Instant updateDate, boolean attachable) {
         String arn() {
             return arnPrefix(partition) + path + name;
         }
@@ -105,6 +109,9 @@ final class AwsManagedPolicies {
 
     /** The commercial catalog, byte-identical to the bundled data. */
     static final List<ManagedPolicyDef> POLICIES = load();
+
+    private static final Set<String> NOT_ATTACHABLE = POLICIES.stream()
+            .filter(def -> !def.attachable()).map(ManagedPolicyDef::name).collect(Collectors.toUnmodifiableSet());
 
     private static final Map<String, List<ManagedPolicyDef>> BY_PARTITION = new ConcurrentHashMap<>();
 
@@ -119,6 +126,14 @@ final class AwsManagedPolicies {
     /** True for an AWS managed policy ARN in any partition ({@code arn:aws-cn:iam::aws:policy/...}). */
     static boolean isManagedPolicyArn(String arn) {
         return arn != null && MANAGED_POLICY_ARN.matcher(arn).find();
+    }
+
+    /**
+     * False for the AWS managed policy {@code name} when the catalog records that AWS refuses to attach it to
+     * users, groups and roles. The name is the same in every partition.
+     */
+    static boolean isAttachable(String name) {
+        return !NOT_ATTACHABLE.contains(name);
     }
 
     /**
@@ -143,7 +158,7 @@ final class AwsManagedPolicies {
         for (ManagedPolicyDef def : POLICIES) {
             derived.add(new ManagedPolicyDef(partition.id(), def.name(), def.path(), def.description(),
                     rewriteDocument(def.document(), arnPrefix, partition.dnsSuffix()),
-                    def.defaultVersionId(), def.createDate(), def.updateDate()));
+                    def.defaultVersionId(), def.createDate(), def.updateDate(), def.attachable()));
         }
         LOG.debugv("Derived the {0} managed policy catalog ({1} policies) in {2} ms",
                 partition.id(), derived.size(), (System.nanoTime() - started) / 1_000_000);
@@ -183,7 +198,8 @@ final class AwsManagedPolicies {
                         document.toString(),
                         defaultVersionId(entry.name, version),
                         parseDate(entry.name, "createDate", version == null ? null : version.createDate),
-                        parseDate(entry.name, "updateDate", version == null ? null : version.updateDate)));
+                        parseDate(entry.name, "updateDate", version == null ? null : version.updateDate),
+                        !Boolean.FALSE.equals(entry.attachable)));
             }
             LOG.debugv("Loaded {0} AWS managed policies from {1}, {2} and {3}",
                     defs.size(), CATALOG_RESOURCE_NAME, DOCUMENTS_RESOURCE_NAME, VERSIONS_RESOURCE_NAME);
@@ -257,6 +273,8 @@ final class AwsManagedPolicies {
     static final class CatalogEntry {
         public String name;
         public String path;
+        /** {@code false} for a policy AWS refuses to attach to users, groups and roles; absent otherwise. */
+        public Boolean attachable;
         public String description;
     }
 

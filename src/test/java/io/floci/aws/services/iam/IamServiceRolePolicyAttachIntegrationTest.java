@@ -23,6 +23,8 @@ class IamServiceRolePolicyAttachIntegrationTest {
 
     private static final String SERVICE_ROLE_POLICY_ARN =
             "arn:aws:iam::aws:policy/aws-service-role/APIGatewayServiceRolePolicy";
+    private static final String DOCUMENTED_DESCRIPTION = "The request failed because AWS service role policies "
+            + "can only be attached to the service-linked role for that service.";
     private static final String ORDINARY_POLICY_ARN = "arn:aws:iam::aws:policy/AmazonS3ReadOnlyAccess";
     private static final String POLICY_DOCUMENT =
             "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:List*\",\"Resource\":\"*\"}]}";
@@ -53,17 +55,20 @@ class IamServiceRolePolicyAttachIntegrationTest {
                 () -> iam.attachUserPolicy(request -> request.userName(name).policyArn(SERVICE_ROLE_POLICY_ARN)));
         assertEquals(400, user.statusCode());
         assertEquals("PolicyNotAttachable", user.awsErrorDetails().errorCode());
+        assertEquals(DOCUMENTED_DESCRIPTION, user.awsErrorDetails().errorMessage());
 
         PolicyNotAttachableException group = assertThrows(PolicyNotAttachableException.class,
                 () -> iam.attachGroupPolicy(request -> request.groupName(name)
                         .policyArn(SERVICE_ROLE_POLICY_ARN)));
         assertEquals(400, group.statusCode());
         assertEquals("PolicyNotAttachable", group.awsErrorDetails().errorCode());
+        assertEquals(DOCUMENTED_DESCRIPTION, group.awsErrorDetails().errorMessage());
 
         PolicyNotAttachableException role = assertThrows(PolicyNotAttachableException.class,
                 () -> iam.attachRolePolicy(request -> request.roleName(name).policyArn(SERVICE_ROLE_POLICY_ARN)));
         assertEquals(400, role.statusCode());
         assertEquals("PolicyNotAttachable", role.awsErrorDetails().errorCode());
+        assertEquals("Cannot attach a Service Role Policy to a Customer Role", role.awsErrorDetails().errorMessage());
 
         assertEquals(List.of(), iam.listAttachedUserPolicies(request -> request.userName(name))
                 .attachedPolicies());
