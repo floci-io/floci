@@ -315,7 +315,15 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                         "lambda", fn.getFunctionName(), lambdaAccountId, lambdaRegion));
         List<String> configuredExtraHosts = config.services().lambda().extraHosts().orElse(List.of());
         if (config.services().lambda().scaleCpuWithMemory()) {
-            specBuilder.withNanoCpus(memoryMb * 1_000_000_000L / MEMORY_MB_PER_VCPU);
+            if (memoryMb < LambdaFunction.MIN_MEMORY_MB || memoryMb > LambdaFunction.MAX_MEMORY_MB) {
+                LOG.warnv("Skipping CPU scaling for Lambda {0}: stored MemorySize {1} MB is outside the supported range",
+                        fn.getFunctionName(), memoryMb);
+            } else if (lifecycleManager.cpuQuotaUnavailable()) {
+                LOG.warnv("Skipping CPU scaling for Lambda {0}: Docker CPU quota support is unavailable",
+                        fn.getFunctionName());
+            } else {
+                specBuilder.withNanoCpus(memoryMb * 1_000_000_000L / MEMORY_MB_PER_VCPU);
+            }
         }
         applyDockerFlags(specBuilder, dockerFlags);
         specBuilder.withLabels(containerReconciler.ownershipLabels());

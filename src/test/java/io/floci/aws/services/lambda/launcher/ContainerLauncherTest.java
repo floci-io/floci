@@ -444,6 +444,40 @@ class ContainerLauncherTest {
     }
 
     @Test
+    void launchSkipsCpuQuotaForLegacyMemoryBelowTheSupportedRange() {
+        EmulatorConfig.LambdaServiceConfig lambda = config.services().lambda();
+        when(lambda.scaleCpuWithMemory()).thenReturn(true);
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("legacy-memory");
+        fn.setHotReloadHostPath("/home/ci/code");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setMemorySize(16);
+
+        launcher.launch(fn);
+
+        ContainerSpec spec = captureRealContainerSpec();
+        assertNull(spec.nanoCpus());
+        assertEquals(16L * 1024 * 1024, spec.memoryBytes());
+    }
+
+    @Test
+    void launchSkipsCpuQuotaWhenDockerCannotSupplyIt() {
+        EmulatorConfig.LambdaServiceConfig lambda = config.services().lambda();
+        when(lambda.scaleCpuWithMemory()).thenReturn(true);
+        when(lifecycleManager.cpuQuotaUnavailable()).thenReturn(true);
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("no-cpu-quota");
+        fn.setHotReloadHostPath("/home/ci/code");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+
+        launcher.launch(fn);
+
+        assertNull(captureRealContainerSpec().nanoCpus());
+    }
+
+    @Test
     void launchFunction_hotReloadMountsTheHostDirectoryReadOnlyAtVarTask() {
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("hot-reload-fn");
