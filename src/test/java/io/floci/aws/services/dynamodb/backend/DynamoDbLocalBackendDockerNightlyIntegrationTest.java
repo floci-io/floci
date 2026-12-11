@@ -198,6 +198,17 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
     }
 
     @Test
+    void aTableArnOfAnotherAccountIsDenied() {
+        String table = tableName("foreign-arn");
+        createTable(A_EAST, table, "").statusCode(200);
+
+        dynamoDb(B_EAST, "DescribeTable", "{\"TableName\": \"" + tableArn(A_EAST, table) + "\"}")
+            .statusCode(400)
+            .body("__type", endsWith("AccessDeniedException"))
+            .body("message", equalTo("Access is denied"));
+    }
+
+    @Test
     void theStreamReaderReadsTheSameRecordsWithStreamCheckpoints() {
         String table = tableName("reader");
         String streamArn = streamedTableWithOneItem(A_WEST, table);

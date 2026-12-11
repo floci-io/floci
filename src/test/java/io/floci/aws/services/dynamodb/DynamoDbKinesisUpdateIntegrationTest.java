@@ -152,10 +152,9 @@ class DynamoDbKinesisUpdateIntegrationTest {
                     b -> b.tableName(table).streamArn(streamArn)));
             assertError("ResourceNotFoundException", () -> foreignRegion.updateKinesisStreamingDestination(
                     b -> b.tableName(table).streamArn(streamArn)));
-            DynamoDbException wrongAccount = assertError("ResourceNotFoundException", () -> update(
+            DynamoDbException wrongAccount = assertError("AccessDeniedException", () -> update(
                     tableArn.replace(ACCOUNT, "222222222222"), "MICROSECOND"));
-            assertEquals("Requested resource not found: Table: " + table + " not found",
-                    wrongAccount.awsErrorDetails().errorMessage());
+            assertEquals("Access is denied", wrongAccount.awsErrorDetails().errorMessage());
             assertError("ValidationException", () -> update(
                     tableArn.replace("us-east-1", "us-west-2"), "MICROSECOND"));
             DynamoDbException wrongPartition = assertError("ResourceNotFoundException", () -> update(

@@ -62,6 +62,26 @@ public final class DynamoDbTableNames {
         return input;
     }
 
+    public static void requireCallerAccount(String input, String callerAccount) {
+        if (input == null || !AwsArnUtils.looksLikeArn(input)) {
+            return;
+        }
+        String account;
+        try {
+            account = AwsArnUtils.parse(input).accountId();
+        } catch (IllegalArgumentException ignored) {
+            // The checks that follow refuse a malformed ARN.
+            return;
+        }
+        requireSameAccount(account, callerAccount);
+    }
+
+    static void requireSameAccount(String account, String callerAccount) {
+        if (!account.equals(callerAccount)) {
+            throw new AwsException("AccessDeniedException", "Access is denied", 400);
+        }
+    }
+
     public static String resolveForCreate(String input, String requestRegion) {
         if (input != null && AwsArnUtils.looksLikeArn(input)) {
             String name = resolveWithRegion(input, requestRegion).name();
