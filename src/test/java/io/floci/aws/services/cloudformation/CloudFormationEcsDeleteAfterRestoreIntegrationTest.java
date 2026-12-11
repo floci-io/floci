@@ -1,18 +1,29 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ecs.model.TaskDefinition;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ecs.EcsClient;
+import software.amazon.awssdk.services.ecs.model.DescribeTaskDefinitionRequest;
+import tools.jackson.core.type.TypeReference;
 
+import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * Regression tests for #1634. Deleting a CloudFormation stack that tracks ECS resources must reach
@@ -26,6 +37,9 @@ class CloudFormationEcsDeleteAfterRestoreIntegrationTest {
 
     private static final String ECS_TARGET = "AmazonEC2ContainerServiceV20141113.";
     private static final String ECS_CONTENT_TYPE = "application/x-amz-json-1.1";
+
+    @Inject
+    StorageFactory storageFactory;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -41,12 +55,19 @@ class CloudFormationEcsDeleteAfterRestoreIntegrationTest {
         String stackArn = createStack(stack, ecsTemplate(cluster, family));
         CfnStackWaits.awaitStatus(stackArn, "CREATE_COMPLETE");
 
-        // Simulate a persistent restore that dropped the ECS task definition: deregister then delete
-        // it through the ECS API so ECS no longer has the record the stack still references. These
-        // run unauthenticated, like CreateStack/DeleteStack, so they share the same account namespace.
-        ecs("DeregisterTaskDefinition", "{\"taskDefinition\":\"" + family + "\"}");
-        // DeleteTaskDefinitions takes a revision, never a bare family.
-        ecs("DeleteTaskDefinitions", "{\"taskDefinitions\":[\"" + family + ":1\"]}");
+        String taskDefinitionArn = CfnRequests.physicalIdUnauthenticated(stackArn, "TaskDef");
+        DescribeTaskDefinitionRequest describe = DescribeTaskDefinitionRequest.builder()
+                .taskDefinition(taskDefinitionArn).build();
+        AccountAwareStorageBackend<TaskDefinition> definitions = storageFactory.create(
+                "ecs", "ecs-task-definitions.json", new TypeReference<>() {});
+        try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), definitions.defaultAccountId(),
+                Region.US_EAST_1)) {
+            assertEquals(taskDefinitionArn, ecs.describeTaskDefinition(describe).taskDefinition().taskDefinitionArn());
+            // Simulate a restore that lost this revision. DeleteTaskDefinitions retains its record.
+            definitions.deleteMatchingIncludingLegacyAtomically(
+                    definition -> taskDefinitionArn.equals(definition.getTaskDefinitionArn()));
+            assertAwsError("ClientException", 400, () -> ecs.describeTaskDefinition(describe));
+        }
 
         CfnStackWaits.deleteStackAndVerifyStatus(stack, stackArn, null);
     }
