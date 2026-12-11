@@ -1909,23 +1909,27 @@ class DynamoDbIntegrationTest {
             .body("Table.GlobalSecondaryIndexes", nullValue());
     }
 
-    /**
-     * AWS DynamoDB DeleteTable returns the table description with its current status (ACTIVE)
-     * at the time of the call. The transition to DELETING happens asynchronously after the response.
-     *
-     * @see <a href="https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_DeleteTable.html">DeleteTable API Reference</a>
-     */
     @Test
     @Order(26)
-    void deleteTableReturnsActiveStatus() {
+    void deleteTableAnswersWithoutTheSchemaOrIndexes() {
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
             .contentType(DYNAMODB_CONTENT_TYPE)
             .body("""
                 {
                     "TableName": "DeleteStatusTestTable",
-                    "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}],
-                    "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"}]
+                    "BillingMode": "PAY_PER_REQUEST",
+                    "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"}, {"AttributeName": "sk", "KeyType": "RANGE"}],
+                    "AttributeDefinitions": [{"AttributeName": "id", "AttributeType": "S"},
+                                             {"AttributeName": "sk", "AttributeType": "S"},
+                                             {"AttributeName": "g", "AttributeType": "S"}],
+                    "GlobalSecondaryIndexes": [{"IndexName": "gsi1", "KeySchema": [{"AttributeName": "g", "KeyType": "HASH"}],
+                                                "Projection": {"ProjectionType": "ALL"}}],
+                    "LocalSecondaryIndexes": [{"IndexName": "lsi1",
+                                               "KeySchema": [{"AttributeName": "id", "KeyType": "HASH"},
+                                                             {"AttributeName": "g", "KeyType": "RANGE"}],
+                                               "Projection": {"ProjectionType": "ALL"}}],
+                    "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "KEYS_ONLY"}
                 }
                 """)
         .when()
@@ -1944,7 +1948,18 @@ class DynamoDbIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("TableDescription.TableStatus", equalTo("ACTIVE"));
+            .body("TableDescription.TableStatus", equalTo("DELETING"))
+            .body("TableDescription.TableName", equalTo("DeleteStatusTestTable"))
+            .body("TableDescription.TableId", notNullValue())
+            .body("TableDescription.BillingModeSummary.BillingMode", equalTo("PAY_PER_REQUEST"))
+            .body("TableDescription.StreamSpecification.StreamViewType", equalTo("KEYS_ONLY"))
+            .body("TableDescription.LatestStreamArn", notNullValue())
+            .body("TableDescription.KeySchema", nullValue())
+            .body("TableDescription.AttributeDefinitions", nullValue())
+            .body("TableDescription.CreationDateTime", nullValue())
+            .body("TableDescription.WarmThroughput", nullValue())
+            .body("TableDescription.GlobalSecondaryIndexes", nullValue())
+            .body("TableDescription.LocalSecondaryIndexes", nullValue());
     }
 
     @Test
@@ -2003,7 +2018,7 @@ class DynamoDbIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("TableDescription.TableStatus", equalTo("ACTIVE"));
+            .body("TableDescription.TableStatus", equalTo("DELETING"));
 
         // Verify it's gone
         given()

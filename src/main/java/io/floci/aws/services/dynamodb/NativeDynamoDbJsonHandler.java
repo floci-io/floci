@@ -500,11 +500,18 @@ public class NativeDynamoDbJsonHandler {
                     "Table " + tableName + " is protected against deletion. To delete the table, "
                     + "DeletionProtectionEnabled must be set to false.", 400);
         }
+        ObjectNode description = tableToNode(table);
+        description.remove(MEMBERS_LEFT_OUT_OF_A_DELETED_TABLE);
+        description.put("TableStatus", "DELETING");
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("TableDescription", tableToNode(table));
+        response.set("TableDescription", description);
         dynamoDbService.deleteTable(tableName, region);
         return Response.ok(response).build();
     }
+
+    private static final List<String> MEMBERS_LEFT_OUT_OF_A_DELETED_TABLE = List.of("KeySchema",
+            "AttributeDefinitions", "CreationDateTime", "WarmThroughput", "GlobalSecondaryIndexes",
+            "LocalSecondaryIndexes", "VectorIndexes");
 
     // ── Global tables, the 2017.11.29 API ────────────────────────────────────
 
