@@ -5,10 +5,11 @@
 
 Floci emulates the AWS Bedrock Runtime data-plane API. The response shape matches the real AWS Converse and InvokeModel contracts so AWS SDK and CLI clients accept the reply without error.
 
-Two backends are available, selected via `floci.services.bedrock-runtime.backend`:
+Three backends are available, selected via `floci.services.bedrock-runtime.backend`:
 
 - `stub` (default) — no real model inference: every call returns a fixed assistant turn plus synthetic token usage metadata.
 - `proxy` — forwards `Converse` and `ConverseStream` requests to any OpenAI-compatible `/chat/completions` endpoint (Ollama, OpenRouter, LiteLLM, vLLM, ...), translating request/response shapes including tool use. `InvokeModel` still falls back to the stub response in this mode. See [Proxy Backend](#proxy-backend) below.
+- `cli`: runs a command you configure once per `Converse` or `ConverseStream` request, on the machine Floci runs on, and reads the answer from its output. Off unless you select it. See [CLI Backend](#cli-backend) below.
 
 The Bedrock management plane (`aws bedrock ...`: `ListFoundationModels`, `GetFoundationModel`, customization) is not yet emulated.
 
@@ -32,13 +33,17 @@ InvokeModel bodies are passed through as opaque bytes; neither backend parses re
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_ENABLED` | `true` | Enable or disable the service |
-| `FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND` | `stub` | `stub` or `proxy` |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND` | `stub` | `stub`, `proxy` or `cli` |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_URL` | _(none)_ | Base URL of the OpenAI-compatible backend, e.g. `http://localhost:11434/v1`. Required when `backend=proxy`. |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_API_KEY` | _(none)_ | Sent as `Authorization: Bearer {value}` when set |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_DEFAULT_MODEL` | _(none)_ | Fallback OpenAI-side model id when no mapping matches and passthrough is disabled |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_MODEL_MAPPING` | _(none)_ | Comma-separated `bedrockModelId=openaiModelId` pairs, e.g. `anthropic.claude-3-sonnet-20240229-v1:0=claude-3-sonnet` |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_PASSTHROUGH` | `false` | When true, forward the raw Bedrock model id as-is if no mapping matches |
 | `FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_ERROR_BODY_TIMEOUT_MILLIS` | `1000` | How long to collect an upstream error body before returning the error without its details. Must be positive. |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_COMMAND` | _(none)_ | Executable to run when `backend=cli`: an absolute path, or a name on Floci's `PATH`. Run directly, not through a shell. Required when `backend=cli`. |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_ARGS` | _(none)_ | Comma-separated arguments passed to the command. Escape a comma inside an argument as `\,`, or wrap complex arguments in a script. |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_REQUEST_TIMEOUT_SECONDS` | `300` | How long one request may run, including any wait for a free slot, before Floci stops the command and returns `ModelTimeoutException`. Must be positive. |
+| `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_MAX_CONCURRENCY` | `4` | How many commands may run at once. Further requests wait in arrival order. Must be positive. |
 
 ## Proxy Backend
 
@@ -65,6 +70,191 @@ bounded backend error description. Error-body reads, for both `Converse` and
 `ConverseStream`, are limited to 8 KiB with a one-second collection deadline
 (`FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_ERROR_BODY_TIMEOUT_MILLIS`). If the body
 stalls, the proxy closes it and returns the known model error without body details.
+
+## CLI Backend
+
+The `cli` backend answers `Converse` and `ConverseStream` by running a command you choose, once per request, and reading its answer from standard output. The command can be anything that speaks the protocol below: a script around a local model, or an adapter around a command-line assistant you are already signed in to. Floci has no code for any particular tool.
+
+Use it for local development, with Floci running on your own machine as a native binary, a JAR, or in dev mode. The command always runs where Floci runs: when Floci runs in a container (Docker, floci-cli, Testcontainers, Helm), the command runs inside that container, so you need an image with the command and the CLI it calls installed and signed in. The official image has neither, so Floci fails at startup there with a note that the command must be installed in the container.
+
+Anyone who can reach Floci's port can send requests that run on your sign-in. When Floci runs in a container, publish its port on loopback only: `floci start --bind 127.0.0.1`, or `-p 127.0.0.1:4566:4566` with `docker run`. With Testcontainers for Java, `FlociContainer` sets the backend to `stub` unless you select it, so a custom image also needs `.withBedrockRuntimeConfig(c -> c.backend("cli"))`.
+
+!!! warning "CI and shared runners"
+    Use the `proxy` backend with an API key in CI and on shared runners. A command that relies on a personal subscription sign-in is meant for your own machine only; each provider's terms apply.
+
+```bash
+export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND=cli
+export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_COMMAND=/usr/local/bin/my-bedrock-command
+```
+
+Raise your SDK's read timeout above `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_REQUEST_TIMEOUT_SECONDS`. boto3 waits 60 seconds by default and then retries, which starts the command again.
+
+### What Floci passes to the command
+
+- **Arguments:** `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_ARGS`, nothing else.
+- **Environment:** only `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_*`, `TMPDIR` and `TZ` (on Windows: `PATH`, `SYSTEMROOT`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`, `PATHEXT`, `COMSPEC`, `USERNAME`, `LANG`, `TZ`). Floci's own `AWS_*` and `FLOCI_*` variables are not passed. Set anything else the command needs in a wrapper script.
+- **Working directory:** a new private temporary directory per request, deleted afterwards.
+- **Credentials:** none. Floci never reads, stores or forwards the command's own sign-in or credential files.
+
+Every request starts its own process. At most `FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_MAX_CONCURRENCY` commands run at once (default 4); further requests wait in arrival order. The wait counts toward the request timeout: a request still waiting when it expires gets `ModelTimeoutException` (408), and one whose caller disconnects leaves the queue without starting a command. A slot frees up only once its command has exited, including the two seconds Floci gives a stopped command.
+
+### Protocol (version 1)
+
+**Request.** Floci writes one JSON object to the command's standard input and closes it:
+
+```json
+{
+  "protocolVersion": 1,
+  "operation": "ConverseStream",
+  "requestId": "6f1c2a9e-...",
+  "modelId": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "request": { "messages": [ ... ], "system": [ ... ], "inferenceConfig": { ... }, "toolConfig": { ... } }
+}
+```
+
+`operation` is `Converse` or `ConverseStream`. `modelId` is the id from the URL, unchanged. `request` is the caller's Converse body, unchanged.
+
+**Response.** The command prints JSON Lines to standard output. Each line is an object whose only key is a [ConverseStream event](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStreamOutput.html) name, with that event's body as the value:
+
+```text
+{"messageStart":{"role":"assistant"}}
+{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"Hel"}}}
+{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"text":"lo"}}}
+{"contentBlockStop":{"contentBlockIndex":0}}
+{"messageStop":{"stopReason":"end_turn"}}
+{"metadata":{"usage":{"inputTokens":12,"outputTokens":2,"totalTokens":14}}}
+```
+
+The command prints the same events for both operations. For `ConverseStream`, Floci forwards each event as soon as the line arrives; for `Converse`, it joins them into one response.
+
+- Text and reasoning blocks start directly with `contentBlockDelta`, as in Bedrock.
+- A tool-use block starts with `contentBlockStart` carrying `start.toolUse.toolUseId` and `name`, followed by `delta.toolUse.input` fragments of a JSON string. For `Converse`, the joined input must be a JSON object.
+- Reasoning uses `delta.reasoningContent` with `text`, `signature` or `redactedContent` (base64). For `Converse`, Floci joins the fragments of each field.
+- A missing `contentBlockIndex` means block 0.
+- No content event may follow `messageStop`; Floci treats one as a protocol error.
+- Other fields of `messageStop` and `metadata` are passed on: `messageStop.additionalModelResponseFields` and the `trace`, `performanceConfig` and `serviceTier` of `metadata`. `Converse` returns them at the top level of the response.
+- `messageStop.stopReason` must be one of `end_turn`, `tool_use`, `max_tokens`, `stop_sequence`, `content_filtered`, `guardrail_intervened`, `malformed_model_output`, `malformed_tool_use` or `model_context_window_exceeded`.
+
+Floci fills in what a minimal command leaves out, so a single line such as `{"contentBlockDelta":{"delta":{"text":"hi"}}}` is a complete answer:
+
+- `messageStart`, if missing.
+- `contentBlockStop` for every block still open when the message stops.
+- `messageStop`, when the command exits with code 0 without one: `tool_use` if the answer has a tool-use block, otherwise `end_turn`.
+- `metadata` with zero usage, if missing, and `usage` with zero counters where the command left them out. Floci always measures `metrics.latencyMs` itself.
+
+The response is complete after `metadata` follows `messageStop`, or when standard output closes. Floci then gives the command two seconds to exit before stopping it and its child processes. If standard output closes before `metadata` and the command exits with a non-zero code, the request fails even after `messageStop`.
+
+**Errors.** To fail a request, print an `error` line:
+
+```json
+{"error":{"kind":"throttling","message":"Usage limit reached"}}
+```
+
+| `kind` | Before the first content event | After it (stream exception) |
+|---|---|---|
+| `validation` | 400 `ValidationException` | `validationException` |
+| `accessDenied` | 403 `AccessDeniedException` | `modelStreamErrorException` |
+| `throttling` | 429 `ThrottlingException` | `throttlingException` |
+| `timeout` | 408 `ModelTimeoutException` | `modelStreamErrorException` |
+| `unavailable` | 503 `ServiceUnavailableException` | `serviceUnavailableException` |
+| `modelError` | 424 `ModelErrorException` | `modelStreamErrorException` |
+| `internal` | 500 `InternalServerException` | `internalServerException` |
+
+`ConverseStream` returns HTTP 200 only once the first content event arrives, so an error printed before it reaches the caller as a regular HTTP error that SDK retries understand. An unknown `kind`, a line that is not a known event, or a non-zero exit all become `ModelErrorException` (424). When the command exits early, the last 8 KiB of its standard error come back in a separate `stderr` field of the error body or the stream exception, not in the message. Floci does not log the command's standard error. When the context is too long, use `validation` with a message containing `Input is too long for requested model.`, which SDKs such as Strands look for.
+
+When the request times out, Floci returns `ModelTimeoutException` (408), or a `modelStreamErrorException` once a `ConverseStream` response has started. On a timeout or a caller disconnect, Floci stops the command and the child processes it has seen (SIGTERM, then SIGKILL after two seconds). A command that starts its own children should still stop them when it receives SIGTERM. Windows has no SIGTERM: there, Floci ends the command and its children right away, without the two-second grace period.
+
+### Example: a minimal command
+
+```python
+#!/usr/bin/env python3
+import json
+import sys
+
+call = json.load(sys.stdin)
+text = "Hello from " + call["modelId"]
+print(json.dumps({"contentBlockDelta": {"delta": {"text": text}}}))
+```
+
+### Example: Claude Code
+
+A small adapter for text-only conversations with [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude`), signed in on your machine. It sends the last user message and ignores tools, images and system prompts; a full adapter would translate those too. It stops `claude` when Floci stops the adapter.
+
+Both examples pass the prompt on standard input rather than as an argument, so it does not show up in `ps` and is not limited by the maximum argument length. `--tools ""` turns off Claude Code's built-in tools, `--setting-sources=` keeps it from loading settings files, and `--no-session-persistence` keeps it from saving the conversation.
+
+```python
+#!/usr/bin/env python3
+import json
+import signal
+import subprocess
+import sys
+
+call = json.load(sys.stdin)
+last_user = [m for m in call["request"]["messages"] if m["role"] == "user"][-1]
+prompt = "\n".join(block["text"] for block in last_user["content"] if "text" in block)
+
+claude = None
+
+
+def stop(signum, frame):
+    # Floci sends SIGTERM on a timeout or when the caller disconnects: stop claude as well.
+    if claude is not None:
+        claude.terminate()
+        claude.wait()
+    sys.exit(128 + signum)
+
+
+signal.signal(signal.SIGTERM, stop)
+claude = subprocess.Popen(
+    ["claude", "-p", "--setting-sources=", "--no-session-persistence", "--tools", ""],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+)
+output, _ = claude.communicate(prompt)
+if claude.returncode != 0:
+    print(json.dumps({"error": {"kind": "unavailable", "message": "claude exited with code %d" % claude.returncode}}))
+else:
+    print(json.dumps({"contentBlockDelta": {"delta": {"text": output}}}))
+```
+
+### Example: Codex
+
+The same adapter for the [Codex CLI](https://developers.openai.com/codex/cli) (`codex`), signed in on your machine, with the same limits. `codex exec -` reads the prompt from standard input and prints only its final answer on standard output. Floci runs the command in a fresh temporary directory, which is not a git repository, hence `--skip-git-repo-check`; `--ephemeral` keeps Codex from saving the session, and `--sandbox read-only` stops it from changing files.
+
+```python
+#!/usr/bin/env python3
+import json
+import signal
+import subprocess
+import sys
+
+call = json.load(sys.stdin)
+last_user = [m for m in call["request"]["messages"] if m["role"] == "user"][-1]
+prompt = "\n".join(block["text"] for block in last_user["content"] if "text" in block)
+
+codex = None
+
+
+def stop(signum, frame):
+    # Floci sends SIGTERM on a timeout or when the caller disconnects: stop codex as well.
+    if codex is not None:
+        codex.terminate()
+        codex.wait()
+    sys.exit(128 + signum)
+
+
+signal.signal(signal.SIGTERM, stop)
+codex = subprocess.Popen(
+    ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "-"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+)
+output, _ = codex.communicate(prompt)
+if codex.returncode != 0:
+    print(json.dumps({"error": {"kind": "unavailable", "message": "codex exited with code %d" % codex.returncode}}))
+else:
+    print(json.dumps({"contentBlockDelta": {"delta": {"text": output}}}))
+```
+
+For conversations with history, system prompts and streaming, [agent-cli-adapters](https://github.com/maxkuo-gc/agent-cli-adapters) is a ready-made command for both Claude Code and Codex.
 
 ## Examples
 
@@ -186,6 +376,7 @@ print(resp["output"]["message"]["content"][0]["text"])
 
 - Real model inference with the `stub` backend (always returns a fixed string).
 - `InvokeModel` against the `proxy` backend (still returns the stub response).
+- `InvokeModel` against the `cli` backend (returns `400 ValidationException`).
 - `InvokeModelWithResponseStream` returns 501, regardless of backend.
 - `ConverseStream` tool calls are still accumulated across chunks and emitted as a single complete `contentBlockDelta` once the stream ends, rather than as incremental argument fragments — SDKs consume both the same way, since they concatenate `delta.toolUse.input` across events for a given `contentBlockIndex` before parsing it as JSON.
 - Bedrock management plane (`ListFoundationModels`, `GetFoundationModel`, model customisation).

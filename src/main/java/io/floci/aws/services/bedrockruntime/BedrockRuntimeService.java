@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrockruntime;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.services.bedrockruntime.backend.BedrockBackend;
+import io.floci.aws.services.bedrockruntime.backend.CliBackend;
 import io.floci.aws.services.bedrockruntime.backend.ProxyBackend;
 import io.floci.aws.services.bedrockruntime.backend.StubBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -24,12 +25,15 @@ public class BedrockRuntimeService {
     private final EmulatorConfig config;
     private final StubBackend stubBackend;
     private final ProxyBackend proxyBackend;
+    private final CliBackend cliBackend;
 
     @Inject
-    public BedrockRuntimeService(EmulatorConfig config, StubBackend stubBackend, ProxyBackend proxyBackend) {
+    public BedrockRuntimeService(EmulatorConfig config, StubBackend stubBackend, ProxyBackend proxyBackend,
+            CliBackend cliBackend) {
         this.config = config;
         this.stubBackend = stubBackend;
         this.proxyBackend = proxyBackend;
+        this.cliBackend = cliBackend;
     }
 
     public ObjectNode buildConverseResponse(String modelId, ObjectNode bedrockRequest) {
@@ -49,9 +53,12 @@ public class BedrockRuntimeService {
         if ("proxy".equalsIgnoreCase(backend)) {
             return proxyBackend;
         }
+        if ("cli".equalsIgnoreCase(backend)) {
+            return cliBackend;
+        }
         if (!"stub".equalsIgnoreCase(backend)) {
             LOG.warnv("Unrecognized floci.services.bedrock-runtime.backend value \"{0}\"; falling back to stub. "
-                    + "Expected \"stub\" or \"proxy\".", backend);
+                    + "Expected \"stub\", \"proxy\" or \"cli\".", backend);
         }
         return stubBackend;
     }
