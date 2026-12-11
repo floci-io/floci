@@ -1,0 +1,336 @@
+package io.floci.aws.services.apigatewayv2;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.common.http.TestHTTPResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
+import io.restassured.specification.RequestSpecification;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.ObjectMapper;
+
+import java.net.URI;
+import java.net.http.WebSocket;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * With IAM enforcement on, a WebSocket {@code AWS} service integration is checked as the same request made directly:
+ * its action on what the request names, in the service's IAM namespace, {@code iam:PassRole} on a role it passes and
+ * the tagging action on tags it creates. One with a role calls as that role; one without, or with the
+ * caller-passthrough value, is decided by the target's resource policy alone.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class WebSocketAwsServicePermissionIntegrationTest {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = "us-east-1";
+    private static final String API_GATEWAY = "apigateway.amazonaws.com";
+    private static final String PASSTHROUGH = "arn:aws:iam::*:user/*";
+
+    @TestHTTPResource("/")
+    URI baseUri;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    private String apiId;
+    private String name;
+    private String topicArn;
+    private WebSocket socket;
+    private final WebSocketTestSupport.MultiMessageCapture capture = new WebSocketTestSupport.MultiMessageCapture();
+
+    @BeforeEach
+    void setUp() {
+        name = "ws-permission-" + UUID.randomUUID().toString().substring(0, 8);
+        topicArn = signed("sns").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "CreateTopic", "Name", name))
+                .when().post("/")
+                .then().statusCode(200)
+                .extract().xmlPath().getString("**.find { it.name() == 'TopicArn' }");
+        apiId = WebSocketTestSupport.create(ACCOUNT, REGION, "/v2/apis", Map.of("name", "ws-permission",
+                "protocolType", "WEBSOCKET", "routeSelectionExpression", "$request.body.action"), "apiId");
+        WebSocketTestSupport.create(ACCOUNT, REGION, "/v2/apis/" + apiId + "/stages", Map.of("stageName", "dev"),
+                "stageName");
+    }
+
+    @AfterEach
+    void tearDown() throws Exception {
+        if (socket != null && !socket.isOutputClosed()) {
+            socket.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
+        }
+        signed("apigateway").when().delete("/v2/apis/" + apiId);
+        for (String topic : new String[] {topicArn, topicArn + "-tagged"}) {
+            signed("sns").contentType("application/x-www-form-urlencoded")
+                    .formParams(Map.of("Action", "DeleteTopic", "TopicArn", topic))
+                    .when().post("/");
+        }
+        sendJson("events", "AWSEvents.RemoveTargets", "{\"Rule\":\"" + name + "\",\"Ids\":[\"t\"]}");
+        sendJson("events", "AWSEvents.DeleteRule", "{\"Name\":\"" + name + "\"}");
+        sendJson("dynamodb", "DynamoDB_20120810.DeleteTable", "{\"TableName\":\"" + name + "\"}");
+    }
+
+    @Test
+    void roleAllowedToPublishToTheTopicPublishes() throws Exception {
+        publishRoute(role(statement("sns:Publish", topicArn)));
+
+        assertSucceeded("<PublishResponse");
+    }
+
+    @Test
+    void roleAllowedToPublishToAnotherTopicIsRefused() throws Exception {
+        publishRoute(role(statement("sns:Publish", topicArn + "-other")));
+
+        assertRefused();
+    }
+
+    @Test
+    void roleWithoutPublishIsRefused() throws Exception {
+        publishRoute(role(statement("sns:GetTopicAttributes", topicArn)));
+
+        assertRefused();
+    }
+
+    @Test
+    void roleThatDoesNotTrustApiGatewayIsRefused() throws Exception {
+        publishRoute(createRole("lambda.amazonaws.com", policy(statement("sns:Publish", topicArn))));
+
+        assertRefused();
+    }
+
+    @Test
+    void topicPolicyGrantingTheRouteLetsAnIntegrationWithoutARolePublish() throws Exception {
+        allowPublishFrom(WebSocketTestSupport.executeApiArn(REGION, ACCOUNT, apiId, "dev/$default"));
+        publishRoute(null);
+
+        assertSucceeded("<PublishResponse");
+    }
+
+    @Test
+    void topicPolicyGrantingAnotherApiRefusesAnIntegrationWithoutARole() throws Exception {
+        allowPublishFrom(WebSocketTestSupport.executeApiArn(REGION, ACCOUNT, "otherapi", "*"));
+        publishRoute(null);
+
+        assertRefused();
+    }
+
+    @Test
+    void callerPassthroughCredentialsAreDecidedByTheTopicPolicy() throws Exception {
+        allowPublishFrom(WebSocketTestSupport.executeApiArn(REGION, ACCOUNT, apiId, "dev/$default"));
+        publishRoute(PASSTHROUGH);
+
+        assertSucceeded("<PublishResponse");
+    }
+
+    @Test
+    void roleDeniedPublishOnATaggedTopicIsRefused() throws Exception {
+        tagTopic("blocked", "true");
+        publishRoute(role(statement("sns:Publish", topicArn), """
+                {"Effect":"Deny","Action":"sns:Publish","Resource":"*",
+                 "Condition":{"StringEquals":{"aws:ResourceTag/blocked":"true"}}}"""));
+
+        assertRefused();
+    }
+
+    @Test
+    void topicPolicyConditionedOnTheTopicsTagSeesTheTag() throws Exception {
+        tagTopic("open", "yes");
+        allowPublishWhen("\"StringEquals\":{\"aws:ResourceTag/open\":\"yes\"}");
+        publishRoute(null);
+
+        assertSucceeded("<PublishResponse");
+    }
+
+    @Test
+    void monitoringIsCheckedInTheCloudWatchNamespace() throws Exception {
+        route("monitoring:action/PutMetricData", role(statement("cloudwatch:PutMetricData", "*")),
+                "{\"Namespace\":\"" + name + "\",\"MetricData\":[{\"MetricName\":\"m\",\"Value\":1}]}");
+
+        assertSucceeded("ok");
+    }
+
+    @Test
+    void aPassedRoleNeedsPassRole() throws Exception {
+        createRule();
+        route("events:action/PutTargets", role(statement("events:PutTargets", "*")), putTargets());
+
+        assertRefused();
+    }
+
+    @Test
+    void aPassedRoleWithPassRoleIsPut() throws Exception {
+        createRule();
+        route("events:action/PutTargets", role(statement("events:PutTargets", "*"),
+                statement("iam:PassRole", targetRoleArn())), putTargets());
+
+        assertSucceeded("ok");
+    }
+
+    @Test
+    void tagsOnACreateNeedTheTaggingAction() throws Exception {
+        route("sns:action/CreateTopic", role(statement("sns:CreateTopic", "*")), createTaggedTopic());
+
+        assertRefused();
+    }
+
+    @Test
+    void tagsOnACreateWithTheTaggingActionAreCreated() throws Exception {
+        route("sns:action/CreateTopic", role(statement("sns:CreateTopic", "*"), statement("sns:TagResource", "*")),
+                createTaggedTopic());
+
+        assertSucceeded("ok");
+    }
+
+    @Test
+    void putItemNeedsPutItemOnTheTableItNames() throws Exception {
+        createTable();
+        String table = "arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/" + name;
+        route("dynamodb:action/PutItem", role(statement("dynamodb:PutItem", table)), putItem());
+
+        assertSucceeded("ok");
+    }
+
+    @Test
+    void putItemOnAnotherTableIsRefused() throws Exception {
+        createTable();
+        String other = "arn:aws:dynamodb:" + REGION + ":" + ACCOUNT + ":table/" + name + "-other";
+        route("dynamodb:action/PutItem", role(statement("dynamodb:PutItem", other)), putItem());
+
+        assertRefused();
+    }
+
+    private void assertSucceeded(String expected) throws Exception {
+        String reply = send();
+        assertTrue(reply.startsWith(expected) || reply.contains(expected), reply);
+    }
+
+    private void assertRefused() throws Exception {
+        assertEquals("Internal server error", MAPPER.readTree(send()).path("message").asString());
+    }
+
+    private String send() throws Exception {
+        socket = WebSocketTestSupport.connectAndSend(baseUri, apiId, "dev", capture, "{\"action\":\"x\"}");
+        String reply = capture.getNextMessage(10, TimeUnit.SECONDS);
+        assertNotNull(reply, "no reply on the connection");
+        return reply;
+    }
+
+    /** A two-way {@code $default} route publishing to the topic through query string mappings. */
+    private void publishRoute(String credentialsArn) {
+        route("sns:action/Publish", credentialsArn, Map.of(
+                "integration.request.querystring.TopicArn", "'" + topicArn + "'",
+                "integration.request.querystring.Message", "'hi'"), null, "$input.body");
+    }
+
+    /** A two-way {@code $default} route sending {@code request} as the action's JSON request. */
+    private void route(String serviceAction, String credentialsArn, String request) {
+        route(serviceAction, credentialsArn, Map.of(), request, "ok:$input.body");
+    }
+
+    private void route(String serviceAction, String credentialsArn, Map<String, String> requestParameters,
+                       String requestTemplate, String responseTemplate) {
+        WebSocketTestSupport.createAwsRoute(ACCOUNT, REGION, apiId, "$default",
+                "arn:aws:apigateway:" + REGION + ":" + serviceAction, credentialsArn, requestParameters,
+                requestTemplate, responseTemplate);
+    }
+
+    private void allowPublishFrom(String sourceArn) {
+        allowPublishWhen("\"ArnLike\":{\"aws:SourceArn\":\"" + sourceArn + "\"}");
+    }
+
+    /** A topic policy letting API Gateway publish under {@code conditions}, the members of its Condition block. */
+    private void allowPublishWhen(String conditions) {
+        String topicPolicy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"%s"},
+                "Action":"sns:Publish","Resource":"%s","Condition":{%s}}]}
+                """.formatted(API_GATEWAY, topicArn, conditions);
+        signed("sns").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "SetTopicAttributes", "TopicArn", topicArn,
+                        "AttributeName", "Policy", "AttributeValue", topicPolicy))
+                .when().post("/")
+                .then().statusCode(200);
+    }
+
+    private void tagTopic(String key, String value) {
+        signed("sns").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "TagResource", "ResourceArn", topicArn,
+                        "Tags.member.1.Key", key, "Tags.member.1.Value", value))
+                .when().post("/")
+                .then().statusCode(200);
+    }
+
+    private void createRule() {
+        json("events", "AWSEvents.PutRule", "{\"Name\":\"" + name + "\",\"ScheduleExpression\":\"rate(1 day)\"}");
+    }
+
+    private void createTable() {
+        json("dynamodb", "DynamoDB_20120810.CreateTable", """
+                {"TableName":"%s","BillingMode":"PAY_PER_REQUEST",
+                 "AttributeDefinitions":[{"AttributeName":"id","AttributeType":"S"}],
+                 "KeySchema":[{"AttributeName":"id","KeyType":"HASH"}]}""".formatted(name));
+    }
+
+    private String putTargets() {
+        return "{\"Rule\":\"" + name + "\",\"Targets\":[{\"Id\":\"t\",\"Arn\":\"" + topicArn
+                + "\",\"RoleArn\":\"" + targetRoleArn() + "\"}]}";
+    }
+
+    private String createTaggedTopic() {
+        return "{\"Name\":\"" + name + "-tagged\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"ws\"}]}";
+    }
+
+    private String putItem() {
+        return "{\"TableName\":\"" + name + "\",\"Item\":{\"id\":{\"S\":\"$context.connectionId\"}}}";
+    }
+
+    private String targetRoleArn() {
+        return "arn:aws:iam::" + ACCOUNT + ":role/" + name + "-target";
+    }
+
+    private void json(String service, String target, String body) {
+        sendJson(service, target, body).then().statusCode(200);
+    }
+
+    private static Response sendJson(String service, String target, String body) {
+        String protocol = "dynamodb".equals(service) ? "application/x-amz-json-1.0" : "application/x-amz-json-1.1";
+        return signed(service).contentType(protocol).header("X-Amz-Target", target)
+                .body(body.getBytes(StandardCharsets.UTF_8))
+                .when().post("/");
+    }
+
+    /** A role API Gateway may assume, allowed {@code statements}. */
+    private String role(String... statements) {
+        return createRole(API_GATEWAY, policy(statements));
+    }
+
+    /** Creates a role {@code service} may assume, with {@code policy} inline, deleted after the test. */
+    private String createRole(String service, String policy) {
+        return WebSocketTestSupport.createRole(cleanup, baseUri.getPort(), ACCOUNT, service, policy);
+    }
+
+    private static String statement(String action, String resource) {
+        return EnforcementFixtures.statement("Allow", action, resource);
+    }
+
+    private static String policy(String... statements) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
+    }
+
+    private static RequestSpecification signed(String service) {
+        return WebSocketTestSupport.signed(ACCOUNT, REGION, service);
+    }
+}
