@@ -3,9 +3,11 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.ActivityTask;
+import io.floci.aws.services.stepfunctions.model.Execution;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -34,6 +36,7 @@ import static org.mockito.Mockito.when;
 class StepFunctionsActivityTimeoutTest {
     private static final String OWNER = "111111111111";
     private static final String ACTIVITY = "arn:aws:states:us-east-1:" + OWNER + ":activity:timeout";
+    private static final String EXECUTION = "arn:aws:states:us-east-1:" + OWNER + ":execution:clock:stopped";
 
     private final RegionResolver resolver = mock(RegionResolver.class);
     private final StepFunctionsService service = spy(new StepFunctionsService(mock(StorageFactory.class),
@@ -76,6 +79,28 @@ class StepFunctionsActivityTimeoutTest {
 
         service.registerPendingToken("live", OWNER, ACTIVITY);
         service.enqueueActivityTask(ACTIVITY, "live", "{\"live\":true}");
+        assertEquals("live", service.getActivityTask(ACTIVITY, "worker").getTaskToken());
+    }
+
+    @Test
+    void pollSkipsAnExecutionStoppedBeforeItsTokensAreRetired() throws ReflectiveOperationException {
+        Field field = StepFunctionsService.class.getDeclaredField("executionStore");
+        field.setAccessible(true);
+        AccountAwareStorageBackend<Execution> executions = AccountAwareStorageBackend.inMemory(OWNER);
+        field.set(service, executions);
+        Execution stopped = new Execution();
+        stopped.setStatus("RUNNING");
+        executions.putForAccount(OWNER, EXECUTION, stopped);
+        service.registerPendingToken("stopped", OWNER, ACTIVITY, EXECUTION);
+        service.enqueueActivityTask(ACTIVITY, "stopped", "{}");
+
+        // This is the interval after StopExecution marks ABORTED but before its token scan.
+        synchronized (stopped) {
+            stopped.setStatus("ABORTED");
+        }
+        service.registerPendingToken("live", OWNER, ACTIVITY);
+        service.enqueueActivityTask(ACTIVITY, "live", "{\"live\":true}");
+
         assertEquals("live", service.getActivityTask(ACTIVITY, "worker").getTaskToken());
     }
 

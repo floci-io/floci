@@ -8,6 +8,7 @@ import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import jakarta.enterprise.inject.Instance;
@@ -34,6 +35,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -112,7 +114,68 @@ class AslExecutorExecutionBudgetTest {
                 """.formatted(ACTIVITY_ARN));
 
         assertTimedOut(execution);
-        assertEquals(List.of("TaskStateEntered", "ActivityScheduled", "ActivityStarted", "ExecutionTimedOut"), types());
+        assertEquals(List.of("TaskStateEntered", "ActivityScheduled", "ExecutionTimedOut"), types());
+    }
+
+    @Test
+    void executionBudgetCanExpireAfterActivityPickupBeforeItsStartedEvent() {
+        doReturn(mock(Activity.class)).when(tokens).describeActivity(ACTIVITY_ARN);
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            tokens.getActivityTask(ACTIVITY_ARN, "worker");
+            offset.addAndGet(PAST_ONE_SECOND);
+            return null;
+        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString());
+
+        Execution execution = run("""
+                {"StartAt":"Await","TimeoutSeconds":1,"States":{
+                  "Await":{"Type":"Task","Resource":"%s","TimeoutSeconds":60,"End":true}}}
+                """.formatted(ACTIVITY_ARN));
+
+        assertTimedOut(execution);
+        assertEquals(List.of("TaskStateEntered", "ActivityScheduled", "ExecutionTimedOut"), types());
+    }
+
+    @Test
+    void immediateActivityCallbackStillRecordsStartedBeforeSuccess() throws Exception {
+        doReturn(mock(Activity.class)).when(tokens).describeActivity(ACTIVITY_ARN);
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            String token = tokens.getActivityTask(ACTIVITY_ARN, "worker").getTaskToken();
+            tokens.sendTaskSuccess(token, "{\"answered\":true}");
+            return null;
+        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString());
+
+        Execution execution = run("""
+                {"StartAt":"Await","States":{
+                  "Await":{"Type":"Task","Resource":"%s","TimeoutSeconds":60,"End":true}}}
+                """.formatted(ACTIVITY_ARN));
+
+        assertEquals("SUCCEEDED", execution.getStatus(), types().toString());
+        assertTrue(mapper.readTree(execution.getOutput()).path("answered").asBoolean());
+        assertTrue(types().indexOf("ActivityScheduled") < types().indexOf("ActivityStarted"), types().toString());
+        assertTrue(types().indexOf("ActivityStarted") < types().indexOf("ActivitySucceeded"), types().toString());
+    }
+
+    @Test
+    void serviceResetAfterActivityPickupKeepsItsTaskFailure() {
+        doReturn(mock(Activity.class)).when(tokens).describeActivity(ACTIVITY_ARN);
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            tokens.getActivityTask(ACTIVITY_ARN, "worker");
+            tokens.clear();
+            return null;
+        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString());
+
+        Execution execution = run("""
+                {"StartAt":"Await","States":{
+                  "Await":{"Type":"Task","Resource":"%s","TimeoutSeconds":60,"End":true}}}
+                """.formatted(ACTIVITY_ARN));
+
+        assertEquals("FAILED", execution.getStatus(), types().toString());
+        assertEquals("States.TaskFailed", execution.getError());
+        assertEquals(List.of("TaskStateEntered", "ActivityScheduled", "ActivityStarted",
+                "ActivityFailed", "ExecutionFailed"), types());
     }
 
     @Test
@@ -124,7 +187,7 @@ class AslExecutorExecutionBudgetTest {
                   "Await":{"Type":"Task","Resource":"%s.waitForTaskToken","End":true}}}
                 """.formatted(ACTIVITY_ARN));
 
-        verify(tokens).registerPendingToken(anyString(), eq(ACCOUNT), eq(ACTIVITY_ARN));
+        verify(tokens).registerPendingToken(anyString(), eq(ACCOUNT), eq(ACTIVITY_ARN), anyString());
     }
 
     @Test
@@ -175,6 +238,12 @@ class AslExecutorExecutionBudgetTest {
     @ValueSource(strings = {"States.HeartbeatTimeout", "States.Timeout"})
     void aCatchMatchesAHeartbeatExpiryUnderEitherErrorName(String errorEquals) throws Exception {
         advanceOnceTheTokenIsRegistered();
+        doReturn(mock(Activity.class)).when(tokens).describeActivity(ACTIVITY_ARN);
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            tokens.getActivityTask(ACTIVITY_ARN, "worker");
+            return null;
+        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString());
 
         Execution execution = run("""
                 {"StartAt":"Await","States":{
@@ -190,15 +259,15 @@ class AslExecutorExecutionBudgetTest {
     }
 
     /**
-     * Moves the clock past a one-second bound as soon as the task's token is registered, which is
-     * when both of its clocks start, the same instant a worker that never answers would leave it.
+     * Moves the execution clock past a one-second bound as soon as the task's token is registered.
+     * An Activity's own clocks start only when the worker polls it.
      */
     private void advanceOnceTheTokenIsRegistered() {
         doAnswer(invocation -> {
             Object future = invocation.callRealMethod();
             offset.addAndGet(PAST_ONE_SECOND);
             return future;
-        }).when(tokens).registerPendingToken(anyString(), anyString(), anyString());
+        }).when(tokens).registerPendingToken(anyString(), anyString(), anyString(), anyString());
     }
 
     private Execution run(String definition) {
