@@ -56,11 +56,11 @@
       "readOnly": true
     },
     "GetObjectLegalHold": {
-      "eventName": "GetObjectLegalHold",
+      "eventName": "GetObjectLockLegalHold",
       "readOnly": true
     },
     "GetObjectRetention": {
-      "eventName": "GetObjectRetention",
+      "eventName": "GetObjectLockRetention",
       "readOnly": true
     },
     "GetObjectTagging": {
@@ -112,7 +112,7 @@
       "readOnly": false
     },
     "PutObjectLegalHold": {
-      "eventName": "PutObjectLegalHold",
+      "eventName": "PutObjectLockLegalHold",
       "readOnly": false
     },
     "PutObjectRetention": {

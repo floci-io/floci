@@ -52,6 +52,8 @@ import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.TopicNotification;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
 import io.floci.aws.services.sns.SnsQueryHandler;
+import io.vertx.core.http.HttpServerRequest;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
@@ -68,6 +70,7 @@ import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
@@ -199,13 +202,22 @@ public class S3Controller {
     private void emitCloudTrailEvent(String eventName, String bucket, String key,
                                      long bytesIn, long bytesOut,
                                      String errorCode, String errorMessage) {
-        if (!cloudTrailService.hasTrails()) {
+        emitCloudTrailEvent(eventName, bucket, key, bytesIn, bytesOut, errorCode, errorMessage, null);
+    }
+
+    /** {@code response} is what a successful call answers, whose headers its record may carry; null for none. */
+    private void emitCloudTrailEvent(String eventName, String bucket, String key,
+                                     long bytesIn, long bytesOut,
+                                     String errorCode, String errorMessage, Response response) {
+        if (!cloudTrailService.hasTrails() || !namesThisRequest(eventName, bucket, key)) {
             return;
         }
         try {
             String authHeader = null;
             String userAgent = null;
             String sourceIp = null;
+            Map<String, List<String>> queryParameters = new HashMap<>();
+            ObjectNode requestHeaders = null;
             try {
                 var ctx = currentVertxRequest.getCurrent();
                 if (ctx != null) {
@@ -214,6 +226,10 @@ public class S3Controller {
                         authHeader = req.getHeader("Authorization");
                         userAgent = req.getHeader("User-Agent");
                         sourceIp = RequestSourceAddress.of(req);
+                        for (String name : req.params().names()) {
+                            queryParameters.put(name, req.params().getAll(name));
+                        }
+                        requestHeaders = S3CloudTrailEvents.recordedRequestHeaders(eventName, req::getHeader);
                     }
                 }
             } catch (Exception e) {
@@ -223,6 +239,7 @@ public class S3Controller {
                     ? accountResolver.extractAccessKeyId(authHeader) : accountResolver.extractS3AccessKeyId(authHeader);
             String region = requestContext.getRegion() != null
                     ? requestContext.getRegion() : regionResolver.getDefaultRegion();
+            Map<String, String> query = S3CloudTrailEvents.recordedQueryParameters(queryParameters);
             cloudTrailService.emitS3DataEvent(CloudTrailService.S3EventInput.builder()
                     .region(region)
                     .eventName(eventName)
@@ -236,10 +253,33 @@ public class S3Controller {
                     .errorCode(errorCode)
                     .errorMessage(errorMessage)
                     .eventTimeMillis(System.currentTimeMillis())
+                    .queryParameters(query)
+                    .requestHeaders(requestHeaders)
+                    .responseElements(response == null ? null
+                            : S3CloudTrailEvents.responseElements(eventName, response::getHeaderString, query))
                     .build());
         } catch (Exception e) {
             LOG.tracev(e, "CloudTrail event emission failed for {0} {1}/{2}", eventName, bucket, key);
         }
+    }
+
+    /**
+     * Whether {@code eventName} is the event the current request is recorded as. An operation's
+     * error path also catches its sub-resources' errors, which {@link S3CloudTrailFilter} records
+     * under their own names.
+     */
+    private boolean namesThisRequest(String eventName, String bucket, String key) {
+        RoutingContext context = currentVertxRequest.getCurrent();
+        if (context == null || context.request() == null) {
+            return true;
+        }
+        HttpServerRequest request = context.request();
+        if (request.method() == null) {
+            return true;
+        }
+        S3CloudTrailEvents.Event event = S3CloudTrailEvents.of(request.method().name(), bucket, key,
+                request.params().names(), request.getHeader("x-amz-copy-source"));
+        return event == null || eventName.equals(event.name());
     }
 
     // --- Bucket operations ---
@@ -1071,8 +1111,9 @@ public class S3Controller {
                 resp.header("x-amz-version-id", obj.getVersionId());
             }
             appendPutObjectResponseHeaders(resp, obj);
-            emitCloudTrailEvent("PutObject", bucket, key, obj.getSize(), 0L, null, null);
-            return resp.build();
+            Response response = resp.build();
+            emitCloudTrailEvent("PutObject", bucket, key, obj.getSize(), 0L, null, null, response);
+            return response;
         } catch (AwsException e) {
             emitCloudTrailEvent("PutObject", bucket, key, 0L, 0L, e.getErrorCode(), e.getMessage());
             return xmlErrorResponse(e, bucket);
@@ -1659,8 +1700,9 @@ public class S3Controller {
                 }
                 resp.header("x-amz-version-id", result.getVersionId() != null ? result.getVersionId() : "null");
             }
-            emitCloudTrailEvent("DeleteObject", bucket, key, 0L, 0L, null, null);
-            return resp.build();
+            Response response = resp.build();
+            emitCloudTrailEvent("DeleteObject", bucket, key, 0L, 0L, null, null, response);
+            return response;
         } catch (AwsException e) {
             emitCloudTrailEvent("DeleteObject", bucket, key, 0L, 0L, e.getErrorCode(), e.getMessage());
             return xmlErrorResponse(e, bucket);
