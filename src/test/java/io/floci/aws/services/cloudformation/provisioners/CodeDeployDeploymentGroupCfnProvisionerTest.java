@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.codedeploy.CodeDeployService;
+import io.floci.aws.services.codedeploy.model.DeploymentGroup;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -27,6 +28,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class CodeDeployDeploymentGroupCfnProvisionerTest {
     private static final String REGION = "us-east-1";
@@ -71,13 +73,51 @@ class CodeDeployDeploymentGroupCfnProvisionerTest {
     }
 
     @Test
-    void anInPlaceUpdateRewritesTheWholeConfiguration() throws Exception {
+    void anInPlaceUpdateRewritesTheConfigurationAndRollsBackFromTheSnapshot() throws Exception {
         StackResource resource = resource();
         provisioner.provision(resource, props("app", "group"), context(null));
-        provisioner.provision(resource, props("app", "group"), update("group", props("app", "group")));
+        DeploymentGroup live = new DeploymentGroup();
+        live.setApplicationName("app");
+        live.setDeploymentGroupName("group");
+        live.setServiceRoleArn(ROLE);
+        live.setDeploymentConfigName("CodeDeployDefault.AllAtOnce");
+        live.setDeploymentStyle(Map.of("deploymentType", "IN_PLACE"));
+        when(service.getDeploymentGroup(REGION, "app", "group")).thenReturn(live);
+        when(service.listTagsForResource(any())).thenReturn(List.of(Map.of("Key", "owner", "Value", "ops")));
 
-        verify(service).replaceDeploymentGroupSettings(REGION, "app", "group", null, ROLE, Map.of());
-        verify(service).listTagsForResource(any());
+        JsonNode next = mapper.readTree("{\"ApplicationName\": \"app\", \"DeploymentGroupName\": \"group\","
+                + " \"ServiceRoleArn\": \"other\", \"Tags\": [{\"Key\": \"stage\", \"Value\": \"v2\"}]}");
+        provisioner.provision(resource, next, update("group", props("app", "group")));
+        verify(service).replaceDeploymentGroupSettings(REGION, "app", "group", null, "other", Map.of());
+        verify(service, never()).untagResource(any(), any());
+
+        assertTrue(provisioner.rollbackUpdate(resource));
+        verify(service).replaceDeploymentGroupSettings(REGION, "app", "group", "CodeDeployDefault.AllAtOnce", ROLE,
+                Map.of("deploymentStyle", Map.of("deploymentType", "IN_PLACE")));
+        verify(service).untagResource(any(), eq(List.of("stage")));
+        assertFalse(provisioner.rollbackUpdate(resource));
+    }
+
+    @Test
+    void anApplicationMoveTheEngineMissedStillReplacesAnUnnamedGroup() throws Exception {
+        StackResource resource = resource();
+        provisioner.provision(resource, unnamed("first"), context(null));
+        String original = resource.getPhysicalId();
+
+        provisioner.provision(resource, unnamed("second"), context(original));
+        assertNotEquals(original, resource.getPhysicalId());
+        verify(service, never()).replaceDeploymentGroupSettings(any(), any(), any(), any(), any(), any());
+        verify(service).createDeploymentGroup(eq(REGION), eq("second"), eq(resource.getPhysicalId()), isNull(),
+                eq(ROLE), any(), any());
+    }
+
+    @Test
+    void aBooleanMemberOtherThanTrueOrFalseFailsBeforeAnyCall() throws Exception {
+        JsonNode props = mapper.readTree("{\"ApplicationName\": \"app\", \"ServiceRoleArn\": \"%s\","
+                .formatted(ROLE) + " \"AutoRollbackConfiguration\": {\"Enabled\": \"yes\"}}");
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource(), props, context(null)));
+        assertEquals("Enabled must be a boolean", error.getMessage());
+        verifyNoInteractions(service);
     }
 
     @Test

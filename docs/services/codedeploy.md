@@ -48,9 +48,12 @@ existing application storage and region visibility.
 
 CloudFormation provisions `AWS::CodeDeploy::DeploymentGroup` through
 `CreateDeploymentGroup`. `Ref` returns the group name. A change to
-`ApplicationName` or `DeploymentGroupName` replaces the group; any other change
-rewrites the group's configuration and tags in place, and a property the
-template drops is cleared. `Deployment` and `Ec2DeploymentOptions` are accepted
+`ApplicationName` or `DeploymentGroupName` replaces the group: an unnamed group
+gets a new generated name, while a group with an explicit `DeploymentGroupName`
+needs a new name for the update to succeed, as on AWS. Any other change
+rewrites the group's configuration in place, and a property the template drops
+is cleared. Tags added outside the stack are kept. A failed stack update
+restores the previous configuration and tags. `Deployment` and `Ec2DeploymentOptions` are accepted
 and ignored: the stack does not run a first deployment.
 
 ### Deployment Configs

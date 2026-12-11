@@ -137,6 +137,15 @@ class CodeDeployServiceTest {
     }
 
     @Test
+    void deploymentGroupAutoScalingGroupNamesReadBackAsObjects() {
+        service.createApplication(REGION, "asg-app", "Server", null);
+        DeploymentGroup group = service.createDeploymentGroup(REGION, "asg-app", "group", null, ROLE_ARN,
+                Map.of("autoScalingGroups", List.of("web-asg")), null);
+
+        assertEquals(List.of(Map.of("name", "web-asg")), group.getAutoScalingGroups());
+    }
+
+    @Test
     void createApplicationValidatesTheNameAndComputePlatformAsCodeDeployDoes() {
         assertEquals("ApplicationNameRequiredException", assertThrows(AwsException.class,
                 () -> service.createApplication(REGION, null, null, null)).getErrorCode());

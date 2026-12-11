@@ -14,7 +14,6 @@ import static io.floci.aws.testing.CfnStackWaits.output;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -62,6 +61,8 @@ class CodeDeployDeploymentGroupCfnIntegrationTest {
             .body("deploymentGroupInfo.deploymentStyle.deploymentType", equalTo("IN_PLACE"))
             .body("deploymentGroupInfo.loadBalancerInfo.targetGroupInfoList[0].name", equalTo("blue"));
         assertStageTag(app, named, "v1");
+        codeDeploy("TagResource", "{\"ResourceArn\":\"" + groupArn(app, named)
+                + "\",\"Tags\":[{\"Key\":\"owner\",\"Value\":\"ops\"}]}").statusCode(200);
         getGroup(app, unnamed).statusCode(200)
             .body("deploymentGroupInfo.deploymentGroupName", startsWith(stack.name() + "-Unnamed-"))
             .body("deploymentGroupInfo.deploymentConfigName", equalTo("CodeDeployDefault.OneAtATime"));
@@ -74,6 +75,7 @@ class CodeDeployDeploymentGroupCfnIntegrationTest {
             .body("deploymentGroupInfo.autoRollbackConfiguration", nullValue())
             .body("deploymentGroupInfo.loadBalancerInfo", nullValue());
         assertStageTag(app, named, "v2");
+        tags(app, named).body("Tags.find { it.Key == 'owner' }.Value", equalTo("ops"));
 
         stack.update(template(app, named, FULL, "v3", true), "UPDATE_ROLLBACK_COMPLETE");
         getGroup(app, named).statusCode(200)
@@ -149,12 +151,15 @@ class CodeDeployDeploymentGroupCfnIntegrationTest {
     }
 
     private static void assertStageTag(String app, String group, String value) {
-        codeDeploy("ListTagsForResource", "{\"ResourceArn\":\"arn:aws:codedeploy:us-east-1:000000000000:deploymentgroup:"
-                + app + "/" + group + "\"}")
-            .statusCode(200)
-            .body("Tags", hasSize(1))
-            .body("Tags[0].Key", equalTo("stage"))
-            .body("Tags[0].Value", equalTo(value));
+        tags(app, group).body("Tags.find { it.Key == 'stage' }.Value", equalTo(value));
+    }
+
+    private static ValidatableResponse tags(String app, String group) {
+        return codeDeploy("ListTagsForResource", "{\"ResourceArn\":\"" + groupArn(app, group) + "\"}").statusCode(200);
+    }
+
+    private static String groupArn(String app, String group) {
+        return "arn:aws:codedeploy:us-east-1:000000000000:deploymentgroup:" + app + "/" + group;
     }
 
     private static ValidatableResponse getGroup(String app, String group) {

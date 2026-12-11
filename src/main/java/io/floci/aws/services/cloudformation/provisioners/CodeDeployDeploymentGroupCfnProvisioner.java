@@ -11,8 +11,10 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -24,7 +26,7 @@ import java.util.function.UnaryOperator;
  * Provisions {@code AWS::CodeDeploy::DeploymentGroup} through CodeDeploy's CreateDeploymentGroup.
  * {@code Ref} is the group's name. ApplicationName and DeploymentGroupName are create-only, so a
  * change to either replaces the group; any other change rewrites the group's whole configuration
- * in place, which is why a failed stack update rolls back by replaying the previous properties.
+ * in place, from a snapshot that a failed stack update restores.
  */
 @ApplicationScoped
 public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvisioner {
@@ -33,6 +35,10 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
     private static final int NAME_MAX_LENGTH = 100;
     /** The application of every group this resource created, by group name: a delete needs both. */
     static final String APPLICATIONS_ATTR = "__FlociCodeDeployGroupApplications";
+    /** The settings and tags an in-place update is about to change, for {@link #rollbackUpdate} to put back. */
+    static final String SNAPSHOT_ATTR = "__FlociCodeDeployGroupUpdateSnapshot";
+    /** The tag keys the template that provisioned the group set: the next update drops the ones it omits. */
+    static final String TAG_KEYS_ATTR = "__FlociCodeDeployGroupTagKeys";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Logger LOG = Logger.getLogger(CodeDeployDeploymentGroupCfnProvisioner.class);
 
@@ -74,12 +80,6 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
         return Set.of(TYPE);
     }
 
-    /** An in-place update writes the group's whole configuration and tag set in one pass. */
-    @Override
-    public boolean rollsBackByPreviousProperties(String resourceType) {
-        return true;
-    }
-
     @Override
     public boolean hasReplacementUpdate(StackResource resource) {
         return ReplacementCleanup.hasReplacement(resource);
@@ -92,21 +92,39 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
 
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
         return ReplacementCleanup.complete(resource, deleter(resource));
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
         ReplacementCleanup.clear(resource);
     }
 
+    /**
+     * A replacement or a stub migration is undone through the cleanup record, and an in-place update
+     * from the settings and tags snapshotted before it. The snapshot survives a failed restore for
+     * ContinueUpdateRollback to retry.
+     */
     @Override
     public boolean rollbackUpdate(StackResource resource) {
-        return ReplacementCleanup.rollback(resource, deleter(resource));
+        if (ReplacementCleanup.rollback(resource, deleter(resource))) {
+            return true;
+        }
+        JsonNode snapshot = CfnRollback.updateSnapshot(resource, SNAPSHOT_ATTR);
+        if (snapshot == null) {
+            return false;
+        }
+        restore(snapshot);
+        Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
+        return true;
     }
 
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
+        resource.getAttributes().remove(SNAPSHOT_ATTR);
         if (ctx.isUpdate()) {
             ReplacementCleanup.endRollbackRetry(resource);
         }
@@ -115,21 +133,30 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
         String application = required(resolved, "ApplicationName");
         String serviceRole = required(resolved, "ServiceRoleArn");
         String configName = ctx.resolveOptionalWritten(resolved, "DeploymentConfigName");
+        String explicitName = ctx.resolveOptionalWritten(resolved, "DeploymentGroupName");
         Map<String, Object> fields = fields(resolved);
         Map<String, String> tags = ctx.resolveTags(resolved, "Tags");
 
         boolean stub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
-        String name = ctx.changes(TYPE, props, ctx.resolveOptionalWritten(resolved, "DeploymentGroupName"),
-                resource.getLogicalId(), NAME_MAX_LENGTH, false, UnaryOperator.identity(), stub).name();
-        if (ctx.reusesPriorEntity(name) && !stub) {
-            codeDeployService.replaceDeploymentGroupSettings(ctx.region(), application, name, configName,
-                    serviceRole, fields);
-            reconcileTags(codeDeployService.deploymentGroupArn(ctx.region(), application, name), tags);
+        String name = ctx.changes(TYPE, props, explicitName, resource.getLogicalId(), NAME_MAX_LENGTH, false,
+                UnaryOperator.identity(), stub).name();
+        Map<String, String> applications = applications(resource);
+        boolean inPlace = ctx.reusesPriorEntity(name) && !stub;
+        if (inPlace && !application.equals(applications.getOrDefault(name, application))) {
+            // The application moved where the engine's change could not see it: still a replacement.
+            if (explicitName != null) {
+                throw CfnExceptions.customNamedReplacement(name);
+            }
+            name = ctx.generatePhysicalName(resource.getLogicalId(), NAME_MAX_LENGTH, false);
+            inPlace = false;
+        }
+        if (inPlace) {
+            updateInPlace(resource, ctx, application, name, configName, serviceRole, fields, tags);
         } else {
             codeDeployService.createDeploymentGroup(ctx.region(), application, name, configName, serviceRole,
                     fields, tagList(tags));
         }
-        Map<String, String> applications = applications(resource);
+        Ec2Tags.recordKeys(resource, TAG_KEYS_ATTR, tags);
         applications.put(name, application);
         resource.getAttributes().put(APPLICATIONS_ATTR, MAPPER.writeValueAsString(applications));
         resource.setPhysicalId(name);
@@ -138,6 +165,51 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
             resource.getAttributes().remove("Arn");
         }
         ReplacementCleanup.record(resource, ctx, attributesBefore);
+    }
+
+    /**
+     * Rewrites the group's configuration to the template's, clearing what the template leaves out,
+     * and its stack-owned tags. The live settings and touched tags are snapshotted first, so a later
+     * resource's failure restores them without re-resolving the previous template, and a failure
+     * here puts them back before it propagates.
+     */
+    private void updateInPlace(StackResource resource, ProvisionContext ctx, String application, String name,
+                               String configName, String serviceRole, Map<String, Object> fields,
+                               Map<String, String> tags) {
+        String arn = codeDeployService.deploymentGroupArn(ctx.region(), application, name);
+        Map<String, String> current = new HashMap<>();
+        codeDeployService.listTagsForResource(arn).forEach(t -> current.put(t.get("Key"), t.get("Value")));
+        Set<String> owned = Ec2Tags.ownedKeys(resource, TAG_KEYS_ATTR, ctx);
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("region", ctx.region());
+        snapshot.set("group", MAPPER.valueToTree(codeDeployService.getDeploymentGroup(ctx.region(), application, name)));
+        Ec2Tags.snapshotOwned(snapshot, owned, tags, current, resource.getAttributes().get(TAG_KEYS_ATTR));
+        resource.getAttributes().put(SNAPSHOT_ATTR, snapshot.toString());
+        CfnRollback.guarded(resource, ctx, false, () -> { }, () -> restore(snapshot), () -> {
+            codeDeployService.replaceDeploymentGroupSettings(ctx.region(), application, name, configName,
+                    serviceRole, fields);
+            reconcileTags(arn, Ec2Tags.touched(owned, tags), tags);
+        });
+    }
+
+    private void restore(JsonNode snapshot) {
+        String region = JsonNodes.asText(snapshot.path("region"));
+        JsonNode group = snapshot.path("group");
+        String application = JsonNodes.asText(group.path("applicationName"));
+        String name = JsonNodes.asText(group.path("deploymentGroupName"));
+        Map<String, Object> fields = new HashMap<>();
+        for (String member : FIELDS.values()) {
+            if (group.hasNonNull(member)) {
+                fields.put(member, MAPPER.treeToValue(group.get(member), Object.class));
+            }
+        }
+        codeDeployService.replaceDeploymentGroupSettings(region, application, name,
+                JsonNodes.asText(group.path("deploymentConfigName"), null),
+                JsonNodes.asText(group.path("serviceRoleArn"), null), fields);
+        List<String> touched = new ArrayList<>();
+        snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
+        reconcileTags(codeDeployService.deploymentGroupArn(region, application, name), touched,
+                CfnRollback.snapshotTags(snapshot));
     }
 
     @Override
@@ -217,6 +289,9 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
         }
         String text = JsonNodes.asText(value);
         if (BOOLEAN_MEMBERS.contains(property)) {
+            if (!"true".equalsIgnoreCase(text) && !"false".equalsIgnoreCase(text)) {
+                throw new AwsException("ValidationError", property + " must be a boolean", 400);
+            }
             return Boolean.parseBoolean(text);
         }
         if (INTEGER_MEMBERS.contains(property)) {
@@ -247,17 +322,10 @@ public class CodeDeployDeploymentGroupCfnProvisioner implements CfnResourceProvi
         return result;
     }
 
-    /** Drives the group's tags to the template's: CloudFormation removes a key the template dropped. */
-    private void reconcileTags(String arn, Map<String, String> desired) {
-        Map<String, String> current = new HashMap<>();
-        codeDeployService.listTagsForResource(arn).forEach(t -> current.put(t.get("Key"), t.get("Value")));
-        List<String> stale = ProvisionContext.staleTagKeys(current, desired);
-        if (!stale.isEmpty()) {
-            codeDeployService.untagResource(arn, stale);
-        }
-        if (!desired.isEmpty()) {
-            codeDeployService.tagResource(arn, tagList(desired));
-        }
+    /** Only the keys the stack owns or declares are changed, so a tag added outside the stack stays. */
+    private void reconcileTags(String arn, Collection<String> managedKeys, Map<String, String> desired) {
+        CfnRollback.reconcileTags(managedKeys, desired, dropped -> codeDeployService.untagResource(arn, dropped),
+                added -> codeDeployService.tagResource(arn, tagList(added)));
     }
 
     private static List<Map<String, String>> tagList(Map<String, String> tags) {
