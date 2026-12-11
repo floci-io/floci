@@ -971,6 +971,8 @@ and `DescribeTransitGateways` include it.
 | DescribeTransitGatewayConnects | Always returns an empty list, since Connect attachments cannot be created yet; requested ids are still validated. `DryRun=true` is answered with `DryRunOperation` before that validation. |
 | ModifyTransitGatewayVpcAttachment | Adds or removes attachment subnets and updates its options. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
 | DeleteTransitGatewayVpcAttachment | Deletes a VPC attachment. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
+| AcceptTransitGatewayVpcAttachment | The gateway's owner accepts another account's VPC attachment waiting in `pendingAcceptance`; it becomes `available`, takes up the gateway's default association and propagation, and carries traffic. `DryRun=true` is answered with `DryRunOperation` once the id is well formed, before the attachment is looked up, and accepts nothing. |
+| RejectTransitGatewayVpcAttachment | The gateway's owner rejects another account's VPC attachment waiting in `pendingAcceptance`; it becomes `rejected` and never carries traffic. `DryRun=true` is answered as for accept. |
 
 An attachment's option defaults are its own rather than the gateway's: `dnsSupport` and
 `securityGroupReferencingSupport` enabled, `ipv6Support` and `applianceModeSupport` disabled. Note
@@ -985,10 +987,16 @@ nor the options in exchange.
 
 `CreateTransitGatewayVpcAttachment` also accepts a gateway shared through an accepted AWS RAM
 share: the consumer supplies its own VPC and subnets, and the attachment is stored in the consumer's
-account. A pending share still reports `InvalidTransitGatewayID.NotFound`. Attachment acceptance is
-unchanged: new attachments are `available`, `AutoAcceptSharedAttachments` is not acted on, and
-`AcceptTransitGatewayVpcAttachment` is not implemented. The owner likewise does not see a consumer's
-attachment through its own caller-scoped describes, but `DeleteTransitGateway` counts attachments
+account. A pending share still reports `InvalidTransitGatewayID.NotFound`. As on AWS, such an
+attachment waits in `pendingAcceptance` for the gateway's owner unless the gateway has
+`AutoAcceptSharedAttachments` enabled (it defaults to `disable`); an attachment of the owner's own
+VPC is `available` at once. A pending attachment has no association or propagation and carries no
+traffic. Only the gateway's owner accepts or rejects it, and only while it is pending: anyone else,
+the VPC's owner included, gets `InvalidTransitGatewayAttachmentID.NotFound`, and an attachment in any
+other state `IncorrectState`. The VPC's owner can delete a pending attachment. A rejected one stays
+describable, cannot be modified or deleted, and holds nothing: the VPC can be attached again and the
+gateway deleted. The owner sees the attachments other accounts made to its gateways in both
+describes, with its own tags rather than theirs, and `DeleteTransitGateway` counts attachments
 from every account so it cannot delete a gateway that still has a consumer's attachment.
 
 Subnets must belong to the VPC being attached and no two may share an availability zone; one from

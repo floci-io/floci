@@ -11,6 +11,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.Filter;
 import software.amazon.awssdk.services.ec2.model.TransitGateway;
+import software.amazon.awssdk.services.ec2.model.TransitGatewayAttachment;
 import software.amazon.awssdk.services.ec2.model.TransitGatewayRoute;
 import software.amazon.awssdk.services.ec2.model.TransitGatewayVpcAttachment;
 import software.amazon.awssdk.services.ram.RamClient;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -95,8 +97,37 @@ class Ec2RamSharedTransitGatewayIntegrationTest {
                     .transitGatewayVpcAttachment();
             assertEquals(transitGatewayId, attachment.transitGatewayId());
             assertEquals(vpcId, attachment.vpcId());
-            assertEquals("available", attachment.stateAsString());
+            // The gateway doesn't accept shared attachments on its own, so this one waits for the owner.
+            assertEquals("pendingAcceptance", attachment.stateAsString());
             assertEquals(CONSUMER, attachment.vpcOwnerId());
+            String attachmentId = attachment.transitGatewayAttachmentId();
+
+            TransitGatewayAttachment ownersView = ownerEc2.describeTransitGatewayAttachments(request -> request
+                    .transitGatewayAttachmentIds(attachmentId)).transitGatewayAttachments().getFirst();
+            assertEquals("pendingAcceptance", ownersView.stateAsString());
+            assertEquals(CONSUMER, ownersView.resourceOwnerId());
+            assertNull(ownersView.association());
+            Ec2Exception notTheOwner = assertThrows(Ec2Exception.class, () -> consumerEc2
+                    .acceptTransitGatewayVpcAttachment(request -> request.transitGatewayAttachmentId(attachmentId)));
+            assertEquals("InvalidTransitGatewayAttachmentID.NotFound", notTheOwner.awsErrorDetails().errorCode());
+            Ec2Exception dryRun = assertThrows(Ec2Exception.class, () -> ownerEc2.acceptTransitGatewayVpcAttachment(
+                    request -> request.transitGatewayAttachmentId(attachmentId).dryRun(true)));
+            assertEquals("DryRunOperation", dryRun.awsErrorDetails().errorCode());
+            assertEquals("pendingAcceptance", ownerEc2.describeTransitGatewayVpcAttachments(request -> request
+                    .transitGatewayAttachmentIds(attachmentId)).transitGatewayVpcAttachments().getFirst()
+                    .stateAsString());
+
+            TransitGatewayVpcAttachment accepted = ownerEc2.acceptTransitGatewayVpcAttachment(request -> request
+                    .transitGatewayAttachmentId(attachmentId)).transitGatewayVpcAttachment();
+            assertEquals("available", accepted.stateAsString());
+            assertEquals(CONSUMER, accepted.vpcOwnerId());
+            assertEquals(List.of(subnetId), accepted.subnetIds());
+            assertEquals("available", consumerEc2.describeTransitGatewayVpcAttachments(request -> request
+                    .transitGatewayAttachmentIds(attachmentId)).transitGatewayVpcAttachments().getFirst()
+                    .stateAsString());
+            Ec2Exception acceptedAlready = assertThrows(Ec2Exception.class, () -> ownerEc2
+                    .rejectTransitGatewayVpcAttachment(request -> request.transitGatewayAttachmentId(attachmentId)));
+            assertEquals("IncorrectState", acceptedAlready.awsErrorDetails().errorCode());
 
             Ec2Exception stillAttached = assertThrows(Ec2Exception.class, () -> ownerEc2.deleteTransitGateway(
                     request -> request.transitGatewayId(transitGatewayId)));
@@ -123,6 +154,7 @@ class Ec2RamSharedTransitGatewayIntegrationTest {
             String attachmentId = consumerEc2.createTransitGatewayVpcAttachment(request -> request
                             .transitGatewayId(gateway.transitGatewayId()).vpcId(vpcId).subnetIds(subnetId))
                     .transitGatewayVpcAttachment().transitGatewayAttachmentId();
+            ownerEc2.acceptTransitGatewayVpcAttachment(request -> request.transitGatewayAttachmentId(attachmentId));
 
             List<TransitGatewayRoute> routes = ownerEc2.searchTransitGatewayRoutes(request -> request
                     .transitGatewayRouteTableId(gateway.options().propagationDefaultRouteTableId())
@@ -156,6 +188,7 @@ class Ec2RamSharedTransitGatewayIntegrationTest {
             String attachmentId = consumerEc2.createTransitGatewayVpcAttachment(request -> request
                             .transitGatewayId(gateway.transitGatewayId()).vpcId(vpcId).subnetIds(subnetId))
                     .transitGatewayVpcAttachment().transitGatewayAttachmentId();
+            ownerEc2.acceptTransitGatewayVpcAttachment(request -> request.transitGatewayAttachmentId(attachmentId));
             String defaultTable = gateway.options().associationDefaultRouteTableId();
 
             assertEquals(List.of(attachmentId), ownerEc2.getTransitGatewayRouteTableAssociations(request -> request

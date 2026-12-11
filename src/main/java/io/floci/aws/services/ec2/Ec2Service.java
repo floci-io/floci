@@ -3402,7 +3402,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             TransitGateway gateway = getRequiredTransitGateway(region, transitGatewayId);
             // AWS refuses while anything is still attached, naming the attachments in the message.
             List<String> attached = allTransitGatewayVpcAttachments().stream()
-                    .filter(attachment -> !"deleted".equals(attachment.getState()))
+                    .filter(Ec2Service::holdsItsVpc)
                     .filter(attachment -> region.equals(attachment.getRegion()))
                     .filter(attachment -> transitGatewayId.equals(attachment.getTransitGatewayId()))
                     .map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId)
@@ -3644,31 +3644,53 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         attachment.setVpcId(vpcId);
         attachment.setVpcOwnerId(callerAccountId());
         attachment.setTransitGatewayOwnerId(gateway.getOwnerId());
-        // AWS reports pending and settles on available; nothing is slow locally, the same
-        // compression createTransitGateway applies.
-        attachment.setState("available");
         attachment.setSubnetIds(new ArrayList<>(subnetIds));
         attachment.setCreationTime(ISO_FMT.format(clock.instant()));
         attachment.setRegion(region);
         attachment.setOptions(resolveAttachmentOptions(requested));
-        // Both halves together: an association state without a table would be a shape AWS never
-        // serves, and the gateway's own validation keeps the pair in step.
-        if ("enable".equals(gateway.getOptions().getDefaultRouteTableAssociation())
-                && gateway.getOptions().getAssociationDefaultRouteTableId() != null) {
-            attachment.setAssociationRouteTableId(gateway.getOptions().getAssociationDefaultRouteTableId());
-            attachment.setAssociationState("associated");
-        }
         if (attachmentTags != null && !attachmentTags.isEmpty()) {
             attachment.setTags(new ArrayList<>(attachmentTags));
             putTags(region, attachmentId, new ArrayList<>(attachmentTags));
         }
-        transitGatewayVpcAttachments.put(key(region, attachmentId), attachment);
+        AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry =
+                new AccountAwareStorageBackend.AccountEntry<>(callerAccountId(), key(region, attachmentId), attachment);
+        // Another account's VPC waits for the gateway's owner to accept it unless the gateway accepts shared
+        // attachments on its own, which it doesn't by default; the owner's own VPC is accepted at once.
+        boolean ownersVpc = gateway.getOwnerId() == null || gateway.getOwnerId().equals(callerAccountId());
+        if (ownersVpc || "enable".equals(gateway.getOptions().getAutoAcceptSharedAttachments())) {
+            makeAvailable(region, gateway, entry);
+        } else {
+            attachment.setState("pendingAcceptance");
+            putAttachment(entry);
+        }
+        return attachment;
+    }
+
+    /**
+     * Makes an accepted attachment available, under the gateway's default association and propagation, and routes
+     * it. AWS reports pending and settles on available; nothing is slow locally, the same compression
+     * createTransitGateway applies.
+     */
+    private void makeAvailable(String region, TransitGateway gateway,
+                               AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry) {
+        TransitGatewayVpcAttachment attachment = entry.value();
+        attachment.setState("available");
+        // Both halves together: an association state without a table would be a shape AWS never
+        // serves, and the gateway's own validation keeps the pair in step.
+        if ("enable".equals(gateway.getOptions().getDefaultRouteTableAssociation())
+                && gateway.getOptions().getAssociationDefaultRouteTableId() != null
+                && attachment.getAssociationRouteTableId() == null) {
+            attachment.setAssociationRouteTableId(gateway.getOptions().getAssociationDefaultRouteTableId());
+            attachment.setAssociationState("associated");
+        }
+        putAttachment(entry);
         String propagationTableId = gateway.getOptions().getPropagationDefaultRouteTableId();
         if ("enable".equals(gateway.getOptions().getDefaultRouteTablePropagation()) && propagationTableId != null) {
-            storePropagation(callerAccountId(), region, propagationTableId, attachmentId, vpcId);
+            // In the account of the attachment, its VPC owner's, as enabling a propagation stores it.
+            storePropagation(entry.accountId(), region, propagationTableId, attachment.getTransitGatewayAttachmentId(),
+                    attachment.getVpcId());
         }
         updateTransitGatewayRouter(region, gateway.getTransitGatewayId());
-        return attachment;
     }
 
     private TransitGatewayRouteTablePropagation storePropagation(
@@ -3769,6 +3791,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         List<TransitGatewayVpcAttachment> all = transitGatewayVpcAttachments.scan(k -> true).stream()
                 .filter(attachment -> region.equals(attachment.getRegion()))
                 .collect(Collectors.toList());
+        // The owner of a gateway shared through RAM sees the attachments other accounts made to it, the ones waiting
+        // for it to accept them among them.
+        Set<String> ownedGateways = ownedTransitGateways(region).stream()
+                .map(TransitGateway::getTransitGatewayId).collect(Collectors.toSet());
+        if (!ownedGateways.isEmpty()) {
+            Set<String> own = all.stream().map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId)
+                    .collect(Collectors.toSet());
+            inRegionInEveryAccount(transitGatewayVpcAttachments, region, TransitGatewayVpcAttachment::getRegion)
+                    .stream()
+                    .filter(entry -> ownedGateways.contains(entry.value().getTransitGatewayId()))
+                    .filter(entry -> !own.contains(entry.value().getTransitGatewayAttachmentId()))
+                    .forEach(entry -> all.add(gatewayOwnersView(region, entry)));
+        }
         for (String attachmentId : attachmentIds) {
             if (all.stream().noneMatch(a -> a.getTransitGatewayAttachmentId().equals(attachmentId))) {
                 throw new AwsException("InvalidTransitGatewayAttachmentID.NotFound",
@@ -3807,6 +3842,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             TransitGatewayVpcAttachmentOptions changes) {
         synchronized (attachmentTopologyLock(region)) {
             TransitGatewayVpcAttachment attachment = getRequiredVpcAttachment(region, attachmentId);
+            // A rejected attachment can't be modified (AWS's attachment lifecycle).
+            requireAttachmentStateOtherThan(attachment, "rejected");
             List<String> subnetIds = new ArrayList<>(attachment.getSubnetIds());
             if (removeSubnetIds != null) {
                 for (String subnetId : removeSubnetIds) {
@@ -3861,6 +3898,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public TransitGatewayVpcAttachment deleteTransitGatewayVpcAttachment(String region, String attachmentId) {
         synchronized (attachmentTopologyLock(region)) {
             TransitGatewayVpcAttachment attachment = getRequiredVpcAttachment(region, attachmentId);
+            // A pending one can be deleted; a rejected one only ages out (AWS's attachment lifecycle).
+            requireAttachmentStateOtherThan(attachment, "rejected");
             // The gateway's owner may have propagated or routed it in its own route tables, another account's when
             // the gateway is shared through RAM.
             inRegionInEveryAccount(transitGatewayPropagations, region, TransitGatewayRouteTablePropagation::getRegion)
@@ -3891,6 +3930,92 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             updateTransitGatewayRouter(region, attachment.getTransitGatewayId());
             return attachment;
         }
+    }
+
+    /**
+     * The gateway's owner accepts another account's VPC attachment waiting for it, which then takes up the gateway's
+     * default association and propagation, as one accepted at creation does, and carries traffic.
+     */
+    public TransitGatewayVpcAttachment acceptTransitGatewayVpcAttachment(String region, String attachmentId) {
+        return settlePendingVpcAttachment(region, attachmentId, true);
+    }
+
+    /** The gateway's owner turns down another account's VPC attachment waiting for it; it never carries traffic. */
+    public TransitGatewayVpcAttachment rejectTransitGatewayVpcAttachment(String region, String attachmentId) {
+        return settlePendingVpcAttachment(region, attachmentId, false);
+    }
+
+    private TransitGatewayVpcAttachment settlePendingVpcAttachment(String region, String attachmentId,
+                                                                   boolean accept) {
+        synchronized (attachmentTopologyLock(region)) {
+            AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry =
+                    gatewayOwnersVpcAttachmentEntry(region, attachmentId);
+            TransitGatewayVpcAttachment attachment = entry.value();
+            if (!"pendingAcceptance".equals(attachment.getState())) {
+                throw attachmentInInvalidState(attachmentId, attachment.getState());
+            }
+            if (accept) {
+                makeAvailable(region, getRequiredTransitGateway(region, attachment.getTransitGatewayId()), entry);
+            } else {
+                attachment.setState("rejected");
+                putAttachment(entry);
+            }
+            return gatewayOwnersView(region, entry);
+        }
+    }
+
+    /**
+     * A VPC attachment to one of the caller's gateways, from any account: only the gateway's owner accepts or
+     * rejects. Anyone else, the VPC's owner included, is answered as though it did not exist, as
+     * {@link #acceptTransitGatewayPeeringAttachment} answers a requester.
+     */
+    private AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> gatewayOwnersVpcAttachmentEntry(
+            String region, String attachmentId) {
+        requirePeeringAttachmentIdForm(attachmentId);
+        Set<String> ownedGateways = ownedTransitGateways(region).stream()
+                .map(TransitGateway::getTransitGatewayId).collect(Collectors.toSet());
+        return entryInAnyAccount(transitGatewayVpcAttachments, callerAccountId(), key(region, attachmentId),
+                attachment -> ownedGateways.contains(attachment.getTransitGatewayId())
+                        && !"deleted".equals(attachment.getState()))
+                .orElseThrow(() -> peeringAttachmentNotFound(attachmentId));
+    }
+
+    /**
+     * An attachment as the gateway's owner sees it: another account's carries the owner's own tags, not the VPC
+     * owner's, as tags are each account's.
+     */
+    private TransitGatewayVpcAttachment gatewayOwnersView(
+            String region, AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry) {
+        TransitGatewayVpcAttachment attachment = entry.value();
+        if (callerAccountId().equals(entry.accountId())) {
+            return attachment;
+        }
+        TransitGatewayVpcAttachment view = new TransitGatewayVpcAttachment();
+        view.setTransitGatewayAttachmentId(attachment.getTransitGatewayAttachmentId());
+        view.setTransitGatewayId(attachment.getTransitGatewayId());
+        view.setVpcId(attachment.getVpcId());
+        view.setVpcOwnerId(vpcOwnerOf(entry));
+        view.setTransitGatewayOwnerId(attachment.getTransitGatewayOwnerId());
+        view.setState(attachment.getState());
+        view.setSubnetIds(new ArrayList<>(attachment.getSubnetIds()));
+        view.setCreationTime(attachment.getCreationTime());
+        view.setRegion(attachment.getRegion());
+        view.setOptions(attachment.getOptions());
+        view.setAssociationRouteTableId(attachment.getAssociationRouteTableId());
+        view.setAssociationState(attachment.getAssociationState());
+        view.setTags(new ArrayList<>(tagsOf(region, attachment.getTransitGatewayAttachmentId()).orElse(List.of())));
+        return view;
+    }
+
+    private static void requireAttachmentStateOtherThan(TransitGatewayVpcAttachment attachment, String state) {
+        if (state.equals(attachment.getState())) {
+            throw attachmentInInvalidState(attachment.getTransitGatewayAttachmentId(), state);
+        }
+    }
+
+    private static AwsException attachmentInInvalidState(String attachmentId, String state) {
+        return new AwsException("IncorrectState", "tgw-attach " + attachmentId + " is in invalid state " + state
+                + ".", 400);
     }
 
     /** The id's presence and form, which AWS checks ahead of a DryRun answered before the lookup. */
@@ -3990,8 +4115,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 throw peeringAttachmentNotFound(attachmentId);
             }
             if (!"pendingAcceptance".equals(attachment.getState())) {
-                throw new AwsException("IncorrectState", "tgw-attach " + attachmentId
-                        + " is in invalid state " + attachment.getState() + ".", 400);
+                throw attachmentInInvalidState(attachmentId, attachment.getState());
             }
             // The peer gateway was recorded unresolved at create, so anyone could have named someone
             // else's gateway with their own account as the peer. Accepting is where that is settled:
@@ -4855,11 +4979,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** Deleted attachments stay describable but hold nothing: no gateway, VPC, subnet or route table. */
+    /**
+     * Deleted and rejected attachments stay describable but hold nothing: no gateway, VPC, subnet or route table.
+     */
     private List<TransitGatewayVpcAttachment> liveVpcAttachments() {
         return transitGatewayVpcAttachments.scan(k -> true).stream()
-                .filter(attachment -> !"deleted".equals(attachment.getState()))
+                .filter(Ec2Service::holdsItsVpc)
                 .toList();
+    }
+
+    /**
+     * Whether an attachment still holds its gateway, VPC and subnets: a deleted one doesn't, nor a rejected one, which
+     * the gateway's owner turned down and which only ages out.
+     */
+    private static boolean holdsItsVpc(TransitGatewayVpcAttachment attachment) {
+        return !"deleted".equals(attachment.getState()) && !"rejected".equals(attachment.getState());
     }
 
     private TransitGatewayVpcAttachment getRequiredVpcAttachment(String region, String attachmentId) {
