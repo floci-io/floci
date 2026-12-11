@@ -602,7 +602,14 @@ launches nodes on AWS. Floci checks every 10 seconds.
   on a later pass. Floci touches only the claims labelled `app.kubernetes.io/managed-by: eks`. `kubectl get
   nodeclaims` shows the type, capacity type, zone, node and readiness, as Karpenter's columns do.
 - **Pool status.** Each pool's `status.resources` (`cpu`, `memory`, `pods`, `nodes`) and `status.nodes` say what its
-  joined nodes have, the sum of their capacity, as AWS shows them.
+  joined nodes have, the sum of their capacity, as AWS shows them. Its `status.conditions` are those Karpenter writes:
+  `ValidationSucceeded`, `NodeClassReady` (`False` with `NodeClassNotFound` while the pool's NodeClass doesn't exist)
+  and `Ready`, `True` when both are (else `False` with `UnhealthyDependents`), each with the pool's generation as its
+  `observedGeneration` and keeping its `lastTransitionTime` while its status stays, so tools that read a NodePool's
+  `Ready` condition, such as Argo CD's health check, see the pool ready. Floci doesn't run Karpenter's runtime
+  validation, so `ValidationSucceeded` is always `True`, and it doesn't write `NodeRegistrationHealthy`. Conditions of
+  other types on the pool stay as they are. The status is written only when it changes, against the pool's
+  `resourceVersion` as Floci read it, so a pool changed in between is written on the next pass.
 - **Removal.** Turning compute off terminates the cluster's Auto Mode instances and takes their nodes out of it.
   Deleting the cluster terminates them, waits up to a minute for them to finish terminating, as they hold the
   cluster security group deleted next (one that doesn't fails the delete, which can be retried), and deletes the
@@ -884,8 +891,9 @@ issuer's id. Floci's embedded DNS resolves it to the node's address in its subne
 on, for every client, as public DNS resolves a private endpoint's name on AWS ("resolved by public DNS servers to a
 private IP address from the VPC", [cluster endpoint access](https://docs.aws.amazon.com/eks/latest/userguide/cluster-endpoint.html));
 the API server answers on port 443 of that address, and its certificate names the host. So an instance or a pod in the
-cluster's VPC, or in a VPC peered with it whose route table routes to the cluster's (see
-[Traffic between peered VPCs](ec2.md#traffic-between-peered-vpcs)), reaches the API server by the endpoint's name
+cluster's VPC, or in a VPC peered with it or attached to the same transit gateway whose route table routes to the
+cluster's (see [Traffic between peered VPCs](ec2.md#traffic-between-peered-vpcs) and
+[Traffic through a transit gateway](ec2.md#traffic-through-a-transit-gateway)), reaches the API server by the endpoint's name
 when it resolves names through Floci's embedded DNS, as the containers Floci launches do.
 
 - **Which endpoint `describe-cluster` returns**: while private access is on, a caller in the cluster's VPC gets the
@@ -895,16 +903,22 @@ when it resolves names through Floci's embedded DNS, as the containers Floci lau
   applied from the host keeps working. Floci tells the caller's VPC from the address its request comes from, as its
   DNS does: an instance's, a task's or a cluster node's address in its subnet. An EC2 instance in another VPC of
   the cluster's Region gets the private endpoint too while the routes Floci programmed carry its traffic to the node
-  through a VPC peering connection, both ways: the instance's most specific route to the node's address and the
-  node's most specific route back to the instance's private address both go to the same active connection. Both
+  through a VPC peering connection or a transit gateway, both ways: the instance's most specific route to the node's
+  address and the node's most specific route back to the instance's private address both go to the same active
+  connection, or to the same transit gateway, which a route of the cluster's VPC goes to. Through a gateway, its
+  route tables must carry both ways too, as its router runs them (none while an update reconfigures it): the table associated with the
+  instance's VPC's attachment sends the node's address into the cluster's VPC's attachment, and the table associated
+  with that attachment sends the instance's address back (so in a hub-and-spoke layout an EC2 instance in the hub
+  VPC gets the private endpoints of the clusters in the spoke VPCs). Both
   sides' routes are the ones their last programming reported it set (from the instance's subnet's route table, and
   from the tables of the cluster's subnets), not what the tables give them: a route the programming skipped, or kept
   as the guest's own, isn't among them. While one is being programmed again after a route table change, after it
   stops, reboots, exits or starts again, when that programming fails or its output can't be read, and for the node
   after a delete or a replacement, even one that failed, until it starts again, it is taken to hold none. Any other caller
-  in a peered VPC gets the published endpoint: one whose routes miss either way, an ECS task, in which Floci programs
-  no routes, and a node of another EKS cluster, whose routes aren't looked up for this. The private endpoint's name
-  resolves for it all the same. `CreateCluster` and
+  in a peered or attached VPC gets the published endpoint: one whose routes miss either way, an ECS task, in which Floci programs
+  no routes, and a node of another EKS cluster, whose routes aren't looked up for this (a management cluster's
+  Argo CD, running on its node, among them). The private endpoint's name resolves for it all the same: a node of
+  another cluster given that name reaches the API server over the routes Floci programs in it. `CreateCluster` and
   `DeleteCluster` answer the same way. CloudFormation's `Endpoint` attribute is the published endpoint, since a
   stack's outputs are read from the host.
 - **When the cluster nodes don't resolve through Floci's DNS** (`floci.services.eks.embedded-dns: false`, or the
@@ -1282,6 +1296,7 @@ When a cluster is created in a VPC (`resourcesVpcConfig.vpcId` is specified) and
   - **Instance targets** (`InstanceId`): Resolved to the EC2 container bridge IP or private IP address on the shared Docker network.
   - **Network interface targets** (`NetworkInterfaceId`): Resolved to the ENI private IP address.
   - **VPC peering connection targets** (`VpcPeeringConnectionId`): Through the connection's router, over IP-in-IP, while the connection is active ([Traffic between peered VPCs](ec2.md#traffic-between-peered-vpcs)); left out otherwise.
+  - **Transit gateway targets** (`TransitGatewayId`): Through the gateway's router, over IP-in-IP, while the gateway has one on the cluster's VPC's network ([Traffic through a transit gateway](ec2.md#traffic-through-a-transit-gateway)); left out otherwise.
 - **Ignored and out-of-scope targets**:
   - The default route (`0.0.0.0/0`) is never overridden, preserving the container's external network reachability and Docker bridge routing.
   - Internet gateways (`igw-*`) and NAT gateways (`nat-*`) are out of scope because Docker networking already handles outbound traffic.

@@ -42,9 +42,12 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_
  * <h2>Deliberate deviations from real AWS</h2>
  * <ul>
  *   <li><strong>No authorization, only authentication.</strong> A valid signature from any known
- *       access key is accepted; {@code execute-api:Invoke} is not evaluated against the caller's
+ *       access key is accepted here; {@code execute-api:Invoke} is not evaluated against the caller's
  *       IAM policies or a resource policy. Floci's IAM policy evaluation is opt-in and off by
- *       default, so gating the data plane on it would make the common case unusable.</li>
+ *       default, so gating the data plane on it would make the common case unusable. With IAM
+ *       enforcement on, a REST API that has a resource policy authorizes the verified caller
+ *       afterwards, in {@link ExecuteApiResourcePolicy}; an API without one, and an HTTP API, still
+ *       authorize nobody.</li>
  *   <li><strong>The credential scope's region is not pinned</strong> to the API's region. Floci
  *       resolves a request's region <em>from</em> that scope, so pinning it would be circular.</li>
  *   <li>The well-known local-dev {@code test}/{@code test} credential pair is honoured, mirroring
@@ -93,15 +96,21 @@ public class ExecuteApiSigV4Authorizer {
      */
     public record CallerIdentity(String accessKey, String accountId, String userArn, String userId) {}
 
-    /** A {@code null} failure means authorized, mirroring the authorizer results in dispatch. */
-    public record Result(Failure failure, String detail, CallerIdentity identity) {
+    /**
+     * A {@code null} failure means authorized, mirroring the authorizer results in dispatch. {@code credential} is
+     * the credential whose signature verified ({@code accessKeyId/date/region/service/aws4_request}), read from
+     * the header or from the presigned query, whichever carried the signature; null on a rejection. A later check
+     * of this caller takes it from here: a presigned request may carry an {@code Authorization} header nothing
+     * verified.
+     */
+    public record Result(Failure failure, String detail, CallerIdentity identity, String credential) {
 
         public boolean authorized() {
             return failure == null;
         }
 
         static Result rejected(Failure failure, String detail) {
-            return new Result(failure, detail, null);
+            return new Result(failure, detail, null, null);
         }
     }
 
@@ -188,7 +197,7 @@ public class ExecuteApiSigV4Authorizer {
                 : uriInfo.getRequestUri().getRawPath();
         if (SigV4Canonicalization.signatureMatches(httpMethod, rawPath, canonicalQueryString, canonicalHeaders,
                 signed.signedHeaders(), payloadHash, signed.amzDate(), scope, secretKey, signed.signature())) {
-            return new Result(null, null, resolveIdentity(scope.accessKeyId()));
+            return new Result(null, null, resolveIdentity(scope.accessKeyId()), signed.credential());
         }
 
         LOG.debugv("execute-api SigV4 signature mismatch for accessKey={0}",

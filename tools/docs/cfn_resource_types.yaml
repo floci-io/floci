@@ -20,6 +20,7 @@ order:
   - AWS::Signer
   - AWS::IAM
   - AWS::Organizations
+  - AWS::SSO
   - AWS::SSM
   - AWS::KMS
   - AWS::SecretsManager
@@ -191,6 +192,7 @@ service_labels:
   AWS::SES: SES
   AWS::SQS: SQS
   AWS::SSM: SSM
+  AWS::SSO: IAM Identity Center
   AWS::Scheduler: EventBridge Scheduler
   AWS::SecretsManager: Secrets Manager
   AWS::ServiceDiscovery: Cloud Map

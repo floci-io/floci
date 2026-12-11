@@ -209,6 +209,70 @@ class CliBackendTest {
         assertEquals(errorCode, error.getErrorCode());
         assertEquals(status, error.getHttpStatus());
         assertEquals("boom", error.getMessage());
+        assertFalse(error instanceof CliThrottlingException, "an error without retryAfterSeconds has no retry headers");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"7, 7", "0, 0", "2147483647, 2147483647"})
+    void converse_carriesRetryAfterSecondsOnAThrottlingError(String value, int seconds) throws IOException {
+        CliBackend backend = backend("echo '{\"error\":{\"kind\":\"throttling\",\"message\":\"limit\","
+                + "\"retryAfterSeconds\":" + value + "}}'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        CliThrottlingException throttled = assertInstanceOf(CliThrottlingException.class, error);
+        assertEquals("ThrottlingException", throttled.getErrorCode());
+        assertEquals(429, throttled.getHttpStatus());
+        assertEquals("limit", throttled.getMessage());
+        assertEquals(seconds, throttled.retryAfterSeconds());
+    }
+
+    @Test
+    void converse_treatsANullRetryAfterSecondsAsAbsent() throws IOException {
+        CliBackend backend = backend(
+                "echo '{\"error\":{\"kind\":\"throttling\",\"message\":\"limit\",\"retryAfterSeconds\":null}}'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals(429, error.getHttpStatus());
+        assertFalse(error instanceof CliThrottlingException, "a null retryAfterSeconds has no retry headers");
+    }
+
+    @Test
+    void converse_ignoresRetryAfterSecondsOnAnErrorThatIsNotThrottling() throws IOException {
+        CliBackend backend = backend(
+                "echo '{\"error\":{\"kind\":\"unavailable\",\"message\":\"down\",\"retryAfterSeconds\":5}}'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals(503, error.getHttpStatus());
+        assertFalse(error instanceof CliThrottlingException, "only throttling carries retry headers");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"1.5", "-1", "\"5\""})
+    void converse_ignoresAMalformedRetryAfterSecondsOnAnErrorThatIsNotThrottling(String value) throws IOException {
+        CliBackend backend = backend("echo '{\"error\":{\"kind\":\"unavailable\",\"message\":\"down\","
+                + "\"retryAfterSeconds\":" + value + "}}'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals("ServiceUnavailableException", error.getErrorCode());
+        assertEquals(503, error.getHttpStatus());
+        assertEquals("down", error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"-1", "1.5", "\"5\"", "true", "2147483648", "{}"})
+    void converse_rejectsARetryAfterSecondsThatIsNotANonNegativeInteger(String value) throws IOException {
+        CliBackend backend = backend("echo '{\"error\":{\"kind\":\"throttling\",\"message\":\"limit\","
+                + "\"retryAfterSeconds\":" + value + "}}'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(MODEL_ID, request()));
+
+        assertEquals("ModelErrorException", error.getErrorCode());
+        assertEquals(424, error.getHttpStatus());
+        assertThat(error.getMessage(), containsString("retryAfterSeconds"));
     }
 
     @Test
@@ -560,6 +624,76 @@ class CliBackendTest {
 
         assertEquals(429, error.getHttpStatus());
         assertEquals("ThrottlingException", error.getErrorCode());
+    }
+
+    @Test
+    void converseStream_carriesRetryAfterSecondsOnAThrottlingErrorBeforeTheFirstContent() throws IOException {
+        CliBackend backend = backend(
+                "echo '{\"error\":{\"kind\":\"throttling\",\"message\":\"limit\",\"retryAfterSeconds\":7}}'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converseStream(MODEL_ID, request()));
+
+        CliThrottlingException throttled = assertInstanceOf(CliThrottlingException.class, error);
+        assertEquals(429, throttled.getHttpStatus());
+        assertEquals(7, throttled.retryAfterSeconds());
+    }
+
+    @Test
+    void converseStream_sendsAThrottlingStreamExceptionWithRetryAfterSecondsAfterTheFirstContent() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
+                echo '{"error":{"kind":"throttling","message":"limit","retryAfterSeconds":7}}'
+                """);
+
+        List<Frame> frames = stream(backend);
+
+        Frame last = frames.get(frames.size() - 1);
+        assertEquals("exception", last.messageType());
+        assertEquals("throttlingException", last.type());
+        assertEquals("limit", last.payload().path("message").stringValue());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"1.5", "-1", "\"5\""})
+    void converseStream_ignoresAMalformedRetryAfterSecondsOnAnEarlyErrorThatIsNotThrottling(String value)
+            throws IOException {
+        CliBackend backend = backend("echo '{\"error\":{\"kind\":\"unavailable\",\"message\":\"down\","
+                + "\"retryAfterSeconds\":" + value + "}}'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converseStream(MODEL_ID, request()));
+
+        assertEquals("ServiceUnavailableException", error.getErrorCode());
+        assertEquals(503, error.getHttpStatus());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"1.5", "-1", "\"5\""})
+    void converseStream_ignoresAMalformedRetryAfterSecondsOnAStreamErrorThatIsNotThrottling(String value)
+            throws IOException {
+        CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}'\n"
+                + "echo '{\"error\":{\"kind\":\"unavailable\",\"message\":\"down\",\"retryAfterSeconds\":"
+                + value + "}}'\n");
+
+        List<Frame> frames = stream(backend);
+
+        Frame last = frames.get(frames.size() - 1);
+        assertEquals("exception", last.messageType());
+        assertEquals("serviceUnavailableException", last.type());
+        assertEquals("down", last.payload().path("message").stringValue());
+    }
+
+    @Test
+    void converseStream_sendsAStreamExceptionForAMalformedRetryAfterSecondsAfterTheFirstContent() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
+                echo '{"error":{"kind":"throttling","message":"limit","retryAfterSeconds":-1}}'
+                """);
+
+        List<Frame> frames = stream(backend);
+
+        Frame last = frames.get(frames.size() - 1);
+        assertEquals("modelStreamErrorException", last.type());
+        assertThat(last.payload().path("message").stringValue(), containsString("retryAfterSeconds"));
     }
 
     @Test

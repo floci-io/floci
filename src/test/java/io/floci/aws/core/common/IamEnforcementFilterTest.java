@@ -45,6 +45,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.core.JacksonException;
 
@@ -61,9 +62,11 @@ import java.util.Optional;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -3103,6 +3106,153 @@ class IamEnforcementFilterTest {
                 eq("s3:ListBucket"),
                 eq("arn:aws:s3:::partner-bucket"),
                 sameContext(expected));
+    }
+
+    private static final String METHOD_ARN = "arn:aws:execute-api:us-east-1:111122223333:abc123/v1/GET/open";
+    private static final String METHOD_POLICY = """
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*",
+              "Action":"execute-api:Invoke","Resource":"arn:aws:execute-api:us-east-1:111122223333:abc123/*"}]}""";
+    private static final Map<String, List<String>> SOURCE_IP = Map.of("aws:SourceIp", List.of("203.0.113.9"));
+
+    @ParameterizedTest
+    @EnumSource(value = ResourcePolicyDecision.class, names = {"ALLOW", "EXPLICIT_DENY", "NEUTRAL"})
+    void anAnonymousCallerGetsWhatTheResourcePolicyDecides(ResourcePolicyDecision decided) {
+        when(evaluator.evaluateResourcePolicyFor(eq(List.of(METHOD_POLICY)), any(), eq("execute-api:Invoke"),
+                eq(METHOD_ARN), any())).thenReturn(decided);
+        IamEnforcementFilter filter = filterWithPolicy(METHOD_POLICY, "111122223333");
+
+        assertEquals(decided, filter.anonymousCallerDecision("execute-api:Invoke", METHOD_ARN, SOURCE_IP));
+        assertEquals(decided == ResourcePolicyDecision.ALLOW,
+                filter.allowsAnonymousCaller("execute-api:Invoke", METHOD_ARN, SOURCE_IP));
+
+        ArgumentCaptor<RequestPrincipal> principal = ArgumentCaptor.captor();
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator, times(2)).evaluateResourcePolicyFor(any(), principal.capture(), any(), any(),
+                context.capture());
+        assertEquals(RequestPrincipal.anonymous(), principal.getValue());
+        assertEquals(List.of("203.0.113.9"), context.getValue().get("aws:SourceIp"));
+        assertEquals(List.of("111122223333"), context.getValue().get("aws:ResourceAccount"));
+        // Catches: a caller no credential names given a principal, or a transport the request never showed
+        assertFalse(context.getValue().containsKey("aws:PrincipalArn"));
+        assertFalse(context.getValue().containsKey("aws:PrincipalAccount"));
+        assertFalse(context.getValue().containsKey("aws:SecureTransport"));
+    }
+
+    @Test
+    void anAnonymousCallerOfAResourceWithoutAPolicyHasNoAllow() {
+        IamEnforcementFilter filter = newFilter();
+
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                filter.anonymousCallerDecision("execute-api:Invoke", METHOD_ARN, SOURCE_IP));
+        assertFalse(filter.allowsAnonymousCaller("execute-api:Invoke", METHOD_ARN, SOURCE_IP));
+        verify(evaluator, never()).evaluateResourcePolicyFor(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anAnonymousCallerIsAllowedWithEnforcementOff() {
+        when(iamConfig.enforcementEnabled()).thenReturn(false);
+        IamEnforcementFilter filter = filterWithPolicy(METHOD_POLICY, "111122223333");
+
+        assertEquals(ResourcePolicyDecision.ALLOW,
+                filter.anonymousCallerDecision("execute-api:Invoke", METHOD_ARN, SOURCE_IP));
+        assertTrue(filter.allowsAnonymousCaller("execute-api:Invoke", METHOD_ARN, SOURCE_IP));
+        verify(evaluator, never()).evaluateResourcePolicyFor(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aSignedCallerAPolicyRefusesIsReturnedAsTheCallerAndThePolicyTypeThatRefusedIt() {
+        String auth = signedForExecuteApi("ASIAROLEB");
+        String sessionArn = "arn:aws:sts::111122223333:assumed-role/role-b/session";
+        String roleArn = "arn:aws:iam::111122223333:role/role-b";
+        when(iamService.resolveCallerArns("ASIAROLEB")).thenReturn(Optional.of(new CallerArns(sessionArn, roleArn)));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("execute-api:Invoke"),
+                eq(METHOD_ARN), any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+        IamEnforcementFilter filter = filterWithPolicy(METHOD_POLICY, "111122223333");
+
+        IamEnforcementFilter.CallerRefusal refusal =
+                filter.signedCallerRefusal(auth, "execute-api:Invoke", METHOD_ARN, SOURCE_IP).orElseThrow();
+
+        String reason = "because no identity-based policy allows the execute-api:Invoke action";
+        assertEquals(sessionArn, refusal.callerArn());
+        assertEquals(reason, refusal.reason());
+        assertEquals("User: " + sessionArn + " is not authorized to perform: execute-api:Invoke on resource: \""
+                + METHOD_ARN + "\" " + reason, refusal.message());
+        // Catches: the throwing form worded or coded differently once it reads the returned refusal
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> filter.authorizeSignedCaller(auth, "execute-api:Invoke", METHOD_ARN, SOURCE_IP));
+        assertEquals("AccessDenied", thrown.getErrorCode());
+        assertEquals(403, thrown.getHttpStatus());
+        assertEquals(refusal.message(), thrown.getMessage());
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.captor();
+        verify(evaluator, times(2)).evaluateResolvedResourcePolicy(any(), any(),
+                eq(ResourceAccountRelationship.SAME_ACCOUNT), any(), any(), context.capture());
+        assertEquals(List.of("203.0.113.9"), context.getValue().get("aws:SourceIp"));
+        // The message names the session, and a policy's aws:PrincipalArn is the role it assumed
+        assertEquals(List.of(roleArn), context.getValue().get("aws:PrincipalArn"));
+        assertFalse(context.getValue().containsKey("aws:SecureTransport"));
+    }
+
+    @Test
+    void aSignedCallerThePoliciesAllowHasNoRefusal() {
+        String auth = signedForExecuteApi("ASIAROLEA");
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("execute-api:Invoke"),
+                eq(METHOD_ARN), any())).thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        IamEnforcementFilter filter = filterWithPolicy(METHOD_POLICY, "111122223333");
+
+        assertTrue(filter.signedCallerRefusal(auth, "execute-api:Invoke", METHOD_ARN, SOURCE_IP).isEmpty());
+        filter.authorizeSignedCaller(auth, "execute-api:Invoke", METHOD_ARN, SOURCE_IP);
+        verify(evaluator, times(2)).evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aSignedCallerWhoseCredentialCannotBeCheckedIsThrownNotReturned() {
+        IamEnforcementFilter filter = filterWithPolicy(METHOD_POLICY, "111122223333");
+
+        AwsException unsigned = assertThrows(AwsException.class,
+                () -> filter.signedCallerRefusal(null, "execute-api:Invoke", METHOD_ARN, SOURCE_IP));
+        assertEquals("MissingAuthenticationTokenException", unsigned.getErrorCode());
+
+        String forAnotherService = signedForExecuteApi("ASIAROLEB").replace("/execute-api/", "/lambda/");
+        AwsException wrongScope = assertThrows(AwsException.class,
+                () -> filter.signedCallerRefusal(forAnotherService, "execute-api:Invoke", METHOD_ARN, SOURCE_IP));
+        assertEquals("InvalidSignatureException", wrongScope.getErrorCode());
+        verify(evaluator, never()).evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aSignedCallerHasNoRefusalWithEnforcementOff() {
+        when(iamConfig.enforcementEnabled()).thenReturn(false);
+
+        assertTrue(newFilter().signedCallerRefusal(null, "execute-api:Invoke", METHOD_ARN, SOURCE_IP).isEmpty());
+    }
+
+    /** A header signed for execute-api by a session key IAM knows, of account 111122223333, holding no policy. */
+    private String signedForExecuteApi(String akid) {
+        when(accountResolver.extractAccessKeyId(anyString())).thenReturn(akid);
+        when(sessionAccountLookup.resolveAccountId(akid)).thenReturn(Optional.of("111122223333"));
+        when(iamService.isKnownAccessKey(akid)).thenReturn(true);
+        when(iamService.resolveCallerContext(eq(akid), any())).thenReturn(CallerContext.of(List.of()));
+        return "AWS4-HMAC-SHA256 Credential=" + akid + "/20260629/us-east-1/execute-api/aws4_request, "
+                + "SignedHeaders=host;x-amz-date, Signature=abc";
+    }
+
+    /** Builds a filter whose only resource-policy provider supplies the given policy and owner for every ARN. */
+    private IamEnforcementFilter filterWithPolicy(String document, String ownerAccountId) {
+        ResourcePolicyProvider provider = (scope, arn) ->
+                List.of(new ResourcePolicyProvider.ResourcePolicy(document, ownerAccountId));
+        @SuppressWarnings("unchecked")
+        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
+        when(providers.isUnsatisfied()).thenReturn(false);
+        when(providers.iterator()).thenAnswer(invocation -> List.of(provider).iterator());
+        @SuppressWarnings("unchecked")
+        Instance<ScpProvider> scpProvider = mock(Instance.class);
+        when(scpProvider.isResolvable()).thenReturn(false);
+        return new IamEnforcementFilter(
+                config, accountResolver, iamService, evaluator, actionRegistry, arnBuilder,
+                requestContext, conditionContextResolver,
+                mock(CloudTrailService.class),
+                mock(CurrentVertxRequest.class),
+                catalog, scpProvider, sessionAccountLookup, providers);
     }
 
     /** Builds a filter whose only resource-policy provider reports the given bucket owner. */

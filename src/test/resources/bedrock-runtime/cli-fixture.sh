@@ -11,6 +11,9 @@ case "$request" in
   *'"modelId":"cli-throttled"'*)
     echo '{"error":{"kind":"throttling","message":"Usage limit reached"}}'
     ;;
+  *'"modelId":"cli-throttled-retry"'*)
+    echo '{"error":{"kind":"throttling","message":"Usage limit reached","retryAfterSeconds":7}}'
+    ;;
   *'"modelId":"cli-crash"'*)
     echo 'session expired' >&2
     exit 2

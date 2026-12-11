@@ -1822,9 +1822,7 @@ class PostgresProtocolHandlerTest {
                             // What PostgreSQL reports after RESET SESSION AUTHORIZATION and
                             // friends hand the session back to the connection's master role.
                             writeParameterStatus(out, "session_authorization", "masteruser");
-                            writeParameterStatus(out, "is_superuser", "on");
-                            writeCommandComplete(out, "RESET");
-                            writeReadyForQuery(out);
+                            assertEquals(-1, in.read(), "the role change must close the backend session");
                         });
                 return null;
             });

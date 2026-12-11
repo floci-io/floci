@@ -3,7 +3,7 @@
 **Protocol:** JSON 1.1 (`X-Amz-Target: com.amazonaws.cloudtrail.v20131101.CloudTrail_20131101.*`)
 **Endpoint:** `POST http://localhost:4566/`
 
-Floci emulates a CloudTrail trail's full life cycle and emits S3 data and management events, IAM API calls
+Floci emulates a CloudTrail trail's full life cycle and emits S3 data and management events, IAM and STS API calls
 and selected Secrets Manager management writes to the trail's destination bucket as gzipped JSON log files at the
 AWS-shaped key path:
 
@@ -207,6 +207,51 @@ refused.
 
 How each member is typed, which members are sensitive and each error's shape name are read from
 `iam-cloudtrail-shapes.json`, which `make aws-data-sync` generates from the pinned botocore.
+
+## STS Coverage
+
+Every STS API call is recorded as a management event, as CloudTrail
+["logs all authenticated API requests to IAM and AWS STS API operations"](https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html):
+one STS ran, one STS refused, and, with `floci.services.iam.enforcement-enabled`, one IAM enforcement refused.
+
+- `eventSource` is `sts.amazonaws.com`. A request to a Regional endpoint is recorded in the Region it was signed for,
+  and reaches the trails of that Region whatever their `IncludeGlobalServiceEvents`. A request whose `Host` is the
+  partition's global endpoint (`sts.amazonaws.com`) is recorded in that endpoint's signing Region (`us-east-1` in
+  `aws`) as a global service event, which only a trail with `IncludeGlobalServiceEvents` records: "AWS CloudTrail
+  logs for requests made to the AWS STS global endpoint will be sent to the US East (N. Virginia) Region".
+- `readOnly` and `responseElements` follow the
+  [IAM User Guide's table](https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html#cloudtrail-integration_signin-tempcreds):
+  `AssumeRole`, `AssumeRoleWithSAML` and `AssumeRoleWithWebIdentity` are read-only and carry the call's result;
+  `AssumeRoot`, `GetFederationToken` and `GetSessionToken` are not read-only and carry it too. `GetWebIdentityToken`
+  is not read-only. Any other call (`GetCallerIdentity`, `GetAccessKeyInfo`, `DecodeAuthorizationMessage`) is
+  read-only with `"responseElements": null`.
+- `requestParameters` and `responseElements` hold the request's members and the call's result, named with a lower
+  first letter and typed as botocore's STS model types them (`"durationSeconds": 900`,
+  `tags: [{"key": ..., "value": ...}]`, `"sessionTokenSize": 1428`). A member the model marks sensitive (the SAML
+  assertion, the web identity token, a trade-in token, `secretAccessKey`) is left out, and so is the MFA code
+  (`tokenCode`), which the guide's records leave out beside the `serialNumber` they keep. A credential's `expiration`
+  is written as the guide's records write it (`Feb 12, 2025, 11:16:48 PM`).
+- A successful call records `additionalEventData.RequestDetails`: `endpointType` (`global` for a request to the
+  global endpoint, `regional` otherwise) and `awsServingRegion`. It also records `ExtendedRequestId` as current
+  CloudTrail records carry it, which AWS does not document: the base64 of
+  `1:<region>:S:<epoch milliseconds>:<R or G>:<8 letters or digits>`, `G` for the global endpoint.
+  `AssumeRoleWithWebIdentity` adds `identityProviderConnectionVerificationMethod`, and `AssumeRoleWithSAML` records
+  the assertion's `sAMLAssertionID` and the session's `roleSessionName` rather than the assertion.
+- `AssumeRole`, `AssumeRoleWithSAML` and `AssumeRoleWithWebIdentity` carry the role in `resources`
+  (`AWS::IAM::Role`), and `AssumeRoleWithSAML` the SAML provider too.
+- `AssumeRoleWithSAML` and `AssumeRoleWithWebIdentity` name their caller as a `SAMLUser` or a `WebIdentityUser`, the
+  latter under the ARN of the IAM OIDC identity provider of the role's account that vouched for the token, else under
+  the issuer's name (`accounts.google.com`), as the
+  [userIdentity reference](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html#STS-API-SAML-WIF)
+  gives its `identityProvider` and `principalId`. They are recorded once STS accepted the assertion or the token; the guide says some non-authenticated STS requests "might
+  not be logged". They are recorded in the account of the role, in its event history and its trails, as the guide's
+  table gives the caller's account as "n/a" and its examples' `recipientAccountId` is the role's account.
+- An error is recorded under the code STS answered with. A refused call (`AccessDenied`) is recorded with its message
+  and request ID, `"requestParameters": null` and no `resources`; any other error keeps the request's members.
+- `sourceIPAddress` is the address the request came from and `userAgent` its `User-Agent`. Like every management
+  event, an STS call also reaches the account's event history, whether or not a trail records it.
+- Not recorded yet: a refused or invalid `AssumeRoleWithSAML` or `AssumeRoleWithWebIdentity`, a successful
+  `GetWebIdentityToken` (its refusals are recorded), and `GetDelegatedAccessToken`.
 
 ## Management Write Coverage
 

@@ -309,6 +309,57 @@ class ApiGatewayVpcLinkAndCachingTest {
     }
 
     @Test
+    void aGreedyPathParameterSeparatesEntries() {
+        backendHits.set(0);
+        String apiId = given().contentType(ContentType.JSON)
+                .body("{\"name\":\"cache-greedy\"}")
+                .when().post("/restapis").then().statusCode(201).extract().path("id");
+        createdApis.add(apiId);
+        String rootId = given().when().get("/restapis/" + apiId + "/resources")
+                .then().statusCode(200).extract().path("item[0].id");
+        String resourceId = given().contentType(ContentType.JSON)
+                .body("{\"pathPart\":\"{proxy+}\"}")
+                .when().post("/restapis/" + apiId + "/resources/" + rootId)
+                .then().statusCode(201).extract().path("id");
+        given().contentType(ContentType.JSON)
+                .body("{\"authorizationType\":\"NONE\","
+                        + "\"requestParameters\":{\"method.request.path.proxy\":true}}")
+                .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET")
+                .then().statusCode(201);
+        // The cache key AWS's own proxy-resource examples declare.
+        given().contentType(ContentType.JSON)
+                .body("{\"type\":\"HTTP_PROXY\",\"httpMethod\":\"GET\","
+                        + "\"uri\":\"http://127.0.0.1:" + backendPort + "/{proxy}\","
+                        + "\"requestParameters\":{\"integration.request.path.proxy\":\"method.request.path.proxy\"},"
+                        + "\"cacheKeyParameters\":[\"method.request.path.proxy\"]}")
+                .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET/integration")
+                .then().statusCode(201);
+        String deploymentId = given().contentType(ContentType.JSON).body("{}")
+                .when().post("/restapis/" + apiId + "/deployments")
+                .then().statusCode(201).extract().path("id");
+        given().contentType(ContentType.JSON)
+                .body("{\"stageName\":\"test\",\"deploymentId\":\"" + deploymentId + "\","
+                        + "\"cacheClusterEnabled\":true}")
+                .when().post("/restapis/" + apiId + "/stages")
+                .then().statusCode(201);
+        given().contentType(ContentType.JSON)
+                .body("{\"patchOperations\":["
+                        + "{\"op\":\"replace\",\"path\":\"/~1{proxy+}/GET/caching/enabled\",\"value\":\"true\"}]}")
+                .when().patch("/restapis/" + apiId + "/stages/test")
+                .then().statusCode(200);
+
+        given().when().get("/execute-api/" + apiId + "/test/orders/1")
+                .then().statusCode(200).body("hit", equalTo(1));
+        given().when().get("/execute-api/" + apiId + "/test/orders/1")
+                .then().statusCode(200).body("hit", equalTo(1));
+        // Another greedy path is another value of the cache key, so another entry.
+        given().when().get("/execute-api/" + apiId + "/test/orders/2")
+                .then().statusCode(200).body("hit", equalTo(2));
+
+        assertEquals(2, backendHits.get(), "orders/1 should be cached, orders/2 should miss");
+    }
+
+    @Test
     void aSharedCacheNamespaceLetsTwoResourcesReturnTheSameCachedData() {
         backendHits.set(0);
         String apiId = createTwoResourceApi("cache-shared-ns", "reports");

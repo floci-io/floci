@@ -1035,7 +1035,12 @@ public class AslExecutor {
         // Registered after the input template resolved, so a template failure leaves no token behind.
         CompletableFuture<JsonNode> tokenFuture = needsToken ? sfnService.get().registerPendingToken(taskToken,
                 AwsArnUtils.parse(sm.getStateMachineArn()).accountId(),
-                isActivity ? effectiveResource : sm.getStateMachineArn()) : null;
+                isActivity ? effectiveResource : sm.getStateMachineArn(),
+                JsonNodes.asText(context.path("Execution").path("Id"), null)) : null;
+        CompletableFuture<Long> activityPickup = isActivity && needsToken
+                ? sfnService.get().activityPickup(taskToken) : null;
+        CompletableFuture<Long> activityPickupClock = activityPickup != null
+                ? activityPickup.thenApply(pickedUpAt -> nanoTime.getAsLong()) : null;
         TaskEventProfile profile = taskEventProfile(resource, isActivity);
         JsonNode taskResult;
         // Read before the scheduled event is built, so a large input or a slow history callback
@@ -1043,7 +1048,9 @@ public class AslExecutor {
         long taskDeadlineNanos = taskDeadlineNanos(stateDef);
         try {
             addTaskScheduledEvent(chain, profile, stateDef, effectiveInput, sm, scheduledCredentials);
-            addTaskStartedEvent(chain, profile);
+            if (!isActivity || !needsToken) {
+                addTaskStartedEvent(chain, profile);
+            }
             try {
                 String taskAccount = null;
                 if (mockedInvocation == null && credentials != null && routedTask) {
@@ -1051,6 +1058,9 @@ public class AslExecutor {
                 }
                 if (mockedInvocation == null) {
                     NestedTaskCredentials.validateTarget(resource, effectiveInput, sm, taskAccount);
+                }
+                if (tokenFuture != null && tokenFuture.isCompletedExceptionally()) {
+                    awaitToken(tokenFuture, stateDef, taskToken, executionDeadlineNanos, taskDeadlineNanos);
                 }
                 JsonNode resourceInput = effectiveInput;
                 String resourceToken = taskToken;
@@ -1066,8 +1076,35 @@ public class AslExecutor {
                                         AwsArnUtils.parse(sm.getStateMachineArn()).accountId(),
                                         () -> addTaskSubmittedEvent(chain, profile, jobResponse))));
                 if (tokenFuture != null) {
+                    long waitDeadlineNanos = taskDeadlineNanos;
+                    if (activityPickupClock != null && awaitActivityPickup(activityPickupClock, tokenFuture,
+                            taskToken, executionDeadlineNanos)) {
+                        TokenWait execution = sfnService.get().expirePendingToken(taskToken, nanoTime.getAsLong(),
+                                executionDeadlineNanos, Long.MAX_VALUE, 0);
+                        if (execution.timeout() == TokenTimeout.CLAIMED
+                                && execution.result().failure() instanceof ExecutionAbortedException) {
+                            throw new ExecutionAbortedException();
+                        }
+                        if (executionDeadlineNanos != Long.MAX_VALUE
+                                && activityPickupClock.join() >= executionDeadlineNanos) {
+                            tokenFuture.cancel(true);
+                            throw new ExecutionTimedOutException();
+                        }
+                        addTaskStartedEvent(chain, profile);
+                        if (execution.timeout() == TokenTimeout.EXECUTION) {
+                            tokenFuture.cancel(true);
+                            throw new ExecutionTimedOutException();
+                        }
+                        if (execution.timeout() == TokenTimeout.TASK && !tokenFuture.isDone()) {
+                            throw new TaskTimedOutException("States.Timeout");
+                        }
+                        // Translate the real pickup instant into the executor's clock, which may be
+                        // overridden by a deterministic test clock.
+                        long elapsedNanos = Math.max(0, System.nanoTime() - activityPickup.getNow(0L));
+                        waitDeadlineNanos = taskDeadlineNanos(stateDef) - elapsedNanos;
+                    }
                     taskResult = awaitToken(tokenFuture, stateDef, taskToken, executionDeadlineNanos,
-                            taskDeadlineNanos);
+                            waitDeadlineNanos);
                 }
             } catch (ExecutionTimedOutException e) {
                 // The state machine's TimeoutSeconds budget ran out while this task was waiting. AWS
@@ -1166,6 +1203,38 @@ public class AslExecutor {
                 "No mocked response defined for attempt " + responseIndex + " of state '" + stateName + "'");
     }
 
+    /** Waits for an Activity worker while only the state machine's deadline is running. */
+    private boolean awaitActivityPickup(CompletableFuture<Long> pickup, CompletableFuture<JsonNode> result,
+                                        String taskToken, long executionDeadlineNanos) throws Exception {
+        CompletableFuture<Object> wake = CompletableFuture.anyOf(pickup, result);
+        while (true) {
+            try {
+                if (executionDeadlineNanos == Long.MAX_VALUE) {
+                    wake.get();
+                } else {
+                    wake.get(executionDeadlineNanos - nanoTime.getAsLong(), TimeUnit.NANOSECONDS);
+                }
+                return pickup.isDone();
+            } catch (ExecutionException e) {
+                // Service reset or an early callback is handled by awaitToken below.
+                return pickup.isDone();
+            } catch (TimeoutException e) {
+                TokenWait decision = sfnService.get().expirePendingToken(taskToken, nanoTime.getAsLong(),
+                        executionDeadlineNanos, Long.MAX_VALUE, 0);
+                if (decision.timeout() == TokenTimeout.CLAIMED) {
+                    return pickup.isDone();
+                }
+                if (decision.timeout() == TokenTimeout.EXECUTION) {
+                    result.cancel(true);
+                    throw new ExecutionTimedOutException();
+                }
+                if (decision.timeout() == TokenTimeout.TASK) {
+                    return pickup.isDone();
+                }
+            }
+        }
+    }
+
     /**
      * Waits for the worker to answer the task token under the two independent bounds AWS enforces:
      * {@code TimeoutSeconds} is the whole wait, and {@code HeartbeatSeconds} is the longest gap
@@ -1173,9 +1242,8 @@ public class AslExecutor {
      * clock ends the state as a {@link TaskTimedOutException}: the error is {@code States.Timeout}
      * and there is no cause.
      *
-     * <p>Both clocks start when the task is scheduled. AWS starts TimeoutSeconds when a worker
-     * picks the task up, which is the instant it emits ActivityStarted; Floci emits that event at
-     * schedule time, so there is no later instant to anchor on here.
+     * <p>Callback tasks start both clocks at scheduling. Activity tasks enter here only after a
+     * worker receives their token, so their clocks start at that pickup.
      */
     JsonNode awaitToken(CompletableFuture<JsonNode> future, JsonNode stateDef, String taskToken,
                                 long executionDeadlineNanos, long timeoutDeadlineNanos) throws Exception {
@@ -1206,6 +1274,9 @@ public class AslExecutor {
             }
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
+            if (cause instanceof ExecutionAbortedException aborted) {
+                throw aborted;
+            }
             if (cause instanceof FailStateException fse) {
                 throw fse;
             }
