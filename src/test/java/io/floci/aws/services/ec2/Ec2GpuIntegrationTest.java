@@ -2,7 +2,6 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.testing.ContainerBackedEc2Profile;
 import io.floci.aws.testing.EnforcementFixtures;
-import io.floci.aws.testing.GpuFixtures;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -22,7 +21,6 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
@@ -61,8 +59,8 @@ class Ec2GpuIntegrationTest {
         // No container outlives an instance here, so a terminated one holds no device. In a
         // hardware run this class shares the one allowed device with Ec2GpuDockerIntegrationTest,
         // which a terminated instance of this class must not keep from it.
-        GpuFixtures.terminateFreesGpuDevices(containerManager);
-        when(containerManager.releaseGpuDevicesOfLeftover(any())).thenReturn(true);
+        Ec2GpuFixtures.terminateFreesGpuDevices(containerManager);
+        Ec2GpuFixtures.leftoverContainerIsRemoved(containerManager);
     }
 
     /**

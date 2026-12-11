@@ -78,7 +78,7 @@ floci:
 | --- | --- |
 | `enabled` | Off by default. While off, every training container is CPU-only, exactly as before. |
 | `mode` | How the request reaches the daemon. `cdi` names [Container Device Interface](https://github.com/cncf-tags/container-device-interface) devices, `device-ids` uses daemon device ids, and `count` asks for a number and lets the daemon choose. |
-| `devices` | The devices Floci may use, for `cdi` and `device-ids`. Unset allows none, so a shared machine does not hand over every GPU by default. Name every device the same way, all by index or all by UUID: a list that mixes them could name one card twice, which would count it as two, and is refused. Ignored by `count`. |
+| `devices` | The devices Floci may use, for `cdi` and `device-ids`. Unset allows none, so a shared machine does not hand over every GPU by default. Name every device the same way, all by index or all by GPU UUID: a list that mixes them could name one card twice, which would count it as two, and is refused, as is one that mixes whole cards with slices of cards (`MIG-` UUIDs) or writes one index two ways (`0` and `00`). Ignored by `count`. |
 
 EC2 instances have settings of their own under `floci.services.ec2.gpu`, so enabling one service never hands GPUs to the other (see [EC2 GPU instance types](ec2.md#gpu-instance-types)).
 

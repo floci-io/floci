@@ -165,11 +165,34 @@ class GpuDeviceSelectionTest {
     }
 
     @Test
+    void aCardAndASliceOfACardAreNotListedTogetherAsTheSliceCanBeOfThatCard() {
+        GpuDeviceSelection.UnavailableException thrown = assertThrows(GpuDeviceSelection.UnavailableException.class,
+                () -> GpuDeviceSelection.select(gpu(GpuRequestMode.CDI,
+                        List.of("nvidia.com/gpu=GPU-aaaaaaaa", "nvidia.com/gpu=MIG-bbbbbbbb")), 2, "x.large", PREFIX));
+        assertTrue(thrown.getMessage().contains("by the UUID of a slice of a card"), thrown.getMessage());
+    }
+
+    @Test
+    void anIndexWrittenTwoWaysIsOneDeviceListedTwice() {
+        GpuDeviceSelection.UnavailableException thrown = assertThrows(GpuDeviceSelection.UnavailableException.class,
+                () -> GpuDeviceSelection.select(gpu(GpuRequestMode.DEVICE_IDS, List.of("0", "00")), 2, "x.large",
+                        PREFIX));
+        assertEquals(PREFIX + ".devices lists 0 and 00, which are the same index. List each device once.",
+                thrown.getMessage());
+        assertThrows(GpuDeviceSelection.UnavailableException.class,
+                () -> GpuDeviceSelection.select(gpu(GpuRequestMode.CDI,
+                        List.of("nvidia.com/gpu=1", "nvidia.com/gpu=01")), 1, "x.large", PREFIX));
+    }
+
+    @Test
     void aListThatKeepsToOneWayOfNamingIsAccepted() {
         assertEquals(List.of("1"), GpuDeviceSelection.select(gpu(GpuRequestMode.DEVICE_IDS, List.of("0", "1")), 1,
                 Set.of("0"), "x.large", PREFIX).devices());
         assertEquals(2, GpuDeviceSelection.select(gpu(GpuRequestMode.CDI,
-                List.of("nvidia.com/gpu=GPU-aaaaaaaa", "nvidia.com/gpu=MIG-bbbbbbbb")), 2, "x.large", PREFIX)
+                List.of("nvidia.com/gpu=GPU-aaaaaaaa", "nvidia.com/gpu=GPU-bbbbbbbb")), 2, "x.large", PREFIX)
+                .devices().size());
+        assertEquals(2, GpuDeviceSelection.select(gpu(GpuRequestMode.CDI,
+                List.of("nvidia.com/gpu=MIG-aaaaaaaa", "nvidia.com/gpu=MIG-bbbbbbbb")), 2, "x.large", PREFIX)
                 .devices().size());
         // Count mode names no device, so its list is not read.
         assertEquals(1, GpuDeviceSelection.select(gpu(GpuRequestMode.COUNT, List.of("0", "GPU-aaaaaaaa")), 1,

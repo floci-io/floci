@@ -5245,6 +5245,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         validateArchitectureCompatibility(region, imageId, effectiveInstanceType);
         requireGpuCapacity(effectiveInstanceType);
+        if (gpuResolver.choosesDevices(effectiveInstanceType)) {
+            // Asks the daemon what only it knows, here because nothing below may wait on Docker
+            // once the launch locks are taken.
+            gpuDeviceHolds.settle();
+        }
         int count = Math.min(maxCount, Math.max(minCount, 1));
         if (privateIpAddress != null) {
             privateIpAddress = validateRequestedPrivateIp(privateIpAddress, subnet, suppliedEni, maxCount);
@@ -6929,7 +6934,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             // The record is all that says its devices are taken, so it stays until the container
             // that has them is gone.
-            if (gpuDeviceHolds.keepsRecord(entry.accountId(), entry.key(), inst)) {
+            if (gpuDeviceHolds.keepsRecord(inst)) {
                 continue;
             }
             // A record that cannot be removed must not keep the others from expiring, so every

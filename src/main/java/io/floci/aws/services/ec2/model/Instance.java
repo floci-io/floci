@@ -109,6 +109,13 @@ public class Instance {
      * Null for an instance that holds none. Not part of the AWS wire format.
      */
     private List<String> gpuDevices;
+    /**
+     * Set when the instance's container was given GPUs and could not say which: by count, where
+     * the daemon chose them, with no devices recorded here. Stored so that the hold outlives a
+     * restart, and cleared with the devices once the container is gone. Not part of the AWS wire
+     * format.
+     */
+    private boolean gpuDevicesUnidentified;
     private String userData;
     private String encodedUserData;
     private int sshHostPort;
@@ -327,6 +334,11 @@ public class Instance {
 
     public List<String> getGpuDevices() { return gpuDevices; }
     public void setGpuDevices(List<String> gpuDevices) { this.gpuDevices = gpuDevices; }
+
+    public boolean isGpuDevicesUnidentified() { return gpuDevicesUnidentified; }
+    public void setGpuDevicesUnidentified(boolean gpuDevicesUnidentified) {
+        this.gpuDevicesUnidentified = gpuDevicesUnidentified;
+    }
 
     public boolean isClusterNodeCopy() { return clusterNodeCopy; }
     public void setClusterNodeCopy(boolean clusterNodeCopy) { this.clusterNodeCopy = clusterNodeCopy; }

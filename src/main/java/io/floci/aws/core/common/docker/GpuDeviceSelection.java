@@ -3,10 +3,13 @@ package io.floci.aws.core.common.docker;
 import io.floci.aws.config.EmulatorConfig.GpuConfig;
 import io.floci.aws.config.EmulatorConfig.GpuRequestMode;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -168,6 +171,7 @@ public final class GpuDeviceSelection {
      */
     private static void requireOneNaming(List<String> devices, String settingsPrefix) {
         String first = null;
+        Map<String, String> byIndex = new HashMap<>();
         for (String device : devices) {
             if (first != null && naming(first) != naming(device)) {
                 throw new UnavailableException(
@@ -176,11 +180,22 @@ public final class GpuDeviceSelection {
                                 + "named twice. Name every device the same way.");
             }
             first = first == null ? device : first;
+            if (naming(device) == Naming.INDEX) {
+                // 0 and 00 are one index, whatever the text says.
+                int cut = device.lastIndexOf('=') + 1;
+                String index = device.substring(0, cut) + new BigInteger(device.substring(cut));
+                String same = byIndex.putIfAbsent(index, device);
+                if (same != null) {
+                    throw new UnavailableException(
+                            settingsPrefix + ".devices lists " + same + " and " + device
+                                    + ", which are the same index. List each device once.");
+                }
+            }
         }
     }
 
     private enum Naming {
-        INDEX("by index"), UUID("by UUID"), OTHER("by name");
+        INDEX("by index"), UUID("by UUID"), SLICE_UUID("by the UUID of a slice of a card"), OTHER("by name");
 
         private final String described;
 
@@ -195,7 +210,11 @@ public final class GpuDeviceSelection {
         if (!name.isEmpty() && name.chars().allMatch(Character::isDigit)) {
             return Naming.INDEX;
         }
-        return name.startsWith("GPU-") || name.startsWith("MIG-") ? Naming.UUID : Naming.OTHER;
+        if (name.startsWith("MIG-")) {
+            // A slice of a card, which a list of whole cards could name the card of.
+            return Naming.SLICE_UUID;
+        }
+        return name.startsWith("GPU-") ? Naming.UUID : Naming.OTHER;
     }
 
     /**

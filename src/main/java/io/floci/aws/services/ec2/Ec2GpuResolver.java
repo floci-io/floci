@@ -8,10 +8,8 @@ import io.floci.aws.core.common.docker.GpuDeviceSelection;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -108,12 +106,11 @@ final class Ec2GpuResolver {
         Set<String> allowed = new LinkedHashSet<>(gpu.devices().orElse(List.of()));
         Ec2GpuDeviceHolds.Held others = inUse.get();
         Set<String> held = new HashSet<>();
-        Map<String, Integer> unidentified = new LinkedHashMap<>(others.unidentified());
+        Set<String> unidentified = new LinkedHashSet<>(others.unidentified());
         others.devices().forEach((instanceId, devices) -> {
             held.addAll(devices);
-            int outside = (int) devices.stream().filter(device -> !allowed.contains(device)).count();
-            if (outside > 0) {
-                unidentified.merge(instanceId, outside, Integer::sum);
+            if (!allowed.containsAll(devices)) {
+                unidentified.add(instanceId);
             }
         });
         if (!unidentified.isEmpty()) {
@@ -154,14 +151,13 @@ final class Ec2GpuResolver {
     }
 
     private static String unidentifiedRefusal(String instanceType, int requested, long free,
-                                              Map<String, Integer> unidentified) {
-        int gpus = unidentified.values().stream().mapToInt(Integer::intValue).sum();
-        String instances = String.join(", ", unidentified.keySet());
+                                              Set<String> unidentified) {
+        String instances = String.join(", ", unidentified);
         return "Instance type " + instanceType + " needs " + requested + " GPU(s), but Floci cannot tell which of "
-                + "the devices allowed by " + SETTINGS_PREFIX + ".devices " + instances + " holds: " + gpus
-                + " GPU(s) given by count, where the daemon chose them, or under a name the list no longer has. "
-                + "Any of the " + free + " device(s) that look free may be among them, so none is given out. "
-                + "Terminate " + instances + " to free them.";
+                + "the devices allowed by " + SETTINGS_PREFIX + ".devices are held by " + instances
+                + ": each was given GPUs by count, where the daemon chose them, or under a name the list no "
+                + "longer has. Any of the " + free + " device(s) that look free may be among them, so none is "
+                + "given out. Terminate " + instances + " to free them.";
     }
 
     /**

@@ -1219,7 +1219,7 @@ public class Ec2ContainerManager {
         }
         persist(instance);
         if (alreadyCleaned) {
-            releaseGpuDevicesOfLeftover(instance);
+            cleanupStep(instance, "GPU devices", () -> releaseGpuDevicesAtTheEnd(instance));
             return;
         }
         try {
@@ -1242,7 +1242,7 @@ public class Ec2ContainerManager {
                 LOG.warnv("Error removing failed EC2 container {0}: {1}", containerId, e.getMessage());
             }
         }
-        releaseGpuDevicesOfLeftover(instance);
+        cleanupStep(instance, "GPU devices", () -> releaseGpuDevicesAtTheEnd(instance));
         if (firewallManager != null && firewallManager.enabled()
                 && instance.getNetworkInterfaces() != null && !instance.getNetworkInterfaces().isEmpty()) {
             firewallManager.unregister(instance.getNetworkInterfaces().getFirst().getNetworkInterfaceId());
@@ -2188,15 +2188,17 @@ public class Ec2ContainerManager {
             } finally {
                 // Whatever the teardown managed, the instance must not stay shutting-down: nothing
                 // else would ever finish it, and a leftover container is collected on the next start.
+                // Marked in the same step as the state and stored with it, so that neither a
+                // launch reading the instance now nor a crash from here on can lose the hold.
+                boolean dueGpus = dueGpusForTeardown(instance);
                 synchronized (instance) {
-                    if (containerGone) {
-                        // A container Docker refused to remove can still use its GPUs, so they stay
-                        // held until releaseGpuDevicesOfLeftover gets it removed.
-                        instance.setGpuDevices(null);
-                    }
                     instance.markTerminated(clock.millis());
+                    markUnrecordedGpuHold(instance, dueGpus);
                 }
                 persist(instance);
+                // Not on containerGone: that is also true of an instance with no container id
+                // recorded, which says nothing of a container created just before a crash.
+                cleanupStep(instance, "GPU devices", () -> releaseGpuDevicesOfLeftover(instance));
                 if (afterTeardown != null && containerGone) {
                     try {
                         afterTeardown.run();
@@ -2214,17 +2216,60 @@ public class Ec2ContainerManager {
     }
 
     /**
+     * Ends what a terminated instance holds of the host's GPUs, which is only over once Docker
+     * says its container is gone. An instance due GPUs with no devices recorded, as every instance
+     * in {@code count} mode is, is first marked as holding devices that cannot be identified: if
+     * its container cannot be removed now, the mark is what keeps its GPUs from being given out
+     * after a switch to a mode that names devices.
+     */
+    private void releaseGpuDevicesAtTheEnd(Instance instance) {
+        boolean dueGpus = requestsGpu(instance);
+        boolean marked;
+        synchronized (instance) {
+            marked = markUnrecordedGpuHold(instance, dueGpus);
+        }
+        if (!releaseGpuDevicesOfLeftover(instance) && marked) {
+            persist(instance);
+        }
+    }
+
+    /**
+     * Called holding the instance's monitor.
+     *
+     * @return true when the instance was marked just now
+     */
+    private static boolean markUnrecordedGpuHold(Instance instance, boolean dueGpus) {
+        if (!dueGpus || instance.getGpuDevices() != null || instance.isGpuDevicesUnidentified()) {
+            return false;
+        }
+        instance.setGpuDevicesUnidentified(true);
+        return true;
+    }
+
+    /** As {@link #requestsGpu}, for a teardown that has to finish whatever this runs into. */
+    private boolean dueGpusForTeardown(Instance instance) {
+        try {
+            return requestsGpu(instance);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not tell whether EC2 instance {0} is due GPUs during termination",
+                    instance.getInstanceId());
+            return false;
+        }
+    }
+
+    /**
      * Frees the GPU devices a terminated instance still holds, once its container is established
      * to be gone. The instance is marked terminated before a failed launch's container is removed,
      * and stays terminated when Docker refuses a removal, and in both cases the container can
      * still use the devices, so they are not free to give to another instance yet. Removes the
-     * container by name, which finds it whatever the instance still records of it.
+     * container by name, which finds it whatever the instance still records of it. An instance
+     * whose devices could not be identified holds them the same way, and is freed the same way.
      *
      * @return true when the instance holds no devices any more
      */
     boolean releaseGpuDevicesOfLeftover(Instance instance) {
         synchronized (instance) {
-            if (instance.getGpuDevices() == null) {
+            if (instance.getGpuDevices() == null && !instance.isGpuDevicesUnidentified()) {
                 return true;
             }
         }
@@ -2233,6 +2278,7 @@ public class Ec2ContainerManager {
         }
         synchronized (instance) {
             instance.setGpuDevices(null);
+            instance.setGpuDevicesUnidentified(false);
         }
         persist(instance);
         return true;

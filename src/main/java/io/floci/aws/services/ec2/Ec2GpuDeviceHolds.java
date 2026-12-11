@@ -4,7 +4,6 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.core.storage.StorageBackend;
 
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -23,6 +22,10 @@ import java.util.Set;
  * read. A record listed here that holds nothing costs one lookup; a record that holds devices and
  * is not listed would let them be given out twice, which is why a launch adds its instances under
  * the lock it stores them under and nothing else removes one without reading it first.
+ *
+ * <p>Whether a container is gone, and what an older container was given, only the daemon can
+ * say. That is asked in {@link #settle()}, before a launch takes its locks, and written to the
+ * records; {@link #held()}, under the lock, reads the records and never waits on Docker.
  */
 final class Ec2GpuDeviceHolds {
 
@@ -30,12 +33,11 @@ final class Ec2GpuDeviceHolds {
      * What is held when a launch asks.
      *
      * @param devices the devices recorded on each instance that holds any, by instance id
-     * @param unidentified how many GPUs each instance holds whose devices could not be told, by
-     *                     instance id
+     * @param unidentified the ids of the instances that hold devices which could not be told
      */
-    record Held(Map<String, List<String>> devices, Map<String, Integer> unidentified) {
+    record Held(Map<String, List<String>> devices, Set<String> unidentified) {
         static Held none() {
-            return new Held(Map.of(), Map.of());
+            return new Held(Map.of(), Set.of());
         }
     }
 
@@ -47,8 +49,6 @@ final class Ec2GpuDeviceHolds {
     private final Ec2ContainerManager containerManager;
     private final Ec2InstanceTypeCatalog catalog;
     private final Set<Holder> holders = new LinkedHashSet<>();
-    /** The holders whose container could not say which devices it has, when last asked. */
-    private final Set<Holder> unidentifiedHolders = new HashSet<>();
     private boolean loaded;
 
     Ec2GpuDeviceHolds(StorageBackend<String, Instance> instances, String defaultAccountId,
@@ -72,29 +72,95 @@ final class Ec2GpuDeviceHolds {
     /** Starts over from the stored instances, for when the store was replaced underneath. */
     synchronized void forgetAll() {
         holders.clear();
-        unidentifiedHolders.clear();
         loaded = false;
     }
 
     /**
-     * The devices held now. A terminated instance still listed has a container that could not be
-     * removed, so its removal is tried again here and its devices count as held until it succeeds.
-     * A live GPU instance with no devices recorded was started before Floci recorded them, or
-     * while it did not choose them; its container is asked which devices it was given, and they
-     * are recorded on the instance when it can say.
+     * Does what needs the daemon, so that {@link #held()} needs none: tries again to remove the
+     * container of each terminated instance that still holds devices, and asks the container of
+     * each live GPU instance with no devices recorded which it was given, recording the answer on
+     * the instance. Such an instance was started before Floci recorded devices, or while it did
+     * not choose them.
+     *
+     * <p>Call it before taking the launch lock. Every launch waits on that lock, so nothing under
+     * it may wait on Docker.
+     */
+    void settle() {
+        for (Holder holder : holders()) {
+            Optional<Instance> stored = AccountAwareStorageBackend.readInAccount(instances, holder.accountId(),
+                    holder.key());
+            if (stored.isPresent() && !settle(holder, stored.get())) {
+                drop(holder);
+            }
+        }
+    }
+
+    private synchronized void drop(Holder holder) {
+        holders.remove(holder);
+    }
+
+    /** @return false when the instance's container is found to have been given no GPU */
+    private boolean settle(Holder holder, Instance instance) {
+        List<String> recorded;
+        boolean cannotSay;
+        boolean terminated;
+        synchronized (instance) {
+            if (instance.getState() == null) {
+                return true;
+            }
+            recorded = instance.getGpuDevices();
+            cannotSay = instance.isGpuDevicesUnidentified();
+            terminated = "terminated".equals(instance.getState().getName());
+        }
+        if (terminated) {
+            if (recorded != null || cannotSay) {
+                // Clears what the instance holds, on its record too, once the container is gone.
+                containerManager.releaseGpuDevicesOfLeftover(instance);
+            }
+            return true;
+        }
+        if (recorded != null) {
+            return true;
+        }
+        Optional<List<String>> given = containerManager.gpuDevicesOfContainer(instance);
+        List<String> named = given.filter(devices -> !devices.isEmpty()).orElse(null);
+        boolean changed;
+        synchronized (instance) {
+            // Terminated while the daemon was asked: its teardown has settled what it holds, and
+            // an answer from before that must not be written over it.
+            if (instance.getGpuDevices() != null || instance.getState() == null
+                    || "terminated".equals(instance.getState().getName())) {
+                return true;
+            }
+            changed = named != null || instance.isGpuDevicesUnidentified() != given.isEmpty();
+            instance.setGpuDevices(named);
+            instance.setGpuDevicesUnidentified(given.isEmpty());
+        }
+        if (changed) {
+            // Stored, so that a restart finds the devices, or that they could not be told.
+            AccountAwareStorageBackend.putInAccount(instances, holder.accountId(), holder.key(), instance);
+        }
+        return given.isEmpty() || named != null;
+    }
+
+    /**
+     * What is held now, read from the stored records alone: call {@link #settle()} first, outside
+     * the launch lock, and this under it. A terminated instance that still has devices recorded
+     * has a container that could not be removed, and holds them until it can. A live GPU instance
+     * with none recorded holds devices that cannot be identified, unless {@link #settle()} found
+     * that its container has none.
      */
     synchronized Held held() {
         if (!loaded) {
             load();
         }
         Map<String, List<String>> devices = new LinkedHashMap<>();
-        Map<String, Integer> unidentified = new LinkedHashMap<>();
+        Set<String> unidentified = new LinkedHashSet<>();
         for (Holder holder : List.copyOf(holders)) {
             Optional<Instance> stored = AccountAwareStorageBackend.readInAccount(instances, holder.accountId(),
                     holder.key());
-            if (stored.isEmpty() || !read(holder, stored.get(), devices, unidentified)) {
+            if (stored.isEmpty() || !read(stored.get(), devices, unidentified)) {
                 holders.remove(holder);
-                unidentifiedHolders.remove(holder);
             }
         }
         return new Held(devices, unidentified);
@@ -102,60 +168,51 @@ final class Ec2GpuDeviceHolds {
 
     /**
      * Whether the record of a terminated instance has to stay, because it is all that says devices
-     * are still taken: its container could not be removed, which is tried again here, or could
-     * not say which devices it has and is not established gone. The sweep that removes old
-     * terminated records asks before it removes one.
+     * are still taken: its container, which was given them, could not be removed. The removal is
+     * tried again here. The sweep that removes old terminated records asks before it removes one.
      */
-    synchronized boolean keepsRecord(String accountId, String key, Instance instance) {
-        if (instance.getGpuDevices() != null) {
-            return !containerManager.releaseGpuDevicesOfLeftover(instance);
+    boolean keepsRecord(Instance instance) {
+        boolean holds;
+        synchronized (instance) {
+            holds = instance.getGpuDevices() != null || instance.isGpuDevicesUnidentified();
         }
-        if (!unidentifiedHolders.contains(new Holder(accountId, key))) {
-            return false;
+        return holds && !containerManager.releaseGpuDevicesOfLeftover(instance);
+    }
+
+    private synchronized List<Holder> holders() {
+        if (!loaded) {
+            load();
         }
-        Optional<List<String>> given = containerManager.gpuDevicesOfContainer(instance);
-        return given.isEmpty() || !given.get().isEmpty();
+        return List.copyOf(holders);
     }
 
     /** @return false when the instance holds nothing, so it need not be read again */
-    private boolean read(Holder holder, Instance instance, Map<String, List<String>> devices,
-                         Map<String, Integer> unidentified) {
+    private boolean read(Instance instance, Map<String, List<String>> devices, Set<String> unidentified) {
         List<String> recorded;
+        boolean cannotSay;
         boolean terminated;
         synchronized (instance) {
             if (instance.getState() == null) {
                 return false;
             }
             recorded = instance.getGpuDevices();
+            cannotSay = instance.isGpuDevicesUnidentified();
             terminated = "terminated".equals(instance.getState().getName());
         }
         if (recorded != null) {
-            if (terminated && containerManager.releaseGpuDevicesOfLeftover(instance)) {
-                return false;
-            }
-        } else if (terminated && !unidentifiedHolders.contains(holder)) {
-            // Its devices were cleared when its container was removed.
-            return false;
-        } else {
-            // Asked of a terminated instance too when its container could not say before: it has
-            // no record to clear, so only its container being gone shows that it holds nothing.
-            Optional<List<String>> given = containerManager.gpuDevicesOfContainer(instance);
-            if (given.isEmpty()) {
-                unidentifiedHolders.add(holder);
-                unidentified.put(instance.getInstanceId(), catalog.gpuCount(instance.getInstanceType()).orElse(0));
-                return true;
-            }
-            unidentifiedHolders.remove(holder);
-            if (given.get().isEmpty()) {
-                return false;
-            }
-            recorded = given.get();
-            synchronized (instance) {
-                instance.setGpuDevices(recorded);
-            }
-            AccountAwareStorageBackend.putInAccount(instances, holder.accountId(), holder.key(), instance);
+            devices.put(instance.getInstanceId(), List.copyOf(recorded));
+            return true;
         }
-        devices.put(instance.getInstanceId(), List.copyOf(recorded));
+        if (cannotSay) {
+            unidentified.add(instance.getInstanceId());
+            return true;
+        }
+        if (terminated) {
+            return false;
+        }
+        // A live GPU instance whose container has not been asked yet: settle() drops it from the
+        // list when its container turns out to have no GPU.
+        unidentified.add(instance.getInstanceId());
         return true;
     }
 
@@ -166,9 +223,14 @@ final class Ec2GpuDeviceHolds {
             if (instance == null || instance.getState() == null) {
                 continue;
             }
+            // A cluster node's copy is a view of an instance another service runs, with no
+            // container of its own here.
+            if (instance.isClusterNodeCopy()) {
+                continue;
+            }
             boolean live = !"terminated".equals(instance.getState().getName());
-            if (instance.getGpuDevices() != null
-                    || live && catalog.gpuCount(instance.getInstanceType()).orElse(0) > 0) {
+            if (instance.getGpuDevices() != null || instance.isGpuDevicesUnidentified()
+                    || (live && catalog.gpuCount(instance.getInstanceType()).orElse(0) > 0)) {
                 holders.add(new Holder(entry.accountId(), entry.key()));
             }
         }

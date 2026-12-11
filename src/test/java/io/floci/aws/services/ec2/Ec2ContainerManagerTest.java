@@ -3747,17 +3747,112 @@ class Ec2ContainerManagerTest {
     }
 
     @Test
-    void terminateFreesTheGpuDevicesOfAnInstanceWhoseContainerIsGone() throws Exception {
+    void terminateFreesTheGpuDevicesOfAnInstanceOnceItsContainerIsRemoved() throws Exception {
         LaunchHarness harness = launchHarness();
         stubDockerPing(harness.dockerClient(), false);
         Instance instance = instance("i-gpu-freed");
         harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+        instance.setDockerContainerId("c-gpu-freed");
         instance.setGpuDevices(new ArrayList<>(List.of("nvidia.com/gpu=GPU-a")));
+        doReturn(mock(RemoveContainerCmd.class, RETURNS_SELF))
+                .when(harness.dockerClient()).removeContainerCmd(anyString());
 
         harness.manager().terminate(instance);
 
+        awaitUntil(() -> instance.getGpuDevices() == null, Duration.ofSeconds(2));
+        assertEquals("terminated", instance.getState().getName());
+    }
+
+    /**
+     * No container id on the record does not show there is no container: one created just before
+     * a crash is not recorded yet. Only the daemon saying so frees the devices.
+     */
+    @Test
+    void terminateOfAnInstanceWithNoContainerRecordedFreesItsGpuDevicesOnlyOnceTheDaemonSaysThereIsNone()
+            throws Exception {
+        LaunchHarness harness = launchHarness();
+        stubDockerPing(harness.dockerClient(), false);
+        Instance instance = instance("i-gpu-unrecorded");
+        harness.manager().launch(instance, "ubuntu:24.04", null, "us-west-2");
+        instance.setGpuDevices(new ArrayList<>(List.of("nvidia.com/gpu=GPU-a")));
+        when(harness.dockerClient().removeContainerCmd(anyString()))
+                .thenThrow(new RuntimeException("daemon unreachable"));
+
+        harness.manager().terminate(instance);
         awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(2));
+        assertFalse(harness.manager().releaseGpuDevicesOfLeftover(instance));
+        assertEquals(List.of("nvidia.com/gpu=GPU-a"), instance.getGpuDevices());
+
+        doThrow(new NotFoundException("no such container")).when(harness.dockerClient()).removeContainerCmd(anyString());
+        assertTrue(harness.manager().releaseGpuDevicesOfLeftover(instance));
         assertNull(instance.getGpuDevices());
+    }
+
+    /**
+     * In count mode no devices are recorded, so a GPU container that could not be removed would
+     * leave nothing behind to say its GPUs are taken once Floci is switched to naming devices.
+     */
+    @Test
+    void aGpuInstanceWithNoDevicesRecordedIsMarkedAsHoldingSomeWhenItsContainerCannotBeRemoved() throws Exception {
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness);
+        stubDockerPing(harness.dockerClient(), false);
+        Instance stuck = instance("i-gpu-count-stuck");
+        stuck.setInstanceType("g5.xlarge");
+        stuck.setDockerContainerId("c-gpu-count-stuck");
+        when(harness.dockerClient().removeContainerCmd(anyString()))
+                .thenThrow(new RuntimeException("daemon refused"));
+
+        harness.manager().terminate(stuck);
+        awaitUntil(() -> "terminated".equals(stuck.getState().getName()) && stuck.isGpuDevicesUnidentified(),
+                Duration.ofSeconds(2));
+        assertFalse(harness.manager().releaseGpuDevicesOfLeftover(stuck));
+
+        // Removed without trouble: nothing is left held, and a CPU instance is never marked.
+        doReturn(mock(RemoveContainerCmd.class, RETURNS_SELF))
+                .when(harness.dockerClient()).removeContainerCmd(anyString());
+        Instance removed = instance("i-gpu-count-removed");
+        removed.setInstanceType("g5.xlarge");
+        removed.setDockerContainerId("c-gpu-count-removed");
+        Instance cpu = instance("i-cpu-removed");
+        cpu.setDockerContainerId("c-cpu-removed");
+        CountDownLatch done = new CountDownLatch(2);
+        harness.manager().terminate(removed, done::countDown);
+        harness.manager().terminate(cpu, done::countDown);
+        assertTrue(done.await(5, TimeUnit.SECONDS));
+        assertFalse(removed.isGpuDevicesUnidentified());
+        assertFalse(cpu.isGpuDevicesUnidentified());
+    }
+
+    @Test
+    void aFailedGpuLaunchKeepsItsDevicesUntilItsContainerCouldBeRemoved() throws Exception {
+        LaunchHarness harness = launchHarness();
+        enableGpus(harness, EmulatorConfig.GpuRequestMode.CDI, List.of("nvidia.com/gpu=GPU-a"));
+        stubDockerPing(harness.dockerClient(), true);
+        when(harness.lifecycleManager().create(any(ContainerSpec.class)))
+                .thenThrow(new RuntimeException("could not create"));
+        when(harness.dockerClient().removeContainerCmd(anyString()))
+                .thenThrow(new RuntimeException("daemon refused"));
+        Instance stuck = instance("i-gpu-failed");
+        stuck.setInstanceType("g5.xlarge");
+        stuck.setGpuDevices(new ArrayList<>(List.of("nvidia.com/gpu=GPU-a")));
+
+        harness.manager().launch(stuck, "ubuntu:24.04", null, "us-west-2");
+
+        // The failed launch itself asked for the removal, and was refused.
+        verify(harness.dockerClient(), timeout(2000).atLeastOnce()).removeContainerCmd(anyString());
+        awaitUntil(() -> "terminated".equals(stuck.getState().getName()), Duration.ofSeconds(2));
+        assertEquals(List.of("nvidia.com/gpu=GPU-a"), stuck.getGpuDevices());
+
+        // With the removal working, a failed launch leaves nothing held, with no one asking again.
+        doReturn(mock(RemoveContainerCmd.class, RETURNS_SELF))
+                .when(harness.dockerClient()).removeContainerCmd(anyString());
+        Instance freed = instance("i-gpu-failed-freed");
+        freed.setInstanceType("g5.xlarge");
+        freed.setGpuDevices(new ArrayList<>(List.of("nvidia.com/gpu=GPU-a")));
+        harness.manager().launch(freed, "ubuntu:24.04", null, "us-west-2");
+        awaitUntil(() -> "terminated".equals(freed.getState().getName()) && freed.getGpuDevices() == null,
+                Duration.ofSeconds(2));
     }
 
     @Test
@@ -3783,6 +3878,24 @@ class Ec2ContainerManagerTest {
                 .when(harness.dockerClient()).removeContainerCmd(anyString());
         assertTrue(harness.manager().releaseGpuDevicesOfLeftover(instance));
         assertNull(instance.getGpuDevices());
+    }
+
+    @Test
+    void anInstanceWhoseDevicesCouldNotBeIdentifiedIsFreedOnlyWhenItsContainerIsRemoved() throws Exception {
+        LaunchHarness harness = launchHarness();
+        Instance instance = instance("i-gpu-bycount");
+        instance.setState(InstanceState.terminated());
+        instance.setGpuDevicesUnidentified(true);
+        when(harness.dockerClient().removeContainerCmd(anyString()))
+                .thenThrow(new RuntimeException("daemon refused"));
+
+        assertFalse(harness.manager().releaseGpuDevicesOfLeftover(instance));
+        assertTrue(instance.isGpuDevicesUnidentified());
+
+        doReturn(mock(RemoveContainerCmd.class, RETURNS_SELF))
+                .when(harness.dockerClient()).removeContainerCmd(anyString());
+        assertTrue(harness.manager().releaseGpuDevicesOfLeftover(instance));
+        assertFalse(instance.isGpuDevicesUnidentified());
     }
 
     @Test

@@ -151,7 +151,7 @@ class Ec2GpuReservationTest {
         AwsException refused = assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge"));
         assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
 
-        when(node.manager.releaseGpuDevicesOfLeftover(any())).thenReturn(true);
+        Ec2GpuFixtures.leftoverContainerIsRemoved(node.manager);
         assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
     }
 
@@ -173,7 +173,7 @@ class Ec2GpuReservationTest {
         AwsException refused = assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge"));
         assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
 
-        when(node.manager.releaseGpuDevicesOfLeftover(any())).thenReturn(true);
+        Ec2GpuFixtures.leftoverContainerIsRemoved(node.manager);
         node.service.pruneTerminatedInstances(pastRetention);
         assertTrue(node.service.getInstance(REGION, first.getInstanceId()).isEmpty());
         assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
@@ -198,7 +198,7 @@ class Ec2GpuReservationTest {
         AwsException refused = assertThrows(AwsException.class, () -> after.launch("g4dn.xlarge"));
         assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
 
-        doReturn(true).when(after.manager).releaseGpuDevicesOfLeftover(any());
+        Ec2GpuFixtures.leftoverContainerIsRemoved(after.manager);
         assertEquals(List.of(DEVICE_A), after.launch("g4dn.xlarge").getGpuDevices());
     }
 
@@ -271,16 +271,29 @@ class Ec2GpuReservationTest {
         AwsException refused = assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge"));
         assertEquals("InsufficientInstanceCapacity", refused.getErrorCode());
         assertTrue(refused.getMessage().contains("Floci cannot tell which of the devices allowed by "
-                + "floci.services.ec2.gpu.devices i-0bycount holds"), refused.getMessage());
+                + "floci.services.ec2.gpu.devices are held by i-0bycount"), refused.getMessage());
         assertTrue(refused.getMessage().endsWith("Terminate i-0bycount to free them."), refused.getMessage());
 
         assertEquals(1, node.instanceCount());
 
-        // Terminated is not enough while its container is still there to use the card.
+        // Terminated is not enough while its container is still there to use the card, and
+        // neither a restart nor the hourly sweep may forget that.
+        doAnswer(invocation -> {
+            invocation.<Instance>getArgument(0).markTerminated(Instant.now().toEpochMilli());
+            return null;
+        }).when(node.manager).terminate(any(), any());
         node.service.terminateInstances(REGION, List.of("i-0bycount"));
         assertThrows(AwsException.class, () -> node.launch("g4dn.xlarge"));
-        containerHas(node, "i-0bycount", List.of());
-        assertEquals(List.of(DEVICE_A), node.launch("g4dn.xlarge").getGpuDevices());
+        node.storage.shutdownAll();
+
+        Node restarted = new Node(List.of(DEVICE_A, DEVICE_B));
+        restarted.service.pruneTerminatedInstances(
+                Instant.now().plus(Ec2Service.TERMINATED_INSTANCE_RETENTION).plusSeconds(60));
+        AwsException stillRefused = assertThrows(AwsException.class, () -> restarted.launch("g4dn.xlarge"));
+        assertTrue(stillRefused.getMessage().contains("are held by i-0bycount"), stillRefused.getMessage());
+
+        Ec2GpuFixtures.leftoverContainerIsRemoved(restarted.manager);
+        assertEquals(List.of(DEVICE_A), restarted.launch("g4dn.xlarge").getGpuDevices());
     }
 
     @Test
@@ -416,7 +429,7 @@ class Ec2GpuReservationTest {
             when(config.services().ec2().gpu()).thenReturn(gpu);
 
             when(manager.isDockerAvailable()).thenReturn(true);
-            GpuFixtures.terminateFreesGpuDevices(manager);
+            Ec2GpuFixtures.terminateFreesGpuDevices(manager);
             AmiImageResolver images = mock(AmiImageResolver.class);
             when(images.resolveImage(anyString())).thenReturn(ResolvedAmiImage.minimal("floci/base:latest"));
 
