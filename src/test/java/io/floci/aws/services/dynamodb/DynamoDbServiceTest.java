@@ -814,12 +814,12 @@ class DynamoDbServiceTest {
         ObjectNode exprValues = mapper.createObjectNode();
         exprValues.set(":pk", attributeValue("S", "c1"));
         List<String> ordered = service.query("Orders", null, exprValues, "customerId = :pk", null, null, region)
-                .items().stream().map(found -> found.get("orderId").get("S").asText()).toList();
+                .items().stream().map(found -> found.get("orderId").get("S").asString()).toList();
         assertEquals(List.of("a", "Ａ", "😀"), ordered);
 
         exprValues.set(":v", attributeValue("S", "Ａ"));
         List<String> below = service.query("Orders", null, exprValues, "customerId = :pk AND orderId < :v",
-                null, null, region).items().stream().map(found -> found.get("orderId").get("S").asText()).toList();
+                null, null, region).items().stream().map(found -> found.get("orderId").get("S").asString()).toList();
         assertEquals(List.of("a"), below);
     }
 
