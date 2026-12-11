@@ -27,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -39,14 +40,18 @@ class StepFunctionsActivityTimeoutTest {
     private static final String EXECUTION = "arn:aws:states:us-east-1:" + OWNER + ":execution:clock:stopped";
 
     private final RegionResolver resolver = mock(RegionResolver.class);
-    private final StepFunctionsService service = spy(new StepFunctionsService(mock(StorageFactory.class),
-            resolver, mock(AslExecutor.class), JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
-            mock(StepFunctionsEventPublisher.class)));
+    private final StorageFactory storageFactory = mock(StorageFactory.class);
+    private final AccountAwareStorageBackend<Execution> executions = AccountAwareStorageBackend.inMemory(OWNER);
+    private StepFunctionsService service;
 
     @BeforeEach
     void setUp() {
         when(resolver.getRegion()).thenReturn("us-east-1");
         when(resolver.getAccountId()).thenReturn(OWNER);
+        doReturn(executions).when(storageFactory).create(eq("stepfunctions"), eq("sfn-executions.json"), any());
+        service = spy(new StepFunctionsService(storageFactory,
+                resolver, mock(AslExecutor.class), JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
+                mock(StepFunctionsEventPublisher.class)));
         doReturn(mock(Activity.class)).when(service).describeActivity(ACTIVITY);
     }
 
@@ -83,11 +88,7 @@ class StepFunctionsActivityTimeoutTest {
     }
 
     @Test
-    void pollSkipsAnExecutionStoppedBeforeItsTokensAreRetired() throws ReflectiveOperationException {
-        Field field = StepFunctionsService.class.getDeclaredField("executionStore");
-        field.setAccessible(true);
-        AccountAwareStorageBackend<Execution> executions = AccountAwareStorageBackend.inMemory(OWNER);
-        field.set(service, executions);
+    void pollSkipsAnExecutionStoppedBeforeItsTokensAreRetired() {
         Execution stopped = new Execution();
         stopped.setStatus("RUNNING");
         executions.putForAccount(OWNER, EXECUTION, stopped);
@@ -102,6 +103,67 @@ class StepFunctionsActivityTimeoutTest {
         service.enqueueActivityTask(ACTIVITY, "live", "{\"live\":true}");
 
         assertEquals("live", service.getActivityTask(ACTIVITY, "worker").getTaskToken());
+    }
+
+    @Test
+    void stoppedExecutionRejectsCallbacksBeforeItsTokenScan() {
+        Execution stopped = new Execution();
+        stopped.setStatus("RUNNING");
+        executions.putForAccount(OWNER, EXECUTION, stopped);
+        service.registerPendingToken("aborted-callback", OWNER, ACTIVITY, EXECUTION);
+
+        // StopExecution has published ABORTED, but has not yet marked the token closed.
+        synchronized (stopped) {
+            stopped.setStatus("ABORTED");
+        }
+        assertEquals("TaskTimedOut", assertThrows(AwsException.class,
+                () -> service.sendTaskSuccess("aborted-callback", "{}")).getErrorCode());
+    }
+
+    @Test
+    void stoppingOneExecutionOnlyVisitsItsPendingTokens() {
+        String otherArn = "arn:aws:states:us-east-1:" + OWNER + ":execution:clock:other";
+        Execution stopped = new Execution();
+        stopped.setExecutionArn(EXECUTION);
+        stopped.setStatus("RUNNING");
+        executions.putForAccount(OWNER, EXECUTION, stopped);
+        Execution other = new Execution();
+        other.setExecutionArn(otherArn);
+        other.setStatus("RUNNING");
+        executions.putForAccount(OWNER, otherArn, other);
+        service.registerPendingToken("stopped-token", OWNER, ACTIVITY, EXECUTION);
+        service.registerPendingToken("other-token", OWNER, ACTIVITY, otherArn);
+        service.enqueueActivityTask(ACTIVITY, "stopped-token", "{}");
+        service.enqueueActivityTask(ACTIVITY, "other-token", "{}");
+
+        service.stopExecution(EXECUTION, null, null);
+
+        assertEquals("TaskTimedOut", assertThrows(AwsException.class,
+                () -> service.sendTaskSuccess("stopped-token", "{}")).getErrorCode());
+        assertEquals("other-token", service.getActivityTask(ACTIVITY, "worker").getTaskToken());
+        assertTrue(service.sendTaskSuccess("other-token", "{}"));
+    }
+
+    @Test
+    void reusedTokenBelongsOnlyToItsNewestExecutionAtStop() {
+        String otherArn = "arn:aws:states:us-east-1:" + OWNER + ":execution:clock:other";
+        Execution old = new Execution();
+        old.setExecutionArn(EXECUTION);
+        old.setStatus("RUNNING");
+        executions.putForAccount(OWNER, EXECUTION, old);
+        Execution current = new Execution();
+        current.setExecutionArn(otherArn);
+        current.setStatus("RUNNING");
+        executions.putForAccount(OWNER, otherArn, current);
+        service.registerPendingToken("reused-across-executions", OWNER, ACTIVITY, EXECUTION);
+        service.registerPendingToken("reused-across-executions", OWNER, ACTIVITY, otherArn);
+        service.enqueueActivityTask(ACTIVITY, "reused-across-executions", "{}");
+
+        service.stopExecution(EXECUTION, null, null);
+
+        assertEquals("reused-across-executions",
+                service.getActivityTask(ACTIVITY, "worker").getTaskToken());
+        assertTrue(service.sendTaskSuccess("reused-across-executions", "{}"));
     }
 
     @Test

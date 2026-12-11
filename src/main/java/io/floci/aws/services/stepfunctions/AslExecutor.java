@@ -1039,6 +1039,8 @@ public class AslExecutor {
                 JsonNodes.asText(context.path("Execution").path("Id"), null)) : null;
         CompletableFuture<Long> activityPickup = isActivity && needsToken
                 ? sfnService.get().activityPickup(taskToken) : null;
+        CompletableFuture<Long> activityPickupClock = activityPickup != null
+                ? activityPickup.thenApply(pickedUpAt -> nanoTime.getAsLong()) : null;
         TaskEventProfile profile = taskEventProfile(resource, isActivity);
         JsonNode taskResult;
         // Read before the scheduled event is built, so a large input or a slow history callback
@@ -1057,6 +1059,9 @@ public class AslExecutor {
                 if (mockedInvocation == null) {
                     NestedTaskCredentials.validateTarget(resource, effectiveInput, sm, taskAccount);
                 }
+                if (tokenFuture != null && tokenFuture.isCompletedExceptionally()) {
+                    awaitToken(tokenFuture, stateDef, taskToken, executionDeadlineNanos, taskDeadlineNanos);
+                }
                 JsonNode resourceInput = effectiveInput;
                 String resourceToken = taskToken;
                 String resourceAccount = taskAccount;
@@ -1072,17 +1077,23 @@ public class AslExecutor {
                                         () -> addTaskSubmittedEvent(chain, profile, jobResponse))));
                 if (tokenFuture != null) {
                     long waitDeadlineNanos = taskDeadlineNanos;
-                    if (activityPickup != null && awaitActivityPickup(activityPickup, tokenFuture,
+                    if (activityPickupClock != null && awaitActivityPickup(activityPickupClock, tokenFuture,
                             taskToken, executionDeadlineNanos)) {
                         TokenWait execution = sfnService.get().expirePendingToken(taskToken, nanoTime.getAsLong(),
                                 executionDeadlineNanos, Long.MAX_VALUE, 0);
-                        if (execution.timeout() == TokenTimeout.EXECUTION) {
-                            tokenFuture.cancel(true);
-                            throw new ExecutionTimedOutException();
-                        }
                         if (execution.timeout() == TokenTimeout.CLAIMED
                                 && execution.result().failure() instanceof ExecutionAbortedException) {
                             throw new ExecutionAbortedException();
+                        }
+                        if (executionDeadlineNanos != Long.MAX_VALUE
+                                && activityPickupClock.join() >= executionDeadlineNanos) {
+                            tokenFuture.cancel(true);
+                            throw new ExecutionTimedOutException();
+                        }
+                        addTaskStartedEvent(chain, profile);
+                        if (execution.timeout() == TokenTimeout.EXECUTION) {
+                            tokenFuture.cancel(true);
+                            throw new ExecutionTimedOutException();
                         }
                         if (execution.timeout() == TokenTimeout.TASK && !tokenFuture.isDone()) {
                             throw new TaskTimedOutException("States.Timeout");
@@ -1091,7 +1102,6 @@ public class AslExecutor {
                         // overridden by a deterministic test clock.
                         long elapsedNanos = Math.max(0, System.nanoTime() - activityPickup.getNow(0L));
                         waitDeadlineNanos = taskDeadlineNanos(stateDef) - elapsedNanos;
-                        addTaskStartedEvent(chain, profile);
                     }
                     taskResult = awaitToken(tokenFuture, stateDef, taskToken, executionDeadlineNanos,
                             waitDeadlineNanos);
@@ -1199,7 +1209,11 @@ public class AslExecutor {
         CompletableFuture<Object> wake = CompletableFuture.anyOf(pickup, result);
         while (true) {
             try {
-                wake.get(executionDeadlineNanos - nanoTime.getAsLong(), TimeUnit.NANOSECONDS);
+                if (executionDeadlineNanos == Long.MAX_VALUE) {
+                    wake.get();
+                } else {
+                    wake.get(executionDeadlineNanos - nanoTime.getAsLong(), TimeUnit.NANOSECONDS);
+                }
                 return pickup.isDone();
             } catch (ExecutionException e) {
                 // Service reset or an early callback is handled by awaitToken below.
