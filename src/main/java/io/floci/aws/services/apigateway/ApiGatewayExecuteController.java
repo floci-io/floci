@@ -15,8 +15,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsPartition;
-import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CookieHeaders;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.LambdaFunctionErrors;
@@ -410,8 +408,7 @@ public class ApiGatewayExecuteController {
         if (mappedDomain != null) {
             region = mappedDomain.region();
             requestContext.setAccountId(mappedDomain.accountId());
-            requestContext.setRegion(region);
-            requestContext.setPartition(AwsPartitions.forRegion(region).map(AwsPartition::id).orElse(null));
+            requestContext.applyRegion(region, regionResolver);
         }
         String httpApiRegion = routeContext.httpApiRegion();
         if (httpApiRegion != null) {
@@ -437,8 +434,7 @@ public class ApiGatewayExecuteController {
             requestContext.setAccountId(restOwner.get().accountId());
             if (regionUnresolved) {
                 region = restOwner.get().region();
-                requestContext.setRegion(region);
-                requestContext.setPartition(AwsPartitions.forRegion(region).map(AwsPartition::id).orElse(null));
+                requestContext.applyRegion(region, regionResolver);
             }
         }
         if (regionUnresolved && mappedDomain == null) {
@@ -624,7 +620,7 @@ public class ApiGatewayExecuteController {
 
     private void applyApiOwnerContext(ApiGatewayV2Service.ApiOwner owner) {
         requestContext.setAccountId(owner.accountId());
-        requestContext.setRegion(owner.region());
+        requestContext.applyRegion(owner.region(), regionResolver);
     }
 
     // ──────────────────────────── AWS_PROXY ────────────────────────────

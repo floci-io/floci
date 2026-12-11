@@ -34,6 +34,7 @@ public final class LambdaArnUtils {
     private static final String NAME_REGEX = "(arn:(aws[a-zA-Z-]*)?:lambda:)?"
             + "((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:)?"
             + "(\\d{12}:)?(function:)?([a-zA-Z0-9-_]+)(:(\\$LATEST|[a-zA-Z0-9-_]+))?";
+    private static final String FUNCTION_MARKER = ":function:";
     private static final Pattern ACCOUNT_PATTERN = Pattern.compile("\\d{12}");
     private static final Pattern QUALIFIER_PATTERN = Pattern.compile("\\$LATEST|[a-zA-Z0-9-_]+");
 
@@ -49,6 +50,32 @@ public final class LambdaArnUtils {
     /** {@code arn:<partition>:lambda:<region>:<account>:event-source-mapping:<uuid>}. */
     public static String eventSourceMappingArn(String region, String accountId, String uuid) {
         return AwsArnUtils.Arn.of("lambda", region, accountId, EVENT_SOURCE_MAPPING_PREFIX + uuid).toString();
+    }
+
+    /**
+     * What Invoke takes as {@code FunctionName} out of a function reference: {@code name[:qualifier]} of a full or
+     * partial function ARN ({@code arn:aws:lambda:region:account:function:name[:qualifier]},
+     * {@code account:function:name}), and a bare name or {@code name:qualifier} as it is. The qualifier stays, so
+     * the version or alias it names is the one invoked. Null for null.
+     */
+    public static String invokeReference(String reference) {
+        if (reference == null) {
+            return null;
+        }
+        int marker = reference.indexOf(FUNCTION_MARKER);
+        return marker >= 0 ? reference.substring(marker + FUNCTION_MARKER.length()) : reference;
+    }
+
+    /** A function ARN without its version or alias: {@code ...:function:name} of {@code ...:function:name:7}. */
+    public static String unqualifiedArn(String functionArn) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(functionArn);
+        String name = arn.resourceAfterType();
+        int qualifier = name.indexOf(':');
+        if (qualifier < 0) {
+            return functionArn;
+        }
+        return new AwsArnUtils.Arn(arn.partition(), arn.service(), arn.region(), arn.accountId(),
+                arn.resourceType() + ":" + name.substring(0, qualifier)).toString();
     }
 
     /**
@@ -169,7 +196,7 @@ public final class LambdaArnUtils {
         if (AwsArnUtils.looksLikeArn(input)) {
             return parseFullArn(input);
         }
-        if (input.contains(":function:")) {
+        if (input.contains(FUNCTION_MARKER)) {
             return parsePartialArn(input);
         }
         return parseNameWithOptionalQualifier(input);

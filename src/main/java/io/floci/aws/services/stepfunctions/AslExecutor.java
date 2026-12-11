@@ -1250,11 +1250,7 @@ public class AslExecutor {
         if (ref == null) {
             return null;
         }
-        String fn = ref;
-        int fi = ref.indexOf(":function:");
-        if (fi >= 0) {
-            fn = ref.substring(fi + ":function:".length());
-        }
+        String fn = LambdaArnUtils.invokeReference(ref);
         // Drop an optional trailing version/alias qualifier (e.g. ":$LATEST", ":1", ":prod").
         int colon = fn.indexOf(':');
         if (colon >= 0) {
@@ -1267,8 +1263,7 @@ public class AslExecutor {
         if (ref == null) {
             return null;
         }
-        int fi = ref.indexOf(":function:");
-        String fn = fi >= 0 ? ref.substring(fi + ":function:".length()) : ref;
+        String fn = LambdaArnUtils.invokeReference(ref);
         int colon = fn.indexOf(':');
         return colon >= 0 ? fn.substring(colon + 1) : null;
     }

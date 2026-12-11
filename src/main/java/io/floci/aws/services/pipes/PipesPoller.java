@@ -187,11 +187,11 @@ public class PipesPoller implements Resettable {
                 String sourceArn = pipe.getSource();
                 // A source that names no Region, such as a self-managed Kafka URI, polls in the default Region.
                 String region = regionResolver.regionOf(sourceArn);
-                if (sourceArn.contains(":sqs:")) {
+                if (AwsArnUtils.isArnFor(sourceArn, "sqs")) {
                     pollSqs(pipe, region);
-                } else if (sourceArn.contains(":kinesis:")) {
+                } else if (AwsArnUtils.isArnFor(sourceArn, "kinesis")) {
                     pollKinesis(pipe, region);
-                } else if (sourceArn.contains(":dynamodb:")) {
+                } else if (AwsArnUtils.isArnFor(sourceArn, "dynamodb")) {
                     pollDynamoDbStreams(pipe, region);
                 } else if (isKafkaSource(sourceArn)) {
                     pollKafka(pipe, region);
@@ -977,7 +977,7 @@ public class PipesPoller implements Resettable {
         }
         try {
             // A dead-letter queue can be an SNS topic as well as an SQS queue.
-            if (dlqArn.contains(":sns:")) {
+            if (AwsArnUtils.isArnFor(dlqArn, "sns")) {
                 targetInvoker.publishDeadLetter(dlqArn, payload, region);
             } else {
                 sqsService.sendMessage(AwsArnUtils.arnToQueueUrl(dlqArn, baseUrl), payload, 0, region);
@@ -1064,12 +1064,12 @@ public class PipesPoller implements Resettable {
 
     private List<ObjectNode> buildKafkaRecordNodes(List<KafkaRecordDto> records, Pipe pipe) {
         List<ObjectNode> nodes = new ArrayList<>();
-        String eventSource = pipe.getSource().contains(":kafka:") ? "aws:kafka" : "SelfManagedKafka";
+        String eventSource = AwsArnUtils.isArnFor(pipe.getSource(), "kafka") ? "aws:kafka" : "SelfManagedKafka";
         String bootstrapServers = kafkaConsumerManager.resolveBootstrapServers(pipe);
         for (KafkaRecordDto record : records) {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("eventSource", eventSource);
-            if (pipe.getSource().contains(":kafka:")) {
+            if (AwsArnUtils.isArnFor(pipe.getSource(), "kafka")) {
                 node.put("eventSourceArn", pipe.getSource());
             } else {
                 node.put("bootstrapServers", bootstrapServers);
@@ -1121,11 +1121,11 @@ public class PipesPoller implements Resettable {
     }
 
     private static boolean isStateMachineTarget(Pipe pipe) {
-        return pipe.getTarget().contains(":states:");
+        return AwsArnUtils.isArnFor(pipe.getTarget(), "states");
     }
 
     private static boolean isKafkaSource(String sourceArn) {
-        return sourceArn.startsWith("smk://") || sourceArn.contains(":kafka:");
+        return sourceArn.startsWith("smk://") || AwsArnUtils.isArnFor(sourceArn, "kafka");
     }
 
     private static String base64(byte[] value) {

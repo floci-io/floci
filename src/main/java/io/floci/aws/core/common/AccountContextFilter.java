@@ -271,8 +271,7 @@ public class AccountContextFilter implements ContainerRequestFilter {
      * even for IAM), so the partition is derived here, once, from the same value.
      */
     private void applyRegion(String region) {
-        requestContext.setRegion(region);
-        requestContext.setPartition(regionResolver.partitionForRegion(region));
+        requestContext.applyRegion(region, regionResolver);
     }
 
     /** Refuses delimiters in region interpretations used by request context or downstream dispatch. */

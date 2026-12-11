@@ -12692,6 +12692,28 @@ class RdsServiceTest {
         assertEquals(List.of(west), rdsService.describeEvents("eu-west-1", null, null, null, null, null));
     }
 
+    /** It used to be of every Region that asked: the Region asking was the fallback it was compared with. */
+    @ParameterizedTest
+    @ValueSource(strings = {"not-an-arn", "arn:aws:rds:eu-west-1:123456789012", "arn:aws:rds::123456789012:db:db-x"})
+    void anEventWhoseSourceArnNamesNoRegionIsOfTheDefaultRegionOnly(String sourceArn) throws Exception {
+        InMemoryStorage<String, RdsEvent> eventStore = new InMemoryStorage<>();
+        Field eventsField = RdsService.class.getDeclaredField("events");
+        eventsField.setAccessible(true);
+        eventsField.set(rdsService, eventStore);
+        Instant now = Instant.now();
+        RdsEvent malformed = new RdsEvent("malformed", "db-x", "db-instance", "created", List.of("creation"),
+                now.minusSeconds(60), sourceArn);
+        RdsEvent sourceless = new RdsEvent("sourceless", "db-y", "db-instance", "created", List.of("creation"),
+                now.minusSeconds(30), null);
+        eventStore.put(malformed.id(), malformed);
+        eventStore.put(sourceless.id(), sourceless);
+
+        assertEquals(List.of(malformed, sourceless),
+                rdsService.describeEvents("us-east-1", null, null, null, null, null));
+        assertEquals(List.of(sourceless), rdsService.describeEvents("eu-west-1", null, null, null, null, null));
+        assertEquals(List.of(sourceless), rdsService.describeEvents("ap-south-1", null, null, null, null, null));
+    }
+
     @Test
     void optionGroupsUseTheInjectedAccountAwareStorage() {
         String accountId = "123456789012";

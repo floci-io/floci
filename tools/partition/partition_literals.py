@@ -5,15 +5,18 @@ Floci is moving from a commercial-only (`aws`) emulator to one that serves every
 partition (`aws-cn`, `aws-us-gov`, the ISO partitions, `aws-eusc`). The blockers are
 string literals that bake the commercial partition into a code path: an `arn:aws:`
 prefix, an `amazonaws.com` host, a Route 53 hosted zone that only exists in one
-partition, a hand-rolled `arn:aws[a-z-]*:` regex that recognises some partitions but
-not others. Each one is a silent bug in a non-commercial deployment, and each one is
+partition, a hand-rolled `arn:aws[a-z-]*:` or `arn:[^:]+:` regex that recognises some
+partitions but not others, or more than a partition. Each one is a silent bug in a non-commercial deployment, and each one is
 trivial to add by accident, because the literal is exactly what an `aws` deployment
 prints.
 
 It also counts ARNs handled by hand, which name no partition but bypass the helpers that
 get every partition right: an ARN concatenated from `"arn:"` (`arn-concat`), a
-`startsWith("arn:")` probe (`arn-probe`) and a `split(":")` of an ARN-named value
-(`arn-split`). Those categories started with existing sites in the baseline, which only shrink.
+`startsWith("arn:")` probe (`arn-probe`), a `split(":")` of an ARN-named value (`arn-split`), a
+substring probe for an ARN segment (`arn-contains`), an ARN-named value cut at its last `/` or `:`
+(`arn-slice`), an ARN minted through a format string or a builder (`arn-format`) and a global
+service's ARN minted with a Region (`global-arn-region`). A category starts with its existing
+sites recorded in the baseline, which only shrink.
 
 This script inventories those literals in `src/main/java` by category and gates them
 against a checked-in per-file baseline (`baseline.tsv`):
@@ -25,9 +28,11 @@ against a checked-in per-file baseline (`baseline.tsv`):
 
 Comments never count. A literal that is genuinely partition-invariant is excused in one
 of two ways, both of which must state a reason: an entry in `allowlist.yaml` (a whole
-file, or a regex matched against the source line), or a trailing
-`// partition-literal: <reason>` comment on the line. The audit always prints the
-escapes so they are reviewed, not forgotten.
+file, or a regex matched against the source line with its comments removed, so a comment
+never excuses the code beside it), or a trailing `// partition-literal: <reason>` comment on
+the line. `// partition-literal[arn-regex]: <reason>` (or `[arn-regex,arn-slice]`) excuses only
+the categories it names; with no bracket the escape covers every category on the line. The
+audit always prints the escapes so they are reviewed, not forgotten.
 
 Run from anywhere in the repo:
     python3 tools/partition/partition_literals.py                   # per-package audit
@@ -55,9 +60,29 @@ TOOL_DIR = Path(__file__).resolve().parent
 ALLOWLIST = TOOL_DIR / "allowlist.yaml"
 BASELINE = TOOL_DIR / "baseline.tsv"
 
-ESCAPE_RE = re.compile(r"//\s*partition-literal:\s*(?P<reason>\S.*?)\s*$")
+ESCAPE_RE = re.compile(
+    r"//\s*partition-literal(?:\[(?P<categories>[^\]]*)\])?:\s*(?P<reason>\S.*?)\s*$")
 
 REGION_PREFIXES = "us|eu|ap|ca|sa|me|af|il|mx|cn|us-gov|us-iso|us-isob|eu-isoe|us-isof|eusc-de"
+
+# A dot in a host, as written or escaped for a Java regex (amazonaws\\.com).
+DOT = r"\\*\."
+
+# An identifier whose name says it holds an ARN: arn, arnParts, roleArn, getArn(), resourceARN,
+# ROLE_ARN. An upper-case ARN counts only as a word of its own, so WARNING does not.
+ARN_NAME = r"\b(?:arn\w*|\w*(?:Arn|(?<![A-Z])ARN(?![A-Z]))\w*)(?:\(\s*\))?"
+
+# One call argument: no top-level comma, with string literals and one level of nested calls.
+ARGUMENT = r'(?:[^(),;"]|"[^"]*"|\([^()]*\))*'
+
+
+class Escape(str):
+    """An escape comment's reason, plus the categories it is limited to (empty: every category)."""
+
+    categories: frozenset = frozenset()
+
+    def covers(self, category: str) -> bool:
+        return not self.categories or category in self.categories
 
 
 @dataclass(frozen=True)
@@ -82,18 +107,35 @@ CATEGORIES: tuple[Category, ...] = (
         "an ARN prefix naming one partition (arn:aws:, arn:aws-cn:, ...); mint through AwsArnUtils",
     ),
     Category(
-        "arn-regex-dialect",
-        re.compile(r"arn:aws(?=[\[(\\])"),
+        "arn-regex",
+        # "arn:" followed by regex syntax where the partition goes: a class, a group, a quantified
+        # wildcard or an escape class, with or without a leading "aws" (arn:aws[a-z-]*, arn:aws(-cn)?).
+        # A pattern built from PARTITION_REGEX has nothing after "arn:" in its literal, so it never
+        # matches; neither does prose (arn:partition:service) or a template (arn:${AWS::Partition}).
+        re.compile(r"arn:(?:aws(?:-[a-z]+)*(?=\\)|(?:aws(?:-[a-z]+)*)?(?=[\[(]|\.[*+?{]|\\+[wWsSdDpP]))"),
         True,
-        "a hand-rolled partition alternation in a regex; use AwsArnUtils.PARTITION_REGEX",
+        "a hand-rolled regex for the partition segment of an ARN; build the pattern from "
+        "AwsArnUtils.PARTITION_REGEX, or test the value with AwsArnUtils.isArnFor / parse",
     ),
     Category(
         "dns-suffix",
         # A dot may be escaped (amazonaws\\.com in a Java regex), so a hand-written host pattern
-        # is held to the same rule as a host.
-        re.compile(r"amazonaws\\*\.com(?!\\*\.cn)|cloudfront\\*\.net|signin\\*\.aws|public\\*\.ecr\\*\.aws"),
+        # is held to the same rule as a host. The suffixes are the dnsSuffix and dualStackDnsSuffix
+        # values of src/main/resources/aws/partitions.json; amazonaws.com.cn counts once, as
+        # amazonaws.com. The commercial dual-stack suffix (api.aws) is not listed.
+        re.compile(
+            "amazonaws" + DOT + "(?:com|eu)"
+            "|amazonwebservices" + DOT + "(?:com" + DOT + "cn|eu)"
+            "|(?<![a-z0-9])c2s" + DOT + "ic" + DOT + "gov"
+            "|sc2s" + DOT + "sgov" + DOT + "gov"
+            "|cloud" + DOT + "adc-e" + DOT + "uk"
+            "|csp" + DOT + "hci" + DOT + "ic" + DOT + "gov"
+            "|api" + DOT + "aws" + DOT + "(?:ic" + DOT + "gov|scloud|hci" + DOT + "ic" + DOT + "gov)"
+            "|api" + DOT + "cloud-aws" + DOT + "adc-e" + DOT + "uk"
+            "|cloudfront" + DOT + "net|signin" + DOT + "aws|public" + DOT + "ecr" + DOT + "aws"
+        ),
         True,
-        "a commercial DNS suffix or host; derive from the partition's dnsSuffix",
+        "a DNS suffix or host of one partition; derive from the partition's dnsSuffix",
     ),
     Category(
         "hosted-zone-id",
@@ -154,11 +196,63 @@ CATEGORIES: tuple[Category, ...] = (
     ),
     Category(
         "arn-split",
-        # A split on ":" of a value whose name says it is an ARN (arn, roleArn, getArn(), arnParts...).
-        re.compile(r'\b(?:arn|\w*Arn)\w*(?:\(\s*\))?\s*\.\s*split\(\s*":"'),
+        # A split on ":" of a value whose name says it is an ARN (arn, roleArn, getArn(), arnParts,
+        # resourceARN...), or a split into six parts of any value: six parts is the ARN shape.
+        re.compile(ARN_NAME + r'\s*\.\s*split\(\s*":"|\.\s*split\(\s*":"\s*,\s*6\s*\)'),
         True,
-        "an ARN cut into fields by hand; use AwsArnUtils.parse and its partition(), region(), accountId() "
-        "and resource()",
+        "an ARN cut into fields by hand; use AwsArnUtils.parse (parseOrThrow for request input) and its "
+        "partition(), region(), accountId() and resource()",
+        "code",
+    ),
+    Category(
+        "arn-contains",
+        # A substring probe for an ARN segment: contains(":sns:"), indexOf(":role/"), endsWith(":root").
+        re.compile(
+            r'\.\s*(?:contains|indexOf|lastIndexOf|endsWith)\(\s*"(?::[A-Za-z0-9_-]+[:/]|:root)"'
+        ),
+        True,
+        "an ARN recognised by a substring; use AwsArnUtils.isArnFor(value, service, resourceType), or "
+        "AwsArnShapes.isIamUser / isAccountRoot for a principal",
+        "code",
+    ),
+    Category(
+        "arn-slice",
+        # The last path or colon segment of an ARN-named value, taken by position.
+        re.compile(
+            ARN_NAME + r"""\s*\.\s*(?:lastIndexOf\(\s*(?:'[/:]'|"[/:]")\s*\)|split\(\s*"/")"""
+        ),
+        True,
+        "an ARN's resource cut by position; use AwsArnUtils.parse and Arn.resourceType() / Arn.resourceId(), "
+        "or AwsArnShapes.roleName / assumedRoleToRoleArn for a role",
+        "code",
+    ),
+    Category(
+        "arn-format",
+        # An ARN minted through a format string ("arn:%s:..." with String.format or formatted, or
+        # held in a constant), a builder (append("arn:")), a join of its fields, or a constant
+        # holding the bare prefix.
+        re.compile(
+            r'"arn:%s'
+            r'|\.\s*append\(\s*"arn:"\s*\)'
+            r'|String\s*\.\s*join\(\s*":"\s*,\s*"arn"\s*,'
+            r'|=\s*"arn:"\s*;'
+        ),
+        True,
+        "an ARN or ARN prefix built from a format string, a builder or a constant \"arn:\"; mint through "
+        "AwsArnUtils.Arn.of / Arn.global or RegionResolver.buildArn / buildGlobalArn",
+        "code",
+    ),
+    Category(
+        "global-arn-region",
+        # A global service's ARN minted with a Region argument, or an Arn record built with a
+        # blank Region, which bypasses the partition Arn.global asks for.
+        re.compile(
+            r'\bbuildArn\(\s*"(?:iam|sts|cloudfront|organizations|route53)"\s*,'
+            r'|\bnew\s+(?:AwsArnUtils\s*\.\s*)?Arn\(\s*' + ARGUMENT + "," + ARGUMENT + r',\s*""\s*,'
+        ),
+        True,
+        "a regionless ARN minted with a Region or with a blank one; use RegionResolver.buildGlobalArn "
+        "for the request's partition or Arn.global(partition, ...) with the resource's own",
         "code",
     ),
 )
@@ -186,6 +280,9 @@ class Finding:
         return self.excuse is None
 
 
+SCAN_START = re.compile(r"""[\n/"']""")
+
+
 def scan_java(text: str) -> tuple[list[Literal], dict[int, str]]:
     """Extracts string literals (one per line for text blocks) and per-line escape comments.
 
@@ -194,7 +291,7 @@ def scan_java(text: str) -> tuple[list[Literal], dict[int, str]]:
     span lines, so line numbers are tracked by hand.
     """
     literals: list[Literal] = []
-    escapes: dict[int, str] = {}
+    escapes: dict[int, Escape] = {}
     i = 0
     n = len(text)
     line = 1
@@ -208,7 +305,16 @@ def scan_java(text: str) -> tuple[list[Literal], dict[int, str]]:
             end = n if end < 0 else end
             match = ESCAPE_RE.match(text[i:end])
             if match:
-                escapes[line] = match.group("reason")
+                escape = Escape(match.group("reason"))
+                if match.group("categories") is not None:
+                    escape.categories = frozenset(
+                        name.strip() for name in match.group("categories").split(",") if name.strip())
+                    unknown = sorted(escape.categories - set(CATEGORY_BY_NAME))
+                    if unknown or not escape.categories:
+                        raise ValueError(
+                            f"line {line}: partition-literal escape names no known category: "
+                            f"{', '.join(unknown) or '(empty)'}")
+                escapes[line] = escape
             i = end
         elif text.startswith("/*", i):
             end = text.find("*/", i + 2)
@@ -243,25 +349,32 @@ def scan_java(text: str) -> tuple[list[Literal], dict[int, str]]:
                 j += 2 if text[j] == "\\" else 1
             i = j + 1 if j < n and text[j] == "'" else j
         else:
-            i += 1
+            # Plain code up to the next newline, comment or literal.
+            following = SCAN_START.search(text, i + 1)
+            i = following.start() if following else n
     return literals, escapes
 
 
-def code_text(text: str) -> str:
-    """The source with every comment and text block blanked, string literals kept as written.
+LEXICAL_START = re.compile(r"""[/"']""")
 
-    Newlines survive, so an offset maps back to its line. Uses the same lexing rules as
-    scan_java: a `//` inside a string is not a comment, a call shape inside a comment, javadoc or
-    text block never counts, and a call split across lines is still one match.
+
+def blank_comments(text: str) -> tuple[str, str]:
+    """The source twice: with comments and text blocks blanked, and with only comments blanked.
+
+    One pass for both, since lexing dominates the gate's run time. Newlines survive in each, so
+    an offset maps back to its line.
     """
-    out: list[str] = []
+    code: list[str] = []
+    uncommented: list[str] = []
     i = 0
     n = len(text)
     while i < n:
         if text.startswith("//", i):
             end = text.find("\n", i)
             end = n if end < 0 else end
-            out.append(" " * (end - i))
+            blank = " " * (end - i)
+            code.append(blank)
+            uncommented.append(blank)
             i = end
         elif text.startswith("/*", i) or text.startswith('"""', i):
             closer = "*/" if text[i + 1] == "*" else '"""'
@@ -269,7 +382,9 @@ def code_text(text: str) -> str:
             while j < n and not text.startswith(closer, j):
                 j += 2 if closer == '"""' and text[j] == "\\" else 1
             end = min(j + len(closer), n)
-            out.append("".join(c if c == "\n" else " " for c in text[i:end]))
+            blank = "".join(c if c == "\n" else " " for c in text[i:end])
+            code.append(blank)
+            uncommented.append(text[i:end] if closer == '"""' else blank)
             i = end
         elif text[i] in "\"'":
             quote = text[i]
@@ -277,12 +392,29 @@ def code_text(text: str) -> str:
             while j < n and text[j] not in quote + "\n":
                 j += 2 if text[j] == "\\" else 1
             end = j + 1 if j < n and text[j] == quote else j
-            out.append(text[i:end])
+            code.append(text[i:end])
+            uncommented.append(text[i:end])
             i = end
         else:
-            out.append(text[i])
-            i += 1
-    return "".join(out)
+            # Plain code up to the next character that can open a comment or a literal.
+            following = LEXICAL_START.search(text, i + 1)
+            end = following.start() if following else n
+            code.append(text[i:end])
+            uncommented.append(text[i:end])
+            i = end
+    return "".join(code), "".join(uncommented)
+
+
+def code_text(text: str, keep_text_blocks: bool = False) -> str:
+    """The source with every comment and text block blanked, string literals kept as written.
+
+    Newlines survive, so an offset maps back to its line. Uses the same lexing rules as
+    scan_java: a `//` inside a string is not a comment, a call shape inside a comment, javadoc or
+    text block never counts, and a call split across lines is still one match. With
+    keep_text_blocks only comments are blanked, which is the line an allowlist pattern is
+    matched against.
+    """
+    return blank_comments(text)[1 if keep_text_blocks else 0]
 
 
 @dataclass(frozen=True)
@@ -323,21 +455,26 @@ def collect_findings(source_root: Path, rules: list[AllowRule]) -> list[Finding]
             else java.relative_to(source_root).as_posix()
         text = java.read_text(encoding="utf-8")
         lines = text.split("\n")
-        literals, escapes = scan_java(text)
+        try:
+            literals, escapes = scan_java(text)
+        except ValueError as error:
+            raise ValueError(f"{rel_path}: {error}") from error
+        code, uncommented_text = blank_comments(text)
+        uncommented = uncommented_text.split("\n")
         hits: list[tuple[str, int]] = []
         for literal in literals:
             for category in CATEGORIES:
                 if category.scope == "literal":
                     hits += [(category.name, literal.line)] * len(category.regex.findall(literal.text))
-        code = code_text(text)
         for category in CATEGORIES:
             if category.scope == "code":
                 hits += [(category.name, code.count("\n", 0, match.start()) + 1)
                          for match in category.regex.finditer(code)]
         for name, line_number in hits:
             source_line = lines[line_number - 1] if line_number - 1 < len(lines) else ""
-            excuse = excuse_for(rel_path, source_line, rules)
-            if excuse is None and line_number in escapes:
+            code_line = uncommented[line_number - 1] if line_number - 1 < len(uncommented) else ""
+            excuse = excuse_for(rel_path, code_line, rules)
+            if excuse is None and line_number in escapes and escapes[line_number].covers(name):
                 excuse = f"escape: {escapes[line_number]}"
             findings.append(Finding(name, rel_path, line_number, source_line.strip(), excuse))
     return findings
@@ -372,7 +509,11 @@ def read_baseline(path: Path) -> Counter:
 
 
 def format_baseline(counter: Counter) -> str:
-    rows = ["# category\tpath\tcount", "# Generated by tools/partition/partition_literals.py --write-baseline; do not hand-edit."]
+    rows = [
+        "# category\tpath\tcount",
+        "# Generated by tools/partition/partition_literals.py --write-baseline; do not hand-edit.",
+        "# A count may only shrink: fix a site, then regenerate with 'make partition-baseline'.",
+    ]
     for (category, rel_path), value in sorted(counter.items()):
         rows.append(f"{category}\t{rel_path}\t{value}")
     return "\n".join(rows) + "\n"
@@ -501,9 +642,11 @@ def main(argv: list[str] | None = None) -> int:
         if problems:
             print("")
             print(f"error: {len(problems)} file(s) drifted from tools/partition/baseline.tsv. "
-                  "Route new ARNs through AwsArnUtils and hosts through the partition's dnsSuffix; "
+                  "Mint ARNs through AwsArnUtils.Arn.of / RegionResolver.buildArn, read them with "
+                  "AwsArnUtils.parse, and derive hosts from the partition's dnsSuffix; "
                   "when a literal is genuinely partition-invariant, add it to tools/partition/allowlist.yaml "
-                  "or end the line with '// partition-literal: <reason>'.")
+                  "or end the line with '// partition-literal: <reason>' "
+                  "('// partition-literal[<category>]: <reason>' to excuse one category).")
             return 1
         gated_total = sum(count(findings, gated_only=True).values())
         print(f"partition literals match baseline.tsv ({gated_total} gated occurrence(s) remaining)")

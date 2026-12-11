@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsServiceNamespaces;
@@ -1466,7 +1467,8 @@ public class IamPolicyEvaluator {
     private boolean matchesDirectIamUserStatement(PolicyStatement stmt, RequestPrincipal principal,
                                                   String action, String resource, Map<String, List<String>> ctx) {
         if (principal.type() != RequestPrincipal.Type.IAM
-                || principal.arn() == null || !principal.arn().contains(":user/")) {
+                || !AwsArnUtils.isArn(principal.arn())
+                || !AwsArnShapes.isIamUser(AwsArnUtils.parse(principal.arn()))) {
             return false;
         }
         String principalArn = principal.arn();
@@ -1668,7 +1670,7 @@ public class IamPolicyEvaluator {
         String accountId = extractAccountId(principalArn);
         String roleArn = principal.roleArn() != null
                 ? principal.roleArn()
-                : extractRoleArnFromAssumedRole(principalArn);
+                : AwsArnShapes.assumedRoleToRoleArn(principalArn).orElse(null);
         PrincipalMatch strongest = PrincipalMatch.NONE;
         for (String pattern : patterns) {
             if (pattern.matches("\\d{12}")) {
@@ -1698,24 +1700,6 @@ public class IamPolicyEvaluator {
         }
         String account = AwsArnUtils.parse(arn).accountId();
         return account.matches("\\d{12}") ? account : null;
-    }
-
-    /**
-     * The role an assumed-role session ARN was minted from, in the session's own partition:
-     * {@code arn:aws-cn:sts::1:assumed-role/r/s} names {@code arn:aws-cn:iam::1:role/r}.
-     */
-    private static String extractRoleArnFromAssumedRole(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, "sts")) {
-            return null;
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (parsed.resource().startsWith("assumed-role/")) {
-            String sessionPath = parsed.resource().substring("assumed-role/".length());
-            int nextSlash = sessionPath.indexOf('/');
-            String roleName = nextSlash > 0 ? sessionPath.substring(0, nextSlash) : sessionPath;
-            return AwsArnUtils.Arn.global(parsed.partition(), "iam", parsed.accountId(), "role/" + roleName).toString();
-        }
-        return null;
     }
 
     private boolean matchesStatement(PolicyStatement stmt, String action, String resource,

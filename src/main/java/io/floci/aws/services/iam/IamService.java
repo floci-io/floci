@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
@@ -3286,7 +3287,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         if (!AwsArnUtils.isArn(nameOrArn)) {
             return iam.findInstanceProfile(accountId, nameOrArn);
         }
-        return iam.findInstanceProfile(accountId, nameOrArn.substring(nameOrArn.lastIndexOf('/') + 1))
+        return iam.findInstanceProfile(accountId, AwsArnUtils.parse(nameOrArn).resourceId())
                 .filter(profile -> nameOrArn.equals(profile.getArn()));
     }
 
@@ -6669,7 +6670,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     private static boolean issuedByRoot(SessionCredential session) {
         String issuerArn = session.getIssuerArn();
-        return issuerArn != null && "root".equals(AwsArnUtils.parse(issuerArn).resource());
+        return AwsArnShapes.isAccountRoot(issuerArn);
     }
 
     /** The IAM user whose key minted the session, while it is still that user rather than a same-named one. */
@@ -6905,7 +6906,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     /** Whether an ARN names an account root, the one principal whose resource is a bare word. */
     private static boolean isAccountRootArn(String arn) {
-        return arn != null && "root".equals(AwsArnUtils.parse(arn).resource());
+        return AwsArnShapes.isAccountRoot(arn);
     }
 
     /**

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.kinesis.KinesisService;
+import io.floci.aws.services.lambda.LambdaArnUtils;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -109,15 +110,15 @@ public class PipesTargetInvoker {
 
         if (targetArn.contains(":lambda:") || targetArn.contains(":function:")) {
             invokeLambda(targetArn, payload, region);
-        } else if (targetArn.contains(":sqs:")) {
+        } else if (AwsArnUtils.isArnFor(targetArn, "sqs")) {
             invokeSqs(targetArn, payload, region, tp, event);
-        } else if (targetArn.contains(":sns:")) {
+        } else if (AwsArnUtils.isArnFor(targetArn, "sns")) {
             invokeSns(targetArn, payload, region);
         } else if (AwsArnUtils.isArnFor(targetArn, "kinesis")) {
             invokeKinesis(targetArn, payload, region, tp, event);
-        } else if (targetArn.contains(":events:")) {
+        } else if (AwsArnUtils.isArnFor(targetArn, "events")) {
             invokeEventBridge(targetArn, payload, region, tp, event);
-        } else if (targetArn.contains(":states:")) {
+        } else if (AwsArnUtils.isArnFor(targetArn, "states")) {
             invokeStepFunctions(targetArn, payload, region);
         } else {
             LOG.warnv("Pipe {0}: unsupported target ARN type: {1}", pipe.getName(), targetArn);
@@ -141,8 +142,8 @@ public class PipesTargetInvoker {
             payload = applyInputTemplate(JsonNodes.asText(ep.get("InputTemplate")), payload);
         }
         if (enrichment.contains(":lambda:") || enrichment.contains(":function:")) {
-            String fnName = lambdaFunctionName(enrichment);
-            String fnRegion = extractRegionFromArn(enrichment, region);
+            String fnName = LambdaArnUtils.invokeReference(enrichment);
+            String fnRegion = AwsArnUtils.regionOrDefault(enrichment, region);
             InvokeResult result = lambdaService.invoke(
                     fnRegion, fnName, payload.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
             if (result.getFunctionError() != null) {
@@ -180,8 +181,8 @@ public class PipesTargetInvoker {
     }
 
     private void invokeLambda(String arn, String payload, String region) {
-        String fnName = lambdaFunctionName(arn);
-        String fnRegion = extractRegionFromArn(arn, region);
+        String fnName = LambdaArnUtils.invokeReference(arn);
+        String fnRegion = AwsArnUtils.regionOrDefault(arn, region);
         InvokeResult result = lambdaService.invoke(
                 fnRegion, fnName, payload.getBytes(StandardCharsets.UTF_8), InvocationType.RequestResponse);
         // A target Lambda that returns a FunctionError is a failed delivery, not a success — surface it
@@ -191,19 +192,6 @@ public class PipesTargetInvoker {
                     "Pipe target Lambda " + fnName + " returned an error: " + result.getFunctionError(), 500);
         }
         LOG.debugv("Pipe delivered to Lambda: {0}", arn);
-    }
-
-    /**
-     * Function reference out of a bare name or a full/partial function ARN
-     * ("arn:aws:lambda:region:acct:function:NAME[:qualifier]"). The qualifier stays, so Lambda
-     * invokes the version or alias it names.
-     */
-    static String lambdaFunctionName(String ref) {
-        if (ref == null) {
-            return null;
-        }
-        int fi = ref.indexOf(":function:");
-        return fi >= 0 ? ref.substring(fi + ":function:".length()) : ref;
     }
 
     private void invokeSqs(String arn, String payload, String region, JsonNode tp, String event) {
@@ -218,14 +206,14 @@ public class PipesTargetInvoker {
     }
 
     private void invokeSns(String arn, String payload, String region) {
-        String topicRegion = extractRegionFromArn(arn, region);
+        String topicRegion = AwsArnUtils.regionOrDefault(arn, region);
         snsService.publish(arn, null, payload, "Pipes", topicRegion);
         LOG.debugv("Pipe delivered to SNS: {0}", arn);
     }
 
     /** Publishes a stream source's dead-letter message to an SNS topic, without a subject, as AWS does. */
     void publishDeadLetter(String arn, String message, String region) {
-        snsService.publish(arn, null, message, null, extractRegionFromArn(arn, region));
+        snsService.publish(arn, null, message, null, AwsArnUtils.regionOrDefault(arn, region));
     }
 
     private void invokeKinesis(String arn, String payload, String region, JsonNode tp, String event) {
@@ -235,7 +223,7 @@ public class PipesTargetInvoker {
         validateKinesisPartitionKey(partitionKey);
         AwsArnUtils.Arn stream = AwsArnUtils.parse(arn);
         kinesisService.putRecordForAccount(stream.accountId(), PipesPoller.kinesisStreamName(arn),
-                payload.getBytes(StandardCharsets.UTF_8), partitionKey, extractRegionFromArn(arn, region));
+                payload.getBytes(StandardCharsets.UTF_8), partitionKey, AwsArnUtils.regionOrDefault(arn, region));
         LOG.debugv("Pipe delivered to Kinesis: {0}", arn);
     }
 
@@ -255,11 +243,8 @@ public class PipesTargetInvoker {
     }
 
     private void invokeEventBridge(String arn, String payload, String region, JsonNode tp, String event) {
-        String busName = AwsArnUtils.resourceIfArnFor(arn, "events")
-                .filter(resource -> resource.startsWith("event-bus/"))
-                .map(resource -> resource.substring("event-bus/".length()))
-                .orElse(arn);
-        String ebRegion = extractRegionFromArn(arn, region);
+        String busName = AwsArnUtils.resourceIfArnFor(arn, "events", "event-bus").orElse(arn);
+        String ebRegion = AwsArnUtils.regionOrDefault(arn, region);
         String source = "aws.pipes";
         String detailType = "PipeForwarded";
         if (tp != null) {
@@ -294,7 +279,7 @@ public class PipesTargetInvoker {
     }
 
     private void invokeStepFunctions(String arn, String payload, String region) {
-        String sfnRegion = extractRegionFromArn(arn, region);
+        String sfnRegion = AwsArnUtils.regionOrDefault(arn, region);
         String executionName = "pipes-" + UUID.randomUUID();
         stepFunctionsService.startExecution(arn, executionName, payload, sfnRegion);
         LOG.debugv("Pipe delivered to Step Functions: {0}", arn);
@@ -321,7 +306,7 @@ public class PipesTargetInvoker {
         sqlNodes.forEach(sql -> sqls.add(JsonNodes.asText(sql)));
 
         String targetArn = pipe.getTarget();
-        String targetRegion = extractRegionFromArn(targetArn, region);
+        String targetRegion = AwsArnUtils.regionOrDefault(targetArn, region);
         String account = pipe.getAccountId() != null ? pipe.getAccountId() : AwsArnUtils.parse(targetArn).accountId();
         RedshiftDataTargetSubmitter.Statement statement = new RedshiftDataTargetSubmitter.Statement(
                 text(parameters, "Database"), text(parameters, "DbUser"), text(parameters, "SecretManagerArn"),
@@ -533,9 +518,5 @@ public class PipesTargetInvoker {
     private static boolean isEncodedSourceField(String segment) {
         return "body".equals(segment) || "data".equals(segment)
                 || "key".equals(segment) || "value".equals(segment);
-    }
-
-    private static String extractRegionFromArn(String arn, String defaultRegion) {
-        return AwsArnUtils.regionOrDefault(arn, defaultRegion);
     }
 }

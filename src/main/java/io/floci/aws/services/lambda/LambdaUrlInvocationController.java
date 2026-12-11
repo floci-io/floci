@@ -154,7 +154,7 @@ public class LambdaUrlInvocationController {
         }
 
         requestContext.setAccountId(accountId);
-        requestContext.setRegion(region);
+        requestContext.applyRegion(region, regionResolver);
 
         LambdaUrlConfig.Cors cors = urlConfig != null ? urlConfig.getCors() : null;
         if (cors != null && "OPTIONS".equals(method)

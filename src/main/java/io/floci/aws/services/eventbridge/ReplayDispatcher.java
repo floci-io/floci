@@ -120,9 +120,6 @@ public class ReplayDispatcher {
         if (arn == null) {
             return "default";
         }
-        return AwsArnUtils.resourceIfArnFor(arn, "events")
-                .filter(resource -> resource.startsWith("event-bus/"))
-                .map(resource -> resource.substring("event-bus/".length()))
-                .orElse(arn);
+        return AwsArnUtils.resourceIfArnFor(arn, "events", "event-bus").orElse(arn);
     }
 }

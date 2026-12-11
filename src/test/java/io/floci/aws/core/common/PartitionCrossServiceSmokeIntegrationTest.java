@@ -206,6 +206,37 @@ class PartitionCrossServiceSmokeIntegrationTest {
         PartitionMatrix.assertArnIn(partitionCase, arn);
     }
 
+    /**
+     * Inbound: the stream's own ARN with its partition field emptied names no stream, and Kinesis's model patterns
+     * StreamARN as {@code arn:aws.*:kinesis:...}. The same ARN respelled in another partition is not asserted here:
+     * it is accepted today (BL-864).
+     */
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void kinesisStreamArnWithNoPartitionIsRefused(PartitionCase partitionCase) {
+        String region = offered(partitionCase, "kinesis");
+        String name = unique("smoke-inbound", partitionCase);
+        json11(region, "kinesis", "Kinesis_20131202.CreateStream",
+                "{\"StreamName\":\"" + name + "\",\"ShardCount\":1}")
+        .when().post("/").then().statusCode(200);
+        cleanup.register(() -> json11(region, "kinesis", "Kinesis_20131202.DeleteStream",
+                "{\"StreamName\":\"" + name + "\"}").when().post("/"));
+        AwsArnUtils.Arn own = AwsArnUtils.parse(json11(region, "kinesis", "Kinesis_20131202.DescribeStreamSummary",
+                "{\"StreamName\":\"" + name + "\"}")
+        .when().post("/").then().statusCode(200)
+            .extract().jsonPath().getString("StreamDescriptionSummary.StreamARN"));
+        String respelled = new AwsArnUtils.Arn("", own.service(), own.region(), own.accountId(), own.resource())
+                .toString();
+
+        Response refused = json11(region, "kinesis", "Kinesis_20131202.DescribeStreamSummary",
+                "{\"StreamARN\":\"" + respelled + "\"}")
+        .when().post("/");
+
+        assertEquals(400, refused.statusCode(), respelled + " was answered with " + refused.asString());
+        assertTrue(Set.of("InvalidArgumentException", "ResourceNotFoundException", "ValidationException")
+                .contains(refused.jsonPath().getString("__type")), respelled + ": " + refused.asString());
+    }
+
     @ParameterizedTest
     @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
     void firehoseDeliveryStreamArn(PartitionCase partitionCase) {
