@@ -176,6 +176,37 @@ final class S3TablesIcebergStore implements IcebergCatalogStore {
         }
     }
 
+    /**
+     * Renames a table, into {@code newNamespace} when that is another of the bucket's namespaces. Its warehouse, and so
+     * every metadata file, stays where it is. {@code NoSuchTableException} when there is no such table to rename,
+     * {@code NoSuchNamespaceException} when there is no namespace to rename it into, {@code AlreadyExistsException}
+     * when that namespace already holds a table of the new name.
+     */
+    void rename(String namespace, String name, String newNamespace, String newName) {
+        try {
+            s3Tables.getTable(bucketArn, namespace, name, region);
+        } catch (AwsException e) {
+            if ("NotFoundException".equals(e.getErrorCode())) {
+                throw IcebergRestException.noSuchTable(namespace, name);
+            }
+            throw e;
+        }
+        if ((!namespace.equals(newNamespace) || !name.equals(newName)) && table(newNamespace, newName).isPresent()) {
+            throw IcebergRestException.alreadyExists("Table already exists: " + newNamespace + "." + newName);
+        }
+        try {
+            s3Tables.renameTable(bucketArn, namespace, name, newNamespace, newName, null, region);
+        } catch (AwsException e) {
+            if ("ConflictException".equals(e.getErrorCode())) {
+                throw IcebergRestException.alreadyExists("Table already exists: " + newNamespace + "." + newName);
+            }
+            if ("NotFoundException".equals(e.getErrorCode())) {
+                throw IcebergRestException.noSuchTable(namespace, name);
+            }
+            throw IcebergRestException.badRequest(e.getMessage());
+        }
+    }
+
     private void requireNamespace(String namespace) {
         try {
             s3Tables.getNamespace(bucketArn, namespace, region);

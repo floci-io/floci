@@ -25,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 /**
  * A request to Amazon S3 Tables' Iceberg REST endpoint ({@code /iceberg}, signed for {@code s3tables}) is checked as
  * the S3 Tables action AWS's S3 User Guide documents for its operation, on the table bucket its {@code {prefix}}
- * names, GetConfig's {@code warehouse}, or the table its path names.
+ * names, GetConfig's {@code warehouse}, or the table its path, or a rename's {@code source}, names.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -59,6 +59,8 @@ class S3TablesIcebergIamIntegrationTest {
             denied(send(signer, "POST", table, "{\"requirements\":[],\"updates\":[]}"),
                     "s3tables:UpdateTableMetadataLocation");
             denied(send(signer, "DELETE", table, null), "s3tables:DeleteTable");
+            denied(send(signer, "POST", prefix + "/tables/rename", rename("events", "archived")),
+                    "s3tables:RenameTable");
         } finally {
             send(admin, "DELETE", "/buckets/" + encoded(bucket), null).then().statusCode(204);
         }
@@ -102,23 +104,33 @@ class S3TablesIcebergIamIntegrationTest {
             String events = createTable(bucket, "analytics", "events");
             createTable(bucket, "analytics", "orders");
             try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-iceberg-", "access",
-                    allow("[\"s3tables:GetTableMetadataLocation\",\"s3tables:GetTableData\",\"s3tables:GetTable\"]",
-                            events))) {
+                    allow("[\"s3tables:GetTableMetadataLocation\",\"s3tables:GetTableData\",\"s3tables:GetTable\","
+                            + "\"s3tables:RenameTable\"]", events))) {
                 AwsRequestSigner signer = user.signer("s3tables");
                 send(signer, "GET", tables + "events", null).then().statusCode(200);
                 denied(send(signer, "GET", tables + "orders", null), "s3tables:GetTableMetadataLocation");
                 send(signer, "HEAD", tables + "events", null).then().statusCode(204);
                 send(signer, "HEAD", tables + "orders", null).then().statusCode(403);
                 denied(send(signer, "DELETE", tables + "events", null), "s3tables:DeleteTable");
+                denied(send(signer, "POST", "/iceberg/v1/" + arnPrefix(bucket) + "/tables/rename",
+                        rename("orders", "archived")), "s3tables:RenameTable");
+                send(signer, "POST", "/iceberg/v1/" + arnPrefix(bucket) + "/tables/rename",
+                        rename("events", "archived")).then().statusCode(204);
             }
         } finally {
             // The setup may have stopped short of either table or the namespace, so only the bucket must go.
-            for (String name : new String[] {"events", "orders"}) {
+            for (String name : new String[] {"events", "orders", "archived"}) {
                 send(admin, "DELETE", "/tables/" + encoded(bucket) + "/analytics/" + name, null);
             }
             send(admin, "DELETE", "/namespaces/" + encoded(bucket) + "/analytics", null);
             send(admin, "DELETE", "/buckets/" + encoded(bucket), null).then().statusCode(204);
         }
+    }
+
+    /** A rename of a table of the {@code analytics} namespace to {@code newName} in the same namespace. */
+    private static String rename(String name, String newName) {
+        return "{\"source\":{\"namespace\":[\"analytics\"],\"name\":\"" + name + "\"},"
+                + "\"destination\":{\"namespace\":[\"analytics\"],\"name\":\"" + newName + "\"}}";
     }
 
     private static void notDenied(Response response) {
