@@ -136,10 +136,12 @@ named the same way, as AWS's sample events and EventBridge schema for S3's Cloud
   `{"x-amz-version-id": "<that version's>"}`. A retention or legal hold set on a version the request names carries that
   version as `x-amz-version-id`. `responseElements` is `null` for a read, a failed call, and a write that answered none
   of those headers, such as a delete in an unversioned bucket.
-- **Management events**, matched by management event selectors: `ListBuckets`, `CreateBucket`, `DeleteBucket` and
-  the bucket configuration operations the guide lists (versioning, lifecycle, Object Lock, policy, tagging, ACL,
-  CORS, encryption, public access block, ownership controls, logging, notification, replication, website, request
-  payment, accelerate, and the analytics, inventory, metrics and Intelligent-Tiering configurations).
+- **Management events**, matched by management event selectors: `ListBuckets`, `CreateBucket`, `DeleteBucket`,
+  `ListMultipartUploads` (which the guide does not list, but S3 "logs all control plane operations as management
+  events" and records it so) and the bucket configuration operations the guide lists (versioning, lifecycle, Object
+  Lock, policy, tagging, ACL, CORS, encryption, public access block, ownership controls, logging, notification,
+  replication, website, request payment, accelerate, and the analytics, inventory, metrics and Intelligent-Tiering
+  configurations).
   `requestParameters` carries `bucketName`, `Host`, the request's query parameters (a sub-resource with an empty
   value, `"versioning": ""`), an XML configuration body as the guide's `PutBucketAcl` record writes one
   (`"VersioningConfiguration": {"Status": "Suspended", "xmlns": "..."}`, booleans and numbers such as `Days` typed;
@@ -148,12 +150,12 @@ named the same way, as AWS's sample events and EventBridge schema for S3's Cloud
   `x-amz-acl`, `x-amz-object-ownership` and the `x-amz-grant-full-control`, `x-amz-grant-read` and `x-amz-grant-write`
   grants under `accessControlList`, `x-amz-acl` for `PutBucketAcl`, and `x-amz-request-payer` for `GetBucketAcl`,
   `GetBucketCors`, `GetBucketLocation`, `GetBucketLogging`, `GetBucketRequestPayment`, `GetBucketVersioning`,
-  `GetBucketWebsite`, `PutBucketRequestPayment` and `PutBucketTagging`. The record carries the bucket in `resources`
-  (except for `CreateBucket`) and `additionalEventData`, and `responseElements` is `null`.
+  `GetBucketWebsite`, `ListMultipartUploads`, `PutBucketRequestPayment` and `PutBucketTagging`. The record carries the
+  bucket in `resources` (except for `CreateBucket`) and `additionalEventData`, and `responseElements` is `null`.
 
-A request the guide lists no event for, such as `ListMultipartUploads`, is not recorded. Both success and error paths
-emit; an error populates `errorCode` and `errorMessage` (`NoSuchKey`, `NoSuchBucketPolicy`, etc.), and a failure
-whose response carries no error code, such as a failed `HEAD`, is not recorded.
+Another request the guide lists no event for, such as a listing of analytics configurations, is not recorded. Both
+success and error paths emit; an error populates `errorCode` and `errorMessage` (`NoSuchKey`, `NoSuchBucketPolicy`,
+etc.), and a failure whose response carries no error code, such as a failed `HEAD`, is not recorded.
 
 If `floci.services.iam.enforcement-enabled` is set, IAM-deny responses also
 emit records with `errorCode: "AccessDenied"` and an `errorMessage` in the format S3's

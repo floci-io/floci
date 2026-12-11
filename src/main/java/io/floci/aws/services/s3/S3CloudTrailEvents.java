@@ -31,8 +31,9 @@ import java.util.regex.Pattern;
  * {@code PutBucketLifecycle}, {@code PutObjectRetention} is {@code PutObjectLockRetention}). The other
  * Object Lock calls are named the same way ({@code GetObjectLockRetention},
  * {@code GetObjectLockLegalHold}, {@code PutObjectLockLegalHold}), as AWS's sample events and its
- * EventBridge schema for S3's CloudTrail events name them. A request that page does not list, such as
- * {@code ListMultipartUploads}, has no event.
+ * EventBridge schema for S3's CloudTrail events name them. {@code ListMultipartUploads}, which that page
+ * does not list, is a management event, as S3 "logs all control plane operations as management events"
+ * and as records captured from S3 in 2026 carry it. Another request that page does not list has no event.
  */
 public final class S3CloudTrailEvents {
 
@@ -159,6 +160,7 @@ public final class S3CloudTrailEvents {
             Map.entry("GetBucketRequestPayment", REQUEST_PAYER),
             Map.entry("GetBucketVersioning", REQUEST_PAYER),
             Map.entry("GetBucketWebsite", REQUEST_PAYER),
+            Map.entry("ListMultipartUploads", REQUEST_PAYER),
             Map.entry("PutBucketRequestPayment", REQUEST_PAYER),
             Map.entry("PutBucketTagging", REQUEST_PAYER));
     /** The grant headers S3 records, as sent, under {@code requestParameters.accessControlList}, by event. */
@@ -204,7 +206,7 @@ public final class S3CloudTrailEvents {
                     return new Event("ListObjectVersions", Category.DATA, "versions");
                 }
                 if (query.contains("uploads")) {
-                    return null;
+                    return new Event("ListMultipartUploads", Category.MANAGEMENT, "uploads");
                 }
             }
             default -> {
