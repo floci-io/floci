@@ -22,6 +22,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elasticache.ElastiCacheTagResourceArn.TagResourceRef;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerHandle;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerManager;
+import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
 import io.floci.aws.services.elasticache.container.ValkeyClusterFormation;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
@@ -107,6 +108,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     /** RDB archives, base64 encoded, keyed like the snapshot records they belong to. */
     private final AccountAwareStorageBackend<String> snapshotArchives;
     private final ElastiCacheContainerManager containerManager;
+    private final ElastiCacheMemcachedContainerManager memcachedContainerManager;
     private final ElastiCacheProxyManager proxyManager;
     private final ValkeyClusterFormation clusterFormation;
     private final EmulatorConfig config;
@@ -172,6 +174,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
 
     @Inject
     public ElastiCacheService(ElastiCacheContainerManager containerManager,
+                              ElastiCacheMemcachedContainerManager memcachedContainerManager,
                               ElastiCacheProxyManager proxyManager,
                               ValkeyClusterFormation clusterFormation,
                               StorageFactory storageFactory,
@@ -187,6 +190,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         this.logsService = logsService;
         this.provisioningIds = provisioningIds;
         this.containerManager = containerManager;
+        this.memcachedContainerManager = memcachedContainerManager;
         this.proxyManager = proxyManager;
         this.clusterFormation = clusterFormation;
         this.config = config;
@@ -811,19 +815,10 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     }
 
     @Override
-    public void checkReset() {
-        provisioningIds.checkReset();
-    }
-
-    @Override
-    public void cancelResetCheck() {
-        provisioningIds.resume();
-    }
-
-    @Override
     public void beforeReset() {
         proxyManager.stopAllForReset();
         containerManager.stopAllForReset();
+        memcachedContainerManager.stopAllForReset();
     }
 
     @Override
@@ -831,11 +826,6 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         usedPorts.clear();
         recordsHoldingTheirPort.clear();
         securedClusterReplication.clear();
-    }
-
-    @Override
-    public void afterReset() {
-        provisioningIds.resume();
     }
 
     /**
@@ -865,10 +855,6 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
      * or to the failure status their store models as their restoration finishes.
      */
     public CompletableFuture<Void> restorePersistedRuntime() {
-        return provisioningIds.restore(this::restoreRuntime);
-    }
-
-    private CompletableFuture<Void> restoreRuntime() {
         // Every account's records, each written back under the account that owns it: there is no
         // request context at boot, so the plain scan and put see and write the default account only,
         // leaving other accounts' groups without a data plane and their ports free for the next create.
@@ -1401,13 +1387,6 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     }
 
     public void deleteReplicationGroup(String groupId) {
-        provisioningIds.mutate(() -> {
-            doDeleteReplicationGroup(groupId);
-            return null;
-        });
-    }
-
-    private void doDeleteReplicationGroup(String groupId) {
         // one monitor per group for delete and modify: a modify's read-modify-write could
         // otherwise write the group back after this removed it
         synchronized (lockFor("rg:" + groupId)) {
@@ -2285,11 +2264,6 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
      */
     public ReplicationGroup changeReplicaCount(String groupId, Integer newReplicaCount, Boolean applyImmediately,
                                                boolean increase) {
-        return provisioningIds.mutate(() -> publishChangeReplicaCount(groupId, newReplicaCount, applyImmediately, increase));
-    }
-
-    private ReplicationGroup publishChangeReplicaCount(String groupId, Integer newReplicaCount, Boolean applyImmediately,
-                                               boolean increase) {
         requireGroupId(groupId);
         if (applyImmediately == null) {
             throw new AwsException("InvalidParameterValue", "The parameter ApplyImmediately must be provided.", 400);
@@ -2339,10 +2313,6 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
      * the endpoints stay as they are; the roles every API reports change.
      */
     public ReplicationGroup testFailover(String groupId, String nodeGroupId) {
-        return provisioningIds.mutate(() -> publishTestFailover(groupId, nodeGroupId));
-    }
-
-    private ReplicationGroup publishTestFailover(String groupId, String nodeGroupId) {
         requireGroupId(groupId);
         if (nodeGroupId == null || nodeGroupId.isBlank()) {
             throw new AwsException("InvalidParameterValue", "The parameter NodeGroupId must be provided.", 400);
@@ -2413,16 +2383,6 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
      * untouched, which is what a request that names none means.
      */
     public ReplicationGroup modifyReplicationGroup(String groupId, List<String> userGroupIdsToAdd,
-                                                    List<String> userGroupIdsToRemove,
-                                                    boolean removeUserGroups, boolean deleteAuthToken,
-                                                    ReplicationGroupSettings settings,
-                                                    List<String> securityGroupIds) {
-        return provisioningIds.mutate(() -> publishModifyReplicationGroup(
-                groupId, userGroupIdsToAdd, userGroupIdsToRemove, removeUserGroups, deleteAuthToken,
-                settings, securityGroupIds));
-    }
-
-    private ReplicationGroup publishModifyReplicationGroup(String groupId, List<String> userGroupIdsToAdd,
                                                     List<String> userGroupIdsToRemove,
                                                     boolean removeUserGroups, boolean deleteAuthToken,
                                                     ReplicationGroupSettings settings,
@@ -2752,10 +2712,6 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     }
 
     private Map<String, String> updateReplicationGroupTags(TagResourceRef ref, Map<String, String> tags) {
-        return provisioningIds.mutate(() -> doUpdateReplicationGroupTags(ref, tags));
-    }
-
-    private Map<String, String> doUpdateReplicationGroupTags(TagResourceRef ref, Map<String, String> tags) {
         synchronized (lockFor("rg:" + ref.id())) {
             ReplicationGroup group = getReplicationGroup(ref.id());
             requireResourceArn(group.getArn(), ref.resourceArn(), "ReplicationGroupNotFoundFault", ref.id());
@@ -2766,10 +2722,6 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     }
 
     private Map<String, String> removeReplicationGroupTags(TagResourceRef ref, List<String> tagKeys) {
-        return provisioningIds.mutate(() -> doRemoveReplicationGroupTags(ref, tagKeys));
-    }
-
-    private Map<String, String> doRemoveReplicationGroupTags(TagResourceRef ref, List<String> tagKeys) {
         synchronized (lockFor("rg:" + ref.id())) {
             ReplicationGroup group = getReplicationGroup(ref.id());
             requireResourceArn(group.getArn(), ref.resourceArn(), "ReplicationGroupNotFoundFault", ref.id());
@@ -3071,13 +3023,6 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
     }
 
     public void deleteUser(String userId) {
-        provisioningIds.mutate(() -> {
-            doDeleteUser(userId);
-            return null;
-        });
-    }
-
-    private void doDeleteUser(String userId) {
         if (findUser(userId).isEmpty()) {
             throw new AwsException("UserNotFound", "User " + userId + " not found.", 404);
         }

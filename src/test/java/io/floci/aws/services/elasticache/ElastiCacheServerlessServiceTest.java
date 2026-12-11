@@ -107,7 +107,8 @@ class ElastiCacheServerlessServiceTest {
         });
         kms = mock(KmsService.class);
         when(kms.describeKey(anyString(), anyString())).thenThrow(new AwsException("NotFoundException", "Missing key", 400));
-        runtime = new ElastiCacheService(containers, proxies, mock(ValkeyClusterFormation.class), factory,
+        runtime = new ElastiCacheService(containers,
+                mock(ElastiCacheMemcachedContainerManager.class), proxies, mock(ValkeyClusterFormation.class), factory,
                 config, ec2, resolver, kms, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds(), mock(Event.class));
         memcached = new ElastiCacheMemcachedService(mock(ElastiCacheMemcachedContainerManager.class), factory,
                 config, new ElastiCacheProvisioningIds(), resolver);
@@ -411,7 +412,8 @@ class ElastiCacheServerlessServiceTest {
     }
 
     private ElastiCacheService newRuntime(StorageFactory activeFactory) {
-        return new ElastiCacheService(containers, proxies, mock(ValkeyClusterFormation.class), activeFactory,
+        return new ElastiCacheService(containers,
+                mock(ElastiCacheMemcachedContainerManager.class), proxies, mock(ValkeyClusterFormation.class), activeFactory,
                 config, ec2, resolver, kms, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds(), mock(Event.class));
     }
 

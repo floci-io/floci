@@ -218,10 +218,6 @@ public class ElastiCacheMemcachedService {
      * each restore finishes. The cache comes back empty, as on any Floci restart.
      */
     public CompletableFuture<Void> restorePersistedRuntime() {
-        return provisioningIds.restore(this::restoreRuntime);
-    }
-
-    private CompletableFuture<Void> restoreRuntime() {
         List<CacheCluster> toRestore = new ArrayList<>();
         List<CacheCluster> records = new ArrayList<>(listCacheClusters(null));
         records.addAll(clusters.scanAllAccounts().stream()

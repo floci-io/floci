@@ -131,7 +131,7 @@ class ElastiCacheServiceTest {
                 new AwsException("NotFoundException", "Key not found", 404));
         clusterFormation = mock(ValkeyClusterFormation.class);
         groupDeleted = mock(Event.class);
-        service = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        service = new ElastiCacheService(containerManager, memcachedContainerManager, proxyManager, clusterFormation,
                 storageFactory, config, ec2Service, new RegionResolver("us-east-1", "000000000000"),
                 kmsService, mock(CloudWatchLogsService.class), provisioningIds, groupDeleted);
     }
@@ -140,50 +140,16 @@ class ElastiCacheServiceTest {
     void resetStopsProxiesBeforeContainersAndReleasesPorts() {
         CacheCluster before = service.createCacheCluster(cacheClusterRequest("before-reset", "redis", 1));
         Resettable reset = assertInstanceOf(Resettable.class, service);
-        reset.checkReset();
-        try {
-            reset.beforeReset();
-            reset.clear();
-            InOrder teardown = inOrder(proxyManager, containerManager);
-            teardown.verify(proxyManager).stopAllForReset();
-            teardown.verify(containerManager).stopAllForReset();
-            AwsException blocked = assertThrows(AwsException.class,
-                    () -> service.createCacheCluster(cacheClusterRequest("during-reset", "redis", 1)));
-            assertEquals(503, blocked.getHttpStatus());
-        } finally {
-            reset.afterReset();
-        }
+        reset.beforeReset();
+        reset.clear();
+
+        InOrder teardown = inOrder(proxyManager, containerManager, memcachedContainerManager);
+        teardown.verify(proxyManager).stopAllForReset();
+        teardown.verify(containerManager).stopAllForReset();
+        teardown.verify(memcachedContainerManager).stopAllForReset();
 
         CacheCluster after = service.createCacheCluster(cacheClusterRequest("after-reset", "redis", 1));
         assertEquals(before.getConfigurationEndpoint().port(), after.getConfigurationEndpoint().port());
-    }
-
-    @Test
-    void resetWaitsForRestoreAndRejectsReplicationGroupMutation() throws Exception {
-        Resettable reset = assertInstanceOf(Resettable.class, service);
-        CompletableFuture<Void> restoring = new CompletableFuture<>();
-        provisioningIds.restore(() -> restoring);
-        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
-            AtomicReference<Thread> resetThread = new AtomicReference<>();
-            Future<?> reserved = executor.submit(() -> {
-                resetThread.set(Thread.currentThread());
-                reset.checkReset();
-            });
-            try {
-                await().atMost(Duration.ofSeconds(3)).until(() -> reserved.isDone()
-                        || (resetThread.get() != null && resetThread.get().getState() == Thread.State.TIMED_WAITING));
-                assertFalse(reserved.isDone());
-                AwsException blocked = assertThrows(AwsException.class,
-                        () -> service.testFailover("missing-group", "0001"));
-                assertEquals(503, blocked.getHttpStatus());
-
-                restoring.complete(null);
-                reserved.get(5, TimeUnit.SECONDS);
-            } finally {
-                restoring.complete(null);
-                reset.afterReset();
-            }
-        }
     }
 
     @Test
@@ -219,7 +185,8 @@ class ElastiCacheServiceTest {
         when(cm.start(anyString(), anyString(), any()))
                 .thenReturn(new ElastiCacheContainerHandle("cid", "grp", "localhost", 6379));
         doNothing().when(pm).startProxy(anyString(), any(), anyInt(), anyString(), anyInt(), any());
-        ElastiCacheService svc = new ElastiCacheService(cm, pm, mock(ValkeyClusterFormation.class),
+        ElastiCacheService svc = new ElastiCacheService(cm,
+                memcachedContainerManager, pm, mock(ValkeyClusterFormation.class),
                 sf, cfg, mock(Ec2Service.class),
                 new RegionResolver("us-east-1", "000000000000"),
                 mock(KmsService.class), mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
@@ -305,7 +272,8 @@ class ElastiCacheServiceTest {
                 "000000000000");
         when(legacyStorage.create(anyString(), eq("elasticache-users.json"), any()))
                 .thenAnswer(inv -> legacyUsers);
-        ElastiCacheService withLegacy = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        ElastiCacheService withLegacy = new ElastiCacheService(containerManager,
+                memcachedContainerManager, proxyManager, clusterFormation,
                 legacyStorage, config, ec2Service, new RegionResolver("us-east-1", "000000000000"),
                 kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
 
@@ -1336,7 +1304,8 @@ class ElastiCacheServiceTest {
         when(ecConfig.proxyMaxPort()).thenReturn(16399);
         when(ecConfig.defaultImage()).thenReturn("valkey/valkey:8");
         when(config.hostname()).thenReturn(Optional.of("localhost"));
-        return new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        return new ElastiCacheService(containerManager,
+                mock(ElastiCacheMemcachedContainerManager.class), proxyManager, clusterFormation,
                 storageFactory, config, mock(Ec2Service.class),
                 new RegionResolver("us-east-1", "000000000000"), mock(KmsService.class), mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds(), mock(Event.class));
     }
@@ -2088,7 +2057,8 @@ class ElastiCacheServiceTest {
                 .thenAnswer(inv -> new AccountAwareStorageBackend<>(pausing, null, "000000000000"));
         when(factory.create(anyString(), argThat(f -> !"elasticache-groups.json".equals(f)), any()))
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
-        ElastiCacheService svc = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        ElastiCacheService svc = new ElastiCacheService(containerManager,
+                memcachedContainerManager, proxyManager, clusterFormation,
                 factory, config, mock(Ec2Service.class),
                 new RegionResolver("us-east-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
         svc.createReplicationGroup("g1", "d", AuthMode.NO_AUTH, null, "us-east-1");
@@ -2207,7 +2177,8 @@ class ElastiCacheServiceTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.create(anyString(), anyString(), any())).thenAnswer(inv ->
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), requestContextInstance, "000000000000"));
-        ElastiCacheService svc = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        ElastiCacheService svc = new ElastiCacheService(containerManager,
+                memcachedContainerManager, proxyManager, clusterFormation,
                 factory, config, mock(Ec2Service.class),
                 new RegionResolver("us-east-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
 
@@ -2257,7 +2228,8 @@ class ElastiCacheServiceTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.create(anyString(), anyString(), any())).thenAnswer(inv ->
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), requestContextInstance, "000000000000"));
-        ElastiCacheService svc = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        ElastiCacheService svc = new ElastiCacheService(containerManager,
+                memcachedContainerManager, proxyManager, clusterFormation,
                 factory, config, mock(Ec2Service.class),
                 new RegionResolver("us-east-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
 
@@ -2599,7 +2571,7 @@ class ElastiCacheServiceTest {
 
     /** A second service over the same stores: what a restart leaves behind, minus the runtime. */
     private ElastiCacheService serviceAfterRestart() {
-        return new ElastiCacheService(containerManager, proxyManager, clusterFormation,
+        return new ElastiCacheService(containerManager, memcachedContainerManager, proxyManager, clusterFormation,
                 storageFactory, config, ec2Service, new RegionResolver("us-east-1", "000000000000"),
                 kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
     }

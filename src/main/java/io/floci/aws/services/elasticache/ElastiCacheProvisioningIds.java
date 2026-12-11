@@ -1,15 +1,9 @@
 package io.floci.aws.services.elasticache;
 
-import io.floci.aws.core.common.AwsException;
 import jakarta.enterprise.context.ApplicationScoped;
 
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Ids claimed by in-flight creates: replication groups, standalone cache clusters and Memcached
@@ -25,85 +19,18 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class ElastiCacheProvisioningIds {
 
-    private static final long RESET_DRAIN_NANOS = TimeUnit.SECONDS.toNanos(10);
-
-    private final Set<String> claimed = new HashSet<>();
-    private final List<CompletableFuture<Void>> restores = new ArrayList<>();
-    private boolean resetting;
-    private int activeMutations;
+    private final Set<String> claimed = ConcurrentHashMap.newKeySet();
 
     /**
      * Claims the id for the calling create. Returns false when another in-flight create already
      * holds it, in which case the caller must not release it.
      */
-    public synchronized boolean claim(String id) {
-        requireProvisioningAllowed();
+    public boolean claim(String id) {
         return claimed.add(id);
     }
 
     /** Releases a claim this caller took. Safe to call on any exit path. */
-    public synchronized void release(String id) {
+    public void release(String id) {
         claimed.remove(id);
-        notifyAll();
-    }
-
-    synchronized CompletableFuture<Void> restore(Supplier<CompletableFuture<Void>> start) {
-        requireProvisioningAllowed();
-        CompletableFuture<Void> restore = start.get();
-        restores.add(restore);
-        restore.whenComplete((ignored, failure) -> restoreFinished(restore));
-        return restore.copy();
-    }
-
-    private synchronized void restoreFinished(CompletableFuture<Void> restore) {
-        restores.remove(restore);
-        notifyAll();
-    }
-
-    <T> T mutate(Supplier<T> mutation) {
-        synchronized (this) {
-            requireProvisioningAllowed();
-            activeMutations++;
-        }
-        try {
-            return mutation.get();
-        } finally {
-            synchronized (this) {
-                activeMutations--;
-                notifyAll();
-            }
-        }
-    }
-
-    synchronized void checkReset() {
-        resetting = true;
-        long deadline = System.nanoTime() + RESET_DRAIN_NANOS;
-        while (!claimed.isEmpty() || !restores.isEmpty() || activeMutations != 0) {
-            long remaining = deadline - System.nanoTime();
-            if (remaining <= 0) {
-                throw resetBusy();
-            }
-            try {
-                TimeUnit.NANOSECONDS.timedWait(this, remaining);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw resetBusy();
-            }
-        }
-    }
-
-    private static AwsException resetBusy() {
-        return new AwsException("ServiceUnavailable",
-                "ElastiCache runtime work is still in progress. Retry the reset.", 503);
-    }
-
-    synchronized void resume() {
-        resetting = false;
-    }
-
-    private void requireProvisioningAllowed() {
-        if (resetting) {
-            throw new AwsException("ServiceUnavailable", "ElastiCache state reset is in progress.", 503);
-        }
     }
 }

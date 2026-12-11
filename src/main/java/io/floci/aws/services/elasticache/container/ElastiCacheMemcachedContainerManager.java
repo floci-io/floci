@@ -1,9 +1,7 @@
 package io.floci.aws.services.elasticache.container;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ContainerTeardowns;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -36,7 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * In Docker mode, uses the container's internal network IP directly.
  */
 @ApplicationScoped
-public class ElastiCacheMemcachedContainerManager implements ShutdownHook, Resettable {
+public class ElastiCacheMemcachedContainerManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(ElastiCacheMemcachedContainerManager.class);
     private static final int BACKEND_PORT = 11211;
@@ -233,21 +231,8 @@ public class ElastiCacheMemcachedContainerManager implements ShutdownHook, Reset
         stopAll();
     }
 
-    @Override
-    public void beforeReset() {
-        stopAllForReset();
-    }
-
-    @Override
-    public void clear() {
-        // The manager's runtime state is released by stopAll before storage is wiped.
-    }
-
     public void stopAllForReset() {
-        ContainerTeardowns.stopForReset(List.copyOf(activeContainers.values()), handle -> {
-            lifecycleManager.stopAndRemoveStrict(handle.getContainerId(), handle.getLogStream());
-            activeContainers.remove(handle.getGroupId(), handle);
-        });
+        ElastiCacheContainerReset.stopAll(activeContainers, lifecycleManager);
     }
 
     public void stopAll() {
