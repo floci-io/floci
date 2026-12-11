@@ -388,14 +388,16 @@ final class EmrServiceFixture {
     // Not final: the events' check reads it, from the mock set up before the service is built.
     EmrService service;
     Target target = event -> { };
-    private final List<Wakeup> wakeups = new ArrayList<>();
+    // A session server's thread may set a wakeup while pass() reads them.
+    private final List<Wakeup> wakeups = new CopyOnWriteArrayList<>();
     // Records the service's wakeups and deliveries in those lists, for pass() to run.
     private final EmrService.Wakeups recorded;
     // What attaches the service's automatic scaling policies: one that attaches nothing, unless a test gives its own.
     private EmrAutomaticScaling scaling = mock(EmrAutomaticScaling.class);
     // Whether what the service handed over to be delivered is being run, as on its delivery thread.
     private boolean delivering;
-    private final List<Runnable> deliveries = new ArrayList<>();
+    // A session server's thread may hand one over while deliver() runs them.
+    private final List<Runnable> deliveries = new CopyOnWriteArrayList<>();
     // The docker runner mode's step threads, not yet run; a session server's thread may add one too.
     private final List<Runnable> stepThreads = new CopyOnWriteArrayList<>();
     // Whether the pool refuses what it is handed, as a pool shut down does.
