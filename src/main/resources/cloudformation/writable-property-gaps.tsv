@@ -146,6 +146,8 @@ AWS::CloudWatch::Alarm	ThresholdMetricId	accepted and ignored
 AWS::CloudWatch::Alarm	WarmUpConfiguration	accepted and ignored
 AWS::CloudWatch::CompositeAlarm	ActionConfiguration	accepted and ignored
 AWS::CloudWatch::OTelEnrichment	EnableTagEnrichment	accepted and ignored
+AWS::CodeDeploy::DeploymentGroup	Deployment	accepted and ignored; the stack creates the group without running a first deployment
+AWS::CodeDeploy::DeploymentGroup	Ec2DeploymentOptions	accepted and ignored
 AWS::Cognito::UserPoolClient	AuthSessionValidity	accepted and ignored
 AWS::Cognito::UserPoolClient	EnablePropagateAdditionalUserContextData	accepted and ignored
 AWS::Cognito::UserPoolClient	PublishSecretsInAWSSecretsManager	accepted and ignored
