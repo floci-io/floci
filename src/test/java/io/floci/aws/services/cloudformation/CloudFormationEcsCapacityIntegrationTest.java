@@ -124,6 +124,44 @@ class CloudFormationEcsCapacityIntegrationTest {
     }
 
     @Test
+    void stackUpdateRecreatesAnInactiveProviderAndStackDeleteToleratesItsRemoval() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String name = "cap-provider-recreate-" + suffix;
+        String stack = "cfn-ecscap-recreate-" + suffix;
+        String template = """
+                {
+                  "Resources": {
+                    "Provider": {
+                      "Type": "AWS::ECS::CapacityProvider",
+                      "Properties": {
+                        "Name": "%s",
+                        "AutoScalingGroupProvider": {
+                          "AutoScalingGroupArn": "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:x:autoScalingGroupName/asg-x"
+                        },
+                        "Tags": [{"Key": "owner", "Value": "before"}]
+                      }
+                    }
+                  }
+                }
+                """.formatted(name);
+        createStack(stack, template);
+        try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1)) {
+            ecs.deleteCapacityProvider(request -> request.capacityProvider(name));
+            CfnRequests.cfn("UpdateStack", stack).header("Authorization", CFN_AUTH)
+                    .formParam("TemplateBody", template.replace("before", "after"))
+                    .when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stack, "UPDATE_COMPLETE", CFN_AUTH);
+            CapacityProvider recreated = ecs.describeCapacityProviders(
+                    request -> request.capacityProviders(name).includeWithStrings("TAGS")).capacityProviders().getFirst();
+            assertThat(recreated.statusAsString(), equalTo("ACTIVE"));
+            assertThat(recreated.tags().getFirst().value(), equalTo("after"));
+            ecs.deleteCapacityProvider(request -> request.capacityProvider(name));
+        } finally {
+            CfnStackWaits.deleteStack(stack, CFN_AUTH);
+        }
+    }
+
+    @Test
     void stackDeletionLeavesTheCapacityProviderInactive() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-ecscap-del-" + suffix;

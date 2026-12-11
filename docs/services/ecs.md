@@ -914,6 +914,8 @@ first), and one still named in an active service's capacity provider strategy, w
 to be removed with `UpdateService` before the provider goes. The delete response reports
 `DELETE_IN_PROGRESS` in `updateStatus`. After deletion, describing the provider by name or ARN
 returns its original ARN with `status` set to `INACTIVE` and `updateStatus` set to `DELETE_COMPLETE`.
+Floci retains that record and its tags until the name is reused or state is reset. Resource-tag
+conditions still apply to the explicit describe. An unfiltered describe lists live providers.
 
 ### Service Deployments & Revisions
 

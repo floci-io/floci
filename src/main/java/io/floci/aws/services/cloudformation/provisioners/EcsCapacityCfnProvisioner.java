@@ -102,7 +102,7 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
         // Reuse the live provider on update, or recreate it if it was deleted out of band.
         CapacityProvider existing = existingName == null || existingName.isBlank()
                 ? null
-                : findLiveProvider(existingName, ctx.region());
+                : ecsService.findActiveCapacityProvider(existingName, ctx.region());
 
         if (existing == null) {
             ecsService.createCapacityProvider(name, asgProvider, tags, ctx.region());
@@ -208,16 +208,10 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
         return out;
     }
 
-    private CapacityProvider findLiveProvider(String nameOrArn, String region) {
-        return ecsService.describeCapacityProviders(List.of(nameOrArn), region).stream()
-                .filter(provider -> !provider.deleted())
-                .findFirst().orElse(null);
-    }
-
     private void deleteCapacityProvider(String physicalId, String region) {
         // Idempotent: a provider that never got created (rollback) or was already removed is
-        // delete-complete. describeCapacityProviders resolves both names and ARNs.
-        if (findLiveProvider(physicalId, region) == null) {
+        // delete-complete.
+        if (ecsService.findActiveCapacityProvider(physicalId, region) == null) {
             LOG.debugv("ECS capacity provider {0} already gone, treating delete as complete", physicalId);
             return;
         }
