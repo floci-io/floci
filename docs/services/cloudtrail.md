@@ -61,7 +61,8 @@ proxy that appends to the client's header (nginx's `$proxy_add_x_forwarded_for`)
 and that is what gets recorded.
 
 With `floci.tls.enabled`, Floci's own TCP proxy relays every connection to Quarkus; the source address is that of
-the client the proxy accepted the connection from, not the proxy's loopback address.
+the client the proxy accepted the connection from, not the proxy's loopback address. That client comes before an
+address Quarkus's own proxy settings take from forwarding headers.
 
 ## Caller identity
 
