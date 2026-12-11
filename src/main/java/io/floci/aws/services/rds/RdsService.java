@@ -3421,7 +3421,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String region = instance.getDbInstanceArn() != null
                 ? regionResolver.regionOf(instance.getDbInstanceArn()) : regionResolver.getDefaultRegion();
         String primary = instance.getAvailabilityZone() != null
-                ? instance.getAvailabilityZone() : config.defaultAvailabilityZone();
+                ? instance.getAvailabilityZone()
+                : AvailabilityZones.defaultForArn(instance.getDbInstanceArn(), config);
         return defaultClusterAvailabilityZones(instance.getSubnetAvailabilityZones(), region).stream()
                 .filter(zone -> !zone.equals(primary))
                 .findFirst()

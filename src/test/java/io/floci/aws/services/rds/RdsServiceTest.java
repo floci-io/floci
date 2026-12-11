@@ -13450,6 +13450,18 @@ class RdsServiceTest {
     }
 
     @Test
+    void standbyAvailabilityZoneIsNotTheZoneReportedOutsideTheDefaultRegion() {
+        when(config.defaultRegion()).thenReturn("us-east-1");
+        when(config.defaultAvailabilityZone()).thenReturn("us-east-1a");
+        DbInstance instance = new DbInstance();
+        instance.setMultiAz(true);
+        instance.setDbInstanceArn("arn:aws:rds:eu-west-1:123456789012:db:standby");
+
+        assertEquals("eu-west-1b", rdsService.standbyAvailabilityZone(instance),
+                "an instance stored without a zone reports eu-west-1a, so its standby is the next one");
+    }
+
+    @Test
     void standbyAvailabilityZoneSkipsASingleAzInstance() {
         DbInstance instance = new DbInstance();
         instance.setAvailabilityZone("us-east-1a");
