@@ -83,6 +83,12 @@ public class RegionResolver {
                 .orElseGet(() -> AwsRegions.partitionFor(defaultRegion));
     }
 
+    /**
+     * The Region a request's {@code Authorization} header names: its SigV4 credential scope's, or its SigV4a region
+     * set's. A header carrying a credential of another kind names none, so the request is served in the Region the
+     * filter that read that credential gave it ({@link #getRegion}): an Amazon Bedrock API key's, for one (see
+     * {@link AccountContextFilter}), which works only in the Region it was generated in.
+     */
     public String resolveRegion(HttpHeaders headers) {
         if (headers == null) {
             return defaultRegion;
@@ -91,6 +97,9 @@ public class RegionResolver {
         if (authorization != null
                 && authorization.trim().startsWith(SigV4aSignature.ALGORITHM + " ")) {
             return resolveRegionFromRegionSet(headers.getHeaderString("X-Amz-Region-Set"));
+        }
+        if (authorization != null && !authorization.isBlank() && !SigV4CredentialScope.hasCredential(authorization)) {
+            return getRegion();
         }
         return resolveRegionFromAuth(authorization);
     }
@@ -231,6 +240,25 @@ public class RegionResolver {
         // Region ids are lowercase (as are the region-scoped API store keys); normalize an
         // uppercase host label like US-EAST-1 so the lookup does not 403 on a casing mismatch.
         String label = matcher.group(1).toLowerCase(Locale.ROOT);
+        return AwsRegions.isRegionId(label) ? label : null;
+    }
+
+    /**
+     * The Region a regional service endpoint's host names, as {@code bedrock-runtime.us-west-2.amazonaws.com} and
+     * Floci's {@code bedrock-runtime.us-west-2.localhost.floci.io} do: its second label, when that is a published
+     * Region id. Null for a host naming none, as {@code localhost} does. A request carrying no SigV4 credential scope,
+     * such as one authenticated with a long-term Amazon Bedrock API key, has its endpoint's host to name its Region.
+     */
+    public String resolveRegionFromServiceHost(String host) {
+        if (host == null || host.isEmpty()) {
+            return null;
+        }
+        int port = host.lastIndexOf(':');
+        String[] labels = (port < 0 ? host : host.substring(0, port)).split("\\.");
+        if (labels.length < 3) {
+            return null;
+        }
+        String label = labels[1].toLowerCase(Locale.ROOT);
         return AwsRegions.isRegionId(label) ? label : null;
     }
 

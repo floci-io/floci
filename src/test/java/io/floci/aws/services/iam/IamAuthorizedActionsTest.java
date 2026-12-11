@@ -372,11 +372,18 @@ class IamAuthorizedActionsTest {
             "authTokens": {"elasticache": {"action": "elasticache:Connect",
                                            "contextKeys": {"replicationgroup": ["aws:SourceIp"]}}}""";
 
+    /** What a call made with a bearer token needs as the file gives it, for a fixture that has to carry one. */
+    private static final String BEARER_TOKENS = """
+            "bearerTokens": {"bedrock": {"action": "bedrock:CallWithBearerToken",
+                                         "conditionKey": "bedrock:BearerTokenType",
+                                         "shortTerm": "SHORT_TERM", "longTerm": "LONG_TERM"}}""";
+
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
-                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + AUTH_TOKENS;
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + AUTH_TOKENS
+                + "," + BEARER_TOKENS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
@@ -389,7 +396,7 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + AUTH_TOKENS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + AUTH_TOKENS + "," + BEARER_TOKENS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
@@ -406,13 +413,41 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + BEARER_TOKENS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
         assertEquals(Map.of("elasticache", new IamAuthorizedActions.AuthToken("elasticache:Connect", Map.of(),
                         Map.of("replicationgroup", List.of("aws:SourceIp")))),
                 IamAuthorizedActions.vendored(json(actions + "," + AUTH_TOKENS + "}")).authTokens());
+    }
+
+    @Test
+    void theVendoredFileMustGiveWhatABearerTokenNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"bearerTokens\": {}}")));
+        assertEquals(Map.of("bedrock", new IamAuthorizedActions.BearerToken("bedrock:CallWithBearerToken",
+                        "bedrock:BearerTokenType", "SHORT_TERM", "LONG_TERM")),
+                IamAuthorizedActions.vendored(json(actions + "," + BEARER_TOKENS + "}")).bearerTokens());
+    }
+
+    @Test
+    void aBearerTokenNeedsAnActionAndConditionKeyOfItsOwnNamespaceAndTwoKinds() {
+        String actions = """
+                {"authorizedActions": {}, "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "bearerTokens": {"bedrock": {"action": "%s", "conditionKey": "%s",
+                                              "shortTerm": "%s", "longTerm": "LONG_TERM"}}}""";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "iam:CallWithBearerToken", "bedrock:BearerTokenType", "SHORT_TERM"))));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "bedrock:CallWithBearerToken", "bedrock:", "SHORT_TERM"))));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "bedrock:CallWithBearerToken", "bedrock:BearerTokenType", "LONG_TERM"))));
     }
 
     @Test

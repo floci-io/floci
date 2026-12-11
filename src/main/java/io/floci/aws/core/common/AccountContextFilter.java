@@ -1,7 +1,10 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.auth.BearerTokens;
+import io.floci.aws.core.common.auth.BedrockApiKeys;
 import io.floci.aws.core.common.auth.SigV4aSignature;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.s3.PreSignedUrlFilter;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -31,6 +34,11 @@ import java.util.Set;
  * keys) are looked up via {@link SessionAccountLookup}; if
  * neither matches, the configured default account applies.
  *
+ * <p>An Amazon Bedrock API key sent as a bearer token on a route of a service that takes them is read as the
+ * credential it stands for ({@link BedrockApiKeys}): a short-term key as the presigned credential it carries, a
+ * long-term one as its IAM user's, in the account holding it. The key is left on the request for
+ * {@link IamEnforcementFilter} under {@link BedrockApiKeys#PROPERTY}.
+ *
  * <p>A request whose credentials resolve to a closed account (see {@link ClosedAccountLookup}) is refused.
  */
 @Provider
@@ -41,7 +49,8 @@ public class AccountContextFilter implements ContainerRequestFilter {
     /**
      * Set by a {@code @PreMatching} Host filter that resolved the request to a resource owned by
      * one account (a Cognito custom domain). Such requests carry no AWS credential, so the
-     * owner's account is used instead of the default one.
+     * owner's account is used instead of the default one. A request pinned to a closed account is refused, as one
+     * its credentials sign is.
      */
     public static final String PINNED_ACCOUNT_PROPERTY = AccountContextFilter.class.getName() + ".accountId";
 
@@ -70,6 +79,7 @@ public class AccountContextFilter implements ContainerRequestFilter {
     // this class also carries the JAX-RS @Provider annotation.
     private final MemoizedSupplier<EmulatorConfig> config;
     private final MemoizedSupplier<ResolvedServiceCatalog> catalog;
+    private final MemoizedSupplier<BedrockApiKeys> apiKeys;
 
     @Inject
     public AccountContextFilter(AccountResolver accountResolver,
@@ -78,7 +88,8 @@ public class AccountContextFilter implements ContainerRequestFilter {
                                 SessionAccountLookup sessionAccountLookup,
                                 Instance<ClosedAccountLookup> closedAccountLookup,
                                 jakarta.inject.Provider<EmulatorConfig> configProvider,
-                                jakarta.inject.Provider<ResolvedServiceCatalog> catalogProvider) {
+                                jakarta.inject.Provider<ResolvedServiceCatalog> catalogProvider,
+                                jakarta.inject.Provider<BedrockApiKeys> apiKeysProvider) {
         this.accountResolver = accountResolver;
         this.regionResolver = regionResolver;
         this.requestContext = requestContext;
@@ -86,6 +97,7 @@ public class AccountContextFilter implements ContainerRequestFilter {
         this.closedAccountLookup = closedAccountLookup;
         this.config = new MemoizedSupplier<>(configProvider::get);
         this.catalog = new MemoizedSupplier<>(catalogProvider::get);
+        this.apiKeys = new MemoizedSupplier<>(apiKeysProvider::get);
     }
 
     private EmulatorConfig config() {
@@ -105,6 +117,10 @@ public class AccountContextFilter implements ContainerRequestFilter {
             requestContext.setSessionToken(null);
             Object pinnedRegion = ctx.getProperty(PINNED_REGION_PROPERTY);
             applyRegion(pinnedRegion != null ? pinnedRegion.toString() : regionResolver.resolveRegionFromAuth(null));
+            // A closed account serves nothing, whatever resolved the request to it.
+            if (accountClosed()) {
+                rejectClosedAccount(ctx, null);
+            }
             return;
         }
         MultivaluedMap<String, String> query = ResteasyRequests.queryParameters(ctx);
@@ -147,6 +163,12 @@ public class AccountContextFilter implements ContainerRequestFilter {
             // A present Authorization header wins, as in IamEnforcementFilter: an unrecognised one
             // must not let the query string pick an account that IAM then never checks.
             boolean hasAuthHeader = auth != null && !auth.isBlank();
+            Optional<BedrockApiKeys.ApiKey> apiKey = BearerTokens.isBearerToken(auth) && takesApiKeys()
+                    ? apiKeys.get().resolve(auth) : Optional.empty();
+            if (apiKey.isPresent()) {
+                routeApiKey(ctx, apiKey.get());
+                return;
+            }
             String credential = hasAuthHeader
                     ? null : query.getFirst("X-Amz-Credential");
             if (credential != null && !credential.isEmpty()
@@ -181,6 +203,53 @@ public class AccountContextFilter implements ContainerRequestFilter {
                 requestContext.setSessionToken(null);
                 applyRegion(regionResolver.resolveRegionFromAuth(null));
             }
+        }
+    }
+
+    /**
+     * Whether the matched route belongs to a service whose routes take an Amazon Bedrock API key: one read under a
+     * namespace the generated table gives a bearer token's action for ({@link IamAuthorizedActions#bearerToken}).
+     */
+    private boolean takesApiKeys() {
+        return resourceInfo != null && resourceInfo.getResourceClass() != null
+                && catalog().byResourceClass(resourceInfo.getResourceClass())
+                        .map(descriptor -> descriptor.routeScopes().stream()
+                                .map(catalog()::canonicalCredentialScope)
+                                .anyMatch(scope -> IamAuthorizedActions.bearerToken(scope).isPresent()))
+                        .orElse(false);
+    }
+
+    /**
+     * Routes a request by the API key it carries: a short-term key as the presigned request it is, in the account of
+     * the key that signed it and the Region its credential scope names, which is the only one it works in; a
+     * long-term key in the account holding it and the Region its endpoint's host names, the default Region for a host
+     * naming none, as {@code localhost} does.
+     */
+    private void routeApiKey(ContainerRequestContext ctx, BedrockApiKeys.ApiKey key) {
+        ctx.setProperty(BedrockApiKeys.PROPERTY, key);
+        String region;
+        if (key.shortTerm()) {
+            requestContext.setAccountId(resolveAccount(key.accessKeyId(),
+                    accountResolver.resolveFromPresignedCredential(key.credential())));
+            region = regionResolver.resolveRegionFromPresignedCredential(key.credential());
+        } else {
+            requestContext.setAccountId(key.keyAccountId());
+            String hostRegion = regionResolver.resolveRegionFromServiceHost(RequestHost.of(ctx));
+            region = hostRegion != null ? hostRegion : regionResolver.resolveRegionFromAuth(null);
+        }
+        requestContext.setAccessKeyId(key.accessKeyId());
+        requestContext.setSessionToken(key.sessionToken());
+        applyRegion(region);
+        if (!servesRegion(region)) {
+            rejectUnknownRegion(ctx, region, Optional.of(BedrockApiKeys.SIGNING_NAME));
+            return;
+        }
+        if (accountClosed()) {
+            rejectClosedAccount(ctx, BedrockApiKeys.SIGNING_NAME);
+            return;
+        }
+        if (config().partitions().strict()) {
+            rejectPartitionAbsentService(ctx, BedrockApiKeys.SIGNING_NAME);
         }
     }
 

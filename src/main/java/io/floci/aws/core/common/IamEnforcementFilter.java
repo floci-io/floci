@@ -2,6 +2,8 @@ package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestOperationResolver.ResolvedOperation;
+import io.floci.aws.core.common.auth.BearerTokens;
+import io.floci.aws.core.common.auth.BedrockApiKeys;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4aSignature;
@@ -346,12 +348,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return;
         }
 
-        String akid = accountResolver.extractAccessKeyId(auth);
+        // An Amazon Bedrock API key the account filter read is the credential it stands for, signed for Bedrock, on a
+        // route that takes one; anywhere else it is a bearer token like any other.
+        BedrockApiKeys.ApiKey apiKey = ctx.getProperty(BedrockApiKeys.PROPERTY) instanceof BedrockApiKeys.ApiKey key
+                && apiKeyRoute(ctx) != null ? key : null;
+        String akid = apiKey != null ? apiKey.accessKeyId() : accountResolver.extractAccessKeyId(auth);
         if (LEGACY_ACCESS_KEY_ID.equals(akid)) {
             return; // root bypass
         }
 
-        String rawScope = akid == null ? null : extractCredentialScope(auth);
+        String rawScope = apiKey != null ? BedrockApiKeys.SIGNING_NAME
+                : akid == null ? null : extractCredentialScope(auth);
         if (rawScope == null) {
             refuseUnreadableCredential(ctx, auth);
             return;
@@ -387,6 +394,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 ? accountResolver.resolve(auth)
                 : requestContext.getAccountId();
 
+        // A long-term API key's id stands for the key only where the key itself was presented: a signature
+        // naming it carries a key IAM does not hold.
+        if (apiKey == null && iamService.isApiKeyId(akid)) {
+            LOG.debugv("Rejecting request signed with an API key's id {0}", loggable(akid));
+            ctx.abortWith(unrecognizedClientResponse(credentialScope, ctx));
+            return;
+        }
         // The key is checked before the action is used: an API call needs a usable key whatever it
         // asks for, even one that needs no permission, such as GetCallerIdentity. A bare 12-digit
         // account-id key is floci's account-root principal, never an IAM user's key.
@@ -579,6 +593,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         List<Map<String, List<String>>> targetContexts = withTargets.apply(requestTags);
 
         RequestPrincipal principal = RequestPrincipal.caller(callerArns.orElse(null));
+        if (apiKey != null && abortIfApiKeyDenied(ctx, caller, principal, callerArns.orElse(null), apiKey, action,
+                credentialScope, region, accountId, akid)) {
+            return;
+        }
         // An operation AWS authorizes by actions its request's parts each take (KMS's ReEncrypt, kms:ReEncryptFrom on
         // the key it decrypts with and kms:ReEncryptTo on the one it encrypts with; each of a DynamoDB transaction's
         // items and each PartiQL statement, by its own) is checked as each on what the table gives it, with that
@@ -873,8 +891,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * to an action, and when it does not and its route is one AWS refuses an unsigned request on
      * ({@link #uncredentialedRestRoute}): AppSync, CodeArtifact's package endpoints, Identity
      * Store's SCIM endpoint and API Gateway's authorizers take Bearer and Basic tokens of their own
-     * on paths no route of a botocore model takes, and the operations a Bedrock API key reaches take
-     * a Bearer one, so those are left alone. A SigV4a scope has no region segment; every
+     * on paths no route of a botocore model takes, so those are left alone. The operations an
+     * Amazon Bedrock API key reaches take a Bearer one, which {@link AccountContextFilter} reads as
+     * the credential it stands for when it is a usable key ({@link BedrockApiKeys}); one that is not
+     * is refused as AWS refuses it, {@code 403 UnrecognizedClientException} (Amazon Bedrock guide:
+     * "Confirm that AWS_BEARER_TOKEN_BEDROCK is set and the key hasn't expired"). A SigV4a scope
+     * has no region segment; every
      * service takes its region from the signed set (see {@link AccountContextFilter}), and the
      * shared {@link SigV4HeaderSignatureFilter} turns non-S3 ones away when signature validation is on.
      */
@@ -884,8 +906,16 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 && servesWithoutCredentials(claim, ctx)) {
             return;
         }
+        boolean bearerToken = BearerTokens.isBearerToken(auth);
+        ResolvedOperation apiKeyRoute = bearerToken ? apiKeyRoute(ctx) : null;
+        if (apiKeyRoute != null) {
+            // A usable key would have been read as its credential: this one is none, or no longer one.
+            LOG.debugv("Rejecting a {0} request whose bearer token is no usable API key", ctx.getMethod());
+            ctx.abortWith(unrecognizedClientResponse(apiKeyRoute.credentialScope(), ctx));
+            return;
+        }
         ResolvedOperation routeAuthorization = claimsSigV4(auth) ? operationResolver.restRoute(ctx, resourceInfo)
-                : uncredentialedRestRoute(ctx, isBearerToken(auth));
+                : uncredentialedRestRoute(ctx, bearerToken);
         if (routeAuthorization == null && !isRpcCall(ctx)) {
             return;
         }
@@ -895,9 +925,21 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 : routeAuthorization.credentialScope(), ctx, incompleteSignatureMessage(auth)));
     }
 
-    /** Whether the header carries a bearer token, its scheme {@code Bearer} in any case (RFC 6750). */
-    private static boolean isBearerToken(String auth) {
-        return auth.regionMatches(true, 0, "Bearer ", 0, "Bearer ".length());
+    /**
+     * The route of a request that takes an Amazon Bedrock API key as its bearer token: one mapping the request to an
+     * operation that takes a bearer token ({@link NoAuthOperations#bearer}) in a namespace the generated table gives
+     * the action controlling a key's use for ({@link IamAuthorizedActions#bearerToken}). Null for any other.
+     */
+    private ResolvedOperation apiKeyRoute(ContainerRequestContext ctx) {
+        ResolvedOperation route = operationResolver.restRoute(ctx, resourceInfo);
+        if (route == null || route.action() == null
+                || IamAuthorizedActions.bearerToken(route.credentialScope()).isEmpty()) {
+            return null;
+        }
+        return actionRegistry.routeModelOperation(route.credentialScope(), ctx)
+                .filter(operation -> NoAuthOperations.bearer(operation.model(), operation.operation()))
+                .map(operation -> route)
+                .orElse(null);
     }
 
     /**
@@ -910,7 +952,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * policy and ACLs, though not for S3 Control, whose routes are signed for S3 too; and for a request a filter
      * already resolved to the account it acts as
      * ({@link AccountContextFilter#PINNED_ACCOUNT_PROPERTY}), as a token Floci minted for its own query engine is
-     * on the Glue Iceberg REST endpoint.
+     * on the Glue Iceberg REST endpoint, and a JWT bearer token is on an AgentCore runtime or harness that takes one
+     * for its inbound auth.
      */
     private ResolvedOperation uncredentialedRestRoute(ContainerRequestContext ctx, boolean bearerToken) {
         if (ctx.getProperty(AccountContextFilter.PINNED_ACCOUNT_PROPERTY) != null) {
@@ -1204,6 +1247,32 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                   String region, String accountId, String akid) {
         return abortIfDenied(ctx, caller, principal, action, action, credentialScope, resources, targetContexts,
                 region, accountId, akid);
+    }
+
+    /**
+     * Checks the action controlling the use of an Amazon Bedrock API key, which a call made with one needs besides its
+     * own ({@link IamAuthorizedActions#bearerToken}): "bedrock:CallWithBearerToken - Controls the use of an API key
+     * through the Amazon Bedrock endpoint", with its condition key giving the kind of key ("SHORT_TERM - Specifies
+     * short-term Amazon Bedrock API keys in the condition"). The action takes no resource type, so it is checked on
+     * {@code *}. Returns true when the request was aborted.
+     */
+    private boolean abortIfApiKeyDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                        CallerArns callerArns, BedrockApiKeys.ApiKey apiKey, String operationAction,
+                                        String credentialScope, String region, String accountId, String akid) {
+        Optional<IamAuthorizedActions.BearerToken> bearer = IamAuthorizedActions.bearerToken(credentialScope);
+        if (bearer.isEmpty()) {
+            return false;
+        }
+        Map<String, List<String>> resolved = conditionContextResolver.resolve(credentialScope, bearer.get().action(),
+                ctx);
+        Map<String, List<String>> context = resolved == null ? new HashMap<>() : new HashMap<>(resolved);
+        if (callerArns != null) {
+            callerArns.putPrincipalKeys(context);
+        }
+        context.put(bearer.get().conditionKey(),
+                List.of(apiKey.shortTerm() ? bearer.get().shortTerm() : bearer.get().longTerm()));
+        return abortIfDenied(ctx, caller, principal, bearer.get().action(), operationAction, credentialScope,
+                List.of("*"), List.of(context), region, accountId, akid);
     }
 
     /**
@@ -1683,7 +1752,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // read as a key that exists nowhere. For a second resource of a request filter() has
             // authorized, the key has already passed these checks.
             boolean accountRootKey = akid.equals(accountId);
-            if (!accountRootKey && iamService.isInactiveAccessKey(akid)) {
+            // A long-term API key's credential id is refused from a signature as filter() refuses it: it stands for
+            // its user only behind the key's own secret, presented as a bearer token.
+            if (!accountRootKey && (iamService.isInactiveAccessKey(akid) || iamService.isApiKeyId(akid))) {
                 throw unrecognizedClientException(credentialScope);
             }
             // One moment for both lookups, as in filter(): a session expiring between them would

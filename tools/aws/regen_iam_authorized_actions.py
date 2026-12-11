@@ -151,6 +151,14 @@ keys to the one resource type of the action whose name the sentence's resources 
 guide naming another action for a database role of its own ("Use dsql:DbConnectAdmin if you're using the admin role")
 gives that role its action, also kept as the reference spells it.
 
+A call to Amazon Bedrock made with an API key, a bearer token sent in place of a signature, is checked for the action
+controlling the use of a key as well as its own. The guide's page on controlling API keys pairs that action with its
+condition key ("Use bedrock:bearerTokenType with bedrock:CallWithBearerToken") and gives the key's value for each kind
+of key ("SHORT_TERM - Specifies short-term Amazon Bedrock API keys in the condition"), copied unchanged into
+tools/aws/sources/iam-bearer-token-permissions.json by tools/aws/fetch_iam_bearer_token_permissions.py
+(`bearerTokens`). The action and the key are kept as the reference spells them, where it lists the key among the
+action's condition keys.
+
 The file also lists, for each credential scope whose REST routes `rest-routes.json` reads, the actions
 of that namespace the reference gives no resource type, from its `Actions`. A REST request
 `IamActionRegistry` maps is checked as the operation whose route it matches only when that operation's
@@ -196,13 +204,14 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   every name `scopeNamespaces` moves is a usable name moved to another namespace; and
   `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and `authTokens` gives
   each namespace one action of its own, another of its own for each database role that names one, and global
-  condition keys by resource type.
+  condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
+  own, with a different value of the key for each kind of key.
 - `--verify` is the real gate and needs the network. Every vendored entry must still be what AWS
   publishes for that operation, every action listed without resource types must still have none,
   every operation authorized by method must still list its routes' methods, `scopeNamespaces` must still be
   what the reference's clients and botocore's models give, `functionUrlInvocation` what the Lambda developer
-  guide, the reference and botocore's function URL give, and `authTokens` what the ElastiCache, MemoryDB, RDS and
-  Aurora DSQL guides and the reference give. An entry AWS has
+  guide, the reference and botocore's function URL give, `authTokens` what the ElastiCache, MemoryDB, RDS and
+  Aurora DSQL guides and the reference give, and `bearerTokens` what the Amazon Bedrock guide and the reference give. An entry AWS has
   added is reported without failing: being behind leaves that operation authorized as its own name,
   or that route unchecked, which is where it was before this existed.
 
@@ -259,6 +268,9 @@ FUNCTION_URL_OPERATION = ("lambda", "GetFunctionUrlConfig")
 # The ElastiCache, MemoryDB, RDS and Aurora DSQL guides' actions an IAM authentication token needs to connect, with their
 # example policies' statements, as tools/aws/fetch_iam_auth_token_permissions.py copies them.
 AUTH_TOKEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iam-auth-token-permissions.json"
+# The Amazon Bedrock guide's actions controlling the use of an API key, each with its condition key and the values that
+# key takes for short-term and long-term keys, as tools/aws/fetch_iam_bearer_token_permissions.py copies them.
+BEARER_TOKEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iam-bearer-token-permissions.json"
 # The Amazon Bedrock API reference's action each Bedrock Runtime operation requires, for those the Service Reference
 # lists as authorized by several actions, none of their own name, as tools/aws/fetch_bedrock_runtime_required_actions.py
 # copies them.
@@ -997,6 +1009,47 @@ def load_auth_token_permissions(source: Path = AUTH_TOKEN_PERMISSIONS) -> dict |
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
+def load_bearer_token_permissions(source: Path = BEARER_TOKEN_PERMISSIONS) -> dict | None:
+    """The vendored Amazon Bedrock guide's API key permissions, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def bearer_tokens(documents: list[dict], source: dict | None) -> dict[str, dict]:
+    """What a call made with a bearer token of each namespace is checked for, from the Amazon Bedrock guide
+    (`source`, `load_bearer_token_permissions`): the action controlling the use of a key and its condition key, as the
+    page pairs them ("Use bedrock:bearerTokenType with bedrock:CallWithBearerToken"), both as the Service Reference
+    spells them, and the value that key takes for a short-term key and for a long-term one ("SHORT_TERM - Specifies
+    short-term Amazon Bedrock API keys in the condition"). The reference has to list the action for its namespace and
+    the key among that action's condition keys; anything else fails the generation, as the page no longer says one
+    thing."""
+    if not source:
+        return {}
+    documents_by_name = {document.get("Name"): document for document in documents}
+    tokens: dict[str, dict] = {}
+    for entry in source["bearerTokens"]:
+        terms = {value["term"]: value["value"] for value in entry["values"]}
+        if sorted(terms) != ["long-term", "short-term"]:
+            raise ValueError(f"{entry['page']} gives the values of its condition keys for {sorted(terms)}, not for "
+                             f"short-term and long-term keys")
+        for pair in entry["pairs"]:
+            namespace = pair["action"].split(":", 1)[0]
+            document = documents_by_name.get(namespace)
+            if document is None:
+                raise ValueError(f"{entry['page']} names {pair['action']}, but the reference gives no document for "
+                                 f"{namespace}")
+            listed = _listed_action(document, namespace, pair["action"], entry["page"])
+            keys = [key for key in listed.get("ActionConditionKeys") or []
+                    if key.lower() == pair["conditionKey"].lower()]
+            if len(keys) != 1:
+                raise ValueError(f"{entry['page']} pairs {pair['action']} with {pair['conditionKey']}, which the "
+                                 f"reference does not list among its condition keys")
+            if namespace in tokens:
+                raise ValueError(f"the bearer token pages name an action for {namespace} twice")
+            tokens[namespace] = {"action": f"{namespace}:{listed['Name']}", "conditionKey": keys[0],
+                                 "longTerm": terms["long-term"], "shortTerm": terms["short-term"]}
+    return dict(sorted(tokens.items()))
+
+
 def _fits(arn: str, arn_format: str) -> bool:
     """Whether `arn` is one the reference's `arn_format` describes, each of its variables standing for a nonempty
     value."""
@@ -1014,13 +1067,14 @@ def _named_type(resources: str, types: set[str]) -> str | None:
     return named[0] if len(named) == 1 else None
 
 
-def _listed_action(document: dict, namespace: str, action: str) -> dict:
-    """The reference's action of `namespace` that a guide's `action` names, letter case aside."""
+def _listed_action(document: dict, namespace: str, action: str, page: str | None = None) -> dict:
+    """The reference's action of `namespace` that a guide's `action` names, letter case aside; `page` names the guide's
+    page in the error, its namespace's IAM authentication token page unless given."""
     named = action.split(":", 1)[1]
     listed = [entry for entry in document.get("Actions") or [] if entry.get("Name", "").lower() == named.lower()]
     if len(listed) != 1:
-        raise ValueError(f"the IAM authentication token page of {namespace} names {action}, which the reference does "
-                         f"not list")
+        raise ValueError(f"{page or f'the IAM authentication token page of {namespace}'} names {action}, which the "
+                         f"reference does not list")
     return listed[0]
 
 
@@ -1357,6 +1411,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "webIdentitySession": web_identity_session(load_web_identity_session()),
         "functionUrlInvocation": function_url_invocation(documents, load_function_url_permissions()),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
+        "bearerTokens": bearer_tokens(documents, load_bearer_token_permissions()),
         "scopeNamespaces": scope_namespaces(documents) if scopes is None else scopes,
     }
 
@@ -1473,7 +1528,25 @@ def _section_problems(document: dict) -> list[str]:
         problems.append("authTokens is not a sorted map from each namespace to the one action of its own an IAM "
                         "authentication token needs to connect, the action of its own for each database role named "
                         "one, and the global condition keys it carries by type")
+    if not _bearer_tokens_hold(document.get("bearerTokens")):
+        problems.append("bearerTokens is not a sorted map from each namespace to the one action of its own controlling "
+                        "the use of a bearer token, its condition key of that namespace, and the key's values for a "
+                        "short-term and a long-term key")
     return problems
+
+
+def _bearer_tokens_hold(tokens: object) -> bool:
+    """Whether the bearer token section maps each namespace, sorted, to one action and one condition key of that
+    namespace and two different values of the key, one for each kind of key."""
+    return isinstance(tokens, dict) and bool(tokens) and list(tokens) == sorted(tokens) and all(
+        isinstance(namespace, str) and NAMESPACE_RE.match(namespace) and isinstance(entry, dict)
+        and set(entry) == {"action", "conditionKey", "longTerm", "shortTerm"}
+        and re.match(rf"^{re.escape(namespace)}:[A-Za-z]+$", str(entry["action"]))
+        and re.match(rf"^{re.escape(namespace)}:[A-Za-z]+$", str(entry["conditionKey"]))
+        and all(isinstance(entry[kind], str) and re.match(r"^[A-Z][A-Z_]*$", entry[kind])
+                for kind in ("longTerm", "shortTerm"))
+        and entry["longTerm"] != entry["shortTerm"]
+        for namespace, entry in tokens.items())
 
 
 def _auth_tokens_hold(tokens: object) -> bool:
@@ -1838,6 +1911,13 @@ def main(argv: list[str] | None = None) -> int:
                           f"MemoryDB, RDS and Aurora DSQL guides do (run tools/aws/fetch_iam_auth_token_permissions.py)",
                           file=sys.stderr)
                     return 1
+            bearer_token_permissions = load_bearer_token_permissions()
+            if args.source_dir is None and bearer_token_permissions is not None:
+                import fetch_iam_bearer_token_permissions
+                if fetch_iam_bearer_token_permissions.stale(bearer_token_permissions):
+                    print(f"error: {BEARER_TOKEN_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon "
+                          f"Bedrock guide does (run tools/aws/fetch_iam_bearer_token_permissions.py)", file=sys.stderr)
+                    return 1
             models = _routes(args.routes)["models"]
             query = s3_query_parameters()
             upstream = with_endpoint_operations(authorized_actions(documents, page, models, query), documents,
@@ -1862,6 +1942,7 @@ def main(argv: list[str] | None = None) -> int:
                     "webIdentitySession": web_identity_session(web_session),
                     "functionUrlInvocation": function_url_invocation(documents, function_url_permissions),
                     "authTokens": auth_tokens(documents, auth_token_permissions),
+                    "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
                     "scopeNamespaces": scopes}
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:

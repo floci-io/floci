@@ -209,6 +209,30 @@ class S3DeleteObjectsIamEnforcementIntegrationTest {
     }
 
     @Test
+    void aBedrockApiKeysCredentialIdIsRefusedAsAKeyIamDoesNotHold() {
+        String bucket = bucket("delobj-apikey");
+        put(bucket, "a.txt");
+        String user = uniqueName("delobj-apikey");
+        createUser(user);
+        userPolicy(user, allow("s3:DeleteObject", "arn:aws:s3:::" + bucket + "/*"));
+        String credentialId = given().formParam("Action", "CreateServiceSpecificCredential")
+                .formParam("UserName", user).formParam("ServiceName", "bedrock.amazonaws.com")
+                .header("Authorization", auth(ADMIN, "iam")).when().post("/").then().statusCode(200)
+                .extract().xmlPath().getString("CreateServiceSpecificCredentialResponse"
+                        + ".CreateServiceSpecificCredentialResult.ServiceSpecificCredential"
+                        + ".ServiceSpecificCredentialId");
+        cleanup.register(() -> given().formParam("Action", "DeleteServiceSpecificCredential")
+                .formParam("UserName", user).formParam("ServiceSpecificCredentialId", credentialId)
+                .header("Authorization", auth(ADMIN, "iam")).when().post("/"));
+
+        XmlPath result = deleteObjects(credentialId, "s3", bucket, false, entry("a.txt"));
+
+        assertEquals(List.of(), result.getList("DeleteResult.Deleted.Key"));
+        assertEquals(List.of("InvalidAccessKeyId"), result.getList("DeleteResult.Error.Code"));
+        assertPresent(bucket, "a.txt");
+    }
+
+    @Test
     void anExpiredSessionSignedForS3ExpressIsRefusedAsS3RefusesIt() {
         String bucket = bucket("delobj-expired");
         put(bucket, "a.txt");

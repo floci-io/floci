@@ -179,7 +179,7 @@ public class RequestOperationResolver {
 
     private ResolvedOperation restOperation(ServiceDescriptor descriptor, ContainerRequestContext ctx,
                                             ResourceInfo resourceInfo, String claimedScope) {
-        List<String> scopes = descriptor.credentialScopes().stream()
+        List<String> scopes = descriptor.routeScopes().stream()
                 .map(catalog::canonicalCredentialScope)
                 .map(actionRegistry::routedScope)
                 .distinct()

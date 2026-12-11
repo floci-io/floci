@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 
+import java.util.Optional;
+
 /**
  * Reads the resource out of an AgentCore ARN, and refuses one of another caller's identity, for the
  * service classes under this package that look a runtime, endpoint, gateway, memory, harness or tool
@@ -11,7 +13,33 @@ import io.floci.aws.core.common.RegionResolver;
  */
 final class BedrockAgentCoreArns {
 
+    /** The service an AgentCore ARN names. */
+    static final String SERVICE = "bedrock-agentcore";
+
     private BedrockAgentCoreArns() {
+    }
+
+    /** The account, Region and id an AgentCore ARN names a resource by. */
+    record NamedResource(String accountId, String region, String id) {
+    }
+
+    /**
+     * The resource of {@code kind}, such as {@code runtime} or {@code harness}, that an AgentCore ARN names, read from
+     * the ARN alone. Empty when the value is no ARN, or names another service or another kind of resource.
+     */
+    static Optional<NamedResource> named(String arn, String kind) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException notAnArn) {
+            return Optional.empty();
+        }
+        String prefix = kind + "/";
+        if (!SERVICE.equals(parsed.service()) || !parsed.resource().startsWith(prefix)) {
+            return Optional.empty();
+        }
+        return Optional.of(new NamedResource(parsed.accountId(), parsed.region(),
+                parsed.resource().substring(prefix.length())));
     }
 
     /**

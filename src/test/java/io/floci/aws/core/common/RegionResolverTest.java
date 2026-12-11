@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.testing.ParallelLocks;
+import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.Cookie;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -19,6 +20,8 @@ import java.util.Optional;
 import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class RegionResolverTest {
@@ -110,6 +113,35 @@ class RegionResolverTest {
     void fallsBackToDefaultWhenMalformedAuthHeader() {
         HttpHeaders headers = stubHeaders("Bearer some-token");
         assertEquals("us-east-1", resolver.resolveRegion(headers));
+    }
+
+    @Test
+    void aServiceEndpointsHostNamesItsRegion() {
+        assertEquals("us-west-2", resolver.resolveRegionFromServiceHost("bedrock-runtime.us-west-2.amazonaws.com"));
+        assertEquals("eu-west-1", resolver.resolveRegionFromServiceHost("bedrock.EU-WEST-1.localhost.floci.io:4566"));
+        assertEquals("cn-north-1", resolver.resolveRegionFromServiceHost("bedrock.cn-north-1.amazonaws.com.cn"));
+        assertNull(resolver.resolveRegionFromServiceHost("localhost:4566"));
+        assertNull(resolver.resolveRegionFromServiceHost("localhost.floci.io"));
+        assertNull(resolver.resolveRegionFromServiceHost("bedrock.localhost.floci.io"));
+        assertNull(resolver.resolveRegionFromServiceHost("bedrock.not-a-region.amazonaws.com"));
+        assertNull(resolver.resolveRegionFromServiceHost(null));
+    }
+
+    @Test
+    void aHeaderCarryingAnotherKindOfCredentialIsServedInTheRegionTheRequestWasRoutedIn() {
+        // A short-term Amazon Bedrock API key works only in the Region it was generated in, which the account
+        // filter reads from the key, since the header names none.
+        RequestContext requestContext = new RequestContext();
+        requestContext.setRegion("eu-west-1");
+        @SuppressWarnings("unchecked")
+        Instance<RequestContext> instance = mock(Instance.class);
+        when(instance.get()).thenReturn(requestContext);
+        resolver.requestContextInstance = instance;
+
+        assertEquals("eu-west-1", resolver.resolveRegion(stubHeaders("Bearer bedrock-api-key-token")));
+        assertEquals("us-west-2", resolver.resolveRegion(stubHeaders(
+                "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-west-2/bedrock/aws4_request, SignedHeaders=host, "
+                        + "Signature=abc")));
     }
 
     /** Published, pseudo, and pattern-admitted labels are regions; garbage, null and blank are not. */
