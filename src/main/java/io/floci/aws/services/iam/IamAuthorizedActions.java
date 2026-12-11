@@ -101,12 +101,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * What an IAM authentication token connecting to a cache or cluster of a namespace needs and carries, as its guide
-     * says: the action it needs, and the global condition keys a connection to each resource type carries ("When using
-     * IAM authentication with replication groups, aws:SourceIp and aws:ResourceTag/%s (from associated replication
-     * groups and users) are supported"), keyed by the type; no keys for a type the guide lists none for.
+     * What an IAM authentication token connecting to a cache, cluster or database of a namespace needs and carries, as
+     * its guide says: the action it needs, the action it needs instead to sign in as a database role the guide names
+     * another for ("Use dsql:DbConnectAdmin if you're using the admin role"), keyed by the role, and the global
+     * condition keys a connection to each resource type carries ("When using IAM authentication with replication
+     * groups, aws:SourceIp and aws:ResourceTag/%s (from associated replication groups and users) are supported"), keyed
+     * by the type; no keys for a type the guide lists none for.
      */
-    public record AuthToken(String action, Map<String, List<String>> contextKeys) {
+    public record AuthToken(String action, Map<String, String> roles, Map<String, List<String>> contextKeys) {
     }
 
     /**
@@ -390,13 +392,40 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * The action an IAM authentication token needs to connect to a cache or cluster of {@code namespace}, as its guide
-     * names it ("The IAM identity needs an associated policy to grant the elasticache:Connect action to the
+     * The action an IAM authentication token needs to connect to a cache, cluster or database of {@code namespace}, as
+     * its guide names it ("The IAM identity needs an associated policy to grant the elasticache:Connect action to the
      * ElastiCache cache and ElastiCache user"); null where the file gives none.
      */
     public static String authTokenAction(String namespace) {
+        return authTokenAction(namespace, null);
+    }
+
+    /**
+     * The action an IAM authentication token needs to sign in to a cache, cluster or database of {@code namespace} as
+     * {@code role}, the database role or user it names: the one its guide names for that role ("Use dsql:DbConnectAdmin
+     * if you're using the admin role"), otherwise the one it names for every other ({@link #authTokenAction(String)});
+     * null where the file gives none.
+     */
+    public static String authTokenAction(String namespace, String role) {
         AuthToken token = namespace == null ? null : Holder.TABLE.authTokens().get(namespace);
-        return token == null ? null : token.action();
+        if (token == null) {
+            return null;
+        }
+        return role == null ? token.action() : token.roles().getOrDefault(role, token.action());
+    }
+
+    /**
+     * Every action an IAM authentication token connecting to {@code namespace} may need, the one for every role and
+     * each one a guide names for a role of its own; none where the file gives none.
+     */
+    public static Set<String> authTokenActions(String namespace) {
+        AuthToken token = namespace == null ? null : Holder.TABLE.authTokens().get(namespace);
+        if (token == null) {
+            return Set.of();
+        }
+        Set<String> actions = new HashSet<>(token.roles().values());
+        actions.add(token.action());
+        return Set.copyOf(actions);
     }
 
     /**
@@ -516,8 +545,34 @@ public final class IamAuthorizedActions {
                 throw new IllegalStateException(RESOURCE_NAME + " gives authTokens." + token.getKey() + " "
                         + token.getValue() + ", which names no action of " + token.getKey());
             }
-            found.put(token.getKey(), new AuthToken(action,
+            found.put(token.getKey(), new AuthToken(action, authTokenRoles(token.getKey(), action,
+                    token.getValue().path("roles")),
                     authTokenContextKeys(token.getKey(), token.getValue().path("contextKeys"))));
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * The action of {@code namespace} other than {@code action} a token signing in as each database role needs, by the
+     * role.
+     */
+    private static Map<String, String> authTokenRoles(String namespace, String action, JsonNode roles) {
+        if (roles.isMissingNode()) {
+            return Map.of();
+        }
+        if (!roles.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has authTokens." + namespace
+                    + ".roles as something other than a map");
+        }
+        Map<String, String> found = new LinkedHashMap<>();
+        roles.properties().forEach(role -> {
+            String roleAction = JsonNodes.asText(role.getValue(), "");
+            if (role.getKey().isEmpty() || !roleAction.startsWith(namespace + ":")
+                    || roleAction.length() == namespace.length() + 1 || roleAction.equals(action)) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives authTokens." + namespace + ".roles."
+                        + role.getKey() + " " + role.getValue() + ", which names no other action of " + namespace);
+            }
+            found.put(role.getKey(), roleAction);
         });
         return Map.copyOf(found);
     }
