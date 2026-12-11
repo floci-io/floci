@@ -315,6 +315,13 @@ topping a list up are not the ones AWS would pick. AWS lists the zones in no sta
 Floci lists the named zones first and then the added ones; Terraform compares them as a set, so
 this does not change a plan.
 
+### Standby Availability Zone
+
+A DB instance created with `MultiAZ` reports its standby as `SecondaryAvailabilityZone`: the first
+zone of its DB subnet group by name, other than the instance's own. An instance that is not Multi-AZ
+reports none. Floci runs a single database, so the zone is
+reported but no second database stands behind it.
+
 ## Cluster parameter groups
 
 `DescribeDBClusterParameterGroups` includes `DBClusterParameterGroupArn` for managed `default.*`
