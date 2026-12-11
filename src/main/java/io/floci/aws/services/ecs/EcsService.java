@@ -4597,7 +4597,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                                                                 String region) {
         CapacityProvider cp = capacityProviders.find(name, region);
         if (cp == null) {
-            throw capacityProviderNotFound(name);
+            throw capacityProviderNotFound();
         }
         if (cp.deleted()) {
             throw new AwsException("ClientException",
@@ -4627,7 +4627,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("ClientException", "Failed to get info for provided CapacityProvider", 400);
         }
         if (cp.deleted()) {
-            throw capacityProviderNotFound(nameOrArn);
+            throw capacityProviderNotFound();
         }
         String attachedTo = clusterUsingCapacityProvider(cp.getName(), region);
         if (attachedTo != null) {
@@ -6898,8 +6898,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return instance;
     }
 
-    private static AwsException capacityProviderNotFound(String nameOrArn) {
-        return new AwsException("InvalidParameterException", "Capacity provider not found: " + nameOrArn, 400);
+    private static AwsException capacityProviderNotFound() {
+        return new AwsException("ClientException",
+                "The specified capacity provider does not exist. Specify a valid name or ARN and try again.", 400);
     }
 
     /**

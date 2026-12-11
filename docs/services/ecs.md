@@ -917,8 +917,10 @@ by name or ARN returns its original ARN with `status` set to `INACTIVE` and `upd
 `DELETE_COMPLETE`.
 Floci retains that record and its tags until the name is reused or state is reset. Resource-tag
 conditions still apply to the explicit describe. An unfiltered describe lists live providers.
-Updating a deleted provider or deleting a provider that never existed returns HTTP 400 with
-`ClientException`. A rejected update preserves the deleted provider’s scaling settings.
+Updating or deleting a missing or previously deleted provider returns HTTP 400 with `ClientException`.
+Updating a name that never existed and repeating a delete both report that the provider does not exist.
+Updating a deleted provider reports that it has been deleted and preserves its scaling settings.
+Deleting a name that never existed reports `Failed to get info for provided CapacityProvider`.
 
 ### Service Deployments & Revisions
 

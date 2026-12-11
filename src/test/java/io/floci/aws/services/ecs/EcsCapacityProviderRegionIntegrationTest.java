@@ -174,6 +174,33 @@ class EcsCapacityProviderRegionIntegrationTest {
     }
 
     @Test
+    void updatingANeverCreatedProviderReportsClientException() {
+        String name = "missing-cp-" + UUID.randomUUID();
+        try (EcsClient client = AwsTestClients.create(EcsClient.builder(), "test", Region.EU_WEST_1)) {
+            ClientException error = assertThrows(ClientException.class, () -> client.updateCapacityProvider(
+                    request -> request.name(name).autoScalingGroupProvider(asg -> asg.managedScaling(
+                            scaling -> scaling.status(ManagedScalingStatus.ENABLED)))));
+            assertEquals(400, error.statusCode());
+            assertEquals("The specified capacity provider does not exist. Specify a valid name or ARN and try again.",
+                    error.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void deletingAnAlreadyDeletedProviderReportsClientException() {
+        String name = "deleted-cp-" + UUID.randomUUID();
+        String arn = createProvider(HOME, name);
+        try (EcsClient client = AwsTestClients.create(EcsClient.builder(), "test", Region.EU_WEST_1)) {
+            client.deleteCapacityProvider(request -> request.capacityProvider(arn));
+            ClientException error = assertThrows(ClientException.class,
+                    () -> client.deleteCapacityProvider(request -> request.capacityProvider(arn)));
+            assertEquals(400, error.statusCode());
+            assertEquals("The specified capacity provider does not exist. Specify a valid name or ARN and try again.",
+                    error.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
     void accountSettingsStayInTheirRegion() {
         String principal = "arn:aws:iam::000000000000:role/region-setting-"
                 + UUID.randomUUID().toString().substring(0, 8);
