@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestOperationResolver.ResolvedOperation;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.core.common.auth.SigV4aSignature;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.cloudtrail.S3DataEvents;
@@ -388,7 +389,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // account-id key is floci's account-root principal, never an IAM user's key.
         boolean accountRootKey = akid.equals(accountId);
         if (!accountRootKey && iamService.isInactiveAccessKey(akid)) {
-            LOG.debugv("Rejecting request signed with an inactive access key id {0}", akid);
+            LOG.debugv("Rejecting request signed with an inactive access key id {0}", loggable(akid));
             ctx.abortWith(unrecognizedClientResponse(credentialScope, ctx));
             return;
         }
@@ -396,7 +397,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // deleted and then answered as a key that exists nowhere.
         Instant now = clock.instant();
         if (iamService.isExpiredSession(akid, now)) {
-            LOG.debugv("Rejecting request signed with an expired session {0}", akid);
+            LOG.debugv("Rejecting request signed with an expired session {0}", loggable(akid));
             ctx.abortWith(expiredTokenResponse(credentialScope, ctx));
             return;
         }
@@ -404,7 +405,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (caller == null && !accountRootKey && !iamService.isKnownAccessKey(akid)) {
             // No such credential anywhere. Enforcement is on and the caller is unauthenticated,
             // so allowing it would hand an arbitrary access key id every permission there is.
-            LOG.debugv("Rejecting request signed with an unknown access key id {0}", akid);
+            LOG.debugv("Rejecting request signed with an unknown access key id {0}", loggable(akid));
             ctx.abortWith(unrecognizedClientResponse(credentialScope, ctx));
             return;
         }
@@ -415,7 +416,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // handler picks, so it is refused rather than checked as one of them.
         if (!isRpcCall(ctx) && IamActionRegistry.ambiguousRoute(credentialScope, ctx)) {
             LOG.infov("IAM enforcement DENY: akid={0} action={1}, a request two operations' routes take alike",
-                    akid, action);
+                    loggable(akid), action);
             ctx.abortWith(accessDeniedForRequest(action, credentialScope, ctx));
             return;
         }
@@ -438,7 +439,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // and both services answer in the Query envelope.
         Optional<String> sessionTokenRefusal = iamService.sessionTokenRefusal(akid, action);
         if (sessionTokenRefusal.isPresent()) {
-            LOG.debugv("Rejecting {0} signed with a session token that cannot reach it: {1}", action, akid);
+            LOG.debugv("Rejecting {0} signed with a session token that cannot reach it: {1}", action, loggable(akid));
             abortIamAware(ctx, queryXmlAccessDenied(sessionTokenRefusal.get()), akid, action, credentialScope,
                     region);
             return;
@@ -1018,7 +1019,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             if (decided.decision() != Decision.DENY) {
                 continue;
             }
-            LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", akid, action, connector);
+            LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", loggable(akid), action, loggable(connector));
             String user = callerArns != null ? callerArns.callerArn()
                     : keyUserArn(accountId, akid);
             String reason = AccessDeniedMessages.reason(decided.refusal(), caller,
@@ -1050,7 +1051,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 // The service would ask for what the action's service no longer holds (a deleted key), which that
                 // service refuses, failing the request whatever the policies say.
                 LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}, which its service does not hold",
-                        akid, forwarded.action(), forwarded.resource());
+                        loggable(akid), forwarded.action(), loggable(forwarded.resource()));
                 ctx.abortWith(accessDeniedForRequest(forwarded.action(), credentialScope, ctx, forwarded.resource()));
                 return true;
             }
@@ -1177,7 +1178,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             for (Map<String, List<String>> context : targetContexts) {
                 DecisionRecord decided = evaluator.explain(caller, action, resource, context);
                 if (decided.decision() == Decision.DENY) {
-                    LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", akid, action, resource);
+                    LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", loggable(akid), action, loggable(resource));
                     ctx.abortWith(accessDeniedForRequest(action, credentialScope, ctx, resource,
                             policyRefusal(caller, akid, accountId, action, resource, decided)));
                     return true;
@@ -1321,7 +1322,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                            String region, String accountId, String akid) {
         String action = denial.action();
         String resource = denial.resource();
-        LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", akid, action, resource);
+        LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", loggable(akid), action, loggable(resource));
         // S3 answers the refusal with the caller, the resource and the policy that refused it, and
         // CloudTrail records the message S3 answered; S3 Control keeps its own envelope.
         boolean s3Request = "s3".equals(credentialScope)
@@ -1487,7 +1488,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 : evaluator.evaluateResourcePolicyFor(policyDocs, RequestPrincipal.anonymous(), action, resource,
                         context);
         if (decision != ResourcePolicyDecision.ALLOW) {
-            LOG.infov("IAM enforcement DENY: anonymous action={0} resource={1}", action, resource);
+            LOG.infov("IAM enforcement DENY: anonymous action={0} resource={1}", action, loggable(resource));
             return false;
         }
         return true;
@@ -1684,7 +1685,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             if (decided.decision() != Decision.DENY) {
                 return;
             }
-            LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", akid, action, resource);
+            LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}", loggable(akid), action, loggable(resource));
             // The owner and the resource policy decision as the decision resolved them: a presigned POST names
             // neither, and a caller outside the owner's organization is told Access Denied alone.
             String denyMessage = refusalMessage(caller.context(), caller.arns().map(CallerArns::callerArn).orElse(null),
@@ -1733,7 +1734,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 continue;
             }
             LOG.infov("IAM enforcement DENY: akid={0} action={1} resource={2}, which its service makes as the caller",
-                    akid, request.action(), request.resource());
+                    loggable(akid), request.action(), loggable(request.resource()));
             String user = caller.arns().map(CallerArns::callerArn).orElseGet(() ->
                     keyUserArn(accountId, akid));
             String reason = AccessDeniedMessages.reason(decided.explained().refusal(), caller.context(),
@@ -1944,7 +1945,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         } catch (RuntimeException e) {
             // The request is refused either way; a record that could not be written is logged, not raised.
-            LOG.warnv(e, "CloudTrail denial emission failed for {0} on {1}", operation, resource);
+            LOG.warnv(e, "CloudTrail denial emission failed for {0} on {1}", operation, loggable(resource));
         }
     }
 
@@ -1994,7 +1995,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     }
                 }
             } catch (Exception e) {
-                LOG.tracev(e, "CloudTrail: could not extract request context for IAM denial {0} on {1}", eventName, resource);
+                LOG.tracev(e, "CloudTrail: could not extract request context for IAM denial {0} on {1}", eventName,
+                        loggable(resource));
             }
 
             cloudTrailService.emitS3DataEvent(CloudTrailService.S3EventInput.builder()
@@ -2012,7 +2014,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     .eventTimeMillis(System.currentTimeMillis())
                     .build());
         } catch (RuntimeException e) {
-            LOG.warnv(e, "CloudTrail denial emission failed for {0} on {1}", eventName, resource);
+            LOG.warnv(e, "CloudTrail denial emission failed for {0} on {1}", eventName, loggable(resource));
         }
     }
 
@@ -2169,6 +2171,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 .filter(descriptor -> descriptor.supportsProtocol(ServiceProtocol.REST_XML)).isPresent();
         return accessDeniedResponse(credentialScope, ResteasyRequests.mediaType(ctx), resourceArn, protocol, restXml,
                 message);
+    }
+
+    /**
+     * {@code value} as one log line holds it: a resource or a key the caller names can carry control characters, a
+     * database user an IAM authentication token signs in as among them, and is logged without them.
+     */
+    private static String loggable(String value) {
+        return SigV4RequestValidator.sanitizeForLog(value);
     }
 
     private static String accessDeniedMessage(String action) {

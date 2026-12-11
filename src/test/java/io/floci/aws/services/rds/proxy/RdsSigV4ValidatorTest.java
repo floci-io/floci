@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds.proxy;
 
+import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testutil.IamServiceTestHelper;
 import io.floci.aws.testutil.LogCapture;
@@ -8,18 +9,48 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.URI;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.logging.LogRecord;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class RdsSigV4ValidatorTest {
 
     private static final String S3_ONLY_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
             + "\"Action\":[\"s3:GetObject\"],\"Resource\":[\"*\"]}]}";
+    private static final String JANE_DOE = "arn:aws:rds-db:us-east-1:123456789012:dbuser:db-ABCDEFGHIJKL01234/jane_doe";
+
+    /** The shared check allowing every connection, as it does with IAM enforcement off: only the token is checked. */
+    private static IamAuthTokenAuthorizer allowingEvery() {
+        IamAuthTokenAuthorizer authorizer = mock(IamAuthTokenAuthorizer.class);
+        when(authorizer.refusal(any(), any(), any(), any())).thenReturn(Optional.empty());
+        return authorizer;
+    }
+
+    /** The shared check of an IAM authentication token refusing every connection, as for a signer granted none. */
+    private static IamAuthTokenAuthorizer refusing() {
+        IamAuthTokenAuthorizer authorizer = mock(IamAuthTokenAuthorizer.class);
+        when(authorizer.refusal(any(), any(), any(), any())).thenReturn(Optional.of("not authorized"));
+        return authorizer;
+    }
+
+    /** The shared check letting the signer connect as {@code dbUser} to the database user {@code arn} alone. */
+    private static IamAuthTokenAuthorizer allowing(String dbUser, String arn) {
+        IamAuthTokenAuthorizer authorizer = refusing();
+        when(authorizer.refusal(any(), eq(dbUser), eq(List.of(arn)), isNull())).thenReturn(Optional.empty());
+        return authorizer;
+    }
 
     private static RdsProxyBinding exampleBinding() {
         return new RdsProxyBinding("db.example.local", 3307, "us-east-1", "123456789012", "db-ABCDEFGHIJKL01234", true);
@@ -41,7 +72,7 @@ class RdsSigV4ValidatorTest {
     @Test
     void validateRefusesTokenWithoutBinding() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 3307, "admin", "AKIDRDS", "secret-rds",
                 Instant.now().minusSeconds(60), 900);
@@ -53,40 +84,22 @@ class RdsSigV4ValidatorTest {
     void validateRejectsCallerWithoutRdsDbConnectWhenEnforcementIsOn() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
                 "AKIDRDS", "secret-rds", "jane", S3_ONLY_POLICY);
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
+        IamAuthTokenAuthorizer authorizer = refusing();
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, authorizer);
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 3307, "jane_doe", "AKIDRDS", "secret-rds",
                 Instant.now().minusSeconds(60), 900);
 
         assertFalse(validator.validate(token, "jane_doe", exampleBinding()),
                 "a valid token from a principal that is not allowed rds-db:connect must be rejected");
-    }
-
-    /**
-     * The key IAM authorizes must be the key the signature was verified with. A token that spells
-     * its signer's credential with a percent-encoded name and adds a second credential, of a key
-     * IAM does not know, must not be authorized on that second key.
-     */
-    @Test
-    void validateAuthorizesTheKeyTheSignatureWasVerifiedWith() throws Exception {
-        IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
-                "AKIDRDS", "secret-rds", "jane", S3_ONLY_POLICY);
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
-        String token = SigV4TokenTestHelper.createRdsTokenWithASecondCredential(
-                "db.example.local", 3307, "jane_doe", "AKIDRDS", "secret-rds", "AKIDUNKNOWN",
-                Instant.now().minusSeconds(60), 900);
-
-        assertFalse(validator.validate(token, "jane_doe", exampleBinding()),
-                "the signer is not allowed rds-db:connect, whatever other credential the token names");
+        // The token's own query is checked, as the database user it signs in as on the bound database.
+        verify(authorizer).refusal(URI.create("http://" + token).getRawQuery(), "jane_doe", List.of(JANE_DOE), null);
     }
 
     @Test
     void validateAcceptsCallerAllowedRdsDbConnectOnTheBoundDbUser() throws Exception {
-        // The example policy from the AWS "IAM database authentication" guide.
-        IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
-                "AKIDRDS", "secret-rds", "jane", connectPolicyFor(
-                        "arn:aws:rds-db:us-east-1:123456789012:dbuser:db-ABCDEFGHIJKL01234/jane_doe"));
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowing("jane_doe", JANE_DOE));
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 3307, "jane_doe", "AKIDRDS", "secret-rds",
                 Instant.now().minusSeconds(60), 900);
@@ -97,10 +110,9 @@ class RdsSigV4ValidatorTest {
     /** A China database's rds-db:connect resource is an arn:aws-cn: ARN, as a China IAM policy names it. */
     @Test
     void validateAcceptsAChinaConnectGrantForADatabaseInChina() throws Exception {
-        IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
-                "AKIDRDS", "secret-rds", "jane", connectPolicyFor(
-                        "arn:aws-cn:rds-db:cn-north-1:123456789012:dbuser:db-ABCDEFGHIJKL01234/jane_doe"));
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowing("jane_doe",
+                "arn:aws-cn:rds-db:cn-north-1:123456789012:dbuser:db-ABCDEFGHIJKL01234/jane_doe"));
         String token = SigV4TokenTestHelper.createRdsTokenWithScope(
                 "db.example.local", 3307, "jane_doe", "AKIDRDS", "secret-rds", "cn-north-1", "rds-db",
                 Instant.now().minusSeconds(60), 900);
@@ -111,24 +123,10 @@ class RdsSigV4ValidatorTest {
     }
 
     @Test
-    void validateRejectsCallerWhoseConnectGrantIsForAnotherDbUser() throws Exception {
-        IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
-                "AKIDRDS", "secret-rds", "jane", connectPolicyFor(
-                        "arn:aws:rds-db:us-east-1:123456789012:dbuser:db-ABCDEFGHIJKL01234/someone_else"));
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
-        String token = SigV4TokenTestHelper.createRdsToken(
-                "db.example.local", 3307, "jane_doe", "AKIDRDS", "secret-rds",
-                Instant.now().minusSeconds(60), 900);
-
-        assertFalse(validator.validate(token, "jane_doe", exampleBinding()),
-                "rds-db:connect is granted per database user, not per database");
-    }
-
-    @Test
     void validateSkipsTheConnectCheckWhenEnforcementIsOff() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
                 "AKIDRDS", "secret-rds", "jane", S3_ONLY_POLICY);
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 3307, "jane_doe", "AKIDRDS", "secret-rds",
                 Instant.now().minusSeconds(60), 900);
@@ -137,18 +135,13 @@ class RdsSigV4ValidatorTest {
                 "without IAM enforcement a well-formed token is enough, as before");
     }
 
-    private static String connectPolicyFor(String resourceArn) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Action\":[\"rds-db:connect\"],\"Resource\":[\"" + resourceArn + "\"]}]}";
-    }
-
     @Test
     void validateAcceptsTokenSignedByStandardSigV4() throws Exception {
         String accessKeyId = "AKIAORACLETEST";
         String secretAccessKey = "oracle-secret-key-value";
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey(accessKeyId, secretAccessKey);
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
 
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.oracle-test.local",
@@ -168,7 +161,7 @@ class RdsSigV4ValidatorTest {
     void validateAcceptsTokenSignedWithHostAndPort() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -186,7 +179,7 @@ class RdsSigV4ValidatorTest {
     void validateRejectsTokenWhenSignedForHostWithoutPort() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String validToken = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -205,7 +198,7 @@ class RdsSigV4ValidatorTest {
     void validateRejectsExpiredToken() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -223,7 +216,7 @@ class RdsSigV4ValidatorTest {
     void validateRejectsTamperedSignature() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String validToken = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -242,7 +235,7 @@ class RdsSigV4ValidatorTest {
     void validateRejectsTokenWithUnknownAccessKey() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -267,7 +260,7 @@ class RdsSigV4ValidatorTest {
     void validateRejectsUnregisteredNumericAccessKeyId() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -285,7 +278,7 @@ class RdsSigV4ValidatorTest {
     void validateRejectsTokenMissingDbUser() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String validToken = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -304,7 +297,7 @@ class RdsSigV4ValidatorTest {
     void validateRejectsTokenForWrongUser() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -322,7 +315,7 @@ class RdsSigV4ValidatorTest {
     @Test
     void validateBindsTokenToPublishedMysqlEndpointAndRegion() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 3307, "admin", "AKIDRDS", "secret-rds",
                 Instant.now().minusSeconds(60), 900);
@@ -336,7 +329,7 @@ class RdsSigV4ValidatorTest {
     @Test
     void validateAcceptsATokenForAnotherNameTheEndpointIsReachedBy() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "orders.cluster-abcdefghijkl.us-east-1.rds.amazonaws.com", 3307, "admin", "AKIDRDS", "secret-rds",
                 Instant.now().minusSeconds(60), 900);
@@ -354,7 +347,7 @@ class RdsSigV4ValidatorTest {
     @Test
     void validateRejectsTokenSignedForAnotherHost() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 3307, "admin", "AKIDRDS", "secret-rds",
                 Instant.now().minusSeconds(60), 900);
@@ -373,7 +366,7 @@ class RdsSigV4ValidatorTest {
     void validateAcceptsTokenSignedForLoopbackWhenTheEndpointAdvertisesAnotherName(String loopbackHost)
             throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 loopbackHost, 3307, "admin", "AKIDRDS", "secret-rds",
                 Instant.now().minusSeconds(60), 900);
@@ -385,7 +378,7 @@ class RdsSigV4ValidatorTest {
     @Test
     void validateRejectsLoopbackTokenSignedForAnotherPort() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "localhost", 3308, "admin", "AKIDRDS", "secret-rds",
                 Instant.now().minusSeconds(60), 900);
@@ -397,7 +390,7 @@ class RdsSigV4ValidatorTest {
     @Test
     void validateRejectsTokenSignedForAnotherRegion() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 3307, "admin", "AKIDRDS", "secret-rds",
                 Instant.now().minusSeconds(60), 900);
@@ -409,7 +402,7 @@ class RdsSigV4ValidatorTest {
     @Test
     void validateRejectsTokenSignedForAnotherService() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsTokenWithScope(
                 "db.example.local", 3307, "admin", "AKIDRDS", "secret-rds",
                 "us-east-1", "s3", Instant.now().minusSeconds(60), 900);
@@ -426,7 +419,7 @@ class RdsSigV4ValidatorTest {
     @Test
     void validateSkipsTheEndpointCheckWhenTokensAreNotBoundToTheEndpoint() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsTokenWithScope(
                 "other.example.local", 3308, "admin", "AKIDRDS", "secret-rds",
                 "eu-west-1", "rds-db", Instant.now().minusSeconds(60), 900);
@@ -439,7 +432,7 @@ class RdsSigV4ValidatorTest {
     void validateStillRequiresRdsDbConnectWhenTokensAreNotBoundToTheEndpoint() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
                 "AKIDRDS", "secret-rds", "jane", S3_ONLY_POLICY);
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, refusing());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 3307, "jane_doe", "AKIDRDS", "secret-rds",
                 Instant.now().minusSeconds(60), 900);
@@ -453,7 +446,7 @@ class RdsSigV4ValidatorTest {
     void validateAcceptsTokenWhenClientUsernameIsNull() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -472,7 +465,7 @@ class RdsSigV4ValidatorTest {
     void validateAcceptsTokenWithUrlEncodedDbUser() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         // Username with characters that require URL encoding exercises the
         // encoding path independently of the validator's decode logic
         String token = SigV4TokenTestHelper.createRdsToken(
@@ -492,7 +485,7 @@ class RdsSigV4ValidatorTest {
     void validateRejectsTokenWithWrongRegion() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -512,7 +505,7 @@ class RdsSigV4ValidatorTest {
     void validateRejectsTokenMissingSignatureParameter() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String validToken = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -533,7 +526,7 @@ class RdsSigV4ValidatorTest {
         String secretAccessKey = "sts-generated-secret-key";
         IamService iamService = IamServiceTestHelper.iamServiceWithSessionCredential(accessKeyId, secretAccessKey);
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -561,7 +554,7 @@ class RdsSigV4ValidatorTest {
         String sessionToken = "IQoJb3JpZ2luX2VjEJr+abc/def+ghi/jkl==";
         IamService iamService = IamServiceTestHelper.iamServiceWithSessionCredential(
                 accessKeyId, secretAccessKey, sessionToken, Instant.now().plusSeconds(3600));
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
 
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 3307, "admin", accessKeyId, secretAccessKey,
@@ -577,7 +570,7 @@ class RdsSigV4ValidatorTest {
         String accessKeyId = "ASIAIOSFODNN7EXAMPLE";
         String secretAccessKey = "sts-generated-secret-key";
         IamService iamService = IamServiceTestHelper.iamServiceWithSessionCredential(accessKeyId, secretAccessKey);
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
 
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 5432, "admin", accessKeyId, secretAccessKey,
@@ -591,7 +584,7 @@ class RdsSigV4ValidatorTest {
         String accessKeyId = "ASIAIOSFODNN7EXAMPLE";
         String secretAccessKey = "sts-generated-secret-key";
         IamService iamService = IamServiceTestHelper.iamServiceWithSessionCredential(accessKeyId, secretAccessKey);
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
 
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 5432, "admin", accessKeyId, secretAccessKey,
@@ -606,7 +599,7 @@ class RdsSigV4ValidatorTest {
         String secretAccessKey = "sts-generated-secret-key";
         IamService iamService = IamServiceTestHelper.iamServiceWithSessionCredential(
                 accessKeyId, secretAccessKey, "session-token", Instant.now().minusSeconds(1));
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
 
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 5432, "admin", accessKeyId, secretAccessKey,
@@ -620,7 +613,7 @@ class RdsSigV4ValidatorTest {
         String accessKeyId = "ASIAIOSFODNN7EXAMPLE";
         IamService iamService = IamServiceTestHelper.iamServiceWithSessionCredential(accessKeyId, "correct-secret");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -643,7 +636,7 @@ class RdsSigV4ValidatorTest {
         // token would be accepted for any DB user the attacker chooses.
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String forgedAccessKeyId = "AKIDFORGEDBYATTACKER";
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
@@ -670,7 +663,7 @@ class RdsSigV4ValidatorTest {
         // generic unregistered-key fallback.
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
 
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, allowingEvery());
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local",
                 5432,
@@ -694,7 +687,7 @@ class RdsSigV4ValidatorTest {
     void refusedConnectWarningStripsControlCharactersFromTheDbUser() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
                 "AKIDRDS", "secret-rds", "jane", S3_ONLY_POLICY);
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, refusing());
         String dbUser = "jane\r\nINJECTED";
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 3307, dbUser, "AKIDRDS", "secret-rds",
@@ -718,7 +711,7 @@ class RdsSigV4ValidatorTest {
     void refusedConnectWarningStripsFormatCharactersAndLineSeparatorsFromTheDbUser() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
                 "AKIDRDS", "secret-rds", "jane", S3_ONLY_POLICY);
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, refusing());
         String dbUser = "jane\u2028\u202EINJECTED\u202C";
         String token = SigV4TokenTestHelper.createRdsToken(
                 "db.example.local", 3307, dbUser, "AKIDRDS", "secret-rds",
@@ -746,7 +739,7 @@ class RdsSigV4ValidatorTest {
     void unparseableTokenLogStripsLineBreaks() {
         IamService iamService = IamServiceTestHelper.iamServiceWithUserPolicy(
                 "AKIDRDS", "secret-rds", "jane", S3_ONLY_POLICY);
-        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, () -> true);
+        RdsSigV4Validator validator = new RdsSigV4Validator(iamService, refusing());
 
         List<String> messages = logged(RdsSigV4Validator.class,
                 () -> assertFalse(validator.validate("db.example.local\r\nFORGED:3307/?Action=connect",

@@ -2564,6 +2564,18 @@
     ]
   },
   "authTokens": {
+    "dsql": {
+      "action": "dsql:DbConnect",
+      "contextKeys": {
+        "Cluster": [
+          "aws:SourceVpc",
+          "aws:SourceIp"
+        ]
+      },
+      "roles": {
+        "admin": "dsql:DbConnectAdmin"
+      }
+    },
     "elasticache": {
       "action": "elasticache:Connect",
       "contextKeys": {
@@ -2579,11 +2591,18 @@
           "aws:EpochTime",
           "aws:ResourceTag/%s"
         ]
-      }
+      },
+      "roles": {}
     },
     "memorydb": {
       "action": "memorydb:Connect",
-      "contextKeys": {}
+      "contextKeys": {},
+      "roles": {}
+    },
+    "rds-db": {
+      "action": "rds-db:connect",
+      "contextKeys": {},
+      "roles": {}
     }
   },
   "scopeNamespaces": {

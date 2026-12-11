@@ -803,6 +803,27 @@ class DynamoDbServiceTest {
     }
 
     @Test
+    void queryOrdersStringSortKeysByUtf8Bytes() {
+        String region = "eu-west-1";
+        createOrdersTable(region);
+        // U+FF21 is EF BC A1 in UTF-8; U+1F600 is F0 9F 98 80, but its UTF-16 lead unit 0xD83D sorts first.
+        service.putItem("Orders", item("customerId", "c1", "orderId", "😀"), region);
+        service.putItem("Orders", item("customerId", "c1", "orderId", "Ａ"), region);
+        service.putItem("Orders", item("customerId", "c1", "orderId", "a"), region);
+
+        ObjectNode exprValues = mapper.createObjectNode();
+        exprValues.set(":pk", attributeValue("S", "c1"));
+        List<String> ordered = service.query("Orders", null, exprValues, "customerId = :pk", null, null, region)
+                .items().stream().map(found -> found.get("orderId").get("S").asString()).toList();
+        assertEquals(List.of("a", "Ａ", "😀"), ordered);
+
+        exprValues.set(":v", attributeValue("S", "Ａ"));
+        List<String> below = service.query("Orders", null, exprValues, "customerId = :pk AND orderId < :v",
+                null, null, region).items().stream().map(found -> found.get("orderId").get("S").asString()).toList();
+        assertEquals(List.of("a"), below);
+    }
+
+    @Test
     void queryWithScanIndexForwardFalseReturnsDescendingOrder() {
         createOrdersTable("us-east-1");
         service.putItem("Orders", item("customerId", "c1", "orderId", "o1"), "us-east-1");

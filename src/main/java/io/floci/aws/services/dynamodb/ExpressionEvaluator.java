@@ -593,7 +593,7 @@ final class ExpressionEvaluator {
                 return DynamoDbPartiQLParser.betweenTypeMismatch(displayWrapped(low, display),
                         displayWrapped(high, display));
             }
-            if (compareBoundValues(low, high) > 0) {
+            if (compareAttributeValues(low, high) > 0) {
                 return DynamoDbPartiQLParser.betweenReversed(displayWrapped(low, display),
                         displayWrapped(high, display));
             }
@@ -605,20 +605,6 @@ final class ExpressionEvaluator {
 
     private static String displayWrapped(JsonNode value, Function<JsonNode, String> display) {
         return "AttributeValue: {" + value.propertyNames().iterator().next() + ":" + display.apply(value) + "}";
-    }
-
-    // DynamoDB orders strings by their UTF-8 bytes, which differs from Java's UTF-16
-    // ordering above the basic plane: U+E000 sorts before U+10000 on AWS but after it here.
-    static int compareBoundValues(JsonNode low, JsonNode high) {
-        if (low.has("S") && high.has("S")) {
-            return Arrays.compareUnsigned(
-                    JsonNodes.asText(low.get("S")).getBytes(StandardCharsets.UTF_8),
-                    JsonNodes.asText(high.get("S")).getBytes(StandardCharsets.UTF_8));
-        }
-        if (low.has("B") && high.has("B")) {
-            return Arrays.compareUnsigned(decodeBinary(low), decodeBinary(high));
-        }
-        return compareAttributeValues(low, high);
     }
 
     // A binary value that is not valid base64 never reaches a comparison, begins_with or size()
@@ -1165,6 +1151,11 @@ final class ExpressionEvaluator {
                 if (diff != 0) return diff;
             }
             return Integer.compare(aBytes.length, bBytes.length);
+        }
+        // DynamoDB orders strings by their UTF-8 bytes, which differs from Java's UTF-16 order above U+FFFF.
+        if (a.has("S") && b.has("S")) {
+            return Arrays.compareUnsigned(JsonNodes.asText(a.get("S")).getBytes(StandardCharsets.UTF_8),
+                    JsonNodes.asText(b.get("S")).getBytes(StandardCharsets.UTF_8));
         }
         String aStr = a.has("S") ? JsonNodes.asText(a.get("S")) : extractScalarValue(a);
         String bStr = b.has("S") ? JsonNodes.asText(b.get("S")) : extractScalarValue(b);
