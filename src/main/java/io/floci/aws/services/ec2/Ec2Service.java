@@ -3846,8 +3846,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             TransitGatewayVpcAttachmentOptions changes) {
         synchronized (attachmentTopologyLock(region)) {
             TransitGatewayVpcAttachment attachment = getRequiredVpcAttachment(region, attachmentId);
-            // A rejected attachment can't be modified (AWS's attachment lifecycle).
-            requireAttachmentStateOtherThan(attachment, "rejected");
+            // Only an available attachment is modified, not one still waiting for the gateway's owner or rejected by
+            // it (AWS's attachment lifecycle).
+            requireAvailable(attachment);
             List<String> subnetIds = new ArrayList<>(attachment.getSubnetIds());
             if (removeSubnetIds != null) {
                 for (String subnetId : removeSubnetIds) {
@@ -4010,7 +4011,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return view;
     }
 
-    /** Only an available attachment takes a route table (AWS's attachment lifecycle). */
+    /** Only an available attachment is modified or takes a route table (AWS's attachment lifecycle). */
     private static void requireAvailable(TransitGatewayVpcAttachment attachment) {
         if (!"available".equals(attachment.getState())) {
             throw attachmentInInvalidState(attachment.getTransitGatewayAttachmentId(), attachment.getState());

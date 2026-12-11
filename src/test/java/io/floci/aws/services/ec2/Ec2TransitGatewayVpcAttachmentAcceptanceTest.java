@@ -279,6 +279,27 @@ class Ec2TransitGatewayVpcAttachmentAcceptanceTest {
                 .map(TransitGatewayRouteTablePropagation::getTransitGatewayAttachmentId).toList());
     }
 
+    /** The VPC's owner changes its attachment once accepted, not while the gateway's owner decides on it. */
+    @Test
+    void aPendingAttachmentIsModifiedOnlyOnceAccepted() {
+        TransitGateway gateway = gateway(null);
+        TransitGatewayVpcAttachment created = consumersAttachment(gateway, "10.76.0.0/16");
+        String attachmentId = created.getTransitGatewayAttachmentId();
+        String added = as(CONSUMER, () -> service.createSubnet(REGION, created.getVpcId(), "10.76.2.0/24",
+                REGION + "b").getSubnetId());
+
+        AwsException refused = assertThrows(AwsException.class, () -> as(CONSUMER,
+                () -> service.modifyTransitGatewayVpcAttachment(REGION, attachmentId, List.of(added), null, null)));
+        assertEquals("IncorrectState", refused.getErrorCode());
+        assertEquals("tgw-attach " + attachmentId + " is in invalid state pendingAcceptance.", refused.getMessage());
+        assertEquals(created.getSubnetIds(), as(CONSUMER, () -> describe(attachmentId)).getSubnetIds());
+
+        service.acceptTransitGatewayVpcAttachment(REGION, attachmentId);
+        TransitGatewayVpcAttachment modified = as(CONSUMER,
+                () -> service.modifyTransitGatewayVpcAttachment(REGION, attachmentId, List.of(added), null, null));
+        assertEquals(Set.of(created.getSubnetIds().getFirst(), added), Set.copyOf(modified.getSubnetIds()));
+    }
+
     private TransitGateway gateway(TransitGatewayOptions options) {
         return service.createTransitGateway(REGION, "hub", options, List.of());
     }
