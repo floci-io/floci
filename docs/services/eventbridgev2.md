@@ -21,7 +21,7 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `DeleteEventBus` | Delete an event bus that has no subscribers or event sources that are not revoked |
 | `ListEventBuses` | List the Region's event buses in name order, filtered by name prefix, a page at a time |
 | `UpdateEventBus` | Change an event bus's description, KMS key or retention period, keeping those the request leaves out |
-| `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue, an Amazon SNS topic or an AWS Lambda function |
+| `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue, an Amazon SNS topic, an AWS Lambda function or another event bus |
 | `DescribeSubscriber` | Return a subscriber's target, filters, transformer, delivery settings, state and times |
 | `ListSubscribers` | List the Region's subscribers, or one event bus's, filtered by name prefix, a page at a time |
 | `UpdateSubscriber` | Change a subscriber's settings, keeping those the request leaves out |
@@ -96,11 +96,12 @@ the bus.
 ## Subscribers and filters
 
 A subscriber delivers each event to one target. Floci delivers to an **Amazon SQS queue**, an
-**Amazon SNS topic** or an **AWS Lambda function** in your account and Region. The `TargetArn` of a function
-may carry a qualifier. Any other target type is refused with `InvalidInputException`, as is a parameter block
-that does not belong to the target: `SqsParameters` for a queue, `SnsParameters` for a topic and
-`LambdaParameters` for a function. `BatchConfiguration.MaxBatchSize` is at most 10 for a queue or a topic and
-100 for a function.
+**Amazon SNS topic** or an **AWS Lambda function** in your account and Region, or to another **EventBridge V2
+event bus** of your account in any Region. The `TargetArn` of a function may carry a qualifier. Any other target
+type is refused with `InvalidInputException`, as is a parameter block that does not belong to the target:
+`SqsParameters` for a queue, `SnsParameters` for a topic, `LambdaParameters` for a function and
+`EventBusV2Parameters` for a bus. AWS also accepts an EventBridge bus (`event-bus/<name>`), which Floci refuses.
+`BatchConfiguration.MaxBatchSize` is at most 10 for a queue or a topic and 100 for a function or a bus.
 
 A subscriber name is unique on its bus. Creating one that exists fails with
 `ResourceAlreadyExistsException` and `Resource already exists`.
@@ -245,13 +246,42 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   from the latest event, since events are not retained.
 - With IAM enforcement on, each delivery and each dead-letter send is made as the `RoleArn` role. The role must
   trust `events.amazonaws.com`, and `aws:SourceArn` is the subscriber's ARN. A delivery is checked as the same
-  `SendMessageBatch`, `PublishBatch` or `Invoke` request made directly, the target's tags included, and a
+  `SendMessageBatch`, `PublishBatch`, `Invoke` or `PutRawEvents` request made directly, the target's tags included, and a
   dead-letter send as a `SendMessage`, so a `Qualifier` given apart from the function's ARN is checked on the
   function, as a direct `Invoke`'s is. The role's policies and the target's resource policy decide together, so a
   resource policy that allows only `events.amazonaws.com` does not let the role in. A refused delivery fails with
   `ACCESS_DENIED` and is retried. When the role is refused, a missing queue is still `RESOURCE_NOT_FOUND`, but a
   missing topic or function is `ACCESS_DENIED`. When the role is allowed, a missing target is `RESOURCE_NOT_FOUND`
   as above.
+
+### Event bus targets
+
+- The `TargetArn` is `arn:aws:events:<region>:<account>:event-busv2/<name>/<id>`. A subscriber cannot target its
+  own bus. A bus that does not exist is accepted when the subscriber is created.
+- Each event arrives on the target bus as a new event with its own `aws:EventId`, `aws:IngestionTime` and sequence
+  number, and that bus's subscribers filter it as usual. Its data is what the transformer gives: the event data
+  unchanged with `RAW`, the `WITH_METADATA` object, or the `JSONATA` result. A string result is read as JSON.
+  The event keeps its `ContentType`. With `RAW` it also keeps `aws:Source` and `aws:DetailType`.
+- The events one publish makes for the subscriber go to the target bus in batches of up to `MaxBatchSize`, 100
+  when not set. A batch takes one block of sequence numbers there. A failed batch is retried and dead-lettered as a
+  queue's is.
+- `EventBusV2Parameters.Metadata` replaces the event's metadata. Without it, the event keeps its own. Its keys and
+  values take a literal or a JSONata expression. `SystemMetadata.EventGroupId` and `DeduplicationId` take one too,
+  and fill in as they do for `PutEvents`. The original event's ids are not kept. With
+  `DeduplicationConfiguration` `CONTENT_BASED`, the deduplication id is the `PutRawEvents` hash of the data and
+  the metadata. The target bus drops a repeat as it does for `PutEvents`.
+- When the subscriber is created, an expression is refused only for whitespace around it, as
+  `InvocationTimeoutSeconds` is. An expression that does not parse fails the batch when it is delivered.
+- A metadata key or value that gives nothing, or does not give a string, fails the batch with
+  `CUSTOMER_VALIDATION`. So does a forwarded event that breaks a `PutRawEvents` constraint, such as an empty
+  metadata value or a key with `/`, with a `targetRequestId`. Data that is not JSON fails with
+  `PARTIAL_BATCH_FAILURE`, and the other events of the batch are delivered. A bus that does not exist is
+  `RESOURCE_NOT_FOUND`.
+- With IAM enforcement on, the role needs `events:PutRawEvents` on the target bus, for `PutEvents` events too.
+  The [AWS documentation](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-bus.html#eb-custom-bus-target-bus-role)
+  says `events:PutEvents` for those, but AWS refused a role allowed only that.
+- An event that already passed through the target bus, or whose original did, is dropped without a dead-letter
+  record. This stops loops such as a bus forwarding back to the bus it got the event from.
 
 ### Updating a subscriber
 

@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
+import software.amazon.awssdk.services.eventbridgev2.model.TransformerType;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
@@ -127,6 +128,60 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         put(scenario);
 
         assertEquals("o-1", body(receive(scenario.targetUrl()).getFirst()).at("/detail/id").asString());
+    }
+
+    @Test
+    void roleThatMayOnlyPutEventsOnTheTargetBus_leavesAnAccessDeniedRecord() {
+        Scenario scenario = startBusForward("events:PutEvents");
+
+        put(scenario);
+
+        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
+        assertEquals(EventBridgeV2DeliveryFixture.accessDeniedMessage(scenario.targetArn()),
+                record.path("errorMessage").asString());
+        assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
+    }
+
+    @Test
+    void roleThatMayPutRawEventsOnTheTargetBus_deliversTheEvent() {
+        Scenario scenario = startBusForward("events:PutRawEvents");
+
+        put(scenario);
+
+        assertEquals("o-1", body(receive(scenario.targetUrl()).getFirst()).at("/Data/detail/id").asString());
+    }
+
+    private Scenario startBusForward(String action) {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String targetUrl = sqs.createQueue(r -> r.queueName("v2-role-target-" + suffix)).queueUrl();
+        String deadUrl = sqs.createQueue(r -> r.queueName("v2-role-dead-" + suffix)).queueUrl();
+        cleanup.register(() -> sqs.deleteQueue(r -> r.queueUrl(targetUrl)));
+        cleanup.register(() -> sqs.deleteQueue(r -> r.queueUrl(deadUrl)));
+        String queueArn = queueArn(targetUrl);
+        String deadArn = queueArn(deadUrl);
+        String sourceBus = events.createEventBus(r -> r.name("v2-role-from-" + suffix)).eventBusArn();
+        cleanup.register(() -> events.deleteEventBus(r -> r.eventBusArn(sourceBus)));
+        String targetBus = events.createEventBus(r -> r.name("v2-role-to-" + suffix)).eventBusArn();
+        cleanup.register(() -> events.deleteEventBus(r -> r.eventBusArn(targetBus)));
+        String roleName = "v2-role-" + suffix;
+        String roleArn = iam.createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trust(null))).role().arn();
+        cleanup.register(() -> iam.deleteRole(r -> r.roleName(roleName)));
+        iam.putRolePolicy(r -> r.roleName(roleName).policyName("forward").policyDocument("{\"Version\":"
+                + "\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"" + action
+                + "\",\"Resource\":\"" + targetBus + "\"},{\"Effect\":\"Allow\",\"Action\":\"sqs:SendMessage\","
+                + "\"Resource\":[\"" + queueArn + "\",\"" + deadArn + "\"]}]}"));
+        cleanup.register(() -> iam.deleteRolePolicy(r -> r.roleName(roleName).policyName("forward")));
+        String forwarder = events.createSubscriber(r -> r.name("forward-" + suffix).eventBusArn(sourceBus)
+                .invokeConfiguration(invoke -> invoke.targetArn(targetBus).roleArn(roleArn))
+                .retryPolicy(policy -> policy.maxRetryAttempts(0))
+                .onFailureConfiguration(failure -> failure.arn(deadArn))).subscriberArn();
+        cleanup.register(() -> events.deleteSubscriber(r -> r.subscriberArn(forwarder)));
+        String writer = events.createSubscriber(r -> r.name("write-" + suffix).eventBusArn(targetBus)
+                .invokeConfiguration(invoke -> invoke.targetArn(queueArn).roleArn(roleArn))
+                .transformer(transformer -> transformer.type(TransformerType.WITH_METADATA))).subscriberArn();
+        cleanup.register(() -> events.deleteSubscriber(r -> r.subscriberArn(writer)));
+        return new Scenario(targetUrl, targetBus, deadUrl, roleName, roleArn, sourceBus);
     }
 
     private Scenario start(boolean allowTarget) {

@@ -55,6 +55,11 @@ final class RawEvents {
         };
     }
 
+    /** A forwarded event's bytes: Floci's events are JSON, the envelope included, or bytes. */
+    static Entry readForwarded(String contentType, byte[] bytes) {
+        return PublishedEvent.OCTET_STREAM.equals(contentType) ? readBytes(bytes) : readJson(bytes);
+    }
+
     private static String openFormatRefusal(JsonNode registry, String contentType) {
         if (registry.isMissingNode() || registry.isNull()) {
             return "SchemaRegistryConfiguration is required for open-format events";
