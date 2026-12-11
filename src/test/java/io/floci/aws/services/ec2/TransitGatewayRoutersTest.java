@@ -1,12 +1,15 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
+import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.command.ExecStartCmd;
 import com.github.dockerjava.api.command.InspectContainerCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.net.Cidr4;
@@ -28,6 +31,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
@@ -170,7 +174,68 @@ class TransitGatewayRoutersTest {
     /** No router, nothing carried. */
     @Test
     void aGatewayWithoutARouterCarriesNothing() {
-        assertFalse(routers.carries("tgw-1", A, ip("10.1.0.9"), B, ip("10.2.0.9")));
+        assertFalse(routers.carriesBothWays("tgw-1", A, ip("10.1.0.9"), B, ip("10.2.0.9")));
+    }
+
+    /**
+     * The router carries a packet by its route tables only once it runs them: an update that opens the way carries
+     * nothing until its script has run, one whose script fails carries nothing after, and a gateway carries nothing
+     * while its router is being changed, as the script first takes the routes it had away.
+     */
+    @Test
+    void aGatewayCarriesOnlyWhatItsRouterRunsAlready() throws Exception {
+        network(A, "10.1.0.0/16");
+        network(B, "10.2.0.0/16");
+        leftOn(Map.of("net-a", address("10.1.0.2"), "net-b", address("10.2.0.2")));
+        when(networks.attachContainerHoldingAddress(A.accountId(), A.region(), A.vpcId(), "router-container"))
+                .thenReturn(Optional.of("10.1.0.2"));
+        when(networks.attachContainerHoldingAddress(B.accountId(), B.region(), B.vpcId(), "router-container"))
+                .thenReturn(Optional.of("10.2.0.2"));
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger runs = new AtomicInteger();
+        ExecStartCmd start = mock(ExecStartCmd.class);
+        when(docker.execStartCmd(any())).thenReturn(start);
+        when(start.exec(any())).thenAnswer(invocation -> {
+            if (runs.incrementAndGet() == 2) {
+                running.countDown();
+                release.await(10, TimeUnit.SECONDS);
+            }
+            ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
+            callback.onComplete();
+            return callback;
+        });
+        // The third update's script fails.
+        when(docker.inspectExecCmd(any()).exec().getExitCodeLong()).thenReturn(0L, 0L, 1L);
+        TransitGatewayRouters.Topology closed = topology(A, B);
+        TransitGatewayRouters.Topology open = new TransitGatewayRouters.Topology(closed.attachments(), List.of(),
+                List.of(new TransitGatewayRouters.Propagation("tgw-rtb-1", "tgw-attach-vpc-a"),
+                        new TransitGatewayRouters.Propagation("tgw-rtb-1", "tgw-attach-vpc-b")));
+        routers.restoring("tgw-1", closed);
+
+        // Adopted, not configured yet: what a previous run left it with isn't known.
+        assertEquals(Optional.of("10.1.0.2"), routers.address("tgw-1", A.accountId(), A.region(), A.vpcId()));
+        assertFalse(routers.carriesBothWays("tgw-1", A, ip("10.1.0.9"), B, ip("10.2.0.9")));
+        assertTrue(routers.ensure("tgw-1", closed));
+        assertFalse(routers.carriesBothWays("tgw-1", A, ip("10.1.0.9"), B, ip("10.2.0.9")));
+
+        try (ExecutorService updates = Executors.newSingleThreadExecutor()) {
+            Future<Boolean> update = updates.submit(() -> routers.ensure("tgw-1", open));
+            assertTrue(running.await(5, TimeUnit.SECONDS));
+            try {
+                // The router still at its addresses, its script running.
+                assertEquals(Optional.of("10.1.0.2"),
+                        routers.address("tgw-1", A.accountId(), A.region(), A.vpcId()));
+                assertFalse(routers.carriesBothWays("tgw-1", A, ip("10.1.0.9"), B, ip("10.2.0.9")));
+            } finally {
+                release.countDown();
+            }
+            assertTrue(update.get(10, TimeUnit.SECONDS));
+        }
+        assertTrue(routers.carriesBothWays("tgw-1", A, ip("10.1.0.9"), B, ip("10.2.0.9")));
+
+        assertFalse(routers.ensure("tgw-1", open));
+        assertFalse(routers.carriesBothWays("tgw-1", A, ip("10.1.0.9"), B, ip("10.2.0.9")));
     }
 
     /** No rule sends an unassociated attachment's traffic anywhere: the forward policy drops it. */

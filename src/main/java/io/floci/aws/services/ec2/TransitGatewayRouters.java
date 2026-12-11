@@ -83,6 +83,12 @@ public class TransitGatewayRouters extends VpcRouters {
      */
     record Routing(List<Tunnel> tunnels, List<Side> sides, Map<String, Map<String, Integer>> tables) {
 
+        /** The router's address on the network of {@code side}'s VPC; empty when it routes no such VPC. */
+        Optional<String> addressOn(Side side) {
+            int index = sides.indexOf(side);
+            return index < 0 ? Optional.empty() : Optional.of(tunnels.get(index).address());
+        }
+
         /**
          * Whether it carries a packet from {@code fromAddress} in the VPC of {@code from} to {@code toAddress} in the
          * VPC of {@code to}, one way: the packet comes out of the tunnel of {@code from}'s attachment, from that VPC's
@@ -115,7 +121,10 @@ public class TransitGatewayRouters extends VpcRouters {
         }
     }
 
-    /** Per gateway, what its router was last configured with. */
+    /**
+     * Per gateway, what its router's last update that succeeded configured it with; none while an update changes it
+     * ({@link #configuring}).
+     */
     private final Map<String, Routing> routing = new ConcurrentHashMap<>();
 
     /** For the client proxy. */
@@ -230,20 +239,22 @@ public class TransitGatewayRouters extends VpcRouters {
             return new Refused("it has fewer than two attachments to route between", false);
         }
         List<Side> sides = routed.stream().map(Attachment::side).toList();
+        Function<Map<Side, String>, Routing> routingOf = addresses -> {
+            List<Tunnel> tunnels = routed.stream().map(attachment -> new Tunnel(attachment.attachmentId(),
+                    addresses.get(attachment.side()), blocks.get(attachment.attachmentId()),
+                    attachment.routeTableId())).toList();
+            return new Routing(tunnels, sides, routingTables(tunnels, topology.routes(), topology.propagations()));
+        };
         return new Routed(sides,
                 addresses -> {
-                    List<Tunnel> tunnels = routed.stream().map(attachment -> new Tunnel(attachment.attachmentId(),
-                            addresses.get(attachment.side()), blocks.get(attachment.attachmentId()),
-                            attachment.routeTableId())).toList();
-                    Map<String, Map<String, Integer>> tables = routingTables(tunnels, topology.routes(),
-                            topology.propagations());
-                    // Recorded as the router is configured with it: whether it is, its addresses tell (carries).
-                    routing.put(transitGatewayId, new Routing(tunnels, sides, tables));
-                    return script(tunnels, tables);
+                    Routing configuration = routingOf.apply(addresses);
+                    return script(configuration.tunnels(), configuration.tables());
                 },
                 addresses -> "between " + routed.stream().map(attachment -> attachment.attachmentId() + " ("
                         + attachment.side().vpcId() + ", " + blocks.get(attachment.attachmentId()) + ", router "
-                        + addresses.get(attachment.side()) + ")").collect(Collectors.joining(", ")));
+                        + addresses.get(attachment.side()) + ")").collect(Collectors.joining(", ")),
+                // Only once the script has run: until then the router doesn't route as it says.
+                addresses -> routing.put(transitGatewayId, routingOf.apply(addresses)));
     }
 
     /** The tunnel to a routed attachment: the router's address on its VPC's network, the VPC's block, its table. */
@@ -259,15 +270,26 @@ public class TransitGatewayRouters extends VpcRouters {
     }
 
     /**
-     * Whether the router of {@code transitGatewayId}, as last configured, carries a packet from {@code fromAddress} in
-     * the VPC of {@code from} to {@code toAddress} in the VPC of {@code to}, one way ({@link Routing#carries}); false
-     * while the gateway has no router on {@code from}'s network.
+     * Whether the router of {@code transitGatewayId} carries a packet from {@code address} in the VPC of {@code side}
+     * to {@code otherAddress} in the VPC of {@code other}, and one back, by the one configuration its last update that
+     * succeeded ran ({@link Routing#carries}). False while an update changes it, or once it is gone: then the router's
+     * address on either VPC's network isn't the one that configuration has there.
      */
-    public boolean carries(String transitGatewayId, Side from, long fromAddress, Side to, long toAddress) {
+    public boolean carriesBothWays(String transitGatewayId, Side side, long address, Side other, long otherAddress) {
         Routing configured = transitGatewayId == null ? null : routing.get(transitGatewayId);
-        return configured != null && from != null && to != null
-                && address(transitGatewayId, from.accountId(), from.region(), from.vpcId()).isPresent()
-                && configured.carries(from, fromAddress, to, toAddress);
+        return configured != null && side != null && other != null
+                && configured.addressOn(side).equals(address(transitGatewayId, side.accountId(), side.region(),
+                        side.vpcId()))
+                && configured.addressOn(other).equals(address(transitGatewayId, other.accountId(), other.region(),
+                        other.vpcId()))
+                && configured.carries(side, address, other, otherAddress)
+                && configured.carries(other, otherAddress, side, address);
+    }
+
+    /** What the router was configured with no longer holds once an update begins to change it. */
+    @Override
+    protected void configuring(String transitGatewayId) {
+        routing.remove(transitGatewayId);
     }
 
     /**

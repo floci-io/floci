@@ -1910,9 +1910,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      * back to the instance's private address, among the routes the node holds from Floci's last programming that
      * succeeded ({@link EksClusterManager#programmedVpcRoutes}, from the tables of every subnet of the cluster), goes
      * to the same router's tunnel on the cluster's VPC's network. That router is an active peering connection's, or a
-     * transit gateway's whose route tables, as its router was last configured with them, carry the instance's traffic
-     * to the node and the node's back ({@link Ec2Service#transitGatewayCarries}); either is one a route of the
-     * cluster's VPC goes to. A caller that isn't an EC2 instance (an ECS task, in which Floci programs no routes, or a
+     * transit gateway's whose route tables, as its router runs them, carry the instance's traffic to the node and the
+     * node's back ({@link Ec2Service#transitGatewayCarriesBothWays}); either is one a route of the cluster's VPC goes
+     * to. A caller that isn't an EC2 instance (an ECS task, in which Floci programs no routes, or a
      * node of another cluster, whose routes aren't looked up here), a node not programmed yet, a blackhole, or a route
      * to anything else leaves the caller with the published endpoint.
      */
@@ -1962,40 +1962,49 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             List<Route> clusterRoutes = clusterTables.stream()
                     .flatMap(table -> table.getRoutes() == null ? Stream.<Route>empty() : table.getRoutes().stream())
                     .toList();
+            VpcRouters.Side callerSide = new VpcRouters.Side(caller.accountId(), caller.region(), caller.vpcId());
+            VpcRouters.Side clusterSide = new VpcRouters.Side(arn.accountId(), arn.region(), vpc.getVpcId());
             // The active connection whose router has those two addresses: routes of the cluster's VPC go to it. A
             // deleted one keeps its router until its removal runs, and its tunnel goes with it.
-            boolean throughPeering = clusterRoutes.stream()
-                    .map(Route::getVpcPeeringConnectionId)
-                    .filter(id -> id != null && !id.isBlank())
-                    .distinct()
+            boolean throughPeering = routerTargets(clusterRoutes, Route::getVpcPeeringConnectionId)
                     .anyMatch(id -> ec2Service.isVpcPeeringConnectionActive(id)
-                            && out.equals(ec2Service.vpcPeeringRouterAddress(id, caller.accountId(),
-                                    caller.region(), caller.vpcId()))
-                            && back.equals(ec2Service.vpcPeeringRouterAddress(id, arn.accountId(), arn.region(),
-                                    vpc.getVpcId())));
+                            && routerHas(side -> ec2Service.vpcPeeringRouterAddress(id, side.accountId(),
+                                    side.region(), side.vpcId()), callerSide, out.get(), clusterSide, back.get()));
             if (throughPeering) {
                 return true;
             }
             // The transit gateway whose router has those two addresses, and whose route tables send the instance's
             // traffic into the cluster's VPC's attachment and the node's back into the caller's.
-            VpcRouters.Side callerSide = new VpcRouters.Side(caller.accountId(), caller.region(), caller.vpcId());
-            VpcRouters.Side clusterSide = new VpcRouters.Side(arn.accountId(), arn.region(), vpc.getVpcId());
-            return clusterRoutes.stream()
-                    .map(Route::getTransitGatewayId)
-                    .filter(id -> id != null && !id.isBlank())
-                    .distinct()
-                    .anyMatch(id -> out.equals(ec2Service.transitGatewayRouterAddress(id, caller.accountId(),
-                                    caller.region(), caller.vpcId()))
-                            && back.equals(ec2Service.transitGatewayRouterAddress(id, arn.accountId(),
-                                    arn.region(), vpc.getVpcId()))
-                            && ec2Service.transitGatewayCarries(id, callerSide, from.get(), clusterSide, to.get())
-                            && ec2Service.transitGatewayCarries(id, clusterSide, to.get(), callerSide, from.get()));
+            return routerTargets(clusterRoutes, Route::getTransitGatewayId)
+                    .anyMatch(id -> routerHas(side -> ec2Service.transitGatewayRouterAddress(id, side.accountId(),
+                                    side.region(), side.vpcId()), callerSide, out.get(), clusterSide, back.get())
+                            && ec2Service.transitGatewayCarriesBothWays(id, callerSide, from.get(), clusterSide,
+                                    to.get()));
         } catch (RuntimeException e) {
             LOG.warnv(e, "Could not tell whether {0} reaches EKS cluster {1} through a peering connection or a"
                     + " transit gateway;"
                     + " it is given the published endpoint", callerAddress, cluster.getName());
             return false;
         }
+    }
+
+    /**
+     * The distinct ids {@code target} reads off {@code routes}: the peering connections, or the transit gateways, whose
+     * routers they go to.
+     */
+    private static Stream<String> routerTargets(List<Route> routes, Function<Route, String> target) {
+        return routes.stream().map(target).filter(id -> id != null && !id.isBlank()).distinct();
+    }
+
+    /**
+     * Whether the router whose address on a VPC's network {@code addressOn} gives is at {@code out} on the network of
+     * {@code callerSide} and at {@code back} on that of {@code clusterSide}.
+     */
+    private static boolean routerHas(Function<VpcRouters.Side, Optional<String>> addressOn,
+                                     VpcRouters.Side callerSide, String out, VpcRouters.Side clusterSide,
+                                     String back) {
+        return addressOn.apply(callerSide).filter(out::equals).isPresent()
+                && addressOn.apply(clusterSide).filter(back::equals).isPresent();
     }
 
     private static Optional<Long> addressValue(String address) {

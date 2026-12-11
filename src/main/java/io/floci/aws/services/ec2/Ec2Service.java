@@ -15594,14 +15594,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Whether the router of the transit gateway {@code transitGatewayId} carries a packet from {@code fromAddress} in
-     * the VPC of {@code from} to {@code toAddress} in the VPC of {@code to}, one way, by the gateway's route tables as
-     * the router was last configured with them ({@link TransitGatewayRouters#carries}).
+     * Whether the router of the transit gateway {@code transitGatewayId} carries a packet from {@code address} in the
+     * VPC of {@code side} to {@code otherAddress} in the VPC of {@code other}, and one back, by the gateway's route
+     * tables as the router's last update that succeeded configured it with them
+     * ({@link TransitGatewayRouters#carriesBothWays}).
      */
-    public boolean transitGatewayCarries(String transitGatewayId, VpcRouters.Side from, long fromAddress,
-                                         VpcRouters.Side to, long toAddress) {
+    public boolean transitGatewayCarriesBothWays(String transitGatewayId, VpcRouters.Side side, long address,
+                                                 VpcRouters.Side other, long otherAddress) {
         return transitGatewayRouters != null
-                && transitGatewayRouters.carries(transitGatewayId, from, fromAddress, to, toAddress);
+                && transitGatewayRouters.carriesBothWays(transitGatewayId, side, address, other, otherAddress);
     }
 
     /** The transit gateway of the route table {@code routeTableId}, which exists. */

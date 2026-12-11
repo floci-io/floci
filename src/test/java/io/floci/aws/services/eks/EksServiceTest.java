@@ -31,6 +31,7 @@ import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.Vpc;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
+import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
@@ -112,7 +113,6 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -408,10 +408,11 @@ class EksServiceTest {
                 .transitGatewayRouterAddress(gateway, account, region, clusterVpc.getVpcId());
         VpcRouters.Side callerSide = new VpcRouters.Side(account, region, callerVpc.getVpcId());
         VpcRouters.Side clusterSide = new VpcRouters.Side(account, region, clusterVpc.getVpcId());
-        doReturn(true).when(ec2).transitGatewayCarries(eq(gateway), eq(callerSide), anyLong(), eq(clusterSide),
-                anyLong());
-        doReturn(true).when(ec2).transitGatewayCarries(eq(gateway), eq(clusterSide), anyLong(), eq(callerSide),
-                anyLong());
+        // Asked about the instance's own address and the node's, both ways at once.
+        long instanceAddress = Cidr4.parse("10.73.1.20/32").orElseThrow().network();
+        long nodeAddress = Cidr4.parse("10.72.1.10/32").orElseThrow().network();
+        doReturn(true).when(ec2).transitGatewayCarriesBothWays(gateway, callerSide, instanceAddress, clusterSide,
+                nodeAddress);
 
         Cluster cluster = new Cluster();
         cluster.setName("hub-spoke");
@@ -439,12 +440,13 @@ class EksServiceTest {
                 null, gateway);
         assertTrue(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
 
-        // The gateway's route tables carry the instance's traffic to the node, but not the node's back.
-        doReturn(false).when(ec2).transitGatewayCarries(eq(gateway), eq(clusterSide), anyLong(), eq(callerSide),
-                anyLong());
+        // The gateway's route tables don't carry both ways: the instance's traffic to the node, but not the node's
+        // back, say.
+        doReturn(false).when(ec2).transitGatewayCarriesBothWays(gateway, callerSide, instanceAddress, clusterSide,
+                nodeAddress);
         assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
-        doReturn(true).when(ec2).transitGatewayCarries(eq(gateway), eq(clusterSide), anyLong(), eq(callerSide),
-                anyLong());
+        doReturn(true).when(ec2).transitGatewayCarriesBothWays(gateway, callerSide, instanceAddress, clusterSide,
+                nodeAddress);
 
         // The instance's tunnel goes to another router on its network.
         doReturn(Optional.of(List.of(new VpcRoutes.Entry("10.72.0.0/16", "10.73.255.9", null, true))))
