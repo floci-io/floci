@@ -183,6 +183,7 @@ floci:
       enabled: true
       ephemeral: false                        # true = remove container after each invocation
       docker-flags: ""                        # Extra Docker create flags for Lambda containers
+      scale-cpu-with-memory: false             # Set Lambda Docker CPU quota from function memory
       ecr-base-uri: public.ecr.aws            # Registry for Lambda runtime images (legacy: floci.ecr-base-uri / FLOCI_ECR_BASE_URI)
       runtime-images:                         # Optional per-runtime image references
         "python3.12": "registry.example/lambda-python:3.12"

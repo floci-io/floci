@@ -1940,6 +1940,17 @@ class LambdaServiceTest {
     }
 
     @Test
+    void createFunctionRejectsInvalidMemoryBeforeStoringFunction() {
+        for (Object invalid : List.of("abc", 16, 10241, 4294967552L, 256.5)) {
+            Map<String, Object> request = baseRequest("invalid-memory-create");
+            request.put("MemorySize", invalid);
+            AwsException error = assertThrows(AwsException.class, () -> service.createFunction(REGION, request));
+            assertEquals("InvalidParameterValueException", error.getErrorCode());
+            assertThrows(AwsException.class, () -> service.getFunction(REGION, "invalid-memory-create"));
+        }
+    }
+
+    @Test
     void updateFunctionConfigurationRejectsInvalidMemoryBeforeMutation() {
         LambdaFunction original = service.createFunction(REGION, baseRequest("invalid-memory-update"));
         String revisionId = original.getRevisionId();

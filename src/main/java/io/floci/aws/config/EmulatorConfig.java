@@ -4208,6 +4208,10 @@ public interface EmulatorConfig {
         /** Additional Docker create flags applied to every Lambda execution container. */
         Optional<String> dockerFlags();
 
+        /** Apply a CPU quota proportional to the Lambda function's configured memory. */
+        @WithDefault("false")
+        boolean scaleCpuWithMemory();
+
         /**
          * Base name prefix for the containers and code volumes Lambda spawns, replacing the
          * default {@code floci} (e.g. prefix {@code acme} names containers
