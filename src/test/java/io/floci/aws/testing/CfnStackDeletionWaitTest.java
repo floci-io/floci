@@ -13,6 +13,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -134,7 +135,8 @@ class CfnStackDeletionWaitTest {
                 + "<StackStatusReason>Waiting for resource cleanup</StackStatusReason>";
         scenario = new Scenario(200, body, false);
 
-        AssertionError failure = assertThrows(AssertionError.class, () -> CfnStackWaits.awaitStackDeleted(NAME));
+        AssertionError failure = assertThrows(AssertionError.class,
+                () -> CfnStackWaits.awaitStackDeleted(NAME, null, Duration.ofSeconds(1)));
 
         assertTrue(failure.getMessage().contains(NAME));
         assertTrue(failure.getMessage().contains(body));

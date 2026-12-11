@@ -297,11 +297,15 @@ public final class CfnStackWaits {
     }
 
     public static void awaitStackDeleted(String stackName, String authorization) {
+        awaitStackDeleted(stackName, authorization, Duration.ofSeconds(10));
+    }
+
+    static void awaitStackDeleted(String stackName, String authorization, Duration deadline) {
         AtomicReference<String> lastResponse = new AtomicReference<>("No completed DescribeStacks response");
         Response response;
         try {
             response = await("DescribeStacks to stop resolving " + stackName)
-                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50)).atMost(Duration.ofSeconds(10))
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50)).atMost(deadline)
                     .until(() -> {
                         RequestSpecification request = given()
                                 .contentType("application/x-www-form-urlencoded")
