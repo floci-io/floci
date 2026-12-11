@@ -86,7 +86,8 @@ public class HttpEndpointDestination {
 
     /** Fills the documented buffering defaults (5 MiB, 300 seconds) and those of the backup location. */
     public void applyDefaults() {
-        if (bufferingHints == null) {
+        // Validation keeps partial hints out, so a missing size means an empty or absent object.
+        if (bufferingHints == null || bufferingHints.getSizeInMBs() == null) {
             bufferingHints = BufferingHints.defaults();
         }
         if (s3 != null) {

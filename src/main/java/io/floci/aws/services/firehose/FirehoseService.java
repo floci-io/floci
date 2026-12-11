@@ -634,7 +634,8 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
         if (update.getEndpointConfiguration() != null) {
             current.setEndpointConfiguration(update.getEndpointConfiguration());
         }
-        if (update.getBufferingHints() != null) {
+        // An empty object names no hint, so the stored ones stay.
+        if (update.getBufferingHints() != null && update.getBufferingHints().getSizeInMBs() != null) {
             current.setBufferingHints(update.getBufferingHints());
         }
         if (update.getCloudWatchLoggingOptions() != null) {

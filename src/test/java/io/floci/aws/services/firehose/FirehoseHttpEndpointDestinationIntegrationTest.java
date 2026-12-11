@@ -6,7 +6,7 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.services.firehose.FirehoseRedshiftDestinationIntegrationTest.post;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
@@ -15,8 +15,6 @@ import static org.hamcrest.Matchers.nullValue;
 @QuarkusTest
 class FirehoseHttpEndpointDestinationIntegrationTest {
 
-    private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
-    private static final String TARGET_PREFIX = "Firehose_20150804.";
     private static final String DESTINATION =
             "DeliveryStreamDescription.Destinations[0].HttpEndpointDestinationDescription";
 
@@ -35,16 +33,6 @@ class FirehoseHttpEndpointDestinationIntegrationTest {
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
-    }
-
-    private static ValidatableResponse post(String action, String body) {
-        return given()
-                .contentType(CONTENT_TYPE)
-                .header("X-Amz-Target", TARGET_PREFIX + action)
-                .body(body)
-                .when()
-                .post("/")
-                .then();
     }
 
     private static ValidatableResponse describe(String name) {
@@ -107,6 +95,39 @@ class FirehoseHttpEndpointDestinationIntegrationTest {
                 .body("__type", equalTo("InvalidArgumentException"));
 
         describe("http-type").body("DeliveryStreamDescription.VersionId", equalTo("1"));
+    }
+
+    @Test
+    void emptyBufferingHintsTakeAndThenKeepTheDefaults() {
+        post("CreateDeliveryStream", CONFIG.formatted("http-hints", "https://example.com/ingest")
+                .replace("\"S3Configuration\":", "\"BufferingHints\": {}, \"S3Configuration\":"))
+                .statusCode(200);
+        update("http-hints", "1", "HttpEndpointDestinationUpdate", "{\"BufferingHints\": {}}").statusCode(200);
+
+        describe("http-hints")
+                .body(DESTINATION + ".BufferingHints.SizeInMBs", equalTo(5))
+                .body(DESTINATION + ".BufferingHints.IntervalInSeconds", equalTo(300));
+    }
+
+    @Test
+    void updateRejectsMembersOutsideTheModelConstraints() {
+        post("CreateDeliveryStream", CONFIG.formatted("http-invalid", "https://example.com/ingest"))
+                .statusCode(200);
+
+        update("http-invalid", "1", "HttpEndpointDestinationUpdate", """
+                {"EndpointConfiguration": {"Url": "https://example.com/ingest", "AccessKey": "a\\nb"},
+                 "CloudWatchLoggingOptions": {"LogGroupName": "bad:*"},
+                 "RequestConfiguration": {"CommonAttributes": [{"AttributeName": "a", "AttributeValue": "a\\nb"}]},
+                 "S3Update": {"BucketARN": "", "RoleARN": "x"}}
+                """)
+                .statusCode(400)
+                .body("message", containsString("endpointConfiguration.accessKey"))
+                .body("message", containsString("cloudWatchLoggingOptions.logGroupName"))
+                .body("message", containsString("commonAttributes.1.member.attributeValue"))
+                .body("message", containsString("s3Update.bucketARN"))
+                .body("message", containsString("s3Update.roleARN"));
+
+        describe("http-invalid").body("DeliveryStreamDescription.VersionId", equalTo("1"));
     }
 
     @Test
