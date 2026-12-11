@@ -100,6 +100,17 @@ public class BedrockRuntimeController {
                 .build();
     }
 
+    @POST
+    @Blocking
+    @Path("/{modelId:.+}/count-tokens")
+    public Response countTokens(@PathParam("modelId") String modelId, String body) {
+        ObjectNode request = readRequest(modelId, body);
+        int inputTokens = service.countTokens(modelId, request, objectMapper);
+        ObjectNode response = objectMapper.createObjectNode().put("inputTokens", inputTokens);
+        LOG.debugv("Bedrock CountTokens: modelId={0}, inputTokens={1}", modelId, inputTokens);
+        return Response.ok(response).build();
+    }
+
     private static GenericEntity<StreamingOutput> streaming(Consumer<OutputStream> stream) {
         return new GenericEntity<>(stream::accept, StreamingOutput.class);
     }
