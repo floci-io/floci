@@ -17,13 +17,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import org.junit.jupiter.api.condition.EnabledOnOs;
-import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
 import java.net.BindException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -42,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -120,11 +120,10 @@ class TlsProxyPeerAddressesTest {
 
     /**
      * A request reaching Quarkus through the proxy has the source address of the client the proxy accepted, not the
-     * proxy's own loopback end, nor what a forwarding header claims. Linux only: other systems give loopback no
-     * address but 127.0.0.1 to bind the client to.
+     * proxy's own loopback end, nor what a forwarding header claims. Skipped where loopback has no 127.0.0.2 to bind
+     * the client to (macOS).
      */
     @Test
-    @EnabledOnOs(OS.LINUX)
     void aRequestThroughTheProxyHasTheSourceAddressOfItsClient() throws Exception {
         HttpServer http = vertx.createHttpServer().requestHandler(request ->
                 request.response().end(String.valueOf(RequestSourceAddress.of(request, peers))));
@@ -133,7 +132,7 @@ class TlsProxyPeerAddressesTest {
             int port = startProxy(http.actualPort(), backend().actualPort(), 0);
             try (Socket front = new Socket()) {
                 // A loopback address other than the one the proxy connects to the backend from.
-                front.bind(new InetSocketAddress("127.0.0.2", 0));
+                assumeTrue(binds(front, "127.0.0.2"), "loopback has no 127.0.0.2 here");
                 front.connect(new InetSocketAddress("127.0.0.1", port), 5000);
                 front.setSoTimeout(5000);
                 String get = "GET / HTTP/1.1\r\nHost: example.test\r\nX-Forwarded-For: 192.0.2.98\r\n"
@@ -258,6 +257,15 @@ class TlsProxyPeerAddressesTest {
             closed.get(5, TimeUnit.SECONDS);
             await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertEquals(first.socket().remoteAddress(),
                     peers.resolve(first.socket().remoteAddress(), first.socket().localAddress())));
+        }
+    }
+
+    private static boolean binds(Socket socket, String address) {
+        try {
+            socket.bind(new InetSocketAddress(address, 0));
+            return true;
+        } catch (IOException e) {
+            return false;
         }
     }
 

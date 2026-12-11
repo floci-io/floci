@@ -8,12 +8,12 @@ import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.net.SocketAddress;
 
 /**
- * The address a request was made from, as CloudTrail's {@code sourceIPAddress} names it: the address of the client
- * whose connection carried it. An {@code X-Forwarded-For} header is not read on its own, since any client can send
- * one. Behind a proxy that Quarkus's own proxy settings trust, Quarkus gives the request the address that proxy
- * forwards as its remote address. With TLS on, a request reaches Quarkus through Floci's own TLS proxy, whose
+ * The address a request was made from, as CloudTrail's {@code sourceIPAddress} names it: the remote address of the
+ * connection the request arrived on. With TLS on, a request reaches Quarkus through Floci's own TLS proxy, whose
  * connection comes from loopback; the address is then that of the client the proxy accepted, as
- * {@link ProxyPeerAddresses} records it.
+ * {@link ProxyPeerAddresses} records it. An {@code X-Forwarded-For} header is not read on its own, since any client
+ * can send one. Behind a proxy that Quarkus's own proxy settings trust, Quarkus gives the request the address that
+ * proxy forwards as its remote address.
  */
 public final class RequestSourceAddress {
 

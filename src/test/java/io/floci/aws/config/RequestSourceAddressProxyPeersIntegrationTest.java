@@ -20,8 +20,9 @@ class RequestSourceAddressProxyPeersIntegrationTest {
 
     @Test
     void aRequestOnAConnectionTheProxyMadeHasItsClientsAddress() {
-        SocketAddress proxyEnd = SocketAddress.inetSocketAddress(50123, "127.0.0.1");
-        SocketAddress backend = SocketAddress.inetSocketAddress(4566, "127.0.0.1");
+        // Documentation addresses (RFC 5737): no real connection of the running application has this tuple.
+        SocketAddress proxyEnd = SocketAddress.inetSocketAddress(50123, "192.0.2.10");
+        SocketAddress backend = SocketAddress.inetSocketAddress(4566, "192.0.2.20");
         HttpServerRequest request = mock(HttpServerRequest.class);
         when(request.remoteAddress()).thenReturn(proxyEnd);
         when(request.localAddress()).thenReturn(backend);
@@ -32,6 +33,6 @@ class RequestSourceAddressProxyPeersIntegrationTest {
         } finally {
             unregister.run();
         }
-        assertEquals("127.0.0.1", RequestSourceAddress.of(request));
+        assertEquals("192.0.2.10", RequestSourceAddress.of(request));
     }
 }
