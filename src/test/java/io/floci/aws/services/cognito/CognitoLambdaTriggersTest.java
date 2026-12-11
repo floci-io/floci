@@ -696,6 +696,9 @@ class CognitoLambdaTriggersTest {
 
         CognitoUser first = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
                 "https://issuer.example.test", Map.of("email", "alice@example.test"), client.getClientId());
+        CognitoUser sameContact = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("email", "alice@example.test"), client.getClientId());
+        assertEquals("true", sameContact.getAttributes().get("email_verified"));
         CognitoUser second = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
                 "https://issuer.example.test", Map.of("email", "updated@example.test"), client.getClientId());
 
@@ -709,7 +712,43 @@ class CognitoLambdaTriggersTest {
         assertEquals("alice@example.test", event.path("request").path("userAttributes").path("email").asString());
         assertEquals(first.getUsername(), second.getUsername());
         assertEquals("EXTERNAL_PROVIDER", second.getUserStatus());
-        assertEquals("true", second.getAttributes().get("email_verified"));
+        assertEquals("false", second.getAttributes().get("email_verified"));
+        CognitoUser explicitlyVerified = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("email", "mapped@example.test", "email_verified", "true"),
+                client.getClientId());
+        assertEquals("true", explicitlyVerified.getAttributes().get("email_verified"));
+        verify(lambdaService, times(1)).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void changedFederatedPhoneDoesNotInheritPreviousVerification() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        IdentityProvider provider = new IdentityProvider();
+        provider.setUserPoolId(pool.getId());
+        provider.setProviderName("ExampleOidc");
+        provider.setProviderType("OIDC");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(ok(Map.of("autoVerifyPhone", true)));
+
+        CognitoUser first = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("phone_number", "+12025550101"));
+        assertEquals("true", first.getAttributes().get("phone_number_verified"));
+
+        CognitoUser sameContact = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("phone_number", "+12025550101"));
+        assertEquals("true", sameContact.getAttributes().get("phone_number_verified"));
+
+        CognitoUser changed = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("phone_number", "+12025550102"));
+        assertEquals("false", changed.getAttributes().get("phone_number_verified"));
+
+        CognitoUser explicitlyVerified = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("phone_number", "+12025550103", "phone_number_verified", "true"));
+        assertEquals("true", explicitlyVerified.getAttributes().get("phone_number_verified"));
+        verify(lambdaService, times(1)).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse));
     }
 
     @Test

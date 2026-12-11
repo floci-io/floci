@@ -3261,6 +3261,16 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                             && (!user.isFederatedAutoProvisioned()
                                     || (user.getPasswordHash() != null && !user.isTemporaryPassword()));
                     if (user != newUser) {
+                        if (mappedAttributes.containsKey("email")
+                                && !Objects.equals(user.getAttributes().get("email"),
+                                        mappedAttributes.get("email"))) {
+                            user.getAttributes().put("email_verified", "false");
+                        }
+                        if (mappedAttributes.containsKey("phone_number")
+                                && !Objects.equals(user.getAttributes().get("phone_number"),
+                                        mappedAttributes.get("phone_number"))) {
+                            user.getAttributes().put("phone_number_verified", "false");
+                        }
                         user.getAttributes().putAll(mappedAttributes);
                     }
                     user.setFederatedProviderName(provider.getProviderName());
