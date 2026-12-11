@@ -62,6 +62,8 @@ public class Ec2QueryHandler {
      * the snapshots it takes. RegisterImage creates no snapshots, so it allows only the image.
      */
     private static final Set<String> IMAGE_TAG_RESOURCE_TYPES = Set.of("image", "snapshot");
+    /** The RunInstances parameters a retry with the same ClientToken may change. */
+    private static final Set<String> RUN_INSTANCES_UNCOMPARED = Set.of("Action", "Version", "ClientToken", "DryRun");
 
     private final Ec2Service service;
     private final EmulatorConfig config;
@@ -864,6 +866,27 @@ public class Ec2QueryHandler {
     // ─── Instance handlers ────────────────────────────────────────────────────
 
     private Response handleRunInstances(MultivaluedMap<String, String> p, String region) {
+        String clientToken = p.getFirst("ClientToken");
+        if (dryRun(p) || !isSet(clientToken)) {
+            return runInstances(p, region);
+        }
+        return service.withRunInstancesClientToken(region, clientToken, () -> runInstances(p, region));
+    }
+
+    private Response runInstances(MultivaluedMap<String, String> p, String region) {
+        // A retry of a call whose answer was lost gets the first call's reservation, with nothing applied again.
+        // It is matched on the request as sent, before a launch template or anything else is resolved.
+        String tokenScope = null;
+        if (!dryRun(p) && isSet(p.getFirst("ClientToken"))) {
+            tokenScope = service.runInstancesTokenScope(region,
+                    firstNonBlank(p.getFirst("SubnetId"), p.getFirst("NetworkInterface.1.SubnetId")),
+                    p.getFirst("Placement.AvailabilityZone"));
+            Optional<Reservation> replay = service.replayRunInstances(region, p.getFirst("ClientToken"), tokenScope,
+                    runInstancesRequest(p));
+            if (replay.isPresent()) {
+                return runInstancesResponse(region, replay.get());
+            }
+        }
         String imageId = p.getFirst("ImageId");
         String instanceType = p.getFirst("InstanceType");
         int minCount = parseRunInstancesCount(p, "MinCount");
@@ -1042,7 +1065,8 @@ public class Ec2QueryHandler {
         }
         Reservation res = service.runInstances(region, imageId, instanceType, minCount, maxCount,
                 keyName, sgIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn,
-                associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, null, metadataOptions,
+                associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex,
+                p.getFirst("Placement.AvailabilityZone"), metadataOptions,
                 creditSpecificationCpuCredits, userDataEncoded, dryRun(p),
                 p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
                 "spot".equals(marketType), privateIpAddress, capacitySpecification, shutdownBehavior);
@@ -1081,7 +1105,25 @@ public class Ec2QueryHandler {
         if (!volumeTags.isEmpty() && !res.getLaunchVolumeIds().isEmpty()) {
             service.createTags(region, res.getLaunchVolumeIds(), volumeTags);
         }
+        // Recorded once the whole call has succeeded, so a retry of a call that failed part way launches again.
+        if (tokenScope != null) {
+            service.recordRunInstancesRequest(region, res, tokenScope, runInstancesRequest(p));
+        }
+        return runInstancesResponse(region, res);
+    }
 
+    /** A RunInstances request as sent, every parameter but the token and the dry-run flag, in a stable order. */
+    private static List<String> runInstancesRequest(MultivaluedMap<String, String> p) {
+        List<String> request = new ArrayList<>();
+        new TreeMap<>(p).forEach((name, values) -> {
+            if (!RUN_INSTANCES_UNCOMPARED.contains(name) && !name.startsWith("X-Amz-")) {
+                values.forEach(value -> request.add(name + "=" + value));
+            }
+        });
+        return request;
+    }
+
+    private Response runInstancesResponse(String region, Reservation res) {
         XmlBuilder xml = new XmlBuilder()
                 .start("RunInstancesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
