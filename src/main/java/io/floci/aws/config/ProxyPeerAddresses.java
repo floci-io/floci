@@ -28,11 +28,21 @@ public class ProxyPeerAddresses {
      * actual transport addresses, never values parsed from forwarding headers.
      */
     public SocketAddress resolve(SocketAddress remote, SocketAddress local) {
+        SocketAddress peer = peerOf(remote, local);
+        return peer == null ? remote : peer;
+    }
+
+    /**
+     * The accepted client's address for the backend's remote/local socket addresses, or null when no proxy
+     * connection has that tuple or either address is missing. As for {@link #resolve}, callers supply actual
+     * transport addresses.
+     */
+    public SocketAddress peerOf(SocketAddress remote, SocketAddress local) {
         if (remote == null || local == null) {
-            return remote;
+            return null;
         }
         Peer peer = peers.get(key(remote, local));
-        return peer == null ? remote : peer.address;
+        return peer == null ? null : peer.address;
     }
 
     private static Connection key(SocketAddress client, SocketAddress server) {

@@ -46,10 +46,7 @@ public final class RequestSourceAddress {
         if (connection == null) {
             return null;
         }
-        SocketAddress remote = connection.remoteAddress();
-        SocketAddress client = peers.resolve(remote, connection.localAddress());
-        // The registry hands back the remote address it was given when no proxy connection has the tuple.
-        return client == remote ? null : client;
+        return peers.peerOf(connection.remoteAddress(), connection.localAddress());
     }
 
     /** The application's registry, or null off a running application (a plain unit test). */
