@@ -218,12 +218,8 @@ public final class EnforcementFixtures {
      * admit the caller.
      */
     public static Session assumeRole(int port, String callerAccessKeyId, String roleArn) {
-        XmlPath credentials = query(port, auth(callerAccessKeyId, "sts"), "AssumeRole",
-                "RoleArn", roleArn, "RoleSessionName", SESSION_NAME)
-                .statusCode(200).extract().xmlPath();
-        return new Session(
-                credentials.getString("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId"),
-                credentials.getString("AssumeRoleResponse.AssumeRoleResult.Credentials.SessionToken"));
+        SignedSession session = assumeRoleForSigning(port, callerAccessKeyId, roleArn, SESSION_NAME);
+        return new Session(session.accessKeyId(), session.sessionToken());
     }
 
     /** A role session's credentials with their secret, for a request that has to carry a real signature. */

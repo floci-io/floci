@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.services.apigateway.ApiGatewayMockMethodFixtures.createMockMethod;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.endsWith;
@@ -338,28 +339,14 @@ class ApiGatewayResourcePolicyIntegrationTest {
         deletions.push(() -> apiGateway().delete("/restapis/" + apiId).then().statusCode(202));
         String rootId = apiGateway().get("/restapis/" + apiId + "/resources")
                 .then().statusCode(200).extract().path("item[0].id");
-        mockMethod(apiId, rootId, "x", "GET", "AWS_IAM");
-        mockMethod(apiId, rootId, "open", "GET", "NONE");
-        mockMethod(apiId, rootId, "any", "ANY", "NONE");
+        createMockMethod(ApiGatewayResourcePolicyIntegrationTest::apiGateway, apiId, rootId, "x", "GET", "AWS_IAM");
+        createMockMethod(ApiGatewayResourcePolicyIntegrationTest::apiGateway, apiId, rootId, "open", "GET", "NONE");
+        createMockMethod(ApiGatewayResourcePolicyIntegrationTest::apiGateway, apiId, rootId, "any", "ANY", "NONE");
         String deploymentId = apiGateway().body("{}").post("/restapis/" + apiId + "/deployments")
                 .then().statusCode(201).extract().path("id");
         apiGateway().body("{\"stageName\":\"" + STAGE + "\",\"deploymentId\":\"" + deploymentId + "\"}")
                 .post("/restapis/" + apiId + "/stages").then().statusCode(201);
         return apiId;
-    }
-
-    private static void mockMethod(String apiId, String rootId, String pathPart, String httpMethod,
-                                   String authorizationType) {
-        String resourceId = apiGateway().body(Map.of("pathPart", pathPart))
-                .post("/restapis/" + apiId + "/resources/" + rootId).then().statusCode(201).extract().path("id");
-        String methodPath = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/" + httpMethod;
-        apiGateway().body(Map.of("authorizationType", authorizationType)).put(methodPath).then().statusCode(201);
-        apiGateway().body("{\"responseParameters\":{}}").put(methodPath + "/responses/200").then().statusCode(201);
-        apiGateway().body("{\"type\":\"MOCK\",\"requestTemplates\":{\"application/json\":\"{\\\"statusCode\\\": 200}\"}}")
-                .put(methodPath + "/integration").then().statusCode(201);
-        apiGateway().body("{\"selectionPattern\":\"\",\"responseTemplates\":"
-                        + "{\"application/json\":\"{\\\"reached\\\":\\\"integration\\\"}\"}}")
-                .put(methodPath + "/integration/responses/200").then().statusCode(201);
     }
 
     /** A role of the API's account that the account's root may assume, named apart for each test. */

@@ -1440,8 +1440,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         String s3Message = null;
         if (s3Request) {
             String callerArn = caller.principalArn() != null ? caller.principalArn() : keyUserArn(accountId, akid);
-            String reason = AccessDeniedMessages.reason(denial.decided().refusal(), caller,
-                    iamService.heldPolicies(akid).orElse(null), action);
+            String reason = refusalReason(denial.decided(), caller, akid, action);
             s3Message = refusalMessage(callerArn, accountId, denial.resourceOwnerAccountId(), action, resource,
                     reason);
             emitS3DenialIfApplicable(akid, resource, ctx, region, s3Message);
@@ -1849,8 +1848,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // The owner and the resource policy decision as the decision resolved them: a presigned POST names
             // neither, and a caller outside the owner's organization is told Access Denied alone.
             String callerArn = caller.arns().map(CallerArns::callerArn).orElseGet(() -> keyUserArn(accountId, akid));
-            String reason = AccessDeniedMessages.reason(decided.explained().refusal(), caller.context(),
-                    iamService.heldPolicies(akid).orElse(null), action);
+            String reason = refusalReason(decided.explained(), caller.context(), akid, action);
             String denyMessage = refusalMessage(callerArn, accountId, decided.resourceOwnerAccountId(), action,
                     resource, reason);
             if (deniedEvent != null) {
@@ -1935,6 +1933,15 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                   String resource, String reason) {
         return toldAccessDeniedAlone(accountId, resourceOwnerAccountId, action) ? "Access Denied"
                 : AccessDeniedMessages.notAuthorized(callerArn, action, "\"" + resource + "\"", reason);
+    }
+
+    /**
+     * The end of a refusal's message, naming the policy type that refused {@code caller}'s key as {@code decided}
+     * records it.
+     */
+    private String refusalReason(DecisionRecord decided, CallerContext caller, String akid, String action) {
+        return AccessDeniedMessages.reason(decided.refusal(), caller, iamService.heldPolicies(akid).orElse(null),
+                action);
     }
 
     /** Whether S3 tells the caller nothing more: the bucket's owner is outside the caller's organization. */

@@ -8,6 +8,7 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -19,7 +20,9 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
+import static io.floci.aws.services.apigateway.ApiGatewayMockMethodFixtures.createMockMethod;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
@@ -42,6 +45,7 @@ class ApiGatewayIamAuthorizationTest {
     private static final String ACCESS_KEY = "test";
     private static final String SECRET_KEY = "test";
     private static final String STAGE = "test";
+    private static final Supplier<RequestSpecification> JSON_REQUEST = () -> given().contentType(ContentType.JSON);
 
     private static String apiId;
     private static String iamResourceId;
@@ -66,8 +70,8 @@ class ApiGatewayIamAuthorizationTest {
                 .then().statusCode(200)
                 .extract().path("item[0].id");
 
-        iamResourceId = createMockMethod(apiId, rootId, "iam", "AWS_IAM");
-        createMockMethod(apiId, rootId, "open", "NONE");
+        iamResourceId = createMockMethod(JSON_REQUEST, apiId, rootId, "iam", "GET", "AWS_IAM");
+        createMockMethod(JSON_REQUEST, apiId, rootId, "open", "GET", "NONE");
 
         String deploymentId = given().contentType(ContentType.JSON)
                 .body("{\"description\":\"v1\"}")
@@ -79,34 +83,6 @@ class ApiGatewayIamAuthorizationTest {
                 .body("{\"stageName\":\"" + STAGE + "\",\"deploymentId\":\"" + deploymentId + "\"}")
                 .when().post("/restapis/" + apiId + "/stages")
                 .then().statusCode(201);
-    }
-
-    private static String createMockMethod(String apiId, String rootId, String pathPart, String authorizationType) {
-        String resourceId = given().contentType(ContentType.JSON)
-                .body("{\"pathPart\":\"" + pathPart + "\"}")
-                .when().post("/restapis/" + apiId + "/resources/" + rootId)
-                .then().statusCode(201)
-                .extract().path("id");
-
-        String methodPath = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET";
-        given().contentType(ContentType.JSON)
-                .body("{\"authorizationType\":\"" + authorizationType + "\"}")
-                .when().put(methodPath)
-                .then().statusCode(201);
-        given().contentType(ContentType.JSON)
-                .body("{\"responseParameters\":{}}")
-                .when().put(methodPath + "/responses/200")
-                .then().statusCode(201);
-        given().contentType(ContentType.JSON)
-                .body("{\"type\":\"MOCK\",\"requestTemplates\":{\"application/json\":\"{\\\"statusCode\\\": 200}\"}}")
-                .when().put(methodPath + "/integration")
-                .then().statusCode(201);
-        given().contentType(ContentType.JSON)
-                .body("{\"selectionPattern\":\"\",\"responseTemplates\":"
-                        + "{\"application/json\":\"{\\\"reached\\\":\\\"integration\\\"}\"}}")
-                .when().put(methodPath + "/integration/responses/200")
-                .then().statusCode(201);
-        return resourceId;
     }
 
     @Test
@@ -220,8 +196,8 @@ class ApiGatewayIamAuthorizationTest {
             String rootId = given().when().get("/restapis/" + deniedApi + "/resources")
                     .then().statusCode(200)
                     .extract().path("item[0].id");
-            createMockMethod(deniedApi, rootId, "iam", "AWS_IAM");
-            createMockMethod(deniedApi, rootId, "open", "NONE");
+            createMockMethod(JSON_REQUEST, deniedApi, rootId, "iam", "GET", "AWS_IAM");
+            createMockMethod(JSON_REQUEST, deniedApi, rootId, "open", "GET", "NONE");
             String deploymentId = given().contentType(ContentType.JSON)
                     .body("{}")
                     .when().post("/restapis/" + deniedApi + "/deployments")
