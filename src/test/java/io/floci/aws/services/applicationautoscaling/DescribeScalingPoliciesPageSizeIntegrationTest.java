@@ -2,7 +2,6 @@ package io.floci.aws.services.applicationautoscaling;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
-import org.jboss.logging.Logger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Timeout;
@@ -30,9 +29,7 @@ import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -46,7 +43,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @Timeout(60)
 class DescribeScalingPoliciesPageSizeIntegrationTest {
-    private static final Logger LOG = Logger.getLogger(DescribeScalingPoliciesPageSizeIntegrationTest.class);
     private ApplicationAutoScalingClient scaling;
     private DynamoDbClient dynamo;
     private String marker;
@@ -62,15 +58,15 @@ class DescribeScalingPoliciesPageSizeIntegrationTest {
         marker = UUID.randomUUID().toString();
         table = "policy-pages-" + marker;
         resource = "table/" + table;
-        WireReceipt wire = new WireReceipt();
+        HttpChecks checks = new HttpChecks();
         scaling = AwsTestClients.create(ApplicationAutoScalingClient.builder().overrideConfiguration(config -> config
                 .apiCallTimeout(Duration.ofSeconds(10)).apiCallAttemptTimeout(Duration.ofSeconds(8))
-                .retryPolicy(RetryPolicy.none()).addExecutionInterceptor(wire)),
+                .retryPolicy(RetryPolicy.none()).addExecutionInterceptor(checks)),
                 account, Region.US_EAST_1, UrlConnectionHttpClient.builder()
                         .connectionTimeout(Duration.ofSeconds(3)).socketTimeout(Duration.ofSeconds(6)));
         dynamo = AwsTestClients.create(DynamoDbClient.builder().overrideConfiguration(config -> config
                 .apiCallTimeout(Duration.ofSeconds(10)).apiCallAttemptTimeout(Duration.ofSeconds(8))
-                .retryPolicy(RetryPolicy.none()).addExecutionInterceptor(wire)), account, Region.US_EAST_1,
+                .retryPolicy(RetryPolicy.none()).addExecutionInterceptor(checks)), account, Region.US_EAST_1,
                 UrlConnectionHttpClient.builder().connectionTimeout(Duration.ofSeconds(3))
                         .socketTimeout(Duration.ofSeconds(6)));
         assertEquals(List.of(), dynamo.listTables().tableNames());
@@ -171,22 +167,14 @@ class DescribeScalingPoliciesPageSizeIntegrationTest {
         }
     }
 
-    private final class WireReceipt implements ExecutionInterceptor {
-        private int requestId;
-
+    private final class HttpChecks implements ExecutionInterceptor {
         @Override
         public void beforeTransmission(Context.BeforeTransmission context, ExecutionAttributes attributes) {
-            requestId++;
             assertEquals("localhost", context.httpRequest().getUri().getHost());
             assertEquals("http", context.httpRequest().getUri().getScheme());
             try (InputStream stream = context.requestBody().orElseThrow().contentStreamProvider().newStream()) {
                 byte[] body = stream.readNBytes(262145);
                 assertTrue(body.length <= 262144);
-                LOG.infov("POLICY_PAGES_REQUEST marker={0} id={1} method={2} uri={3} headers={4} base64={5}",
-                        marker, requestId, context.httpRequest().method(), context.httpRequest().getUri(),
-                        Map.of("content-type", context.httpRequest().firstMatchingHeader("content-type").orElse(""),
-                                "x-amz-target", context.httpRequest().firstMatchingHeader("x-amz-target").orElse("")),
-                        Base64.getEncoder().encodeToString(body));
             } catch (IOException error) {
                 throw new UncheckedIOException(error);
             }
@@ -198,9 +186,6 @@ class DescribeScalingPoliciesPageSizeIntegrationTest {
             try (InputStream stream = context.responseBody().orElseThrow()) {
                 byte[] body = stream.readNBytes(262145);
                 assertTrue(body.length <= 262144);
-                LOG.infov("POLICY_PAGES_RESPONSE marker={0} id={1} status={2} headers={3} base64={4}",
-                        marker, requestId, context.httpResponse().statusCode(), context.httpResponse().headers(),
-                        Base64.getEncoder().encodeToString(body));
                 return Optional.of(new ByteArrayInputStream(body));
             } catch (IOException error) {
                 throw new UncheckedIOException(error);
