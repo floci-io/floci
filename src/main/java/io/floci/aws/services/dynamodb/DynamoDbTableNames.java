@@ -62,6 +62,13 @@ public final class DynamoDbTableNames {
         return input;
     }
 
+    public static String resolveForCreate(String input, String requestRegion) {
+        if (input != null && AwsArnUtils.looksLikeArn(input)) {
+            return resolveWithRegion(input, requestRegion).name();
+        }
+        return requireShortName(input);
+    }
+
     public static ResolvedTableRef resolveWithRegion(String input, String requestRegion) {
         ResolvedTableRef ref = resolveInternal(input);
         if (ref.region() != null && !ref.region().equals(requestRegion)) {

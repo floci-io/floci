@@ -224,9 +224,9 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleCreateTable(JsonNode request, String region) {
-        DynamoDbTableNames.requireShortName(textOrNull(request, "TableName"));
+        String tableName = DynamoDbTableNames.resolveForCreate(textOrNull(request, "TableName"), region);
         throwValidationErrors(createTableViolations(request));
-        TableDefinition table = createTableFromSpec(request, "", region, "ACTIVE");
+        TableDefinition table = createTableFromSpec(request, tableName, "", region, "ACTIVE");
 
         ObjectNode tableNode = tableToNode(table);
         reportRequestedWarmThroughput(tableNode, request);
@@ -243,12 +243,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     /** Shared by CreateTable and ImportTable, whose TableCreationParameters use the same keys. */
-    private TableDefinition createTableFromSpec(JsonNode request, String memberPrefix, String region,
-                                                String initialStatus) {
-        // Distinguish missing (undefined) from empty ("") for TableName
-        String tableNameRaw = (request.has("TableName") && !request.path("TableName").isNull())
-                ? JsonNodes.asText(request.path("TableName")) : null;
-        String tableName = DynamoDbTableNames.requireShortName(tableNameRaw);
+    private TableDefinition createTableFromSpec(JsonNode request, String tableName, String memberPrefix,
+                                                String region, String initialStatus) {
         DynamoDbService.validateBillingMode(request, memberPrefix);
 
         List<KeySchemaElement> keySchema = new ArrayList<>();
@@ -4575,9 +4571,11 @@ public class NativeDynamoDbJsonHandler {
             if (existing != null) {
                 return existing;
             }
+            JsonNode parameters = request.path("TableCreationParameters");
+            String tableName = DynamoDbTableNames.requireShortName(textOrNull(parameters, "TableName"));
             return dynamoDbService.startImport(request,
-                    createTableFromSpec(request.path("TableCreationParameters"), "tableCreationParameters.",
-                            region, "CREATING"), region);
+                    createTableFromSpec(parameters, tableName, "tableCreationParameters.", region, "CREATING"),
+                    region);
         }
     }
 
