@@ -50,9 +50,11 @@ public final class CfnRequests {
 
     /** Returns the parsed DescribeStacks response for {@code stackName}. */
     public static XmlPath describe(String stackName, String authorization) {
-        return cfn("DescribeStacks", stackName)
-                .header("Authorization", authorization)
-                .when().post("/")
+        RequestSpecification request = cfn("DescribeStacks", stackName);
+        if (authorization != null) {
+            request.header("Authorization", authorization);
+        }
+        return request.when().post("/")
                 .then().statusCode(200)
                 .extract().xmlPath();
     }
