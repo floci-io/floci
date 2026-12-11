@@ -714,9 +714,7 @@ public class ApiGatewayExecuteController {
             multiValueQuery.put(e.getKey(), List.copyOf(e.getValue()));
             queryMap.put(e.getKey(), String.join(",", e.getValue()));
         }
-        Map<String, String> pathMap = new LinkedHashMap<>();
-        pathMap.putAll(extractPathParams(resource.getPath(), path));
-        pathMap.putAll(greedyPathParam(resource.getPath(), path));
+        Map<String, String> pathMap = requestPathParams(resource.getPath(), path);
 
         String routedPath = rawRequestPath(uriInfo);
         String rawPath = rawStagelessPath(path, routedPath);
@@ -857,8 +855,7 @@ public class ApiGatewayExecuteController {
             return headers.getHeaderString(param.substring("method.request.header.".length()));
         }
         if (param.startsWith("method.request.path.")) {
-            return extractPathParams(resourcePath, path)
-                    .get(param.substring("method.request.path.".length()));
+            return requestPathParams(resourcePath, path).get(param.substring("method.request.path.".length()));
         }
         return null;
     }
@@ -1604,8 +1601,7 @@ public class ApiGatewayExecuteController {
         // pathParameters come from the matcher, which ran on the normalized path, so the greedy
         // value has no trailing slash on real AWS even when event.path keeps one.
         ObjectNode pathParams = event.putObject("pathParameters");
-        extractPathParams(resourcePath, path).forEach(pathParams::put);
-        greedyPathParam(resourcePath, path).forEach(pathParams::put);
+        requestPathParams(resourcePath, path).forEach(pathParams::put);
 
         Map<String, String> stageVars = stage != null ? stage.getVariables() : null;
         putStageVariables(event, stageVars);
@@ -1992,9 +1988,7 @@ public class ApiGatewayExecuteController {
         for (Map.Entry<String, List<String>> e : ResteasyRequests.queryParameters(uriInfo).entrySet()) {
             if (!e.getValue().isEmpty()) queryMap.put(e.getKey(), e.getValue().getFirst());
         }
-        Map<String, String> pathMap = new HashMap<>();
-        pathMap.putAll(extractPathParams(resource.getPath(), path));
-        pathMap.putAll(greedyPathParam(resource.getPath(), path));
+        Map<String, String> pathMap = requestPathParams(resource.getPath(), path);
 
         String incomingContentType = headerMap.getOrDefault("Content-Type",
                 headerMap.getOrDefault("content-type", "application/json"));
@@ -2613,8 +2607,7 @@ public class ApiGatewayExecuteController {
                 queryMap.put(e.getKey(), e.getValue().get(0));
             }
         }
-        Map<String, String> pathMap = new HashMap<>(extractPathParams(resource.getPath(), path));
-        pathMap.putAll(greedyPathParam(resource.getPath(), path));
+        Map<String, String> pathMap = requestPathParams(resource.getPath(), path);
 
         VtlTemplateEngine.VtlContext vtlCtx = new VtlTemplateEngine.VtlContext(
                 bodyStr, headerMap, queryMap, pathMap, stageName, httpMethod,
@@ -4616,13 +4609,10 @@ public class ApiGatewayExecuteController {
     }
 
     private Map<String, String> gatewayRequestPathParams(GatewayResponseScope scope) {
-        Map<String, String> pathMap = new HashMap<>();
         if (scope.resource() == null || scope.resource().getPath() == null) {
-            return pathMap;
+            return new HashMap<>();
         }
-        pathMap.putAll(extractPathParams(scope.resource().getPath(), scope.path()));
-        pathMap.putAll(greedyPathParam(scope.resource().getPath(), scope.path()));
-        return pathMap;
+        return requestPathParams(scope.resource().getPath(), scope.path());
     }
 
     private String jsonMessage(String message) {
@@ -4887,6 +4877,17 @@ public class ApiGatewayExecuteController {
 
         String remainder = String.join("/", Arrays.copyOfRange(rParts, greedyIndex, rParts.length));
         return remainder.isEmpty() ? Map.of() : Map.of(name, remainder);
+    }
+
+    /**
+     * A request's path parameters as the resource {@code resourcePath} names them, in a map the caller may change:
+     * each {@code {name}} variable ({@link #extractPathParams}) and then a greedy resource's own variable
+     * ({@link #greedyPathParam}).
+     */
+    private Map<String, String> requestPathParams(String resourcePath, String requestPath) {
+        Map<String, String> params = new LinkedHashMap<>(extractPathParams(resourcePath, requestPath));
+        params.putAll(greedyPathParam(resourcePath, requestPath));
+        return params;
     }
 
     /**

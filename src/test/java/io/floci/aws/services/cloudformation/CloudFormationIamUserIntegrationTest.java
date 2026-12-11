@@ -72,7 +72,7 @@ class CloudFormationIamUserIntegrationTest {
             .body(containsString("<Arn>" + expectedArn + "</Arn>"));
 
         // Delete the stack
-        deleteStackAndVerifyStatus(stackName, stackId);
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
 
         assertUserMissing(userName);
 
@@ -81,7 +81,7 @@ class CloudFormationIamUserIntegrationTest {
         String newStackId = createStack(newStackName, template);
         CfnStackWaits.awaitStatus(newStackId, "CREATE_COMPLETE", CFN_AUTH);
 
-        deleteStackAndVerifyStatus(newStackName, newStackId);
+        CfnStackWaits.deleteStackAndVerifyStatus(newStackName, newStackId, CFN_AUTH);
     }
 
     @Test
@@ -117,7 +117,7 @@ class CloudFormationIamUserIntegrationTest {
         .then()
             .statusCode(200);
 
-        deleteStackAndVerifyStatus(stackName, stackId);
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
 
         assertUserMissing(userName);
     }
@@ -162,7 +162,7 @@ class CloudFormationIamUserIntegrationTest {
             .body(containsString("<UserName>" + generatedUserName + "</UserName>"))
             .body(containsString("<Arn>arn:aws:iam::111122223333:user/" + generatedUserName + "</Arn>"));
 
-        deleteStackAndVerifyStatus(stackName, stackId);
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
 
         assertUserMissing(generatedUserName);
     }
@@ -314,7 +314,7 @@ class CloudFormationIamUserIntegrationTest {
         assertThat(userGroups, containsString("group-a-" + suffix));
         assertThat(userGroups, not(containsString("group-b-" + suffix)));
 
-        deleteStackAndVerifyStatus(stackName, stackId);
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
     }
 
     @Test
@@ -376,7 +376,7 @@ class CloudFormationIamUserIntegrationTest {
         assertThat(updatedTags, containsString("<Value>identity</Value>"));
         assertThat(updatedTags, not(containsString("<Key>Owner</Key>")));
 
-        deleteStackAndVerifyStatus(stackName, stackId);
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
     }
 
     /**
@@ -433,7 +433,7 @@ class CloudFormationIamUserIntegrationTest {
             assertThat(body, not(containsString("PermissionsBoundary")));
         }
 
-        deleteStackAndVerifyStatus(stackName, stackId);
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
     }
 
     private static String createStack(String stackName, String template) {
@@ -449,12 +449,6 @@ class CloudFormationIamUserIntegrationTest {
         cfnQuery("UpdateStack", stackName, template)
                 .then()
                 .statusCode(200);
-    }
-
-    private static void deleteStackAndVerifyStatus(String stackName, String stackId) {
-        CfnStackWaits.deleteStack(stackName, CFN_AUTH);
-        cfnQuery("DescribeStacks", stackId).then().statusCode(200)
-                .body("DescribeStacksResponse.DescribeStacksResult.Stacks.member.StackStatus", equalTo("DELETE_COMPLETE"));
     }
 
     private static String describeStacks(String stackId) {
