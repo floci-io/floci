@@ -241,7 +241,8 @@ one STS ran, one STS refused, and, with `floci.services.iam.enforcement-enabled`
   (`AWS::IAM::Role`), and `AssumeRoleWithSAML` the SAML provider too.
 - `AssumeRoleWithSAML` and `AssumeRoleWithWebIdentity` name their caller as a `SAMLUser` or a `WebIdentityUser`. They
   are recorded once STS accepted the assertion or the token; the guide says some non-authenticated STS requests "might
-  not be logged".
+  not be logged". They are recorded in the account of the role, in its event history and its trails, as the guide's
+  table gives the caller's account as "n/a" and its examples' `recipientAccountId` is the role's account.
 - An error is recorded under the code STS answered with. A refused call (`AccessDenied`) is recorded with its message
   and request ID, `"requestParameters": null` and no `resources`; any other error keeps the request's members.
 - `sourceIPAddress` is the address the request came from and `userAgent` its `User-Agent`. Like every management

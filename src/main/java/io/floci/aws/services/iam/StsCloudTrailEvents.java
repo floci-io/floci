@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsQueryServiceResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.XmlParser;
@@ -165,12 +166,28 @@ public class StsCloudTrailEvents {
         }
         HttpServerRequest request = request(currentRequest.getCurrent());
         String region = requestContext.getRegion();
-        cloudTrail.emitManagementEvent(event(action, requestParameters,
+        CloudTrailService.ManagementEventInput event = event(action, requestParameters,
                 federatedCaller == null ? accounts.extractAccessKeyId(authorization) : null, federatedCaller,
                 region, request, result, answer,
                 errorCode == null ? additionalEventData(action, host(request), region, System.currentTimeMillis())
                         : null,
-                errorCode == null ? resources(action, params) : null));
+                errorCode == null ? resources(action, params) : null);
+        String roleAccount = federatedCaller == null ? null : roleAccount(params);
+        if (roleAccount == null) {
+            cloudTrail.emitManagementEvent(event);
+        } else {
+            RequestScopes.runAs(roleAccount, () -> cloudTrail.emitManagementEvent(event));
+        }
+    }
+
+    /**
+     * The account a federated call is recorded in: the role's. No account signs the call, and the IAM User
+     * Guide's table gives the caller's account as "n/a" and the assumed role's account as the one whose log
+     * names the SAML or web identity user, as its examples' {@code recipientAccountId} does.
+     */
+    private static String roleAccount(MultivaluedMap<String, String> params) {
+        String roleArn = params == null ? null : params.getFirst("RoleArn");
+        return AwsArnUtils.isArn(roleArn) ? AwsArnUtils.parse(roleArn).accountId() : null;
     }
 
     /**

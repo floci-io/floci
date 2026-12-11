@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.services.cloudtrail.CloudTrailLogWriter;
+import io.floci.aws.services.eks.EksOidcService;
 import io.floci.aws.testing.CloudTrailLogFiles;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
@@ -52,6 +53,9 @@ class StsCloudTrailIntegrationTest {
 
     @Inject
     CloudTrailLogWriter writer;
+
+    @Inject
+    EksOidcService oidc;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -242,6 +246,52 @@ class StsCloudTrailIntegrationTest {
         JsonNode refused = only(stsRecords(logs), "AssumeRole", caller.accessKeyId());
         assertThat(refused.path("errorCode").asString(), equalTo("AccessDenied"));
         assertThat(refused.path("requestParameters").isNull(), equalTo(true));
+    }
+
+    /**
+     * An unsigned web identity call is recorded in the account of the role it assumes, which the IAM User Guide's
+     * table gives as the only account that logs it ("n/a" for the caller's) and its example records as the
+     * {@code recipientAccountId}.
+     */
+    @Test
+    void aWebIdentityCallIsRecordedInTheAccountOfTheRole() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String logs = "ct-sts-logs-" + suffix;
+        startTrail("ct-sts-" + suffix, logs, true);
+        String issuer = oidc.newIssuerUrl("us-east-1");
+        String roleArn = assumeWithWebIdentity(suffix, issuer);
+
+        JsonNode record = webIdentityRecord(stsRecords(logs), roleArn);
+        assertThat(record.path("recipientAccountId").asString(), equalTo(ACCOUNT));
+        assertThat(record.path("userIdentity").path("type").asString(), equalTo("WebIdentityUser"));
+    }
+
+    /** Assumes a role of {@link #ACCOUNT} with a token {@code issuer} signs, unsigned, and returns the role's ARN. */
+    private String assumeWithWebIdentity(String suffix, String issuer) {
+        String issuerName = issuer.substring("https://".length());
+        String trust = "{\"Version\":\"2012-10-17\",\"Statement\":{\"Effect\":\"Allow\",\"Principal\":{\"Federated\":\""
+                + "arn:aws:iam::" + ACCOUNT + ":oidc-provider/" + issuerName
+                + "\"},\"Action\":\"sts:AssumeRoleWithWebIdentity\",\"Condition\":{\"StringEquals\":{\""
+                + issuerName + ":sub\":\"system:serviceaccount:default:app\"}}}}";
+        String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "ct-sts-web-" + suffix,
+                trust, allowAll());
+        String token = oidc.mintServiceAccountToken("ct-sts-web-" + suffix, issuer, "default", "app",
+                "sts.amazonaws.com", 3600);
+        given().port(baseUri.getPort())
+                .formParam("Action", "AssumeRoleWithWebIdentity").formParam("Version", "2011-06-15")
+                .formParam("RoleArn", roleArn).formParam("RoleSessionName", "web-" + suffix)
+                .formParam("WebIdentityToken", token)
+                .when().post("/").then().statusCode(200);
+        return roleArn;
+    }
+
+    private static JsonNode webIdentityRecord(List<JsonNode> records, String roleArn) {
+        List<JsonNode> found = records.stream()
+                .filter(record -> "AssumeRoleWithWebIdentity".equals(record.path("eventName").asString()))
+                .filter(record -> roleArn.equals(record.path("requestParameters").path("roleArn").asString()))
+                .toList();
+        assertThat("AssumeRoleWithWebIdentity of " + roleArn + " in " + records, found, hasSize(1));
+        return found.getFirst();
     }
 
     /**
