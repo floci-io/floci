@@ -25,8 +25,9 @@ regenerated:
 - `attachable`, whether the "Using this policy" section of each policy's reference page says
   "You can attach <name> to your users, groups, and roles." or "You cannot attach this policy to
   your users, groups, or roles." (a policy for a service-linked role). Only `false` is written; a
-  policy without the field is attachable. `--fetch-attachability` reads the page of every policy
-  and records what it says; a page that cannot be read, or says neither, keeps the vendored value.
+  policy without the field is attachable. Every regeneration reads the page of each policy new to
+  the catalog, and `--fetch-attachability` reads the page of every policy; a page that cannot be
+  read, or says neither, keeps the vendored value (attachable for a new policy, with a warning).
 - `description`, kept for the policies Floci seeded before the catalog was generated.
 
 Nothing is hand-typed. When the checkout is absent (CI), `--check` only verifies the vendored
@@ -206,7 +207,8 @@ def fetch_attachability(name: str) -> bool | None:
 # Generation
 # --------------------------------------------------------------------------- #
 def build(dataset: Path, vendored_catalog: list[dict], vendored_versions: dict,
-          fetch_create_date=None, fetch_attachable=None) -> tuple[list[dict], dict, dict]:
+          fetch_create_date=None, fetch_attachable=None,
+          refetch_attachability: bool = False) -> tuple[list[dict], dict, dict]:
     listing = json.loads((dataset / DATASET_LIST).read_text(encoding="utf-8"))["policies"]
     by_name = {policy["name"]: policy for policy in listing}
     previous = {entry["name"]: entry for entry in vendored_catalog}
@@ -228,7 +230,7 @@ def build(dataset: Path, vendored_catalog: list[dict], vendored_versions: dict,
 
     fetched: dict[str, bool | None] = {}
     if fetch_attachable is not None:
-        names = sorted(selected)
+        names = [name for name in sorted(selected) if refetch_attachability or name not in previous]
         with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
             fetched = dict(zip(names, pool.map(fetch_attachable, names)))
 
@@ -393,7 +395,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fetch-create-dates", action="store_true",
                         help="read the AWS managed policy reference page of each policy past v1 that has no creation time")
     parser.add_argument("--fetch-attachability", action="store_true",
-                        help="read the AWS managed policy reference page of every policy and record whether it attaches")
+                        help="read the AWS managed policy reference page of every policy, not only the new ones, "
+                             "and record whether it attaches")
     parser.add_argument("--resources", type=Path, default=RESOURCES, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     rel = args.resources.relative_to(REPO_ROOT) if args.resources.is_relative_to(REPO_ROOT) else args.resources
@@ -413,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
     vendored_catalog, _, vendored_versions = read_vendored(args.resources)
     catalog, documents, versions = build(args.dataset, vendored_catalog, vendored_versions,
                                          fetch_creation_time if args.fetch_create_dates else None,
-                                         fetch_attachability if args.fetch_attachability else None)
+                                         fetch_attachability, args.fetch_attachability)
     rendered = render(catalog, documents, versions)
     if args.check:
         stale = [name for name, text in rendered.items()

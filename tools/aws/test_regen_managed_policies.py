@@ -217,15 +217,37 @@ def test_a_document_or_version_change_is_picked_up_and_curated_fields_are_kept(t
 def test_a_fetch_records_which_policies_cannot_be_attached(dataset: Path, vendored: Path):
     answers = {"AmazonEC2RoleforSSM": False, "AmazonS3ReadOnlyAccess": True, "AWSLambdaFullAccess": None}
     catalog, _, versions = m.read_vendored(vendored)
-    fresh, _, _ = m.build(dataset, catalog, versions, fetch_attachable=answers.get)
+    fresh, _, _ = m.build(dataset, catalog, versions, fetch_attachable=answers.get, refetch_attachability=True)
     assert [entry.get("attachable", True) for entry in fresh] == [True, False, True]
+
+
+def test_a_regeneration_reads_the_attachability_of_new_policies_only(tmp_path: Path, vendored: Path):
+    dataset = write_dataset(tmp_path / "iam-dataset", [
+        policy("AmazonS3ReadOnlyAccess", version="v3", created="2023-08-10T21:31:39+00:00",
+               updated="2023-08-10T21:31:39+00:00"),
+        policy("AmazonEC2RoleforSSM", path="/service-role/"),
+        policy("AWSLambdaFullAccess", version="v8", created="2017-11-27T23:22:38Z", updated=None, deprecated=True),
+        policy("NewServiceRolePolicy", path="/aws-service-role/"),
+    ], {"AmazonS3ReadOnlyAccess": READ_ONLY, "AmazonEC2RoleforSSM": SERVICE_ROLE,
+        "AWSLambdaFullAccess": LEGACY, "NewServiceRolePolicy": NEW_POLICY})
+    asked = []
+
+    def refused(name):
+        asked.append(name)
+        return False
+
+    catalog, _, versions = m.read_vendored(vendored)
+    fresh, _, _ = m.build(dataset, catalog, versions, fetch_attachable=refused)
+    assert asked == ["NewServiceRolePolicy"]
+    assert [entry["name"] for entry in fresh if entry.get("attachable") is False] == ["NewServiceRolePolicy"]
 
 
 def test_a_recorded_attachability_survives_regeneration_and_an_unreadable_page(dataset: Path, vendored: Path):
     catalog, _, versions = m.read_vendored(vendored)
     catalog[1]["attachable"] = False
     without_fetch, _, _ = m.build(dataset, catalog, versions)
-    unreadable, _, _ = m.build(dataset, catalog, versions, fetch_attachable=lambda name: None)
+    unreadable, _, _ = m.build(dataset, catalog, versions, fetch_attachable=lambda name: None,
+                               refetch_attachability=True)
     assert without_fetch[1]["attachable"] is False
     assert unreadable[1]["attachable"] is False
     assert "attachable" not in without_fetch[0] and "attachable" not in without_fetch[2]
