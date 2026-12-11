@@ -15,7 +15,7 @@ import java.util.Optional;
 
 /**
  * The VPC a client is in, as the {@link DnsClientVpcSource}s claim its address: for a DNS query, the address it came
- * from, and for an API request, the address of the connection it arrived on ({@link RequestSourceAddress}).
+ * from, and for an API request, the address it was made from ({@link RequestSourceAddress}).
  */
 @ApplicationScoped
 public class ClientVpcs {

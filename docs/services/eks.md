@@ -914,9 +914,11 @@ when it resolves names through Floci's embedded DNS, as the containers Floci lau
 - **When Floci can't tell the caller's VPC**, the caller gets the published endpoint:
   - a workload no VPC source claims: a Lambda function, a CodeBuild or Batch job in the VPC, or an instance whose
     start isn't confirmed yet;
-  - every caller when the address its request arrives from is a relay's: with TLS on (`floci.tls.enabled`), whose
-    front end passes no client address on; Floci running natively on Linux bound to loopback, which containers reach
-    through its bridge gateway relay; and Docker Desktop, whose containers reach the host through its gateway.
+  - every caller when the address its request arrives from is a relay's: Floci running natively on Linux bound to
+    loopback, which containers reach through its bridge gateway relay; and Docker Desktop, whose containers reach the
+    host through its gateway.
+- **With TLS on** (`floci.tls.enabled`), the caller is the client that connected to Floci's TLS proxy, so the rules
+  above apply as they do without TLS.
 - **Changing access**: `UpdateClusterConfig` (or a stack update or its rollback) that turns private access on or off
   makes the name resolve, or stop resolving, at once, and the running node answer on port 443, or stop, within moments
   (a caller in the VPC is given the private endpoint from the update on, so its first requests may come before the node
