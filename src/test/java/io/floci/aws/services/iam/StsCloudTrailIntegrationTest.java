@@ -220,6 +220,30 @@ class StsCloudTrailIntegrationTest {
         assertThat(refused.path("requestParameters").isNull(), equalTo(true));
     }
 
+    /** A refused request that names its call with the Query API's legacy {@code Operation} is recorded as that call. */
+    @Test
+    void aRefusalOfACallNamedByOperationIsRecorded() throws IOException {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String logs = "ct-sts-logs-" + suffix;
+        startTrail("ct-sts-" + suffix, logs, true);
+        String user = "ct-sts-op-" + suffix;
+        UserCredentials caller = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), auth(ACCOUNT, "iam"), user);
+        String roleArn = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/", "ct-sts-op-" + suffix,
+                trusting("arn:aws:iam::" + ACCOUNT + ":user/" + user), allowAll());
+        EnforcementFixtures.putUserPolicy(baseUri.getPort(), auth(ACCOUNT, "iam"), user, "deny",
+                "{\"Version\":\"2012-10-17\",\"Statement\":["
+                        + EnforcementFixtures.statement("Deny", "sts:AssumeRole", "*") + "]}");
+
+        given().port(baseUri.getPort()).header("Authorization", auth(caller.accessKeyId(), "sts"))
+                .formParam("Operation", "AssumeRole").formParam("Version", "2011-06-15")
+                .formParam("RoleArn", roleArn).formParam("RoleSessionName", "op-" + suffix)
+                .when().post("/").then().statusCode(403);
+
+        JsonNode refused = only(stsRecords(logs), "AssumeRole", caller.accessKeyId());
+        assertThat(refused.path("errorCode").asString(), equalTo("AccessDenied"));
+        assertThat(refused.path("requestParameters").isNull(), equalTo(true));
+    }
+
     /**
      * A call to the global endpoint is a global service event, recorded in {@code us-east-1} and only by a trail
      * including global service events; a call to a Regional endpoint is recorded in its Region by every trail there.

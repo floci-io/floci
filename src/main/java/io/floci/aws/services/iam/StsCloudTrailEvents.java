@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.AwsQueryServiceResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestContext;
@@ -230,14 +231,14 @@ public class StsCloudTrailEvents {
 
     /**
      * The record of a call IAM enforcement refused with {@code refusal} before STS ran it, named after the
-     * request's {@code Action}, with {@code "requestParameters": null} as AWS records an authorization
-     * refusal and the code, message and request ID the refusal answered with; null for a request that
-     * names none.
+     * call the request names as the Query controller reads it ({@code Action}, else {@code Operation}), with
+     * {@code "requestParameters": null} as AWS records an authorization refusal and the code, message and
+     * request ID the refusal answered with; null for a request that names none.
      */
     public static CloudTrailService.ManagementEventInput denied(MultivaluedMap<String, String> params,
                                                                 String accessKeyId, String region,
                                                                 RoutingContext routingContext, Response refusal) {
-        String action = params.getFirst("Action");
+        String action = AwsQueryServiceResolver.action(params);
         if (action == null || action.isBlank()) {
             return null;
         }
