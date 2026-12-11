@@ -142,6 +142,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     private static final String MISSING_AUTHENTICATION_TOKEN =
             "The request must contain a valid AWS access key ID or X.509 certificate.";
 
+    /** S3 Control's refusal of a caller the account it names does not authorize, which an unsigned one is not. */
+    private static final String S3_CONTROL_ANONYMOUS_DENIAL = "Access Denied";
+
     /**
      * Endpoints AWS serves only to a request signed with Signature Version 4, which CloudWatch's OTLP and PromQL
      * endpoints are: "Requests must be signed with AWS Signature Version 4 using monitoring as the service name".
@@ -481,8 +484,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         List<String> resources = resolveResourceArns(credentialScope,
                 targetResources(credentialScope, resolvedOperation.operation(), ctx, region, accountId));
 
-        boolean restXml = catalog.byCredentialScope(credentialScope)
-                .filter(descriptor -> descriptor.supportsProtocol(ServiceProtocol.REST_XML)).isPresent();
+        boolean restXml = servesRestXml(credentialScope);
         Optional<PresignedScope> presignedScope = iamService.presignedScope(akid);
         if (presignedScope.isPresent()) {
             PresignedScope scope = presignedScope.get();
@@ -867,11 +869,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * or {@code AuthorizationQueryParametersError} for a presigned URL, all 400.
      *
      * <p>Otherwise it is treated as an unsigned request is. An operation AWS serves without
-     * credentials is left alone. A REST request is refused only when it claims SigV4 and its route
-     * maps to an action: AppSync, CodeArtifact's package endpoints, Identity Store's SCIM endpoint
-     * and API Gateway's authorizers take Bearer and Basic tokens of their own, and this filter
-     * cannot tell the API Gateway execute path, Lambda function URLs and the other paths it sees
-     * that are unsigned by design from the rest. A SigV4a scope has no region segment; every
+     * credentials is left alone. A REST request is refused when it claims SigV4 and its route maps
+     * to an action, and when it does not and its route is one AWS refuses an unsigned request on
+     * ({@link #uncredentialedRestRoute}): AppSync, CodeArtifact's package endpoints, Identity
+     * Store's SCIM endpoint and API Gateway's authorizers take Bearer and Basic tokens of their own
+     * on paths no route of a botocore model takes, and the operations a Bedrock API key reaches take
+     * a Bearer one, so those are left alone. A SigV4a scope has no region segment; every
      * service takes its region from the signed set (see {@link AccountContextFilter}), and the
      * shared {@link SigV4HeaderSignatureFilter} turns non-S3 ones away when signature validation is on.
      */
@@ -881,16 +884,54 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 && servesWithoutCredentials(claim, ctx)) {
             return;
         }
-        ResolvedOperation routeAuthorization =
-                claimsSigV4(auth) ? operationResolver.restRoute(ctx, resourceInfo) : null;
+        ResolvedOperation routeAuthorization = claimsSigV4(auth) ? operationResolver.restRoute(ctx, resourceInfo)
+                : uncredentialedRestRoute(ctx, isBearerToken(auth));
         if (routeAuthorization == null && !isRpcCall(ctx)) {
             return;
         }
         LOG.debugv("Rejecting a {0} request whose Authorization header carries no readable credential",
                 ctx.getMethod());
-        ctx.abortWith(incompleteSignatureResponse(
-                routeAuthorization == null ? null : routeAuthorization.credentialScope(), ctx,
-                incompleteSignatureMessage(auth)));
+        ctx.abortWith(incompleteSignatureResponse(routeAuthorization == null ? null
+                : routeAuthorization.credentialScope(), ctx, incompleteSignatureMessage(auth)));
+    }
+
+    /** Whether the header carries a bearer token, its scheme {@code Bearer} in any case (RFC 6750). */
+    private static boolean isBearerToken(String auth) {
+        return auth.regionMatches(true, 0, "Bearer ", 0, "Bearer ".length());
+    }
+
+    /**
+     * The route of a REST request carrying no SigV4 credential when AWS refuses it: one that maps the request to an
+     * action, of a model's operation AWS serves only to a signed request. Null for a route mapping none, which the
+     * API Gateway execute path, Lambda function URLs, CloudFront serving and the other paths unsigned by design
+     * are, since no route of a botocore model takes them; for an operation AWS serves without credentials
+     * ({@link NoAuthOperations#rest}); for one that takes a bearer token when {@code bearerToken}
+     * ({@link NoAuthOperations#bearer}); for S3, which decides an anonymous request itself, from the bucket
+     * policy and ACLs, though not for S3 Control, whose routes are signed for S3 too; and for a request a filter
+     * already resolved to the account it acts as
+     * ({@link AccountContextFilter#PINNED_ACCOUNT_PROPERTY}), as a token Floci minted for its own query engine is
+     * on the Glue Iceberg REST endpoint.
+     */
+    private ResolvedOperation uncredentialedRestRoute(ContainerRequestContext ctx, boolean bearerToken) {
+        if (ctx.getProperty(AccountContextFilter.PINNED_ACCOUNT_PROPERTY) != null) {
+            return null;
+        }
+        ResolvedOperation route = operationResolver.restRoute(ctx, resourceInfo);
+        if (route == null || route.action() == null || "s3".equals(route.credentialScope())
+                && !IamActionRegistry.isS3ControlRequest(route.credentialScope(), ctx)) {
+            return null;
+        }
+        boolean served = actionRegistry.routeModelOperation(route.credentialScope(), ctx)
+                .filter(operation -> NoAuthOperations.rest(operation.model(), operation.operation())
+                        || bearerToken && NoAuthOperations.bearer(operation.model(), operation.operation()))
+                .isPresent();
+        return served ? null : route;
+    }
+
+    /** Whether the service the credential scope names answers in REST-XML, as Route 53 and CloudFront do. */
+    private boolean servesRestXml(String credentialScope) {
+        return credentialScope != null && catalog.byCredentialScope(credentialScope)
+                .filter(descriptor -> descriptor.supportsProtocol(ServiceProtocol.REST_XML)).isPresent();
     }
 
     /**
@@ -2167,8 +2208,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (IamActionRegistry.isS3ControlRequest(credentialScope, ctx)) {
             return s3ControlXmlAccessDenied(message);
         }
-        boolean restXml = catalog.byCredentialScope(credentialScope)
-                .filter(descriptor -> descriptor.supportsProtocol(ServiceProtocol.REST_XML)).isPresent();
+        boolean restXml = servesRestXml(credentialScope);
         return accessDeniedResponse(credentialScope, ResteasyRequests.mediaType(ctx), resourceArn, protocol, restXml,
                 message);
     }
@@ -2264,19 +2304,24 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * names is the resource, not a bucket and key.
      */
     private static Response s3ControlXmlAccessDenied(String message) {
+        return s3ControlXmlError("AccessDenied", message, 403);
+    }
+
+    /** An error in S3 Control's own envelope, as {@link #s3ControlXmlAccessDenied} answers a denial. */
+    private static Response s3ControlXmlError(String code, String message, int status) {
         String requestId = UUID.randomUUID().toString();
         String xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("ErrorResponse", AwsNamespaces.S3_CONTROL)
                 .start("Error")
-                .elem("Code", "AccessDenied")
+                .elem("Code", code)
                 .elem("Message", message)
                 .elem("RequestId", requestId)
                 .end("Error")
                 .elem("RequestId", requestId)
                 .end("ErrorResponse")
                 .build();
-        return Response.status(403).type(MediaType.APPLICATION_XML).entity(xml).build();
+        return Response.status(status).type(MediaType.APPLICATION_XML).entity(xml).build();
     }
 
     /**
@@ -2333,29 +2378,35 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * The response for a signature that does not follow AWS's format, from
-     * {@link #refuseUnreadableCredential}. S3 answers with {@code AuthorizationHeaderMalformed}
-     * and the wording {@code S3HeaderSignatureFilter} uses for a mal-formed credential, so S3 answers
-     * the same whichever check catches it. A presigned URL sends no header: its credential is the
-     * {@code X-Amz-Credential} parameter, and S3 answers a mal-formed one with
-     * {@code AuthorizationQueryParametersError}. Other services answer with
-     * {@code IncompleteSignature}, spelled with the {@code Exception} suffix outside Query as the
-     * other codes here are, and the {@code message} the caller picked. All 400.
+     * {@link #refuseUnreadableCredential}, for a request of the credential scope its route resolved, or of none.
+     * S3 answers with {@code AuthorizationHeaderMalformed} and the wording {@code S3HeaderSignatureFilter} uses for a
+     * mal-formed credential, so S3 answers the same whichever check catches it. A presigned URL sends no header: its
+     * credential is the {@code X-Amz-Credential} parameter, and S3 answers a mal-formed one with
+     * {@code AuthorizationQueryParametersError}. S3 Control answers with S3's code, in its own envelope. Other
+     * services answer with {@code IncompleteSignature}, spelled with the {@code Exception} suffix outside Query as the
+     * other codes here are, and the {@code message} the caller picked: in a Query {@code ErrorResponse} for a
+     * REST-XML service, in JSON for another service's REST route whatever the body's media type, and otherwise in the
+     * envelope the request's protocol reads. All 400.
      */
-    static Response incompleteSignatureResponse(String credentialScope, ContainerRequestContext ctx,
-                                                String message) {
+    private Response incompleteSignatureResponse(String credentialScope, ContainerRequestContext ctx, String message) {
         if ("ec2".equals(credentialScope) || Ec2ErrorResponses.isEc2QueryRequest(ctx)) {
             return Ec2ErrorResponses.of("IncompleteSignature", message, 400);
         }
         if ("s3".equals(credentialScope)) {
             String header = ctx.getHeaderString("Authorization");
-            if (header == null || header.isBlank()) {
-                return s3XmlError("AuthorizationQueryParametersError", "Error parsing the X-Amz-Credential "
-                        + "parameter; the Credential is mal-formed; expecting "
-                        + "\"<YOUR-AKID>/YYYYMMDD/REGION/SERVICE/aws4_request\".", 400);
-            }
-            return s3XmlError("AuthorizationHeaderMalformed", "The authorization header is malformed; "
-                    + "the Credential is mal-formed; expecting "
-                    + "\"<YOUR-AKID>/YYYYMMDD/REGION/SERVICE/aws4_request\".", 400);
+            boolean presigned = header == null || header.isBlank();
+            String code = presigned ? "AuthorizationQueryParametersError" : "AuthorizationHeaderMalformed";
+            String malformed = (presigned ? "Error parsing the X-Amz-Credential parameter; "
+                    : "The authorization header is malformed; ") + "the Credential is mal-formed; expecting "
+                    + "\"<YOUR-AKID>/YYYYMMDD/REGION/SERVICE/aws4_request\".";
+            return IamActionRegistry.isS3ControlRequest(credentialScope, ctx)
+                    ? s3ControlXmlError(code, malformed, 400) : s3XmlError(code, malformed, 400);
+        }
+        if (servesRestXml(credentialScope)) {
+            return ProtocolErrorResponses.queryXml("IncompleteSignature", message, 400);
+        }
+        if (credentialScope != null) {
+            return ProtocolErrorResponses.json("IncompleteSignatureException", message, 400);
         }
         return ProtocolErrorResponses.of(claimedProtocol(ctx), ctx, "IncompleteSignature",
                 "IncompleteSignatureException", message, 400);
@@ -2367,16 +2418,29 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * {@code Action} parameter, and no public data plane speaks any of those, so an unsigned one is
      * an unauthenticated call on a control-plane API.
      *
-     * <p>REST is deliberately left alone. This single filter also sees the API Gateway execute
-     * path, Lambda function URLs, CloudFront serving, the Cognito OIDC endpoints and Floci's own
-     * health endpoint, all unsigned by design, and a {@code rest()} claim cannot tell those from an
-     * unsigned S3 call. Separating them needs the route to name its service, which the catalog does
-     * not yet carry for the REST services; that half is tracked with the other route-derived gap.
+     * <p>A REST request is refused when its route is one AWS refuses an unsigned request on
+     * ({@link #uncredentialedRestRoute}): a route of a botocore model's operation, other than S3's
+     * and the operations AWS serves without credentials. S3 Control refuses it as it refuses a caller
+     * the account it names does not authorize: 403 {@code AccessDenied}, "Access Denied", in its own
+     * envelope. This single filter also sees the API Gateway
+     * execute path, Lambda function URLs, CloudFront serving, the Cognito OIDC endpoints and Floci's
+     * own health endpoint, all unsigned by design, and no route of a model takes any of them.
      */
     private void refuseUnsignedManagementCall(ContainerRequestContext ctx) {
-        if (!(ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim)
-                || claim.protocol() == WireProtocol.REST
-                || servesWithoutCredentials(claim, ctx)) {
+        if (!(ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim)) {
+            return;
+        }
+        if (claim.protocol() == WireProtocol.REST) {
+            ResolvedOperation route = uncredentialedRestRoute(ctx, false);
+            if (route != null) {
+                LOG.debugv("Refusing unsigned REST request for {0} under IAM enforcement", route.action());
+                ctx.abortWith(IamActionRegistry.isS3ControlRequest(route.credentialScope(), ctx)
+                        ? s3ControlXmlAccessDenied(S3_CONTROL_ANONYMOUS_DENIAL)
+                        : missingAuthenticationTokenRestResponse(servesRestXml(route.credentialScope())));
+            }
+            return;
+        }
+        if (servesWithoutCredentials(claim, ctx)) {
             return;
         }
         LOG.debugv("Refusing unsigned {0} request under IAM enforcement", claim.protocol());
@@ -2420,6 +2484,22 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         return ProtocolErrorResponses.of(protocol, ctx, "MissingAuthenticationToken",
                 "MissingAuthenticationTokenException", MISSING_AUTHENTICATION_TOKEN, 403);
+    }
+
+    /**
+     * How AWS answers an unsigned request on a REST route, as captured against Lambda's and API Gateway's management
+     * APIs, which answer in REST-JSON, and Route 53's, which answers in REST-XML: 403, with
+     * {@code {"message":"Missing Authentication Token"}} and {@code x-amzn-ErrorType:
+     * MissingAuthenticationTokenException}, or with a Query-style {@code ErrorResponse} whose {@code Sender} error
+     * is {@code MissingAuthenticationToken}, "Request is missing Authentication Token".
+     */
+    static Response missingAuthenticationTokenRestResponse(boolean restXml) {
+        if (restXml) {
+            return ProtocolErrorResponses.queryXml("MissingAuthenticationToken",
+                    "Request is missing Authentication Token", 403);
+        }
+        return ProtocolErrorResponses.restJson("MissingAuthenticationTokenException", "Missing Authentication Token",
+                403);
     }
 
     private static WireProtocol claimedProtocol(ContainerRequestContext ctx) {

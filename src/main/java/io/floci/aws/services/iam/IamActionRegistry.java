@@ -12,6 +12,7 @@ import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.services.s3.S3BucketSubresources;
 import io.floci.aws.services.s3.S3ObjectActions;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.ws.rs.HttpMethod;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.MultivaluedMap;
@@ -23,6 +24,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -184,7 +186,7 @@ public class IamActionRegistry {
      * when nothing maps the request (caller treats this as ALLOW).
      */
     public String resolveRoute(String credentialScope, ContainerRequestContext ctx) {
-        String method = ctx.getMethod().toUpperCase();
+        String method = routedMethod(ctx);
         // Matched on the path the router dispatched on, as every scope is: S3 too, whose key of slashes alone
         // S3SlashOnlyKeyFilter rewrites escaped (PUT /bucket// writes the key "/"), and whose own reading of a key,
         // which keeps the slashes it was sent with, names the object (RequestPathLabels).
@@ -263,12 +265,28 @@ public class IamActionRegistry {
     }
 
     /**
+     * The botocore model, by its client's name, whose vendored route a REST request of the credential scope matches,
+     * as {@link #resolveRoute} matches it, and that route's operation. Empty when the request matches no route.
+     */
+    public Optional<ModelOperation> routeModelOperation(String credentialScope, ContainerRequestContext ctx) {
+        if (credentialScope == null || !restRoutes.routes(credentialScope)) {
+            return Optional.empty();
+        }
+        return matchedRoute(restRoutes, credentialScope, ctx)
+                .map(match -> new ModelOperation(match.model(), match.operation()));
+    }
+
+    /** A botocore model, by its client's name, and one of its operations. */
+    public record ModelOperation(String model, String operation) {
+    }
+
+    /**
      * The vendored route of the credential scope a request's method, path and query match, as {@link #resolveRoute}
      * matches it.
      */
     private static Optional<IamRestRoutes.Match> matchedRoute(IamRestRoutes routes, String credentialScope,
                                                               ContainerRequestContext ctx) {
-        return routes.match(credentialScope, ctx.getMethod().toUpperCase(), withoutInternalPrefix(ctx, routedPath(ctx)),
+        return routes.match(credentialScope, routedMethod(ctx), withoutInternalPrefix(ctx, routedPath(ctx)),
                 ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters(), movedUnderPrefix(ctx),
                 ctx.getHeaders(), routedLabels(ctx));
     }
@@ -301,7 +319,7 @@ public class IamActionRegistry {
         if (credentialScope == null || action == null) {
             return action;
         }
-        String method = ctx.getMethod().toUpperCase();
+        String method = routedMethod(ctx);
         MultivaluedMap<String, String> query = ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters();
         return restRoutes.match(credentialScope, method, withoutInternalPrefix(ctx, routedPath(ctx)), query,
                         movedUnderPrefix(ctx), ctx.getHeaders(), routedLabels(ctx))
@@ -344,7 +362,7 @@ public class IamActionRegistry {
             return false;
         }
         String path = routedPath(ctx);
-        return IamRestRoutes.vendored().ambiguous(credentialScope, ctx.getMethod().toUpperCase(),
+        return IamRestRoutes.vendored().ambiguous(credentialScope, routedMethod(ctx),
                 withoutInternalPrefix(ctx, path), ctx.getUriInfo().getQueryParameters(), movedUnderPrefix(ctx),
                 ctx.getHeaders(), routedLabels(ctx));
     }
@@ -356,7 +374,7 @@ public class IamActionRegistry {
                 || ctx.getUriInfo().getRequestUri() == null) {
             return RouteMembers.NONE;
         }
-        return IamRestRoutes.vendored().matchOperation(operation, ctx.getMethod().toUpperCase(),
+        return IamRestRoutes.vendored().matchOperation(operation, routedMethod(ctx),
                         withoutInternalPrefix(ctx, routedPath(ctx)), ctx.getUriInfo().getQueryParameters(),
                         movedUnderPrefix(ctx), ctx.getHeaders(), routedLabels(ctx))
                 .map(match -> new RouteMembers(match.located(), match.model(), match.apiVersion(), match.modelKey(),
@@ -454,6 +472,21 @@ public class IamActionRegistry {
      * for one a shared tagging controller serves: it serves a service only on the routes the service's model gives
      * ({@code TagDispatcher#resolveHandler}), so the values its own path takes name no route of the service's.
      */
+    /**
+     * The method a request is matched on: the one of the resource method the router dispatched it to, which is GET for
+     * a HEAD a GET method serves, as RESTEasy serves a HEAD no {@code @HEAD} method takes, so the HEAD is checked as
+     * the operation that runs; the request's own otherwise, as for a context no router dispatched.
+     */
+    static String routedMethod(ContainerRequestContext ctx) {
+        String method = ctx.getMethod().toUpperCase(Locale.ROOT);
+        if (!HttpMethod.HEAD.equals(method)) {
+            return method;
+        }
+        ResteasyReactiveRequestContext request = ResteasyRequests.of(ctx);
+        return request != null && request.getTarget() != null
+                && HttpMethod.GET.equals(request.getTarget().getHttpMethod()) ? HttpMethod.GET : method;
+    }
+
     private static List<String> routedLabels(ContainerRequestContext ctx) {
         ResteasyReactiveRequestContext request = ResteasyRequests.of(ctx);
         if (request != null && request.getTarget() != null

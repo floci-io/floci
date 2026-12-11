@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.ResourceArnBuilder;
+import io.floci.aws.services.s3.S3ControlController;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -137,6 +138,9 @@ public class RequestOperationResolver {
         if (SharedTagsController.class.equals(resourceClass) || V1TagsController.class.equals(resourceClass)) {
             return taggedServiceOperation(ctx, resourceInfo);
         }
+        if (S3ControlController.class.equals(resourceClass)) {
+            return s3ControlOperation(ctx, resourceInfo);
+        }
         return catalog.byResourceClass(resourceClass)
                 .map(descriptor -> restOperation(descriptor, ctx, resourceInfo, claimedScope))
                 .orElse(null);
@@ -162,6 +166,15 @@ public class RequestOperationResolver {
                             : new ResolvedOperation(catalog.canonicalCredentialScope(service), null);
                 })
                 .orElse(null);
+    }
+
+    /**
+     * S3 Control's routes are the {@code s3control} model's, signed for {@code s3} as S3's are, though its controller
+     * belongs to no service's descriptor, since S3 Control answers in an error envelope of its own.
+     */
+    private ResolvedOperation s3ControlOperation(ContainerRequestContext ctx, ResourceInfo resourceInfo) {
+        ResolvedOperation operation = operationForRoute("s3", ctx, resourceInfo);
+        return operation.action() != null ? operation : null;
     }
 
     private ResolvedOperation restOperation(ServiceDescriptor descriptor, ContainerRequestContext ctx,
