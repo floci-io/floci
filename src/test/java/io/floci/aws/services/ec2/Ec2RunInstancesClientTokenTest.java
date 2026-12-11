@@ -54,6 +54,46 @@ class Ec2RunInstancesClientTokenTest {
         assertEquals(instanceIds(first), describedInstanceIds());
     }
 
+    /** Every parameter of the request counts, not only the image and the instance type. */
+    @Test
+    void theSameTokenWithAnotherCountOrUserDataIsAMismatch() {
+        String first = ok(handler, "RunInstances", launch(TOKEN, AMI, "t3.micro", "1"));
+
+        assertMismatch(send(handler, "RunInstances", launch(TOKEN, AMI, "t3.micro", "2")));
+        assertMismatch(send(handler, "RunInstances", launch(TOKEN, AMI, "t3.micro", "1",
+                "UserData", "IyEvYmluL3NoCg==")));
+        assertEquals(instanceIds(first), describedInstanceIds());
+    }
+
+    /** The retry is matched on the request as sent, so a launch template's new default does not change it. */
+    @Test
+    void aRetryNamingATemplateWhoseDefaultMovedReturnsTheFirstReservation() {
+        ok(handler, "CreateLaunchTemplate", "LaunchTemplateName", "web",
+                "LaunchTemplateData.ImageId", AMI, "LaunchTemplateData.InstanceType", "t3.micro");
+        String[] request = {"LaunchTemplate.LaunchTemplateName", "web", "LaunchTemplate.Version", "$Default",
+                "MinCount", "1", "MaxCount", "1", "ClientToken", TOKEN};
+        String first = ok(handler, "RunInstances", request);
+        ok(handler, "CreateLaunchTemplateVersion", "LaunchTemplateName", "web",
+                "LaunchTemplateData.ImageId", OTHER_AMI, "LaunchTemplateData.InstanceType", "t3.small");
+        ok(handler, "ModifyLaunchTemplate", "LaunchTemplateName", "web", "SetDefaultVersion", "2");
+
+        assertEquals(reservationId(first), reservationId(ok(handler, "RunInstances", request)));
+        assertEquals(instanceIds(first), describedInstanceIds());
+    }
+
+    /** {@code Placement.AvailabilityZone} makes the token zonal as a subnet does. */
+    @Test
+    void theSameTokenInAnotherPlacementZoneIsAnotherLaunch() {
+        String first = ok(handler, "RunInstances", launch(TOKEN, AMI, "t3.micro", "1",
+                "Placement.AvailabilityZone", "us-east-1a"));
+        String other = ok(handler, "RunInstances", launch(TOKEN, AMI, "t3.micro", "1",
+                "Placement.AvailabilityZone", "us-east-1b"));
+
+        assertNotEquals(reservationId(first), reservationId(other));
+        assertEquals(reservationId(first), reservationId(ok(handler, "RunInstances", launch(TOKEN, AMI, "t3.micro",
+                "1", "Placement.AvailabilityZone", "us-east-1a"))));
+    }
+
     @Test
     void aDryRunDoesNotUseTheTokenUp() {
         List<String> params = new ArrayList<>(List.of(launch(TOKEN, OTHER_AMI, "t3.micro", "1")));
