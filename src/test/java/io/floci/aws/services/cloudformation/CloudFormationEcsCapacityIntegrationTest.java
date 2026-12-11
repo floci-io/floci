@@ -1,14 +1,25 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.ecs.EcsClient;
+import software.amazon.awssdk.services.ecs.model.CapacityProvider;
+import software.amazon.awssdk.services.ecs.model.DescribeCapacityProvidersResponse;
+import software.amazon.awssdk.services.ecs.model.Failure;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.blankOrNullString;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 
 /**
@@ -121,26 +132,27 @@ class CloudFormationEcsCapacityIntegrationTest {
         String providerName = "cap-provider-del-" + suffix;
 
         String stackArn = createStack(stackName, template(clusterName, providerName));
-        assertThat(describeCapacityProviders(providerName), containsString(providerName));
+        try (EcsClient ecs = AwsTestClients.create(EcsClient.builder(), "test", Region.US_EAST_1)) {
+            DescribeCapacityProvidersResponse before = ecs.describeCapacityProviders(
+                    request -> request.capacityProviders(providerName));
+            assertThat(before.failures(), empty());
+            assertThat(before.capacityProviders(), hasSize(1));
+            CapacityProvider provider = before.capacityProviders().getFirst();
+            assertThat(provider.name(), equalTo(providerName));
+            assertThat(provider.capacityProviderArn(), not(blankOrNullString()));
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
+            CfnRequests.cfn("DeleteStack", stackName).header("Authorization", CFN_AUTH)
+                    .when().post("/").then().statusCode(200);
+            CfnStackWaits.awaitStatus(stackArn, "DELETE_COMPLETE", CFN_AUTH);
 
-        CfnStackWaits.awaitStatus(stackArn, "DELETE_COMPLETE", CFN_AUTH);
-
-        // The capacity provider must be deregistered, not left behind by an unsupported delete.
-        // A name that resolves to nothing comes back as a MISSING failure, so the provider is
-        // gone when the describe returns no providers at all.
-        String afterDelete = describeCapacityProviders(providerName);
-        assertThat(afterDelete, containsString("\"capacityProviders\":[]"));
-        assertThat(afterDelete, containsString("\"reason\":\"MISSING\""));
+            DescribeCapacityProvidersResponse after = ecs.describeCapacityProviders(
+                    request -> request.capacityProviders(providerName));
+            assertThat(after.capacityProviders(), empty());
+            assertThat(after.failures(), hasSize(1));
+            Failure failure = after.failures().getFirst();
+            assertThat(failure.arn(), equalTo(provider.capacityProviderArn()));
+            assertThat(failure.reason(), equalTo("MISSING"));
+        }
     }
 
     private static String template(String clusterName, String providerName) {
@@ -208,5 +220,4 @@ class CloudFormationEcsCapacityIntegrationTest {
             .statusCode(200)
             .extract().asString();
     }
-
 }
