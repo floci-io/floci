@@ -22,7 +22,9 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.greaterThan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -886,6 +888,10 @@ class CloudFormationEventBusIntegrationTest {
         return byKey;
     }
 
+    private long busCreationSecond(String busName) {
+        return ((Number) describeBus(busName).get("CreationTime")).longValue();
+    }
+
     private Map<String, Object> describeBus(String busName) {
         return callEventBridge("AWSEvents.DescribeEventBus", "{\"Name\":\"" + busName + "\"}", 200).getMap("");
     }
@@ -1046,13 +1052,14 @@ class CloudFormationEventBusIntegrationTest {
 
         createStack(stackName, template);
         assertStackStatus(stackName, "CREATE_COMPLETE");
+        long ownedCreationSecond = busCreationSecond(busName);
         callEventBridge("AWSEvents.DeleteEventBus", "{\"Name\":\"" + busName + "\"}", 200);
-        // Floci distinguishes same-name event buses by their creation instant.
-        Instant deleted = Instant.now();
-        await().atMost(Duration.ofSeconds(1)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1))
-                .until(() -> Instant.now().isAfter(deleted));
+        // Floci's DescribeEventBus response exposes creation time in whole seconds.
+        await().atMost(Duration.ofSeconds(3)).pollInterval(Duration.ofMillis(25))
+                .until(() -> Instant.now().getEpochSecond() > ownedCreationSecond);
         callEventBridge("AWSEvents.CreateEventBus",
                 "{\"Name\":\"" + busName + "\",\"Description\":\"external\"}", 200);
+        assertThat("replacement bus creation second", busCreationSecond(busName), greaterThan(ownedCreationSecond));
 
         updateStack(stackName, eventBusOnlyTemplate(busName, "updating"));
         assertStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
