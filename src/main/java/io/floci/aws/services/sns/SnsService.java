@@ -35,6 +35,7 @@ import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.core.json.CoreJackson;
 import io.floci.core.lifecycle.Resettable;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
@@ -181,8 +182,8 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Pattern PLATFORM_APP_NAME_PATTERN =
             Pattern.compile("[a-zA-Z0-9_.\\-]{1,256}");
 
-    /** The most levels a body policy can descend, Jackson's limit on how deep a parsed body nests. */
-    private static final int MAX_BODY_POLICY_DEPTH = 1000;
+    /** The most levels a body policy can descend: how deep a parsed body nests, the limit floci-core sets. */
+    private static final int MAX_BODY_POLICY_DEPTH = CoreJackson.JACKSON2_MAX_NESTING_DEPTH;
 
     /**
      * Operator names that may not appear as a field name inside a {@code $or} array; their
