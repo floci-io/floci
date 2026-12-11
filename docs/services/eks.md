@@ -602,7 +602,12 @@ launches nodes on AWS. Floci checks every 10 seconds.
   on a later pass. Floci touches only the claims labelled `app.kubernetes.io/managed-by: eks`. `kubectl get
   nodeclaims` shows the type, capacity type, zone, node and readiness, as Karpenter's columns do.
 - **Pool status.** Each pool's `status.resources` (`cpu`, `memory`, `pods`, `nodes`) and `status.nodes` say what its
-  joined nodes have, the sum of their capacity, as AWS shows them.
+  joined nodes have, the sum of their capacity, as AWS shows them. Its `status.conditions` are those Karpenter writes:
+  `ValidationSucceeded`, `NodeClassReady` (`False` with `NodeClassNotFound` while the pool's NodeClass doesn't exist)
+  and `Ready`, `True` when both are (else `False` with `UnhealthyDependents`), each with the pool's generation as its
+  `observedGeneration` and keeping its `lastTransitionTime` while its status stays, so tools that read a NodePool's
+  `Ready` condition, such as Argo CD's health check, see the pool ready. Floci doesn't run Karpenter's runtime
+  validation, so `ValidationSucceeded` is always `True`, and it doesn't write `NodeRegistrationHealthy`.
 - **Removal.** Turning compute off terminates the cluster's Auto Mode instances and takes their nodes out of it.
   Deleting the cluster terminates them, waits up to a minute for them to finish terminating, as they hold the
   cluster security group deleted next (one that doesn't fails the delete, which can be retried), and deletes the

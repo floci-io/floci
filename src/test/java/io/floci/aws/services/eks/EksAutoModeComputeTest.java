@@ -1,6 +1,7 @@
 package io.floci.aws.services.eks;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.Ec2ImageCatalog;
@@ -21,6 +22,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -44,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -56,6 +60,7 @@ import static org.mockito.Mockito.when;
 
 class EksAutoModeComputeTest {
 
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     /** The drain of Floci's own Ready node, which has no kubelet to finish a pod's graceful shutdown. */
     private static final String[] DRAIN_NODE_1 = {"kubectl", "drain", "node-1", "--ignore-daemonsets",
@@ -654,7 +659,123 @@ class EksAutoModeComputeTest {
         verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "patch", "nodepool",
                 "general-purpose", "--subresource=status", "--type=merge", "-p",
                 "{\"status\":{\"resources\":{\"cpu\":\"2\",\"memory\":\"4194304Ki\",\"pods\":\"110\","
-                        + "\"nodes\":\"1\"},\"nodes\":1}}"}, 15);
+                        + "\"nodes\":\"1\"},\"nodes\":1,\"conditions\":["
+                        + "{\"type\":\"ValidationSucceeded\",\"status\":\"True\",\"reason\":\"ValidationSucceeded\","
+                        + "\"message\":\"\",\"lastTransitionTime\":\"2026-01-01T00:00:00Z\"},"
+                        + "{\"type\":\"NodeClassReady\",\"status\":\"True\",\"reason\":\"NodeClassReady\","
+                        + "\"message\":\"\",\"lastTransitionTime\":\"2026-01-01T00:00:00Z\"},"
+                        + "{\"type\":\"Ready\",\"status\":\"True\",\"reason\":\"Ready\","
+                        + "\"message\":\"\",\"lastTransitionTime\":\"2026-01-01T00:00:00Z\"}]}}"}, 15);
+    }
+
+    /**
+     * A pool whose NodeClass exists is Ready, with the conditions Karpenter's nodepool controllers write on it,
+     * each observing the pool's generation, so Argo CD's NodePool health check finds it Healthy.
+     */
+    @Test
+    void aPoolWhoseNodeClassExistsIsReady() {
+        lists.put("pods", "{\"items\": []}");
+        lists.put("nodepools", poolsWith(3, "{}"));
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        assertEquals(List.of(MAPPER.readTree("""
+                {"resources": {"cpu": "0", "memory": "0Ki", "pods": "0", "nodes": "0"}, "nodes": 0, "conditions": [
+                  {"type": "ValidationSucceeded", "status": "True", "reason": "ValidationSucceeded", "message": "",
+                   "lastTransitionTime": "2026-01-01T00:00:00Z", "observedGeneration": 3},
+                  {"type": "NodeClassReady", "status": "True", "reason": "NodeClassReady", "message": "",
+                   "lastTransitionTime": "2026-01-01T00:00:00Z", "observedGeneration": 3},
+                  {"type": "Ready", "status": "True", "reason": "Ready", "message": "",
+                   "lastTransitionTime": "2026-01-01T00:00:00Z", "observedGeneration": 3}]}""")), poolStatusPatches());
+    }
+
+    /** A pool whose NodeClass doesn't exist isn't ready, as Karpenter's readiness controller says. */
+    @Test
+    void aPoolWhoseNodeClassIsMissingIsNotReady() {
+        lists.put("pods", "{\"items\": []}");
+        lists.put("nodepools", poolsWith(3, "{}"));
+        lists.put("nodeclasses", "{\"items\": []}");
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        assertEquals(List.of(MAPPER.readTree("""
+                {"resources": {"cpu": "0", "memory": "0Ki", "pods": "0", "nodes": "0"}, "nodes": 0, "conditions": [
+                  {"type": "ValidationSucceeded", "status": "True", "reason": "ValidationSucceeded", "message": "",
+                   "lastTransitionTime": "2026-01-01T00:00:00Z", "observedGeneration": 3},
+                  {"type": "NodeClassReady", "status": "False", "reason": "NodeClassNotFound",
+                   "message": "NodeClass not found on cluster", "lastTransitionTime": "2026-01-01T00:00:00Z",
+                   "observedGeneration": 3},
+                  {"type": "Ready", "status": "False", "reason": "UnhealthyDependents",
+                   "message": "NodeClassReady=False", "lastTransitionTime": "2026-01-01T00:00:00Z",
+                   "observedGeneration": 3}]}""")), poolStatusPatches());
+    }
+
+    /**
+     * A pool whose resources are up to date but which has no conditions yet gets them, and once its status says so
+     * a later pass doesn't write it again.
+     */
+    @Test
+    void aPoolsConditionsAreWrittenOnceTheyAreMissing() {
+        lists.put("pods", "{\"items\": []}");
+        lists.put("nodepools", poolsWith(3, "{\"resources\": {\"cpu\": \"0\", \"memory\": \"0Ki\", "
+                + "\"pods\": \"0\", \"nodes\": \"0\"}, \"nodes\": 0}"));
+        Cluster cluster = cluster("prod");
+
+        compute.reconcile(cluster, REGION);
+        List<JsonNode> first = poolStatusPatches();
+        assertEquals(1, first.size());
+        lists.put("nodepools", poolsWith(3, first.getFirst().toString()));
+        clock.advance(Duration.ofMinutes(5));
+        compute.reconcile(cluster, REGION);
+
+        assertEquals(first, poolStatusPatches());
+    }
+
+    /**
+     * A condition whose status doesn't change keeps its lastTransitionTime and observes the pool's new generation;
+     * one whose status changes gets the time of the pass, as operatorpkg's condition set does.
+     */
+    @Test
+    void aConditionKeepsItsLastTransitionTimeWhileItsStatusStays() {
+        lists.put("pods", "{\"items\": []}");
+        lists.put("nodeclasses", "{\"items\": []}");
+        lists.put("nodepools", poolsWith(4, """
+                {"resources": {"cpu": "0", "memory": "0Ki", "pods": "0", "nodes": "0"}, "nodes": 0, "conditions": [
+                  {"type": "ValidationSucceeded", "status": "True", "reason": "ValidationSucceeded", "message": "",
+                   "lastTransitionTime": "2025-06-01T00:00:00Z", "observedGeneration": 3},
+                  {"type": "NodeClassReady", "status": "True", "reason": "NodeClassReady", "message": "",
+                   "lastTransitionTime": "2025-06-01T00:00:00Z", "observedGeneration": 3},
+                  {"type": "Ready", "status": "True", "reason": "Ready", "message": "",
+                   "lastTransitionTime": "2025-06-01T00:00:00Z", "observedGeneration": 3}]}"""));
+
+        compute.reconcile(cluster("prod"), REGION);
+
+        assertEquals(List.of(MAPPER.readTree("""
+                {"resources": {"cpu": "0", "memory": "0Ki", "pods": "0", "nodes": "0"}, "nodes": 0, "conditions": [
+                  {"type": "ValidationSucceeded", "status": "True", "reason": "ValidationSucceeded", "message": "",
+                   "lastTransitionTime": "2025-06-01T00:00:00Z", "observedGeneration": 4},
+                  {"type": "NodeClassReady", "status": "False", "reason": "NodeClassNotFound",
+                   "message": "NodeClass not found on cluster", "lastTransitionTime": "2026-01-01T00:00:00Z",
+                   "observedGeneration": 4},
+                  {"type": "Ready", "status": "False", "reason": "UnhealthyDependents",
+                   "message": "NodeClassReady=False", "lastTransitionTime": "2026-01-01T00:00:00Z",
+                   "observedGeneration": 4}]}""")), poolStatusPatches());
+    }
+
+    /** {@link #POOLS} with its pool at {@code generation} and with {@code status}. */
+    private static String poolsWith(int generation, String status) {
+        String pools = POOLS.replace("{\"name\": \"general-purpose\"}",
+                "{\"name\": \"general-purpose\", \"generation\": " + generation + "}");
+        return pools.substring(0, pools.length() - "}]}".length()) + ", \"status\": " + status + "}]}";
+    }
+
+    /** The statuses the passes so far patched the NodePools with, in order. */
+    private List<JsonNode> poolStatusPatches() {
+        ArgumentCaptor<String[]> commands = ArgumentCaptor.forClass(String[].class);
+        verify(clusterManager, atLeast(0)).execInContainerForResult(eq("k3s-1"), commands.capture(), anyInt());
+        return commands.getAllValues().stream()
+                .filter(cmd -> cmd.length > 3 && "patch".equals(cmd[1]) && "nodepool".equals(cmd[2]))
+                .map(cmd -> MAPPER.readTree(cmd[cmd.length - 1]).path("status")).toList();
     }
 
     @Test
