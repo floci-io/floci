@@ -10,10 +10,27 @@ public class CsvParser {
     /**
      * Parses one comma separated line. A field that opens with a quote may hold commas, and a
      * doubled quote inside it stands for a single quote. Backslashes stay literal, which is what
-     * S3 Select and Athena expect of their input.
+     * S3 Select expects of its input.
      */
     public static List<String> parseLine(String line) {
-        return scan(line, ',', false).get(0).fields();
+        return scan(line, ',', false, false).get(0).fields();
+    }
+
+    /**
+     * Parses a whole comma separated document, the result file of an Athena query, with the rules
+     * of {@link #parseLine}, except that an empty field written without quotes is {@code null}.
+     * That is how DuckDB writes a NULL to a CSV, with an empty string written as {@code ""}. A
+     * quoted field may also hold line breaks, and an empty line is a record of one NULL, which is
+     * how a one column row holding NULL is written. Only the line break that ends the document
+     * does not start another record.
+     */
+    public static List<List<String>> parseRecordsWithNulls(String content) {
+        List<Record> records = scan(content, ',', false, true);
+        List<String> last = records.getLast().fields();
+        if (last.size() == 1 && last.get(0) == null) {
+            records.removeLast();
+        }
+        return records.stream().map(Record::fields).toList();
     }
 
     public static List<List<String>> parseAll(String content) {
@@ -29,7 +46,7 @@ public class CsvParser {
      */
     public static List<List<String>> parseAll(String content, char delimiter) {
         List<List<String>> rows = new ArrayList<>();
-        for (Record record : scan(content, delimiter, true)) {
+        for (Record record : scan(content, delimiter, true, false)) {
             if (!record.blank()) {
                 rows.add(record.fields());
             }
@@ -44,16 +61,18 @@ public class CsvParser {
     }
 
     /**
-     * The single quote tracking loop behind both entry points, so the escaping rules live in one
+     * The single quote tracking loop behind every entry point, so the escaping rules live in one
      * place. Only a quote opening a field starts a quoted run: a quote further in is literal, which
      * is what lets an unquoted field carry a doubled quote. Always returns at least one record.
      */
-    private static List<Record> scan(String content, char delimiter, boolean backslashEscapes) {
+    private static List<Record> scan(String content, char delimiter, boolean backslashEscapes,
+            boolean unquotedEmptyIsNull) {
         List<Record> records = new ArrayList<>();
         List<String> fields = new ArrayList<>();
         StringBuilder field = new StringBuilder();
         boolean inQuotes = false;
         boolean quoted = false;
+        boolean fieldQuoted = false;
         boolean fieldStart = true;
 
         for (int i = 0; i < content.length(); i++) {
@@ -80,6 +99,7 @@ public class CsvParser {
                 } else if (fieldStart) {
                     inQuotes = true;
                     quoted = true;
+                    fieldQuoted = true;
                 } else {
                     field.append('"');
                     if (next == '"') {
@@ -96,18 +116,20 @@ public class CsvParser {
             }
 
             if (c == delimiter) {
-                fields.add(field.toString());
+                fields.add(fieldValue(field, fieldQuoted, unquotedEmptyIsNull));
                 field.setLength(0);
+                fieldQuoted = false;
                 fieldStart = true;
             } else if (c == '\n' || c == '\r') {
                 if (c == '\r' && next == '\n') {
                     i++;
                 }
-                fields.add(field.toString());
+                fields.add(fieldValue(field, fieldQuoted, unquotedEmptyIsNull));
                 field.setLength(0);
                 records.add(new Record(fields, quoted));
                 fields = new ArrayList<>();
                 quoted = false;
+                fieldQuoted = false;
                 fieldStart = true;
             } else {
                 field.append(c);
@@ -115,8 +137,12 @@ public class CsvParser {
             }
         }
 
-        fields.add(field.toString());
+        fields.add(fieldValue(field, fieldQuoted, unquotedEmptyIsNull));
         records.add(new Record(fields, quoted));
         return records;
+    }
+
+    private static String fieldValue(StringBuilder field, boolean quoted, boolean unquotedEmptyIsNull) {
+        return unquotedEmptyIsNull && !quoted && field.isEmpty() ? null : field.toString();
     }
 }

@@ -200,7 +200,7 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.prepare.outputs.source-sha }}
 
-      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
           distribution: mandrel
@@ -216,7 +216,10 @@ jobs:
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline"
+        # Left to itself native-image takes 75% of the runner's 16 GB as heap, and the build has
+        # filled it and taken the runner down. With 10 GB it collects earlier, and a build that
+        # needs more fails with an OutOfMemoryError in the log.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=10g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -243,7 +246,7 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.prepare.outputs.source-sha }}
 
-      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
           distribution: mandrel
@@ -313,9 +316,13 @@ jobs:
           name: floci-native-arm64-${{ needs.prepare.outputs.image-tag }}
           path: native/arm64/
 
-      - name: Make native binaries executable
+      - name: Stage native binaries under a fixed name
         if: inputs.publish-native
-        run: chmod +x native/amd64/*-runner native/arm64/*-runner
+        run: |
+          for arch in amd64 arm64; do
+            mv native/$arch/*-runner native/$arch/application
+            chmod +x native/$arch/application
+          done
 
       - name: Set build metadata
         id: metadata
@@ -328,7 +335,7 @@ jobs:
 
       - name: Log in to GitHub Container Registry
         if: needs.prepare.outputs.registry == 'ghcr.io'
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -336,7 +343,7 @@ jobs:
 
       - name: Log in to configured registry
         if: needs.prepare.outputs.registry != 'ghcr.io'
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ needs.prepare.outputs.registry }}
           username: ${{ secrets.REGISTRY_USERNAME }}

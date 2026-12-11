@@ -13,16 +13,10 @@ class DockerHostResolverTest {
 
     @Test
     void resolve_usesDetectedContainerNetworkIpWhenRunningInContainer() {
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig config = config(null);
         ContainerDetector containerDetector = mock(ContainerDetector.class);
         CurrentContainerNetworkResolver currentContainerNetworkResolver =
                 mock(CurrentContainerNetworkResolver.class);
-
-        EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
-        EmulatorConfig.LambdaServiceConfig lambda = mock(EmulatorConfig.LambdaServiceConfig.class);
-        when(config.services()).thenReturn(services);
-        when(services.lambda()).thenReturn(lambda);
-        when(lambda.dockerHostOverride()).thenReturn(Optional.empty());
         when(containerDetector.isRunningInContainer()).thenReturn(true);
         when(currentContainerNetworkResolver.resolveContainerIp()).thenReturn(Optional.of("172.24.0.2"));
 
@@ -80,13 +74,55 @@ class DockerHostResolverTest {
                 currentContainerNetworkResolver).resolveOn("rds-net"));
     }
 
-    private static EmulatorConfig config(String dockerHostOverride) {
+    @Test
+    void resolve_usesTheDockerHostOverrideKey() {
+        DockerHostResolver resolver = inContainerResolver(config("floci.docker", null));
+
+        assertEquals("floci.docker", resolver.resolve());
+        assertEquals("floci.docker", resolver.resolveOn("rds-net"));
+    }
+
+    @Test
+    void resolve_stillUsesTheLambdaKeyWhenTheDockerKeyIsUnset() {
+        DockerHostResolver resolver = inContainerResolver(config(null, "floci.lambda"));
+
+        assertEquals("floci.lambda", resolver.resolve());
+        assertEquals("floci.lambda", resolver.resolveOn("rds-net"));
+    }
+
+    @Test
+    void resolve_prefersTheDockerKeyOverTheLambdaKey() {
+        DockerHostResolver resolver = inContainerResolver(config("floci.docker", "floci.lambda"));
+
+        assertEquals("floci.docker", resolver.resolve());
+        assertEquals("floci.docker", resolver.resolveOn("rds-net"));
+    }
+
+    private static DockerHostResolver inContainerResolver(EmulatorConfig config) {
+        ContainerDetector inContainer = mock(ContainerDetector.class);
+        CurrentContainerNetworkResolver currentContainerNetworkResolver =
+                mock(CurrentContainerNetworkResolver.class);
+        when(inContainer.isRunningInContainer()).thenReturn(true);
+        when(currentContainerNetworkResolver.resolveContainerIp()).thenReturn(Optional.of("172.24.0.2"));
+        when(currentContainerNetworkResolver.resolveContainerIpOn("rds-net")).thenReturn(Optional.of("172.30.0.5"));
+        return new DockerHostResolver(config, inContainer, currentContainerNetworkResolver);
+    }
+
+    private static EmulatorConfig config(String hostOverride) {
+        return config(hostOverride, null);
+    }
+
+    private static EmulatorConfig config(String hostOverride, String lambdaDockerHostOverride) {
         EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.LambdaServiceConfig lambda = mock(EmulatorConfig.LambdaServiceConfig.class);
+        when(config.docker()).thenReturn(docker);
         when(config.services()).thenReturn(services);
         when(services.lambda()).thenReturn(lambda);
-        when(lambda.dockerHostOverride()).thenReturn(Optional.ofNullable(dockerHostOverride));
+        when(docker.hostOverride()).thenReturn(Optional.ofNullable(hostOverride));
+        when(lambda.dockerHostOverride()).thenReturn(Optional.ofNullable(lambdaDockerHostOverride));
+        when(config.effectiveDockerHostOverride()).thenCallRealMethod();
         return config;
     }
 }

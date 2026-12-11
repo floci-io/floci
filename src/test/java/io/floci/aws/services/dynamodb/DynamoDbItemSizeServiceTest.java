@@ -1,20 +1,20 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Base64;
 import java.util.List;
@@ -38,7 +38,7 @@ class DynamoDbItemSizeServiceTest {
     @BeforeEach
     void setUp() {
         service = new DynamoDbService(new InMemoryStorage<>());
-        handler = new NativeDynamoDbJsonHandler(service, null, null, new ObjectMapper());
+        handler = new NativeDynamoDbJsonHandler(service, null, null, JacksonConfig.jsonMapper());
         service.createTable(TABLE, List.of(new KeySchemaElement("pk", "HASH")),
                 List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
     }
@@ -205,7 +205,7 @@ class DynamoDbItemSizeServiceTest {
         service.updateItem(TABLE, key("a"), null, "SET b = :s", null,
                 values(":s", stringValue("y")).set(":v", stringValue("h".repeat(MAX_ITEM_SIZE + 300))),
                 "NONE", "c <> :v", REGION, "NONE");
-        assertEquals("y", service.getItem(TABLE, key("a"), REGION).get("b").get("S").asText());
+        assertEquals("y", service.getItem(TABLE, key("a"), REGION).get("b").get("S").asString());
     }
 
     @Test

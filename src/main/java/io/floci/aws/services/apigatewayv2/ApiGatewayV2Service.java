@@ -1,6 +1,5 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
@@ -11,16 +10,17 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
 import io.floci.aws.services.apigatewayv2.model.*;
 import io.floci.aws.services.apigatewayv2.proxy.AwsServiceIntegrationMapper;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
 import io.floci.aws.services.apigatewayv2.proxy.ResponseParameterMapper;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.Collection;
 import java.util.Collections;
@@ -798,12 +798,19 @@ public class ApiGatewayV2Service {
 
         Integration integration = new Integration();
         integration.setIntegrationId(shortId(8));
-        integration.setDescription(integrationDescription(request));
+        integration.setDescription(stringMember(request, "description", "Description"));
         integration.setIntegrationType((String) request.get("integrationType"));
         integration.setIntegrationSubtype(integrationSubtype);
         integration.setCredentialsArn((String) request.get("credentialsArn"));
         integration.setIntegrationUri((String) request.get("integrationUri"));
-        integration.setConnectionType((String) request.get("connectionType"));
+        // AWS defaults an omitted ConnectionType to INTERNET; CloudFormation passes the key with a null value.
+        String connectionType = (String) request.get("connectionType");
+        integration.setConnectionType(connectionType != null ? connectionType : "INTERNET");
+        if ("WEBSOCKET".equals(api.getProtocolType())) { // both members are WebSocket-only in AWS
+            integration.setPassthroughBehavior(stringMember(request, "passthroughBehavior", "PassthroughBehavior"));
+            integration.setContentHandlingStrategy(
+                    stringMember(request, "contentHandlingStrategy", "ContentHandlingStrategy"));
+        }
         integration.setPayloadFormatVersion(payloadFormatVersion);
         integration.setIntegrationMethod((String) request.get("integrationMethod"));
         integration.setTemplateSelectionExpression((String) request.get("templateSelectionExpression"));
@@ -861,6 +868,23 @@ public class ApiGatewayV2Service {
         integrationStore.put(integrationKey(region, apiId, integrationId), resource);
     }
 
+    /** Clears members a CloudFormation update removed; UpdateIntegration keeps a member it is not given. */
+    public void clearIntegrationMembers(String region, String apiId, String integrationId,
+                                        boolean description, boolean passthroughBehavior,
+                                        boolean contentHandlingStrategy) {
+        Integration resource = new Integration(getIntegration(region, apiId, integrationId));
+        if (description) {
+            resource.setDescription(null);
+        }
+        if (passthroughBehavior) {
+            resource.setPassthroughBehavior(null);
+        }
+        if (contentHandlingStrategy) {
+            resource.setContentHandlingStrategy(null);
+        }
+        integrationStore.put(integrationKey(region, apiId, integrationId), resource);
+    }
+
     public Integration updateIntegration(String region, String apiId, String integrationId,
                                          Map<String, Object> request) {
         Integration integration = getIntegration(region, apiId, integrationId);
@@ -881,7 +905,13 @@ public class ApiGatewayV2Service {
                 updatedValue(request, "integrationSubtype", integration.getIntegrationSubtype()),
                 payloadFormatVersion, requestParameters);
 
-        String description = integrationDescription(request);
+        // Description and the WebSocket members are checked before the stored object changes.
+        String description = stringMember(request, "description", "Description");
+        boolean websocket = "WEBSOCKET".equals(getApi(region, apiId).getProtocolType());
+        String passthroughBehavior = websocket
+                ? stringMember(request, "passthroughBehavior", "PassthroughBehavior") : null;
+        String contentHandlingStrategy = websocket
+                ? stringMember(request, "contentHandlingStrategy", "ContentHandlingStrategy") : null;
         if (description != null) {
             integration.setDescription(description);
         }
@@ -890,6 +920,12 @@ public class ApiGatewayV2Service {
         }
         if (request.containsKey("integrationType") && request.get("integrationType") != null) {
             integration.setIntegrationType((String) request.get("integrationType"));
+        }
+        if (passthroughBehavior != null) {
+            integration.setPassthroughBehavior(passthroughBehavior);
+        }
+        if (contentHandlingStrategy != null) {
+            integration.setContentHandlingStrategy(contentHandlingStrategy);
         }
         if (request.get("integrationSubtype") != null) {
             integration.setIntegrationSubtype((String) request.get("integrationSubtype"));
@@ -933,12 +969,12 @@ public class ApiGatewayV2Service {
         return integration;
     }
 
-    private static String integrationDescription(Map<String, Object> request) {
-        Object description = request.get("description");
-        if (description != null && !(description instanceof String)) {
-            throw new AwsException("BadRequestException", "Description must be a string.", 400);
+    private static String stringMember(Map<String, Object> request, String key, String label) {
+        Object value = request.get(key);
+        if (value != null && !(value instanceof String)) {
+            throw new AwsException("BadRequestException", label + " must be a string.", 400);
         }
-        return (String) description;
+        return (String) value;
     }
 
     private static Integration.TlsConfig integrationTlsConfig(Object value) {
@@ -1634,66 +1670,107 @@ public class ApiGatewayV2Service {
                 "Cannot extract apiId from ResourceArn: " + resourceArn, 400);
     }
 
-    public void tagResource(String resourceArn, Map<String, String> tags) {
+    /**
+     * Both tag writes hold the service's monitor and replace the resource's tag map instead of changing it in place,
+     * so {@link #storedTags} and a {@code GetTags} in flight copy a map no writer changes.
+     */
+    public synchronized void tagResource(String resourceArn, Map<String, String> tags) {
         TaggedResource target = parseArn(resourceArn);
         if (target.isVpcLink()) {
             ReservedTags.rejectApiGatewayReservedTagsOnUpdate(tags);
             VpcLink link = getVpcLink(target.region(), target.vpcLinkId());
-            if (tags != null && !tags.isEmpty()) {
-                if (link.getTags() == null) {
-                    link.setTags(new HashMap<>());
-                }
-                link.getTags().putAll(tags);
-            }
+            link.setTags(withTags(link.getTags(), tags));
             vpcLinkStore.put(vpcLinkKey(target.region(), target.vpcLinkId()), link);
             return;
         }
         if (target.isStage()) {
             ReservedTags.rejectApiGatewayReservedTagsOnUpdate(tags);
             Stage stage = getStage(target.region(), target.apiId(), target.stageName());
-            if (tags != null && !tags.isEmpty()) {
-                if (stage.getTags() == null) {
-                    stage.setTags(new HashMap<>());
-                }
-                stage.getTags().putAll(tags);
-            }
+            stage.setTags(withTags(stage.getTags(), tags));
             stageStore.put(stageKey(target.region(), target.apiId(), target.stageName()), stage);
             return;
         }
         Api api = getApi(target.region(), target.apiId());
         ReservedTags.rejectApiGatewayReservedTagsOnUpdate(tags, target.apiId());
-        if (tags != null && !tags.isEmpty()) {
-            if (api.getTags() == null) {
-                api.setTags(new HashMap<>());
-            }
-            api.getTags().putAll(ReservedTags.stripApiGatewayReservedTags(tags));
-        }
+        api.setTags(withTags(api.getTags(), tags == null ? null : ReservedTags.stripApiGatewayReservedTags(tags)));
         apiStore.put(apiKey(target.region(), target.apiId()), api);
     }
 
-    public void untagResource(String resourceArn, List<String> tagKeys) {
+    public synchronized void untagResource(String resourceArn, List<String> tagKeys) {
         TaggedResource target = parseArn(resourceArn);
         if (target.isVpcLink()) {
             VpcLink link = getVpcLink(target.region(), target.vpcLinkId());
-            if (tagKeys != null && link.getTags() != null) {
-                tagKeys.forEach(k -> link.getTags().remove(k));
-            }
+            link.setTags(withoutTags(link.getTags(), tagKeys));
             vpcLinkStore.put(vpcLinkKey(target.region(), target.vpcLinkId()), link);
             return;
         }
         if (target.isStage()) {
             Stage stage = getStage(target.region(), target.apiId(), target.stageName());
-            if (tagKeys != null && stage.getTags() != null) {
-                tagKeys.forEach(k -> stage.getTags().remove(k));
-            }
+            stage.setTags(withoutTags(stage.getTags(), tagKeys));
             stageStore.put(stageKey(target.region(), target.apiId(), target.stageName()), stage);
             return;
         }
         Api api = getApi(target.region(), target.apiId());
-        if (tagKeys != null && api.getTags() != null) {
-            tagKeys.forEach(k -> api.getTags().remove(k));
-        }
+        api.setTags(withoutTags(api.getTags(), tagKeys));
         apiStore.put(apiKey(target.region(), target.apiId()), api);
+    }
+
+    /** A new map of the tags held with those given added; the held map itself when none are given. */
+    private static Map<String, String> withTags(Map<String, String> held, Map<String, String> added) {
+        if (added == null || added.isEmpty()) {
+            return held;
+        }
+        Map<String, String> merged = held == null ? new HashMap<>() : new HashMap<>(held);
+        merged.putAll(added);
+        return merged;
+    }
+
+    /** A new map of the tags held without the keys given; the held map itself when it or the keys are none. */
+    private static Map<String, String> withoutTags(Map<String, String> held, List<String> removed) {
+        if (held == null || removed == null) {
+            return held;
+        }
+        Map<String, String> remaining = new HashMap<>(held);
+        removed.forEach(remaining::remove);
+        return remaining;
+    }
+
+    /**
+     * The tags API Gateway holds on the caller's HTTP or WebSocket API, its stage, or VPC link the ARN names, in the
+     * ARN's Region, the ones {@code GetTags} reads; none for an ARN of another account, of no such resource, or naming
+     * nothing this service holds. The kind is the first segment of the ARN's resource path, as its format names it.
+     * Read in place from each store, no legacy entry moved, under the monitor the tag writes hold.
+     */
+    public synchronized Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no API Gateway resource.
+            return Map.of();
+        }
+        String account = regionResolver.getAccountId();
+        String region = parsed.region();
+        String[] path = parsed.resource().split("/", -1);
+        if (!"apigateway".equals(parsed.service()) || region.isBlank() || path.length < 3 || !path[0].isEmpty()
+                || path[2].isEmpty() || !(parsed.accountId().isEmpty() || parsed.accountId().equals(account))) {
+            return Map.of();
+        }
+        String id = path[2];
+        Optional<Map<String, String>> tags = switch (path[1]) {
+            case "apis" -> AccountAwareStorageBackend.readInAccount(apiStore, account, apiKey(region, id))
+                    .flatMap(api -> path.length == 3 ? Optional.ofNullable(api.getTags())
+                            : path.length == 5 && "stages".equals(path[3]) && !path[4].isEmpty()
+                            ? AccountAwareStorageBackend.readInAccount(stageStore, account,
+                                    stageKey(region, id, path[4])).map(Stage::getTags)
+                            : Optional.empty());
+            case "vpclinks" -> path.length == 3
+                    ? AccountAwareStorageBackend.readInAccount(vpcLinkStore, account, vpcLinkKey(region, id))
+                            .map(VpcLink::getTags)
+                    : Optional.empty();
+            default -> Optional.empty();
+        };
+        return tags.filter(Objects::nonNull).<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
     }
 
     public Map<String, String> getTags(String resourceArn) {

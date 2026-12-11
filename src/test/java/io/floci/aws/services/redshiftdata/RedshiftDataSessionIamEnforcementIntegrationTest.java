@@ -1,6 +1,6 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -18,9 +18,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
-import java.sql.DriverManager;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -68,9 +68,9 @@ class RedshiftDataSessionIamEnforcementIntegrationTest {
     void setup() throws Exception {
         Driver.load();
         String url = "jdbc:h2:mem:" + UUID.randomUUID();
-        when(factory.open(any())).thenAnswer(invocation -> DriverManager.getConnection(url));
+        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
         when(resolver.find(eq("workgroup"), eq(List.of("analytics")), eq("us-east-1"))).thenReturn(Optional.of(WORKGROUP));
-        when(resolver.resolve(any(), any())).thenAnswer(invocation -> {
+        when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
             JsonNode request = invocation.getArgument(0);
             return new RedshiftDataResourceResolver.DatabaseTarget(request.has("WorkgroupName") ? WORKGROUP : CLUSTER,
                     "localhost", 5439, "dev", "admin", "password");

@@ -30,6 +30,7 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String FIFO_STACK = "cfn-sqs-queue-fifo";
     private static final String FIFO_FALSE_STACK = "cfn-sqs-queue-fifo-false";
     private static final String FIFO_NO_VALUE_STACK = "cfn-sqs-queue-fifo-no-value";
+    private static final String POLICY_STACK = "cfn-sqs-queue-policy-malformed";
 
     @Test
     void declaredPropertiesReachTheQueueAndDroppedOnesReturnToTheirDefaults() {
@@ -263,6 +264,31 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
 
         assertFalse(queueAttributes(queueUrl).containsKey("FifoQueue"));
         cloudFormation(FIFO_NO_VALUE_STACK, "DeleteStack", null);
+    }
+
+    @Test
+    void aMalformedQueuePolicyDocumentRollsTheUpdateBackAndKeepsThePolicy() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue"},
+                    "Policy": {
+                      "Type": "AWS::SQS::QueuePolicy",
+                      "Properties": {"Queues": [{"Ref": "Queue"}], "PolicyDocument": "%s"}
+                    }
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        cloudFormation(POLICY_STACK, "CreateStack", template.formatted("{\\\"Statement\\\":[]}"));
+        String queueUrl = XmlParser.extractPairs(describeStacks(POLICY_STACK, "CREATE_COMPLETE"), "Outputs",
+                "OutputKey", "OutputValue").get("QueueUrl");
+
+        cloudFormation(POLICY_STACK, "UpdateStack", template.formatted("{\\\"Statement\\\":["));
+        describeStacks(POLICY_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals("{\"Statement\":[]}", queueAttributes(queueUrl).get("Policy"));
+        cloudFormation(POLICY_STACK, "DeleteStack", null);
     }
 
     private static void cloudFormation(String stack, String action, String templateBody) {

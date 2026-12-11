@@ -1,8 +1,6 @@
 package io.floci.aws.services.aps;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -10,6 +8,8 @@ import io.floci.aws.services.aps.model.PrometheusWorkspace;
 import jakarta.ws.rs.core.HttpHeaders;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 
@@ -30,7 +30,7 @@ class ApsWorkspaceReceiptTest {
             spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
     private final StorageFactory factory = mock(StorageFactory.class);
     private final RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
-    private final ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final HttpHeaders headers = mock(HttpHeaders.class);
 
     @BeforeEach
@@ -71,7 +71,7 @@ class ApsWorkspaceReceiptTest {
         JsonNode initial = (JsonNode) controller.createWorkspace(headers, request).getEntity();
         PrometheusWorkspace receipt = workspaces.get(":CreateWorkspace::" + REGION + "::publication").orElseThrow();
         assertEquals("original", receipt.getAlias());
-        assertEquals("one", initial.path("tags").path("team").asText());
+        assertEquals("one", initial.path("tags").path("team").asString());
         assertEquals("updated", workspaces.scan(key -> key.startsWith(REGION + "::")).getFirst().getAlias());
         JsonNode replay = (JsonNode) controller.createWorkspace(headers, request).getEntity();
         assertEquals(initial, replay);

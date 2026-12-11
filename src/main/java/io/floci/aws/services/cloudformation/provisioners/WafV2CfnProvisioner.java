@@ -1,14 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.WebAcl;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -16,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 @ApplicationScoped
 public class WafV2CfnProvisioner implements CfnResourceProvisioner {
@@ -106,11 +109,14 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         String webAclArn = required(text(resolved, "WebACLArn"), WEB_ACL_ASSOCIATION, "WebACLArn");
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
         String physicalId = resourceArn + "|" + webAclArn;
-        if (!ctx.reusesPriorEntity(physicalId)) {
+        NamedChange change = ctx.changes(WEB_ACL_ASSOCIATION, props, physicalId, resource.getLogicalId(),
+                0, false, UnaryOperator.identity());
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
+        if (!inPlace) {
             wafV2Service.associateWebAcl(webAclArn, resourceArn);
         }
-        resource.setPhysicalId(physicalId);
-        ReplacementCleanup.record(resource, ctx, attributesBefore);
+        resource.setPhysicalId(change.name());
+        ReplacementCleanup.record(resource, ctx, attributesBefore, change.replaces());
     }
 
     /**
@@ -162,7 +168,10 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", LOGGING_CONFIGURATION + " requires LogDestinationConfigs", 400);
         }
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
-        if (ctx.isUpdate() && resourceArn.equals(ctx.priorPhysicalId())) {
+        NamedChange change = ctx.changes(LOGGING_CONFIGURATION, props, resourceArn, resource.getLogicalId(),
+                0, false, UnaryOperator.identity());
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
+        if (inPlace) {
             try {
                 String previous = wafV2Service.getLoggingConfiguration(resourceArn);
                 if (previous == null) {
@@ -180,9 +189,9 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             rejectExistingLoggingConfiguration(resourceArn);
         }
         wafV2Service.putLoggingConfiguration(resourceArn, resolved.toString());
-        resource.setPhysicalId(resourceArn);
+        resource.setPhysicalId(change.name());
         resource.getAttributes().put("ManagedByFirewallManager", "false");
-        ReplacementCleanup.record(resource, ctx, attributesBefore);
+        ReplacementCleanup.record(resource, ctx, attributesBefore, change.replaces());
     }
 
     private void rejectExistingLoggingConfiguration(String resourceArn) {
@@ -328,7 +337,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         List<String> tokenDomains = new ArrayList<>();
         JsonNode tokens = props.path("TokenDomains");
         if (tokens.isArray()) {
-            tokens.forEach(token -> tokenDomains.add(token.asText()));
+            tokens.forEach(token -> tokenDomains.add(JsonNodes.asText(token)));
         }
         acl.setTokenDomains(tokenDomains);
         acl.setTags(tags(props));
@@ -355,7 +364,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", IP_SET + " requires Addresses", 400);
         }
         List<String> addresses = new ArrayList<>();
-        node.forEach(address -> addresses.add(address.asText()));
+        node.forEach(address -> addresses.add(JsonNodes.asText(address)));
         return addresses;
     }
 
@@ -421,7 +430,7 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
 
     private String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private String raw(JsonNode node, String field) {
@@ -429,8 +438,8 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (value.isTextual()) {
-            return value.asText();
+        if (value.isString()) {
+            return JsonNodes.asText(value);
         }
         return value.isEmpty() ? null : value.toString();
     }

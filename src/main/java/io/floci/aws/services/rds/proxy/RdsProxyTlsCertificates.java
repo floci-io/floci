@@ -1,14 +1,16 @@
 package io.floci.aws.services.rds.proxy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.CertificateMetadata;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.config.FlociVersion;
 import io.floci.aws.config.ServerCertificateRenewal;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.acm.CertificateGenerator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
@@ -38,7 +40,7 @@ public class RdsProxyTlsCertificates {
 
     private static final List<String> DEFAULT_SANS = List.of("localhost", "127.0.0.1");
     private static final String METADATA_NAME = "rds-ca.metadata.json";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     private final FlociCertificateAuthority certificateAuthority;
     private final ServerCertificateRenewal renewal;
@@ -109,7 +111,7 @@ public class RdsProxyTlsCertificates {
             if (Files.exists(metadataFile)) {
                 try {
                     sans.addAll(readMetadata(metadataFile));
-                } catch (IOException e) {
+                } catch (IOException | JacksonException e) {
                     LOG.warnv(e, "RDS proxy TLS: invalid SAN metadata at {0}; keeping the CA and using default hosts",
                             metadataFile);
                 }

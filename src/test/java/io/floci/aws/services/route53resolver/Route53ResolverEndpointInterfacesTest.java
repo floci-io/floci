@@ -1,15 +1,16 @@
 package io.floci.aws.services.route53resolver;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.LogCapture;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Arrays;
 import java.util.List;
@@ -38,7 +39,7 @@ class Route53ResolverEndpointInterfacesTest {
 
     private static final String REGION = "us-east-1";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final InMemoryStorage<String, ObjectNode> endpoints = new InMemoryStorage<>();
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final AtomicInteger eniCount = new AtomicInteger();
@@ -111,7 +112,7 @@ class Route53ResolverEndpointInterfacesTest {
         create.start();
         assertTrue(inPut.await(10, TimeUnit.SECONDS));
         // The endpoint is stored; its record, naming the interfaces, is not yet.
-        String id = endpoints.scan(k -> true).getFirst().get("Id").asText();
+        String id = endpoints.scan(k -> true).getFirst().get("Id").asString();
         AtomicReference<Throwable> deleteError = new AtomicReference<>();
         Thread delete = new Thread(() -> {
             try {
@@ -139,7 +140,7 @@ class Route53ResolverEndpointInterfacesTest {
         Route53ResolverService service = service(new InMemoryStorage<>());
         when(ec2.createNetworkInterface(any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(call -> eni());
-        String id = service.createResolverEndpoint(request(), REGION, "000000000000").get("Id").asText();
+        String id = service.createResolverEndpoint(request(), REGION, "000000000000").get("Id").asString();
         doThrow(new AwsException("InvalidParameterValue", "Network interface 'eni-1' is currently in use", 400))
                 .when(ec2).deleteNetworkInterface(REGION, "eni-1");
         doThrow(new AwsException("InvalidNetworkInterfaceID.NotFound", "The network interface ID 'eni-2' does not exist",

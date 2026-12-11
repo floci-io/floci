@@ -1,6 +1,5 @@
 package io.floci.aws.services.mwaa;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -11,7 +10,6 @@ import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
@@ -24,11 +22,13 @@ import io.floci.aws.services.mwaa.proxy.MwaaProxyManager;
 import io.floci.aws.services.mwaa.proxy.MwaaWebProxy;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
 import java.security.SecureRandom;
@@ -38,6 +38,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -989,6 +990,30 @@ public class MwaaService implements TagHandler, VpcDependencyProvider {
     @Override
     public String tagsBodyKey() {
         return "Tags";
+    }
+
+    /**
+     * The tags MWAA holds on the environment the ARN names, read in place in the ARN's account and Region, a
+     * pre-multi-account entry under its bare name included, so reading them leaves the store as it is; empty for any
+     * other ARN, an environment MWAA does not hold, or an ARN naming it other than as MWAA made it.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "airflow")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith("environment/")) {
+            return Map.of();
+        }
+        String name = parsed.resource().substring("environment/".length());
+        String account = parsed.accountId();
+        String region = parsed.region();
+        return AccountAwareStorageBackend.readInAccount(storage, account, environmentKey(region, name))
+                .or(() -> AccountAwareStorageBackend.readInAccount(storage, account, name))
+                .filter(environment -> arn.equals(environment.getArn()))
+                .map(Environment::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
     }
 
     @Override

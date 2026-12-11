@@ -1,25 +1,26 @@
 package io.floci.aws.services.pipes;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.pipes.model.DesiredState;
 import io.floci.aws.services.pipes.model.Pipe;
 import io.floci.aws.services.pipes.model.PipeState;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -41,7 +42,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.PORTS)
 class PipesServiceTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SQS_SOURCE = "arn:aws:sqs:us-east-1:000000000000:source";
     private static final String STANDARD_TARGET = "arn:aws:sqs:us-east-1:000000000000:target";
     private static final String FIFO_TARGET = "arn:aws:sqs:us-east-1:000000000000:target.fifo";
@@ -442,7 +443,7 @@ class PipesServiceTest {
 
     @Test
     void createPipeWithSelfManagedKafkaSourceRequiresTopicParameters() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AwsException ex = assertThrows(AwsException.class, () ->
                 pipesService.createPipe("smk-pipe",
                         "smk://localhost:9092",
@@ -817,6 +818,71 @@ class PipesServiceTest {
     }
 
     @Test
+    void createPipeRejectsAStreamRetryPolicyOutsideTheAwsBoundsWithTheAwsMessages() {
+        assertEquals("[numeric instance is greater than the required maximum (maximum: 10000, found: 10001)]",
+                streamPipeRefused("\"MaximumRetryAttempts\":10001").getMessage());
+        assertEquals("[numeric instance is lower than the required minimum (minimum: -1, found: -2)]",
+                streamPipeRefused("\"MaximumRetryAttempts\":-2").getMessage());
+        assertEquals("[numeric instance is greater than the required maximum (maximum: 604800, found: 604801)]",
+                streamPipeRefused("\"MaximumRecordAgeInSeconds\":604801").getMessage());
+        String belowMinute = "{\"ValidationErrorFields\":[{\"Name\":\"MaximumRecordAgeInSeconds\",\"Message\":"
+                + "\"MaximumRecordAgeInSeconds must be either -1 (forever) or between 60 and 604800 (inclusive)\"}]}";
+        assertEquals(belowMinute, streamPipeRefused("\"MaximumRecordAgeInSeconds\":0").getMessage());
+        assertEquals(belowMinute, streamPipeRefused("\"MaximumRecordAgeInSeconds\":59").getMessage());
+        String notInteger = "[instance type (%s) does not match any allowed primitive type (allowed: [\"integer\"])]";
+        assertEquals(notInteger.formatted("number"), streamPipeRefused("\"MaximumRecordAgeInSeconds\":60.0").getMessage());
+        assertEquals(notInteger.formatted("number"), streamPipeRefused("\"MaximumRetryAttempts\":1e400").getMessage());
+        assertEquals(notInteger.formatted("string"), streamPipeRefused("\"MaximumRetryAttempts\":\"20000\"").getMessage());
+        assertEquals(notInteger.formatted("boolean"), streamPipeRefused("\"MaximumRetryAttempts\":true").getMessage());
+        assertEquals("[numeric instance is greater than the required maximum (maximum: 10000, found: 4294967296)]",
+                streamPipeRefused("\"MaximumRetryAttempts\":4294967296").getMessage(),
+                "a value past an int is not truncated to 0");
+        assertEquals(notInteger.formatted("number"), streamPipeRefused("\"MaximumRetryAttempts\":1.5").getMessage());
+    }
+
+    @Test
+    void createPipeAcceptsTheStreamRetryPolicyBoundsAndUpdatePipeChecksThem() {
+        String source = "arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2024-01-01T00:00:00.000";
+        List<String> policies = List.of("\"MaximumRetryAttempts\":-1,\"MaximumRecordAgeInSeconds\":-1",
+                "\"MaximumRetryAttempts\":10000,\"MaximumRecordAgeInSeconds\":60",
+                "\"MaximumRetryAttempts\":0,\"MaximumRecordAgeInSeconds\":604800");
+        for (int i = 0; i < policies.size(); i++) {
+            String policy = policies.get(i);
+            pipesService.createPipe("ddb-retry-bounds-" + i, source, "arn:aws:sqs:us-east-1:000000000000:target",
+                    "arn:aws:iam::000000000000:role/role", null, null, null,
+                    sourceParameters("{\"DynamoDBStreamParameters\":{" + policy + "}}"), null, null, null, "us-east-1");
+        }
+
+        AwsException ex = assertThrows(AwsException.class, () -> pipesService.updatePipe("ddb-retry-bounds-0", null, null,
+                null, null, null, sourceParameters("{\"DynamoDBStreamParameters\":{\"MaximumRecordAgeInSeconds\":30}}"),
+                null, null, "us-east-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertTrue(ex.getMessage().contains("MaximumRecordAgeInSeconds must be either -1 (forever) or between 60"),
+                ex.getMessage());
+    }
+
+    @Test
+    void createPipeChecksTheRetryPolicyOfAKinesisSourceToo() {
+        AwsException ex = assertThrows(AwsException.class, () -> pipesService.createPipe("kinesis-retry-refused",
+                "arn:aws:kinesis:us-east-1:000000000000:stream/events", "arn:aws:sqs:us-east-1:000000000000:target",
+                "arn:aws:iam::000000000000:role/role", null, null, null,
+                sourceParameters("{\"KinesisStreamParameters\":{\"StartingPosition\":\"TRIM_HORIZON\","
+                        + "\"MaximumRetryAttempts\":10001}}"), null, null, null, "us-east-1"));
+
+        assertEquals("[numeric instance is greater than the required maximum (maximum: 10000, found: 10001)]",
+                ex.getMessage());
+    }
+
+    private AwsException streamPipeRefused(String policy) {
+        AwsException ex = assertThrows(AwsException.class, () -> pipesService.createPipe("ddb-retry-refused",
+                "arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2024-01-01T00:00:00.000",
+                "arn:aws:sqs:us-east-1:000000000000:target", "arn:aws:iam::000000000000:role/role", null, null, null,
+                sourceParameters("{\"DynamoDBStreamParameters\":{" + policy + "}}"), null, null, null, "us-east-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        return ex;
+    }
+
+    @Test
     void createPipeRejectsParallelizationFactorAboveMaximum() {
         AwsException ex = assertThrows(AwsException.class, () ->
                 pipesService.createPipe("pf-too-high",
@@ -956,7 +1022,7 @@ class PipesServiceTest {
                 .getSourceParameters().path("DynamoDBStreamParameters");
         assertEquals(10000, stored.path("MaximumRetryAttempts").asInt());
         assertEquals(604800, stored.path("MaximumRecordAgeInSeconds").asInt());
-        assertEquals("AUTOMATIC_BISECT", stored.path("OnPartialBatchItemFailure").asText());
+        assertEquals("AUTOMATIC_BISECT", stored.path("OnPartialBatchItemFailure").asString());
     }
 
     private Pipe createPipeWithTag(DesiredState desiredState) {
@@ -1056,6 +1122,18 @@ class PipesServiceTest {
         Pipe stored = pipesService.describePipe("sqs-pipe", "us-east-1");
         assertEquals("original", stored.getDescription());
         assertEquals(Map.of("env", "dev", "team", "a"), stored.getTags());
+    }
+
+    @Test
+    void updatePipeThatLeavesThePipeRunningDoesNotStopItsPolling() {
+        Pipe pipe = createPipeWithTag(DesiredState.RUNNING);
+
+        pipesService.updatePipe("sqs-pipe", null, null, "new description", null, null, null, null, null, "us-east-1");
+        pipesService.updatePipe("sqs-pipe", null, null, null, DesiredState.RUNNING, null, null, null, null, "us-east-1");
+
+        Mockito.verify(poller, Mockito.never()).stopPolling(Mockito.any());
+        assertEquals(PipeState.RUNNING, pipesService.describePipe("sqs-pipe", "us-east-1").getCurrentState());
+        assertEquals(pipe.getArn(), pipesService.describePipe("sqs-pipe", "us-east-1").getArn());
     }
 
     @Test

@@ -2,9 +2,10 @@ package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -212,9 +213,9 @@ class KmsRotationConcurrencyServiceTest {
         }
 
         @Override
-        public void putAllAtomically(Map<String, KmsKey> entries) {
-            entries.forEach(this::pausePublication);
-            super.putAllAtomically(entries);
+        public void apply(StorageBatch<String, KmsKey> batch) {
+            batch.puts().forEach(this::pausePublication);
+            super.apply(batch);
         }
 
         private void pausePublication(String name, KmsKey key) {

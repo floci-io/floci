@@ -1,8 +1,7 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.route53.Route53Service;
 import io.floci.aws.services.ses.model.AccountSuppressionAttributes;
@@ -18,6 +17,8 @@ import io.floci.aws.services.ses.model.SentEmail;
 import io.floci.aws.services.ses.model.SuppressedDestination;
 import io.floci.aws.services.ses.model.Tenant;
 import io.floci.aws.services.ses.model.TenantResourceAssociation;
+import io.floci.core.storage.InMemoryStorage;
+import tools.jackson.databind.ObjectMapper;
 
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -54,7 +55,7 @@ final class SesServiceTestBuilder {
     // Route53Service as "DNS lookup disabled" for DKIM record checks. Tests that exercise the lookup
     // opt in via route53Service(...).
     private Route53Service route53Service = null;
-    private ObjectMapper objectMapper = new ObjectMapper();
+    private ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private Clock clock = Clock.systemUTC();
     // Built by build(); exposed so tests can reach the domain services directly now that the facade
     // no longer forwards their operations.

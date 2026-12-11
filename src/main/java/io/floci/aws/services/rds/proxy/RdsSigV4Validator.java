@@ -1,8 +1,8 @@
 package io.floci.aws.services.rds.proxy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
@@ -29,7 +29,7 @@ public class RdsSigV4Validator {
 
     private static final Logger LOG = Logger.getLogger(RdsSigV4Validator.class);
 
-    private static final IamPolicyEvaluator POLICY_EVALUATOR = new IamPolicyEvaluator(new ObjectMapper());
+    private static final IamPolicyEvaluator POLICY_EVALUATOR = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
     private final IamService iamService;
     private final SigV4RequestValidator requestValidator;
@@ -102,7 +102,8 @@ public class RdsSigV4Validator {
             return !enforcementEnabled.getAsBoolean()
                     || isAllowedToConnect(credential[0], clientUsername, binding);
         } catch (Exception e) {
-            LOG.debugv("RDS IAM token validation error: {0}", e.getMessage());
+            LOG.debugv("RDS IAM token validation error: {0}",
+                    SigV4RequestValidator.sanitizeForLog(e.getMessage()));
             return false;
         }
     }
@@ -124,9 +125,9 @@ public class RdsSigV4Validator {
         if (decision != IamPolicyEvaluator.SimulationDecision.ALLOWED) {
             LOG.warnv("Failed to authorize the connection request for user {0} because the IAM policy "
                             + "assumed by the caller ''{1}'' is not authorized to perform rds-db:connect on {2}",
-                    sanitizeForLog(dbUser),
-                    iamService.resolveCallerArn(accessKeyId).orElse(sanitizeForLog(accessKeyId)),
-                    sanitizeForLog(resource));
+                    SigV4RequestValidator.sanitizeForLog(dbUser),
+                    iamService.resolveCallerArn(accessKeyId).orElse(SigV4RequestValidator.sanitizeForLog(accessKeyId)),
+                    SigV4RequestValidator.sanitizeForLog(resource));
             return false;
         }
         return true;
@@ -144,14 +145,5 @@ public class RdsSigV4Validator {
         }
         String[] parts = credential.split("/");
         return parts.length >= 5 ? parts : null;
-    }
-
-    /**
-     * Kept here, not only in SigV4RequestValidator, because RdsSigV4ValidatorTest reflects
-     * on this exact declared method to verify log-injection protection at this class's own
-     * entry point.
-     */
-    private static String sanitizeForLog(String value) {
-        return value == null ? null : value.replaceAll("\\p{Cntrl}", "");
     }
 }

@@ -1,11 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.NullNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.PropertyChange;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.NullNode;
 
 import java.util.List;
 import java.util.Map;
@@ -25,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class PropertyChangesTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static JsonNode json(String json) {
         try {
@@ -160,7 +161,7 @@ class PropertyChangesTest {
         PropertyChange change = changes.byName().get("A");
         assertEquals(Kind.ADDED, change.kind());
         assertNull(change.prior(), "not declared before, so no prior node");
-        assertEquals("v", change.current().asText());
+        assertEquals("v", change.current().asString());
     }
 
     @Test
@@ -170,7 +171,7 @@ class PropertyChangesTest {
 
         PropertyChange change = changes.byName().get("A");
         assertEquals(Kind.CHANGED, change.kind());
-        assertEquals("v", change.prior().asText());
+        assertEquals("v", change.prior().asString());
         assertSame(current.get("A"), change.current());
         assertTrue(change.current().isNull());
     }

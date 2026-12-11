@@ -8,7 +8,6 @@ import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ecr.model.AuthorizationData;
 import io.floci.aws.services.ecr.model.Image;
 import io.floci.aws.services.ecr.model.ImageDetail;
@@ -22,6 +21,7 @@ import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -500,6 +500,20 @@ class EcrServiceTest {
         assertEquals("ServerException",
                 assertThrows(AwsException.class,
                         () -> service.batchDeleteImage(REPO, List.of(), null, REGION)).getErrorCode());
+    }
+
+    /**
+     * The archived statuses are answered from what Floci stores, so a registry that cannot start cannot
+     * change them: a sweep for archived images is empty whether or not Docker is reachable.
+     */
+    @Test
+    void archivedImageStatusAnswersEmptyWhenRegistryIsUnavailable() {
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+        when(registryManager.tryEnsureStarted()).thenReturn(false);
+
+        assertTrue(service.listImages(REPO, null, REGION, null, null, null, "ARCHIVED").items().isEmpty());
+        assertTrue(service.describeImages(REPO, null, null, REGION, null, "ACTIVATING", null, null)
+                .imageDetails().isEmpty());
     }
 
     @Test

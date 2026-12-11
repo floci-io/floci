@@ -1,6 +1,5 @@
 package io.floci.aws.services.neptune;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -8,7 +7,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.neptune.container.NeptuneContainerHandle;
 import io.floci.aws.services.neptune.container.NeptuneContainerManager;
@@ -18,9 +16,11 @@ import io.floci.aws.services.neptune.model.NeptuneDbType;
 import io.floci.aws.services.neptune.model.NeptuneInstance;
 import io.floci.aws.services.neptune.model.NeptuneInstanceSettings;
 import io.floci.aws.services.neptune.proxy.NeptuneProxyManager;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;

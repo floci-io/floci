@@ -1,11 +1,13 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -25,7 +27,7 @@ import java.util.function.Consumer;
 public final class CfnRollback {
 
     private static final Logger LOG = Logger.getLogger(CfnRollback.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * Marks a resource whose backing entity this stack created. {@code CloudFormationService} reads
@@ -172,6 +174,20 @@ public final class CfnRollback {
     public static final String DASHBOARD_UPDATE_SNAPSHOT_ATTR = "__FlociDashboardUpdateSnapshot";
 
     /**
+     * The OTel enrichment filters an in-place update replaced, or the fact that it wrote none, so a failed stack
+     * update can put them back. Written and spent by {@code CloudWatchOTelEnrichmentCfnProvisioner}.
+     */
+    public static final String OTEL_ENRICHMENT_UPDATE_SNAPSHOT_ATTR = "__FlociOTelEnrichmentUpdateSnapshot";
+
+    /**
+     * The configuration an in-place update replaced the selections of, so a failed stack update can put them back; an
+     * update that wrote nothing keeps none. Written and spent by
+     * {@code CloudWatchResourceMetricsConfigurationCfnProvisioner}.
+     */
+    public static final String RESOURCE_METRICS_CONFIGURATION_UPDATE_SNAPSHOT_ATTR =
+            "__FlociResourceMetricsConfigurationUpdateSnapshot";
+
+    /**
      * The tags an EKS cluster carried before an in-place update changed them, so a failed stack
      * update can put them back. Written and spent by {@code EksCfnProvisioner}.
      */
@@ -231,12 +247,26 @@ public final class CfnRollback {
     public static final String S3_BUCKET_UPDATE_SNAPSHOT_ATTR = "__FlociS3BucketUpdateSnapshot";
 
     /**
+     * The tags, image tag mutability, scan-on-push setting, lifecycle policy and repository policy an
+     * ECR repository carried before an in-place update changed them, so a failed stack update can put
+     * them back. Written and spent by {@code EcrCfnProvisioner}.
+     */
+    public static final String ECR_REPOSITORY_UPDATE_SNAPSHOT_ATTR = "__FlociEcrRepositoryUpdateSnapshot";
+
+    /**
      * Holds the description, event pattern and retention an EventBridge archive carried before an
      * in-place update changed them, so a failed stack update can put them back. Written by
      * {@code EventsArchiveCfnProvisioner} before its update call and spent by its
      * {@code rollbackUpdate}.
      */
     public static final String ARCHIVE_UPDATE_SNAPSHOT_ATTR = "__FlociArchiveUpdateSnapshot";
+
+    /**
+     * The physical id and the {@code Id} and {@code Data} attributes a wait condition or its handle had before an
+     * update gave it new ones, so a failed stack update can put them back. Written and spent by
+     * {@code WaitConditionCfnProvisioner}.
+     */
+    public static final String WAIT_CONDITION_UPDATE_SNAPSHOT_ATTR = "__FlociWaitConditionUpdateSnapshot";
 
     /**
      * Holds the connection, endpoint, method, description and rate limit an EventBridge API
@@ -630,7 +660,7 @@ public final class CfnRollback {
         }
         try {
             return MAPPER.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the update snapshot " + snapshotAttr + " for "
                     + resource.getLogicalId(), e);
         }
@@ -639,7 +669,7 @@ public final class CfnRollback {
     /** A snapshotted string, or null when the field is absent or JSON null. */
     public static String snapshotText(JsonNode snapshot, String field) {
         JsonNode value = snapshot.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     /**
@@ -659,7 +689,7 @@ public final class CfnRollback {
     /** The tag keys {@link #putTagSnapshot} recorded as managed by the update. */
     public static List<String> snapshotTagKeys(JsonNode snapshot) {
         List<String> keys = new ArrayList<>();
-        snapshot.path("tagKeys").forEach(key -> keys.add(key.asText()));
+        snapshot.path("tagKeys").forEach(key -> keys.add(JsonNodes.asText(key)));
         return keys;
     }
 
@@ -681,7 +711,7 @@ public final class CfnRollback {
     /** The tags {@link #putTagSnapshot} recorded, which are what the rollback puts back. */
     public static Map<String, String> snapshotTags(JsonNode snapshot) {
         Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().textValue()));
+        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().stringValue(null)));
         return tags;
     }
 
@@ -700,8 +730,8 @@ public final class CfnRollback {
         }
         // Deleted before the resource names the prior id again, so a failed delete leaves the
         // resource naming the created entity and deleting the stack still removes it.
-        deleteInRegion.accept(createdId, snapshot.path("region").asText());
-        String priorId = snapshot.path("priorId").asText();
+        deleteInRegion.accept(createdId, JsonNodes.asText(snapshot.path("region")));
+        String priorId = JsonNodes.asText(snapshot.path("priorId"));
         resource.setPhysicalId(priorId);
         if (idAttribute != null) {
             resource.getAttributes().put(idAttribute, priorId);

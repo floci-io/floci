@@ -52,7 +52,7 @@ class IamActionRegistryTest {
      * {@code lambda:InvokeFunction}), read by the vendored request resources ({@code DescribeRepositories}, and
      * {@code DescribeDomain} and {@code GetAnalyzer} from their paths), or none, AWS authorizing its action on no
      * resource type ({@code ListDomainNames}). One AWS checks on a resource Floci does not read stays unmapped
-     * ({@code GetEnvironment}), as does a request matching no route.
+     * ({@code GetThingShadow}, which IoT Data signs as {@code iotdata}), as does a request matching no route.
      */
     @Test
     void aRouteIsCheckedAsItsOperationWhenFlociChecksItAsAwsDoes() throws IOException {
@@ -65,8 +65,8 @@ class IamActionRegistryTest {
                    "accessanalyzer": {"credentialScope": "access-analyzer", "operations": {
                      "GetAnalyzer": {"method": "GET", "requestUri": "/unmapped/analyzer/{analyzerName}"}
                    }},
-                   "mwaa": {"credentialScope": "airflow", "operations": {
-                     "GetEnvironment": {"method": "GET", "requestUri": "/unmapped/environments/{Name}"}
+                   "iot-data": {"credentialScope": "iotdata", "operations": {
+                     "GetThingShadow": {"method": "GET", "requestUri": "/unmapped/things/{thingName}/shadow"}
                    }},
                    "ecr": {"credentialScope": "ecr", "operations": {
                      "DescribeRepositories": {"method": "GET", "requestUri": "/unmapped/repositories"}
@@ -81,7 +81,7 @@ class IamActionRegistryTest {
         assertEquals("es:DescribeDomain", routed.resolveRoute("es", mockCtx("GET", "/unmapped/domain/logs", none, null, "")));
         assertEquals("access-analyzer:GetAnalyzer", routed.resolveRoute("access-analyzer",
                 mockCtx("GET", "/unmapped/analyzer/a", none, null, "")));
-        assertNull(routed.resolveRoute("airflow", mockCtx("GET", "/unmapped/environments/e", none, null, "")));
+        assertNull(routed.resolveRoute("iotdata", mockCtx("GET", "/unmapped/things/t/shadow", none, null, "")));
         assertNull(routed.resolveRoute("es", mockCtx("GET", "/other/domain", none, null, "")));
         assertNull(routed.resolveRoute("other", mockCtx("GET", "/unmapped/domain", none, null, "")));
         assertEquals("lambda:InvokeFunction", routed.resolveRoute("lambda",
@@ -505,8 +505,9 @@ class IamActionRegistryTest {
     /**
      * SES v2 is routed by its vendored model, every route checked as its operation's action by the route coverage
      * test: a route names its whole path, not one below it. {@code ListConfigurationSets} is
-     * {@code POST /v2/email/list-configuration-sets} there; the {@code GET /v2/email/configuration-sets} an SDK built
-     * before the model moved it still sends matches no route, so it is not checked.
+     * {@code POST /v2/email/list-configuration-sets} there, and the {@code GET /v2/email/configuration-sets} an SDK
+     * built before the model moved it sends is its alternative, checked as the same action, as
+     * {@code GET /v2/email/identities} is of {@code ListEmailIdentities}.
      */
     @Test
     void sesV2IsRoutedByItsModelsWholePaths() {
@@ -519,8 +520,11 @@ class IamActionRegistryTest {
         assertNull(registry.resolve("ses",
                 mockCtx("GET", "/v2/email/configuration-sets/my-set/unknown", new MultivaluedHashMap<>(),
                         MediaType.APPLICATION_JSON_TYPE, "{}")));
-        assertNull(registry.resolve("ses",
+        assertEquals("ses:ListConfigurationSets", registry.resolve("ses",
                 mockCtx("GET", "/v2/email/configuration-sets", new MultivaluedHashMap<>(),
+                        MediaType.APPLICATION_JSON_TYPE, "{}")));
+        assertEquals("ses:ListEmailIdentities", registry.resolve("ses",
+                mockCtx("GET", "/v2/email/identities", new MultivaluedHashMap<>(),
                         MediaType.APPLICATION_JSON_TYPE, "{}")));
     }
 
@@ -926,6 +930,8 @@ class IamActionRegistryTest {
         }
         // s3:DeleteBucketTagging is not an IAM action; AWS checks DeleteBucketTagging as PutBucketTagging.
         assertEquals("s3:PutBucketTagging", s3Action("DELETE", "/bucket", "tagging"));
+        assertEquals("s3:PutBucketAbac", s3Action("PUT", "/bucket", "abac"));
+        assertEquals("s3:GetBucketAbac", s3Action("GET", "/bucket", "abac"));
     }
 
     @Test

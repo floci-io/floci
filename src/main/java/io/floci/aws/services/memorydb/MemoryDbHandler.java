@@ -1,12 +1,9 @@
 package io.floci.aws.services.memorydb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJson11Controller;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.memorydb.model.Acl;
 import io.floci.aws.services.memorydb.model.AuthMode;
 import io.floci.aws.services.memorydb.model.Cluster;
@@ -15,6 +12,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -79,12 +80,12 @@ public class MemoryDbHandler {
         spec.setDescription(text(request, "Description"));
         spec.setNodeType(text(request, "NodeType"));
         if (request.hasNonNull("NumShards")) {
-            spec.setNumberOfShards(request.get("NumShards").asInt());
+            spec.setNumberOfShards(JsonNodes.asInt(request.get("NumShards"), 0));
         }
         spec.setEngine(text(request, "Engine"));
         spec.setEngineVersion(text(request, "EngineVersion"));
         spec.setAclName(text(request, "ACLName"));
-        spec.setTlsEnabled(request.path("TLSEnabled").asBoolean(false));
+        spec.setTlsEnabled(JsonNodes.asBoolean(request.path("TLSEnabled"), false));
         spec.setTags(parseTags(request.path("Tags")));
         Cluster created = service.createCluster(spec, region);
         ObjectNode response = objectMapper.createObjectNode();
@@ -185,7 +186,7 @@ public class MemoryDbHandler {
 
     private Response handleUntagResource(JsonNode request) {
         List<String> keys = new ArrayList<>();
-        request.path("TagKeys").forEach(k -> keys.add(k.asText()));
+        request.path("TagKeys").forEach(k -> keys.add(JsonNodes.asText(k)));
         Map<String, String> tags = service.untagResource(text(request, "ResourceArn"), keys);
         return Response.ok(tagListResponse(tags)).build();
     }
@@ -269,7 +270,7 @@ public class MemoryDbHandler {
     // ──────────────────────────── Parsing ────────────────────────────
 
     private AuthMode parseAuthMode(JsonNode authNode) {
-        String type = authNode.path("Type").asText(null);
+        String type = JsonNodes.asText(authNode.path("Type"), null);
         if (type == null || type.isBlank()) {
             return null;
         }
@@ -288,7 +289,7 @@ public class MemoryDbHandler {
         List<String> values = new ArrayList<>();
         if (node != null && node.isArray()) {
             node.forEach(n -> {
-                String value = n.asText(null);
+                String value = JsonNodes.asText(n, null);
                 if (value != null) {
                     values.add(value);
                 }
@@ -301,9 +302,9 @@ public class MemoryDbHandler {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode != null && tagsNode.isArray()) {
             for (JsonNode tag : tagsNode) {
-                String key = tag.path("Key").asText(null);
+                String key = JsonNodes.asText(tag.path("Key"), null);
                 if (key != null) {
-                    tags.put(key, tag.path("Value").asText(null));
+                    tags.put(key, JsonNodes.asText(tag.path("Value"), null));
                 }
             }
         }
@@ -312,6 +313,6 @@ public class MemoryDbHandler {
 
     private String text(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : node.asText(null);
+        return node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node, null);
     }
 }

@@ -1,23 +1,32 @@
 #!/usr/bin/env python3
-"""Vendor which request members a Route 53 condition key composes into tools/aws/sources/route53-condition-keys.json,
-a source of the request condition key table.
+"""Vendor which request members a Route 53 condition key is read from into
+tools/aws/sources/route53-condition-keys.json, a source of the request condition key table.
 
 AWS's Service Reference gives AssociateVPCWithHostedZone, DisassociateVPCFromHostedZone, ListHostedZonesByVPC,
-CreateHostedZone, CreateVPCAssociationAuthorization and DeleteVPCAssociationAuthorization the key `route53:VPCs`
-without saying where a request carries it, or in what form, and botocore does not say it either. Route 53's developer
-guide does, in its table of the condition keys Route 53 defines:
+CreateHostedZone, CreateVPCAssociationAuthorization and DeleteVPCAssociationAuthorization the key `route53:VPCs`, and
+ChangeResourceRecordSets `route53:ChangeResourceRecordSetsActions`, `...NormalizedRecordNames` and `...RecordTypes`,
+without saying where a request carries them, or in what form, and botocore does not say it either. Route 53's
+developer guide does, in its table of the condition keys Route 53 defines:
 
     route53:VPCs    AssociateVPCWithHostedZone DisassociateVPCFromHostedZone ListHostedZonesByVPC CreateHostedZone
                     CreateVPCAssociationAuthorization DeleteVPCAssociationAuthorization    Multi-valued
                     Represents a list of VPCs in the request of AssociateVPCWithHostedZone, ..., in the format of
                     "VPCId=<vpc-id>,VPCRegion=<region>
+    route53:ChangeResourceRecordSetsRecordTypes    ChangeResourceRecordSets    Multi-valued
+                    Represents a list of DNS record types in the request of ChangeResourceRecordSets. ...
 
     https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html
 
-This script copies the row of each key the table gives in a format of request members, `<Member>=<value>` pairs, as
-it stands, with the operations it names and the members of its format, in order. A row giving no such format is not
-read here. Nothing in the output is written by hand; regen_request_condition_keys.py reads it to give the table each
-key as its format composes those members of each operation's request.
+This script copies the row of each key the table gives in one of two forms, as it stands, with the operations it
+names:
+
+- In a format of request members, `<Member>=<value>` pairs, with the members of its format, in order.
+- As "a list of <things> in the request of <operation>", with the member those words name: the last of them, a plural,
+  in the singular (`DNS record types`, a request's `type`), which regen_request_condition_keys.py reads, letter case
+  aside, as the one member of that name the operation's request carries, at any depth.
+
+A row in neither form is not read here. Nothing in the output is written by hand; regen_request_condition_keys.py reads
+it to give the table each key as those members of each operation's request carry it.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_route53_conditions.py           # rewrite the vendored file from the page
@@ -42,6 +51,10 @@ OUTPUT = REPO_ROOT / "tools/aws/sources/route53-condition-keys.json"
 HEADER = ["Route 53 Condition Key", "API operations", "Value type", "Description"]
 # A description giving the key's value in a format of request members.
 FORMAT_RE = re.compile(r'\bin the format of "?(?P<format>[A-Za-z]+=<[a-z-]+>(?:,[A-Za-z]+=<[a-z-]+>)+)')
+# A description giving the key's values as a list of a member's values in one operation's request, the member named by
+# the last word, a plural.
+LIST_RE = re.compile(r"^Represents a list of (?:[A-Za-z]+ )*(?P<member>[a-z]+)s in the request of "
+                     r"(?P<operation>[A-Z][A-Za-z]+) ?\.")
 MEMBER_RE = re.compile(r"(?P<member>[A-Za-z]+)=<[a-z-]+>")
 KEY_RE = re.compile(r"^route53:[A-Za-z]+$")
 OPERATION_RE = re.compile(r"^[A-Z][A-Za-z]+$")
@@ -71,25 +84,34 @@ def key_rows(page: str) -> list[list[str]]:
 def build(fetch) -> dict:
     keys = []
     for key, operations, value_type, description in key_rows(fetch(PAGE)):
-        found = FORMAT_RE.search(description)
-        if found is None:
+        found, listed = FORMAT_RE.search(description), LIST_RE.match(description)
+        if found is None and listed is None:
             continue
         named = operations.split()
         if not named or not all(OPERATION_RE.match(name) for name in named):
             raise ValueError(f"{PAGE} names {key}'s operations as '{operations}': its layout changed")
-        keys.append({"key": key, "operations": named, "format": found.group("format"),
-                     "members": MEMBER_RE.findall(found.group("format")), "valueType": value_type,
+        if found is not None:
+            keys.append({"key": key, "operations": named, "format": found.group("format"),
+                         "members": MEMBER_RE.findall(found.group("format")), "valueType": value_type,
+                         "row": description})
+            continue
+        if named != [listed.group("operation")]:
+            raise ValueError(f"{PAGE} names {key}'s operations as '{operations}' and its request as "
+                             f"{listed.group('operation')}'s: its layout changed")
+        keys.append({"key": key, "operations": named, "member": listed.group("member"), "valueType": value_type,
                      "row": description})
     if not keys:
-        raise ValueError(f"{PAGE} gives no key in a format of request members: its layout changed")
+        raise ValueError(f"{PAGE} gives no key in a format of request members, nor as a list in a request: its "
+                         f"layout changed")
     return {
         "_source": {
             "page": PAGE,
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each Route 53 key whose row of the page's table of condition keys gives its value in a format of "
-                    "request members, with the operations the row names, the format and its members in order, and "
-                    "the row's description, copied as it stands.",
+                    "request members, with the format and its members in order, or as a list of a member's values in "
+                    "the request of an operation, with the member its words name, each with the operations the row "
+                    "names and the row's description, copied as it stands.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
     }

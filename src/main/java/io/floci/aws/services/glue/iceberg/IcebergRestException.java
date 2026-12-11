@@ -7,6 +7,8 @@ package io.floci.aws.services.glue.iceberg;
  */
 public final class IcebergRestException extends RuntimeException {
 
+    static final String NO_SUCH_TABLE = "NoSuchTableException";
+
     private final int code;
     private final String type;
 
@@ -33,7 +35,7 @@ public final class IcebergRestException extends RuntimeException {
     }
 
     static IcebergRestException noSuchTable(String namespace, String table) {
-        return new IcebergRestException(404, "NoSuchTableException",
+        return new IcebergRestException(404, NO_SUCH_TABLE,
                 "Table does not exist: " + namespace + "." + table);
     }
 

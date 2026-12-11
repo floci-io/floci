@@ -5,6 +5,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.testing.SqsQueueAssertions.assertQueueAbsent;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -105,17 +106,5 @@ class CloudFormationCircularDependencyIntegrationTest {
                 .formParam("StackName", stackName)
                 .post("/");
         }
-    }
-
-    private static void assertQueueAbsent(String queueName) {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "GetQueueUrl")
-            .formParam("QueueName", queueName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
     }
 }

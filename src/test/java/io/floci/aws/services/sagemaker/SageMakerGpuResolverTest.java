@@ -2,18 +2,22 @@ package io.floci.aws.services.sagemaker;
 
 import com.github.dockerjava.api.model.DeviceRequest;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.SageMakerServiceConfig.GpuRequestMode;
+import io.floci.aws.config.EmulatorConfig.GpuRequestMode;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -150,6 +154,37 @@ class SageMakerGpuResolverTest {
         assertTrue(thrown.getMessage().contains("devices is empty"), thrown.getMessage());
     }
 
+    @Test
+    void geospatialNotebookTypeIsNotAGpuFamily() {
+        Fixture fixture = new Fixture(true, GpuRequestMode.CDI, List.of(UUID_A));
+
+        // Starts with ml.g but is the geospatial notebook type, not a g family, so it is an
+        // unlisted CPU type rather than a GPU type to refuse.
+        assertFalse(SageMakerInstanceTypeCatalog.isAcceleratorFamily("ml.geospatial.interactive"));
+        assertEquals(List.of(), fixture.resolve("ml.geospatial.interactive", 1).deviceRequests());
+    }
+
+    @Test
+    void acceleratorFamilyNeedsTheMlPrefixAndExactSpelling() {
+        assertTrue(SageMakerInstanceTypeCatalog.isAcceleratorFamily(" ml.g5.xlarge "));
+        assertFalse(SageMakerInstanceTypeCatalog.isAcceleratorFamily("g5.xlarge"));
+        assertFalse(SageMakerInstanceTypeCatalog.isAcceleratorFamily("ML.G5.XLARGE"));
+        assertFalse(SageMakerInstanceTypeCatalog.isAcceleratorFamily("ml."));
+        assertFalse(SageMakerInstanceTypeCatalog.isAcceleratorFamily(" "));
+        assertFalse(SageMakerInstanceTypeCatalog.isAcceleratorFamily(null));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "g4dn.xlarge, true", "g5.xlarge, true", "g6e.2xlarge, true", "gr6.4xlarge, true",
+            "p3dn.24xlarge, true", "p5en.48xlarge, true", "p6-b200.48xlarge, true",
+            "inf2.xlarge, true", "trn1n.32xlarge, true",
+            "m5.large, false", "t3.medium, false", "c7i.12xlarge, false", "i3.large, false"})
+    void sageMakerAndEc2AgreeOnTheAcceleratorFamilies(String ec2Type, boolean accelerated) {
+        assertEquals(accelerated, Ec2InstanceTypeCatalog.isAcceleratorFamily(ec2Type), ec2Type);
+        assertEquals(accelerated, SageMakerInstanceTypeCatalog.isAcceleratorFamily("ml." + ec2Type), "ml." + ec2Type);
+    }
+
     /** Wires a real ContainerBuilder so the assertions see the request actually built. */
     private static final class Fixture {
         private final SageMakerGpuResolver resolver;
@@ -160,8 +195,7 @@ class SageMakerGpuResolverTest {
             EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
             EmulatorConfig.SageMakerServiceConfig sagemaker =
                     mock(EmulatorConfig.SageMakerServiceConfig.class);
-            EmulatorConfig.SageMakerServiceConfig.GpuConfig gpu =
-                    mock(EmulatorConfig.SageMakerServiceConfig.GpuConfig.class);
+            EmulatorConfig.GpuConfig gpu = mock(EmulatorConfig.GpuConfig.class);
             EmulatorConfig.DockerConfig docker = mock(EmulatorConfig.DockerConfig.class);
 
             when(config.services()).thenReturn(services);

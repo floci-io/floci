@@ -1,16 +1,17 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.time.Clock;
@@ -31,7 +32,7 @@ import static org.mockito.Mockito.*;
 class RedshiftDataIdempotencyStoreTest {
 
     private static final Instant START = Instant.parse("2026-10-23T00:00:00Z");
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void expirySweepDoesNotRewriteTheFileForEveryReceipt(@TempDir Path directory) {
@@ -49,7 +50,7 @@ class RedshiftDataIdempotencyStoreTest {
         assertTrue(backend.scanAllAccountEntries(key -> true).isEmpty());
         verify(delegate, never()).delete(any());
         verify(delegate, never()).flush();
-        verify(delegate, times(1)).deleteAllAtomically(any());
+        verify(delegate, times(1)).apply(any());
     }
 
     @Test
@@ -77,7 +78,7 @@ class RedshiftDataIdempotencyStoreTest {
                 release.countDown();
             }
             sweep.get(5, TimeUnit.SECONDS);
-            assertEquals("replacement", later.find(scope).response.path("Id").asText());
+            assertEquals("replacement", later.find(scope).response.path("Id").asString());
         }
     }
 
@@ -89,7 +90,7 @@ class RedshiftDataIdempotencyStoreTest {
         RedshiftDataIdempotencyStore.Scope scope = scope("000000000000", "us-east-1", "ExecuteStatement", "token");
         initial.put(scope, mapper.createObjectNode().put("Id", "original"));
         RedshiftDataIdempotencyStore later = store(backend, START.plus(Duration.ofHours(8)).minusNanos(1));
-        assertEquals("original", later.find(scope).response.path("Id").asText());
+        assertEquals("original", later.find(scope).response.path("Id").asString());
         assertEquals(START.plus(Duration.ofHours(8)), later.find(scope).expiresAt);
         assertNull(store(backend, START.plus(Duration.ofHours(8))).find(scope));
     }
@@ -101,9 +102,9 @@ class RedshiftDataIdempotencyStoreTest {
         ObjectNode response = mapper.createObjectNode().put("Id", "original");
         store.put(original, response);
         response.put("Id", "mutated");
-        assertEquals("original", store.find(original).response.path("Id").asText());
+        assertEquals("original", store.find(original).response.path("Id").asString());
         store.find(original).response.put("Id", "mutated-read");
-        assertEquals("original", store.find(original).response.path("Id").asText());
+        assertEquals("original", store.find(original).response.path("Id").asString());
         assertNull(store.find(scope("111111111111", "us-east-1", "ExecuteStatement", "x:y/ z")));
         assertNull(store.find(scope("000000000000", "eu-west-1", "ExecuteStatement", "x:y/ z")));
         assertNull(store.find(scope("000000000000", "us-east-1", "BatchExecuteStatement", "x:y/ z")));
@@ -143,7 +144,7 @@ class RedshiftDataIdempotencyStoreTest {
         assertNull(original.find(scope));
         original.put(scope, mapper.createObjectNode().put("Id", "persisted").put("CreatedAt", 123.25));
         RedshiftDataIdempotencyStore reopened = store(persistent(file), START.plusSeconds(60));
-        assertEquals("persisted", reopened.find(scope).response.path("Id").asText());
+        assertEquals("persisted", reopened.find(scope).response.path("Id").asString());
         assertEquals(123.25, reopened.find(scope).response.path("CreatedAt").asDouble());
         assertEquals(START.plus(Duration.ofHours(8)), reopened.find(scope).expiresAt);
     }
@@ -164,7 +165,7 @@ class RedshiftDataIdempotencyStoreTest {
         reopened.load();
         try {
             assertEquals("persisted", store(new AccountAwareStorageBackend<>(reopened, null, "000000000000"), START)
-                    .find(scope).response.path("Id").asText());
+                    .find(scope).response.path("Id").asString());
         } finally {
             StorageTestBackends.close(reopened);
         }

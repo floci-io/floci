@@ -1,7 +1,6 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.glue.GlueCatalogService;
 import io.floci.aws.services.s3tables.S3TablesService;
@@ -16,6 +15,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.util.List;
@@ -61,7 +61,7 @@ class GlueIcebergS3TablesRestIntegrationTest {
     @BeforeEach
     void federateATableBucket() throws Exception {
         String name = "rest-" + System.nanoTime();
-        ObjectNode input = (ObjectNode) new ObjectMapper().readTree("""
+        ObjectNode input = (ObjectNode) JacksonConfig.jsonMapper().readTree("""
                 {"FederatedCatalog":{"Identifier":"arn:aws:s3tables:us-east-1:000000000000:bucket/%s",
                  "ConnectionName":"aws:s3tables"}}""".formatted(name));
         RequestScopes.runAs(ACCOUNT, REGION, () -> {
@@ -100,6 +100,24 @@ class GlueIcebergS3TablesRestIntegrationTest {
                 .body("overrides.prefix", equalTo("catalogs/" + ACCOUNT + ":s3tablescatalog:" + bucket.getName()));
         send("GET", "/iceberg/v1/config?warehouse=" + ACCOUNT + "%3As3tablescatalog%2Fno-such-bucket", null)
                 .then().statusCode(400).body("error.type", equalTo("BadRequestException"));
+    }
+
+    @Test
+    void aTableCreateTableDescribesWithASchemaLoadsAndOneWithoutStaysUnlisted() {
+        send("POST", prefix + "/namespaces", "{\"namespace\":[\"sales\"]}").then().statusCode(200);
+        S3Table described = RequestScopes.callAs(ACCOUNT, REGION, () -> s3Tables.createTable(bucket.getArn(), "sales",
+                "described", "ICEBERG", Map.of("iceberg", Map.of("schema", Map.of("fields",
+                        List.of(Map.of("name", "id", "type", "long"))))), null, null, Map.of(), REGION));
+        RequestScopes.runAs(ACCOUNT, REGION, () -> s3Tables.createTable(bucket.getArn(), "sales", "bare", "ICEBERG",
+                null, null, null, Map.of(), REGION));
+
+        send("GET", prefix + "/namespaces/sales/tables", null).then().statusCode(200)
+                .body("identifiers.name", equalTo(List.of("described")));
+        send("GET", prefix + "/namespaces/sales/tables/described", null).then().statusCode(200)
+                .body("metadata-location", equalTo(described.getMetadataLocation()))
+                .body("metadata.schemas[0].fields[0].name", equalTo("id"));
+        send("GET", prefix + "/namespaces/sales/tables/bare", null).then().statusCode(404)
+                .body("error.type", equalTo("NoSuchTableException"));
     }
 
     @Test
@@ -167,7 +185,7 @@ class GlueIcebergS3TablesRestIntegrationTest {
         send("POST", prefix + "/namespaces", "{\"namespace\":[\"sales\"]}").then().statusCode(200);
         send("POST", prefix + "/namespaces/sales/tables", "{\"name\":\"orders\",\"schema\":" + SCHEMA + "}")
                 .then().statusCode(200);
-        S3TablesIcebergStore store = new S3TablesIcebergStore(s3Tables, bucket.getArn(), REGION);
+        S3TablesIcebergStore store = new S3TablesIcebergStore(s3Tables, bucket.getArn(), REGION, false);
         IcebergCatalogStore.StoredTable base = RequestScopes.callAs(ACCOUNT, REGION,
                 () -> store.table("sales", "orders").orElseThrow());
         RequestScopes.runAs(ACCOUNT, REGION, () -> s3Tables.updateTableMetadataLocation(bucket.getArn(), "sales",

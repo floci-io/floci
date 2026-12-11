@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.PartitionMatrix;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -10,6 +9,8 @@ import io.restassured.specification.RequestSpecification;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
@@ -29,7 +30,7 @@ class StepFunctionsAwsSdkQueryIntegrationTest {
 
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -42,7 +43,7 @@ class StepFunctionsAwsSdkQueryIntegrationTest {
         JsonNode result = mapper.readTree(output);
         assertTrue(result.path("Regions").isArray(), "Regions should be an array");
         assertFalse(result.path("Regions").isEmpty(), "Regions should be non-empty");
-        assertFalse(result.path("Regions").get(0).path("RegionName").asText().isBlank());
+        assertFalse(result.path("Regions").get(0).path("RegionName").asString().isBlank());
     }
 
     @Test
@@ -56,10 +57,10 @@ class StepFunctionsAwsSdkQueryIntegrationTest {
                 "arn:aws-cn:iam::000000000000:role/test-role");
         try {
             JsonNode regions = mapper.readTree(waitForExecution(auth, startExecution(auth, smArn))).path("Regions");
-            List<String> names = regions.findValuesAsText("RegionName");
+            List<String> names = regions.findValuesAsString("RegionName");
             assertEquals(List.of("cn-north-1", "cn-northwest-1"), names.stream().sorted().toList());
             assertEquals("ec2.cn-north-1.amazonaws.com.cn",
-                    regions.get(names.indexOf("cn-north-1")).path("Endpoint").asText());
+                    regions.get(names.indexOf("cn-north-1")).path("Endpoint").asString());
         } finally {
             signed(auth)
                     .header("X-Amz-Target", "AWSStepFunctions.DeleteStateMachine")

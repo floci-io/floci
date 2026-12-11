@@ -1,8 +1,6 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -12,9 +10,13 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
@@ -24,6 +26,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -36,7 +39,7 @@ class KinesisIntegrationTest {
     private static final String FIRST_SHARD_ENDING_HASH_KEY = "170141183460469231731687303715884105727";
     private static final String SECOND_SHARD_STARTING_HASH_KEY = "170141183460469231731687303715884105728";
     private static final String MAX_HASH_KEY = "340282366920938463463374607431768211455";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final Pattern CREATION_TIMESTAMP_PATTERN = Pattern.compile(
             "\\\"StreamCreationTimestamp\\\"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)(?=\\s*[,}])");
 
@@ -897,12 +900,13 @@ class KinesisIntegrationTest {
     }
 
     private String atTimestampPutAndGetSequence(String stream, String data) {
-        given()
+        return given()
             .header("X-Amz-Target", "Kinesis_20131202.PutRecord")
             .contentType(KINESIS_CONTENT_TYPE)
             .body("{\"StreamName\": \"" + stream + "\", \"Data\": \"" + data + "\", \"PartitionKey\": \"pk\"}")
-        .when().post("/").then().statusCode(200);
-        return "ok";
+        .when().post("/").then().statusCode(200)
+            .body("SequenceNumber", not(emptyOrNullString()))
+            .extract().jsonPath().getString("SequenceNumber");
     }
 
     private String atTimestampIterator(String stream, String shardId, double timestampSec) {
@@ -918,21 +922,24 @@ class KinesisIntegrationTest {
 
     @Test
     @Order(50)
-    void atTimestampReturnsRecordsAtAndAfter() throws InterruptedException {
+    void atTimestampReturnsRecordsAtAndAfter() {
         String stream = "at-timestamp-basic";
         String shardId = atTimestampCreateStream(stream);
+        String data = "cmVjMA==";
 
-        long[] tsMillis = new long[5];
-        for (int i = 0; i < 5; i++) {
-            tsMillis[i] = System.currentTimeMillis();
-            atTimestampPutAndGetSequence(stream, "cmVjMA=="); // "rec0" base64
-            Thread.sleep(100);
+        atTimestampPutAndGetSequence(stream, data);
+        atTimestampPutAndGetSequence(stream, data);
+        long cutoffMillis = System.currentTimeMillis() + 1;
+        await("first millisecond after the earlier writes")
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(1)).atMost(Duration.ofSeconds(5))
+                .until(() -> System.currentTimeMillis() >= cutoffMillis);
+
+        List<String> expectedSequences = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            expectedSequences.add(atTimestampPutAndGetSequence(stream, data));
         }
 
-        // tsMillis[i] is captured just before rec[i], so rec[i].arrival >= tsMillis[i]
-        // and rec[i-1].arrival < tsMillis[i]. AT_TIMESTAMP at tsMillis[2] returns rec 2,3,4.
-        double targetSec = tsMillis[2] / 1000.0;
-        String iterator = atTimestampIterator(stream, shardId, targetSec);
+        String iterator = atTimestampIterator(stream, shardId, cutoffMillis / 1000.0);
 
         given()
             .header("X-Amz-Target", "Kinesis_20131202.GetRecords")
@@ -940,7 +947,7 @@ class KinesisIntegrationTest {
             .body("{\"ShardIterator\": \"" + iterator + "\"}")
         .when().post("/")
         .then().statusCode(200)
-            .body("Records.size()", equalTo(3));
+            .body("Records.SequenceNumber", equalTo(expectedSequences));
     }
 
     @Test
@@ -1225,7 +1232,7 @@ class KinesisIntegrationTest {
         JsonNode event = decodeFirstEventStreamMessage(body);
         assertNotNull(event);
         assertEquals(1, event.path("Records").size());
-        assertEquals("pk1", event.path("Records").get(0).path("PartitionKey").asText());
+        assertEquals("pk1", event.path("Records").get(0).path("PartitionKey").asString());
     }
 
     @Test
@@ -1428,7 +1435,7 @@ class KinesisIntegrationTest {
         buf.position(buf.position() + headersLen); // skip headers
         byte[] payload = new byte[payloadLen];
         buf.get(payload);
-        return new ObjectMapper().readTree(payload);
+        return JacksonConfig.jsonMapper().readTree(payload);
     }
 
     @Test

@@ -1,13 +1,10 @@
 package io.floci.aws.services.wafv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJson11Controller;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.RegexPatternSet;
 import io.floci.aws.services.wafv2.model.RuleGroup;
@@ -16,6 +13,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -260,7 +261,7 @@ public class WafV2Handler {
     private Response handleCreateRuleGroup(JsonNode request, String region) {
         RuleGroup group = new RuleGroup();
         group.setDescription(text(request, "Description"));
-        group.setCapacity(request.path("Capacity").asLong(0));
+        group.setCapacity(JsonNodes.asLong(request.path("Capacity"), 0));
         group.setRules(rawArray(request.path("Rules")));
         group.setVisibilityConfig(rawObject(request.path("VisibilityConfig")));
         group.setCustomResponseBodies(rawObject(request.path("CustomResponseBodies")));
@@ -344,7 +345,7 @@ public class WafV2Handler {
 
     private Response handlePutLoggingConfiguration(JsonNode request) {
         JsonNode config = request.path("LoggingConfiguration");
-        String resourceArn = config.path("ResourceArn").asText(null);
+        String resourceArn = JsonNodes.asText(config.path("ResourceArn"), null);
         if (resourceArn == null) {
             throw new AwsException("WAFInvalidParameterException", "ResourceArn is required.", 400);
         }
@@ -405,7 +406,7 @@ public class WafV2Handler {
 
     private Response handleUntagResource(JsonNode request) {
         List<String> keys = new ArrayList<>();
-        request.path("TagKeys").forEach(k -> keys.add(k.asText()));
+        request.path("TagKeys").forEach(k -> keys.add(JsonNodes.asText(k)));
         service.untagResource(text(request, "ResourceARN"), keys);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
@@ -523,9 +524,9 @@ public class WafV2Handler {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode.isArray()) {
             for (JsonNode tag : tagsNode) {
-                String key = tag.path("Key").asText(null);
+                String key = JsonNodes.asText(tag.path("Key"), null);
                 if (key != null) {
-                    tags.put(key, tag.path("Value").asText(null));
+                    tags.put(key, JsonNodes.asText(tag.path("Value"), null));
                 }
             }
         }
@@ -535,7 +536,7 @@ public class WafV2Handler {
     private List<String> stringList(JsonNode node) {
         List<String> values = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(v -> values.add(v.asText()));
+            node.forEach(v -> values.add(JsonNodes.asText(v)));
         }
         return values;
     }
@@ -543,14 +544,14 @@ public class WafV2Handler {
     private List<String> regexList(JsonNode node) {
         List<String> values = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(v -> values.add(v.path("RegexString").asText()));
+            node.forEach(v -> values.add(JsonNodes.asText(v.path("RegexString"))));
         }
         return values;
     }
 
     private String text(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : node.asText(null);
+        return node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node, null);
     }
 
     private String rawObject(JsonNode node) {

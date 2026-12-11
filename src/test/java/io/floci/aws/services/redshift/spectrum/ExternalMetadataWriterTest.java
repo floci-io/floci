@@ -1,13 +1,13 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Column;
 import io.floci.aws.services.glue.model.Partition;
 import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.io.InputStream;
 import java.util.List;
@@ -24,7 +24,7 @@ import static org.mockito.Mockito.mock;
 class ExternalMetadataWriterTest {
     private static final ExternalSchemaBinding BINDING = new ExternalSchemaBinding("000000000000",
             "000000000000:c", "dev", "analytics", "lake", "arn:aws:iam::000000000000:role/R");
-    private final ExternalMetadataWriter writer = new ExternalMetadataWriter(mock(GlueService.class), new ObjectMapper());
+    private final ExternalMetadataWriter writer = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
 
     @Test
     void refreshSqlCallsPrivilegedWriterWithGlueMetadataPayload() {
@@ -71,6 +71,41 @@ class ExternalMetadataWriterTest {
     }
 
     @Test
+    void postgresFederatedSchemaListsAsKindThreeWithItsSourceDatabaseAndOptions() throws Exception {
+        FederatedSchemaBinding binding = new FederatedSchemaBinding("000000000000", "000000000000:c", "dev", "apg",
+                FederatedEngine.POSTGRES, "orders", "sales", "db.example.com", 5433,
+                "arn:aws:iam::000000000000:role/R", "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+
+        JsonNode payload = refreshPayload("apg", writer.refreshFederatedSql(binding));
+        JsonNode options = JacksonConfig.jsonMapper().readTree(payload.path("esoptions").asString());
+
+        assertEquals(3, payload.path("eskind").asInt());
+        assertEquals("orders", payload.path("databasename").asString());
+        assertEquals("sales", options.path("SCHEMA").asString());
+        assertEquals("db.example.com", options.path("URI").asString());
+        assertEquals(5433, options.path("PORT").asInt());
+        assertEquals("arn:aws:iam::000000000000:role/R", options.path("IAM_ROLE").asString());
+        assertEquals("arn:aws:secretsmanager:us-east-1:000000000000:secret:s", options.path("SECRET_ARN").asString());
+        assertEquals(0, payload.path("tables").size());
+        assertEquals(0, payload.path("columns").size());
+    }
+
+    @Test
+    void mysqlFederatedSchemaListsAsKindEightWithoutASchemaOption() throws Exception {
+        FederatedSchemaBinding binding = new FederatedSchemaBinding("000000000000", "000000000000:c", "dev", "ams",
+                FederatedEngine.MYSQL, "shop", null, "mysql.example.com", 3306,
+                "arn:aws:iam::000000000000:role/R", "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+
+        JsonNode payload = refreshPayload("ams", writer.refreshFederatedSql(binding));
+        JsonNode options = JacksonConfig.jsonMapper().readTree(payload.path("esoptions").asString());
+
+        assertEquals(8, payload.path("eskind").asInt());
+        assertEquals("shop", payload.path("databasename").asString());
+        assertThat(options.has("SCHEMA"), equalTo(false));
+        assertEquals(3306, options.path("PORT").asInt());
+    }
+
+    @Test
     void mskSchemaListsAsKindTenWithItsOptionsAndNoTables() throws Exception {
         String clusterArn = "arn:aws:kafka:us-east-1:000000000000:cluster/orders/abc-123";
         MskSchemaBinding msk = new MskSchemaBinding("000000000000", "000000000000:c", "dev", "msk",
@@ -78,13 +113,13 @@ class ExternalMetadataWriterTest {
 
         String sql = writer.refreshMskSql(msk);
         JsonNode payload = refreshPayload("msk", sql);
-        JsonNode options = new ObjectMapper().readTree(payload.path("esoptions").asText());
+        JsonNode options = JacksonConfig.jsonMapper().readTree(payload.path("esoptions").asString());
 
         assertEquals(10, payload.path("eskind").asInt());
-        assertEquals("", payload.path("databasename").asText());
-        assertEquals("arn:aws:iam::000000000000:role/R", options.path("IAM_ROLE").asText());
-        assertEquals("IAM", options.path("AUTHENTICATION").asText());
-        assertEquals(clusterArn, options.path("CLUSTER_ARN").asText());
+        assertEquals("", payload.path("databasename").asString());
+        assertEquals("arn:aws:iam::000000000000:role/R", options.path("IAM_ROLE").asString());
+        assertEquals("IAM", options.path("AUTHENTICATION").asString());
+        assertEquals(clusterArn, options.path("CLUSTER_ARN").asString());
         assertThat(options.has("PARTITION"), equalTo(false));
         assertEquals(0, payload.path("tables").size());
         assertEquals(0, payload.path("columns").size());
@@ -117,8 +152,8 @@ class ExternalMetadataWriterTest {
         String sql = writer.refreshSql(BINDING, List.of(table), Map.of("events", List.of(partition)));
         JsonNode partitionRow = refreshPayload(sql).path("partitions").get(0);
 
-        assertEquals("partition-serde", partitionRow.path("serialization_lib").asText());
-        assertEquals("{\"source\":\"partition\"}", partitionRow.path("serde_parameters").asText());
+        assertEquals("partition-serde", partitionRow.path("serialization_lib").asString());
+        assertEquals("{\"source\":\"partition\"}", partitionRow.path("serde_parameters").asString());
         assertEquals(1, partitionRow.path("compressed").asInt());
     }
 
@@ -140,8 +175,8 @@ class ExternalMetadataWriterTest {
         String sql = writer.refreshSql(BINDING, List.of(table), Map.of("events", List.of(partition)));
         JsonNode partitionRow = refreshPayload(sql).path("partitions").get(0);
 
-        assertEquals("table-serde", partitionRow.path("serialization_lib").asText());
-        assertEquals("{\"source\":\"table\"}", partitionRow.path("serde_parameters").asText());
+        assertEquals("table-serde", partitionRow.path("serialization_lib").asString());
+        assertEquals("{\"source\":\"table\"}", partitionRow.path("serde_parameters").asString());
         assertEquals(1, partitionRow.path("compressed").asInt());
     }
 
@@ -162,7 +197,7 @@ class ExternalMetadataWriterTest {
         String sql = writer.refreshSql(BINDING, List.of(table), Map.of("events", List.of(partition)));
         JsonNode partitionRow = refreshPayload(sql).path("partitions").get(0);
 
-        assertEquals("{}", partitionRow.path("serde_parameters").asText());
+        assertEquals("{}", partitionRow.path("serde_parameters").asString());
     }
 
     @Test
@@ -175,7 +210,7 @@ class ExternalMetadataWriterTest {
 
         String sql = writer.refreshSql(BINDING, List.of(table), Map.of());
 
-        assertEquals(descriptor.getLocation(), refreshPayload(sql).path("tables").get(0).path("location").asText());
+        assertEquals(descriptor.getLocation(), refreshPayload(sql).path("tables").get(0).path("location").asString());
     }
 
     @Test
@@ -247,6 +282,6 @@ class ExternalMetadataWriterTest {
         String prefix = "SELECT floci_internal.refresh_external_catalog(E'" + schemaName + "', E'";
         String payloadEnd = "'::jsonb)";
         String escapedJson = sql.substring(prefix.length(), sql.lastIndexOf(payloadEnd));
-        return new ObjectMapper().readTree(escapedJson.replace("''", "'").replace("\\\\", "\\"));
+        return JacksonConfig.jsonMapper().readTree(escapedJson.replace("''", "'").replace("\\\\", "\\"));
     }
 }

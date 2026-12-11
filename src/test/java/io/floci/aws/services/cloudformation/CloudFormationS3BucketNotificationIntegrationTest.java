@@ -1,7 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.CfnStackWaits;
@@ -10,6 +8,8 @@ import io.restassured.http.ContentType;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -137,10 +137,10 @@ class CloudFormationS3BucketNotificationIntegrationTest {
             JsonNode body = objectMapper.readTree(message.getBody());
             if (body.has("Records")) {
                 JsonNode record = body.path("Records").get(0);
-                assertEquals("ObjectCreated:Put", record.path("eventName").asText());
-                keys.add(record.path("s3").path("object").path("key").asText());
+                assertEquals("ObjectCreated:Put", record.path("eventName").asString());
+                keys.add(record.path("s3").path("object").path("key").asString());
             } else {
-                assertEquals("s3:TestEvent", body.path("Event").asText());
+                assertEquals("s3:TestEvent", body.path("Event").asString());
                 testEvents++;
             }
         }

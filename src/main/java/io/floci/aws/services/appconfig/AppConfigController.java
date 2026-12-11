@@ -1,9 +1,7 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.appconfig.AppConfigDataService.LegacyConfiguration;
@@ -29,13 +27,16 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class AppConfigController {
     private static final String STORED_TAGS_MEMBER = "tags";
@@ -186,8 +187,10 @@ public class AppConfigController {
                                                      @PathParam("profileId") String profileId,
                                                      @HeaderParam("Content-Type") String contentType,
                                                      @HeaderParam("Description") String description,
+                                                     @HeaderParam("Latest-Version-Number") String latestVersionNumber,
                                                      byte[] content) {
-        HostedConfigurationVersion version = service.createHostedConfigurationVersion(appId, profileId, content, contentType, description);
+        HostedConfigurationVersion version = service.createHostedConfigurationVersion(
+                appId, profileId, content, contentType, description, parseLatestVersionNumber(latestVersionNumber));
         return versionResponse(version, 201);
     }
 
@@ -343,6 +346,17 @@ public class AppConfigController {
                 .header("Content-Type", contentType)
                 .header("Configuration-Version", data.configurationVersion())
                 .build();
+    }
+
+    private static Integer parseLatestVersionNumber(String header) {
+        if (header == null) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(header);
+        } catch (NumberFormatException e) {
+            throw new AwsException("BadRequestException", "LatestVersionNumber must be an integer.", 400);
+        }
     }
 
     private static String rawNextToken(String nextToken, UriInfo uriInfo) {

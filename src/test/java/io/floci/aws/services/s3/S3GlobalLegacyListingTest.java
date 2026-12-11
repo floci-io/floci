@@ -1,14 +1,13 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.firehose.FirehoseLambdaTransformer;
@@ -22,6 +21,7 @@ import io.floci.aws.services.s3.model.LambdaNotification;
 import io.floci.aws.services.s3.model.NotificationConfiguration;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -106,7 +106,7 @@ class S3GlobalLegacyListingTest {
         Instance<LambdaService> provider = mock(Instance.class);
         when(provider.isResolvable()).thenReturn(true);
         when(provider.get()).thenReturn(lambda);
-        s3 = new S3Service(factory, config, null, null, provider, null, null, region, new ObjectMapper(), null);
+        s3 = new S3Service(factory, config, null, null, provider, null, null, region, JacksonConfig.jsonMapper(), null);
         trail = mock(CloudTrailService.class);
         when(trail.hasTrails()).thenReturn(true);
         CurrentVertxRequest vertx = mock(CurrentVertxRequest.class, RETURNS_DEEP_STUBS);

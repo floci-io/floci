@@ -49,7 +49,7 @@ Current MVP 2 limitations:
 - `GetConnection` reports live sessions only. `ListSubscriptions` also reports the subscriptions of a disconnected persistent session.
 - A persistent session does not store the QoS 1 copies that were sent but not acknowledged when its connection dropped. Stored messages are sent all at once on reconnect, not at AWS's 10 per second, do not expire by their MQTT 5 Message Expiry Interval, and are not limited by AWS's queued messages per second quota. Sessions are in memory only: a broker restart or an emulator reset discards them.
 - Jobs reserved MQTT topics remain follow-up scope; Jobs Data HTTP APIs are implemented first.
-- Dynamic thing groups, job rollouts, cancellations, documents from S3, and advanced job scheduling are not yet modeled. Fleet indexing has its configuration and a bounded `SearchIndex` subset, see [Fleet Indexing](#fleet-indexing).
+- Job rollouts, cancellations, documents from S3, and advanced job scheduling are not yet modeled. Fleet indexing has its configuration and a bounded `SearchIndex` subset, see [Fleet Indexing](#fleet-indexing).
 
 ## Domain Configurations
 
@@ -119,17 +119,21 @@ Status: configuration and a bounded SearchIndex subset.
 - A member of the wrong JSON type, or content after the JSON body, fails with `SerializationException`.
 - `DescribeIndex` reports `AWS_Things` and `AWS_ThingGroups` with the schema the modes select. The index is `ACTIVE` as soon as it is enabled: Floci has no `BUILDING` or `REBUILDING` window. A disabled index is `ResourceNotFoundException`, any other index name `InvalidRequestException`.
 
+### GetThingConnectivityData
+
+With connectivity indexing set to `STATUS`, `POST /things/{thingName}/connectivity-data` reads the registered thing's MQTT session in the caller's account and region. A thing that has never connected returns its name and `connected: false`. After a connection, the response includes the latest event timestamp in epoch seconds, the client ID, keep-alive duration, clean-session flag and disconnect reason. Requests with `includeSocketInformation: true` return the same connectivity data. Floci omits socket fields it does not track.
+
 ### SearchIndex
 
-`SearchIndex` (`POST /indices/search`) searches the things of the caller's account and region in the `AWS_Things` index, the default index name. Floci evaluates this part of the query language:
+`SearchIndex` (`POST /indices/search`) searches the things of the caller's account and region in the `AWS_Things` index, the default index name, or their thing groups in `AWS_ThingGroups`. Floci evaluates this part of the query language:
 
 - `field:value`. Values match case-insensitively, field names exactly: `attributes.Site:north` matches nothing when the attribute is named `site`.
 - `*` (any run of characters) and `?` (one character) inside a value, and `\` to escape one character. A quoted value such as `thingName:"x"` matches literally.
-- `field:*` matches the things that have the field. A bare `*` matches every thing.
+- `field:*` matches the documents that have the field. A bare `*` matches every document of the searched index.
 - `AND`, `OR` and `NOT` in upper case, their forms `&&`, `||` and `!`, a leading `-` for negation, and parentheses.
 - Precedence as measured on AWS: `NOT` binds tightest, then `AND`, then `OR`. Whitespace is an `AND` that binds looser than `OR`, so `a OR b c` means `(a OR b) AND c`.
 
-The fields are `thingName`, `thingId`, `thingTypeName`, `thingGroupNames` (direct memberships), `attributes.<name>`, `connectivity.connected`, `connectivity.clientId` and `connectivity.disconnectReason`.
+The fields of `AWS_Things` are `thingName`, `thingId`, `thingTypeName`, `thingGroupNames` (direct memberships), `attributes.<name>`, `connectivity.connected`, `connectivity.clientId` and `connectivity.disconnectReason`. The fields of `AWS_ThingGroups` are the members of a thing group document: `thingGroupName`, `thingGroupId`, `thingGroupDescription`, `parentGroupNames` and `attributes.<name>`. A field that belongs to the other index is the invalid field name AWS reports.
 
 Errors follow AWS, with AWS's messages. The body and member types are checked first, then the member constraints, then the index, then the query, then `nextToken`:
 
@@ -149,14 +153,15 @@ Syntax AWS accepts but Floci does not evaluate is refused with `InvalidQueryExce
 - field grouping (`field:(a OR b)`)
 - every `shadow.*` and `deviceDefender.*` field, and the `connectivity.*` fields Floci does not index (`timestamp`, `keepAliveDuration`, `cleanSession`, `sessionExpiry`, `version`), once its indexing is on. While that indexing is off the answer is AWS's `InvalidRequestException` above.
 
-Searching `AWS_ThingGroups` is refused with `InvalidRequestException` and `Floci does not support searching AWS_ThingGroups` while that index is enabled. While it is disabled the answer is AWS's `ResourceNotFoundException`.
+A search of `AWS_ThingGroups` reports the caller's thing groups in the `thingGroups` member AWS names for that index, and never fills `things`; a search of `AWS_Things` is the other way round. `shadow.*`, `deviceDefender.*` and `connectivity.*` are not fields of a group document, so there they are the invalid field name rather than the errors above. While the index is disabled the answer is AWS's `ResourceNotFoundException`.
 
 Results:
 
 - A thing has `thingName` and `thingId`, and `thingTypeName`, `thingGroupNames` and `attributes` only when it has them. `shadow` and `deviceDefender` are never returned: Floci keeps no indexed shadow document.
-- Things come in thing name order. AWS does not specify an order.
-- `maxResults` and `nextToken` page the results. Without `maxResults` every match comes in one page. The token marks the last thing returned, so the next page continues after it even when things before it were deleted, as on AWS. A token continues only the request that issued it: the same `queryString`, and `indexName` and `queryVersion` sent the same way, since an omitted member differs from its explicit default. `maxResults` may change between pages.
-- An index answers at once: a thing is searchable as soon as it is created, where AWS takes a few seconds.
+- A thing group has `thingGroupName` and `thingGroupId`, and `thingGroupDescription` and `attributes`, both read from its `thingGroupProperties`, only when it has them. `parentGroupNames` is never returned: Floci models no group hierarchy, so no group has a parent. Dynamic thing groups are listed in this index too.
+- Things and thing groups come in their own name order. AWS does not specify an order.
+- `maxResults` and `nextToken` page the results. Without `maxResults` every match comes in one page. The token marks the last document returned, so the next page continues after it even when documents before it were deleted, as on AWS. A token continues only the request that issued it: the same `queryString`, and `indexName` and `queryVersion` sent the same way, since an omitted member differs from its explicit default. `maxResults` may change between pages.
+- An index answers at once: a thing or a thing group is searchable as soon as it is created, where AWS takes a few seconds.
 
 `connectivity` is returned while `thingConnectivityIndexingMode` is `STATUS`. It reports the embedded MQTT broker session whose client id is the thing name:
 
@@ -173,6 +178,48 @@ Current limitations:
 - `customFields` types are not applied to search: attribute values are matched as strings.
 - `connectivity.sessionExpiry` and the socket information of `filter.connectivity.includeSocketInformation` are not reported.
 - `managedFields` and `customFields` sent in the thing group configuration are checked (the custom fields for their types only) but not stored: `GetIndexingConfiguration` reports the managed fields the mode selects and no custom fields.
+
+## Software Package Catalog
+
+Status: control plane only.
+
+`CreatePackage`, `GetPackage`, `ListPackages`, `UpdatePackage`, `DeletePackage`, `CreatePackageVersion`, `GetPackageVersion`, `ListPackageVersions`, `UpdatePackageVersion`, `DeletePackageVersion`, `GetPackageConfiguration` and `UpdatePackageConfiguration` are served on the REST-JSON paths the AWS SDKs use. Packages, versions and the configuration are stored per account and Region.
+
+- A new version is `DRAFT`. `UpdatePackageVersion` with `PUBLISH` publishes a draft or deprecated version, and `DEPRECATE` deprecates a published one. `attributes`, `artifact` and `recipe` change only while the version is a draft.
+- Only a published or deprecated version can be a package's default version. The default version cannot be deleted, and a package cannot be deleted while it has versions.
+- `ListPackageVersions` lists the newest version first. `DeletePackageVersion` on a package that does not exist is refused with `ValidationException`; a missing version of an existing package, and `DeletePackage` on a missing package, succeed.
+- Packages and package versions take tags.
+- Requests must be signed for `iot`: an unsigned request, or one signed for another service, on `/packages` or `/package-configuration` is left to S3, so buckets of those names keep working.
+
+Limitations: artifacts are not read from S3, `clientToken` is not used for idempotency, the SBOM operations are not served, and `versionUpdateByJobsConfig` is stored but jobs do not update the `$package` shadow.
+
+## Dynamic Thing Groups
+
+`CreateDynamicThingGroup`, `UpdateDynamicThingGroup` and `DeleteDynamicThingGroup` manage groups whose members are the things a [fleet indexing](#fleet-indexing) query matches. Thing indexing must be on, and cannot be turned off while a dynamic group exists. The query is the `SearchIndex` subset Floci evaluates over `AWS_Things`.
+
+- Membership is evaluated when it is read: `ListThingsInThingGroup`, `ListThingGroupsForThing` and `CreateJob` targeting the group see the things that match at that moment. A `SNAPSHOT` or `CONTINUOUS` job gets executions only for the members it had when it was created.
+- `DescribeThingGroup` reports `queryString`, `indexName`, `queryVersion` and `status` `ACTIVE`.
+- `AddThingToThingGroup`, `RemoveThingFromThingGroup`, `UpdateThingGroup` and `DeleteThingGroup` are refused on a dynamic group.
+- A `thingGroupNames` term, in `SearchIndex` or in a dynamic group query, matches static groups only. Tags on dynamic groups are not stored.
+
+## Job Templates
+
+`CreateJobTemplate`, `DescribeJobTemplate`, `ListJobTemplates` and `DeleteJobTemplate` are served. A template takes its document from `document`, `documentSource` or the job named by `jobArn`. `CreateJob` with `jobTemplateArn` takes the template's document unless the request has its own, and the template's description unless the request has one. Rollout, abort, timeout, retry, maintenance window, presigned URL and destination package version settings are stored and returned by `DescribeJobTemplate` but not applied to jobs. Template tags and AWS managed templates are not supported.
+
+Requests to `/dynamic-thing-groups` and `/job-templates` must be signed for `iot`: other requests on those paths are left to S3.
+
+## Commands
+
+`CreateCommand`, `GetCommand`, `ListCommands`, `UpdateCommand`, `DeleteCommand`, `GetCommandExecution`, `ListCommandExecutions` and `DeleteCommandExecution` are served, and `StartCommandExecution` for requests signed as `iot-jobs-data`, as the IoT Jobs Data Plane signs it. Commands and executions are stored per account and Region.
+
+- In the `AWS-IoT` namespace a command needs a `payload` or a `payloadTemplate`.
+- `StartCommandExecution` targets a thing ARN, registered or not, or an MQTT client ARN. Every declared mandatory parameter needs a value in the request or a default. A command with a static `payload` takes no `parameters`, and a deprecated command cannot be started.
+- **Executions are not delivered to devices**: nothing is published to the command MQTT topics and device responses are not read. An execution is `CREATED` until its `executionTimeoutSeconds` (default 10) have passed, then `TIMED_OUT` with the reason code `$NO_RESPONSE_FROM_DEVICE`. As only a device report completes an execution, `completedAt` is never set. As AWS deletes only an execution its device ended, `DeleteCommandExecution` refuses every stored one.
+- `DeleteCommand` removes a command deprecated for 12 hours or more at once (204). Any other is deprecated and `pendingDeletion` (202), is no longer listed, and disappears once that time has passed.
+- `ListCommandExecutions` needs `startedTimeFilter`, read against the creation time, or `completedTimeFilter`, which matches nothing here.
+- Value conditions are not evaluated, `payloadTemplate` is not substituted, and command tags are not stored.
+
+Requests on `/commands` and `/command-executions` must be signed for IoT: other requests on those paths are left to S3.
 
 ## Logging Options
 
@@ -250,7 +297,7 @@ The connection is admitted when all of these hold, otherwise the broker answers 
 2. The certificate is `ACTIVE` and inside its validity dates.
 3. The default versions of the policies attached to the certificate (`AttachPolicy` with the certificate ARN as target, in the certificate's own account and region) allow `iot:Connect` on `arn:aws:iot:<region>:<account>:client/<clientId>`. No attached policy means deny, and an explicit `Deny` wins.
 
-The connection carries these condition keys: `iot:ClientId`, `aws:SourceIp`, `iot:DomainName` (the server name the client sent in the TLS handshake, absent when it dialled an IP address), `iot:Connection.Thing.IsAttached` and, only when the client id names a thing attached to the certificate with `AttachThingPrincipal`, `iot:Connection.Thing.ThingName`, `iot:Connection.Thing.ThingTypeName` and `iot:Connection.Thing.Attributes[name]`. They are also what the policy's own `${...}` resolves against, in the `Resource` and `Condition` elements and nowhere else, read by the same resolver as an IAM policy's variables: key names are case-insensitive, `${*}`, `${?}` and `${$}` stand for those three characters, and a variable with no value, the certificate variables `iot:Certificate.*` among them, leaves a `Resource` pattern matching no resource and a `Condition` value null. A document that does not declare `"Version": "2012-10-17"` has no variables at all, `${iot:ClientId}` there being the literal text it looks like.
+The connection carries these condition keys: `iot:ClientId`, `aws:SourceIp`, `iot:DomainName` (the server name the client sent in the TLS handshake, absent when it dialled an IP address), `iot:Connection.Thing.IsAttached` and, only when the client id names a thing attached to the certificate with `AttachThingPrincipal`, `iot:Connection.Thing.ThingName`, `iot:Connection.Thing.ThingTypeName` and `iot:Connection.Thing.Attributes[name]`. Floci reads the list and where each value comes from out of the IoT developer guide's policy variable pages, in a table generated from them and botocore's IoT model (`src/main/resources/aws/iot-policy-variables.json`): the client id and server name are the connection's fields as a custom authorizer's event gives them, the thing values are `DescribeThing`'s, and `IsAttached` is whether `AttachThingPrincipal` attached the thing to the certificate. They are also what the policy's own `${...}` resolves against, in the `Resource` and `Condition` elements and nowhere else, read by the same resolver as an IAM policy's variables: key names are case-insensitive, `${*}`, `${?}` and `${$}` stand for those three characters, and a variable with no value, the certificate variables `iot:Certificate.*` among them, leaves a `Resource` pattern matching no resource and a `Condition` value null. A document that does not declare `"Version": "2012-10-17"` has no variables at all, `${iot:ClientId}` there being the literal text it looks like.
 
 Differences from AWS: AWS rejects an unregistered, inactive or expired certificate during the TLS handshake and closes an MQTT 3.1.1 connection it does not authorize without a `CONNACK`; Floci completes the handshake and always answers with the return code, so the reason is visible to the client. Deactivating the certificate takes effect on the next connect, and so does a policy change for the `iot:Connect` decision; established sessions are not dropped for either. Attaching, detaching or changing a policy does apply to an established session's next publish, subscribe and delivery, see [Topic authorization](#topic-authorization). Policies attached to thing groups are not consulted, and exclusive thing attachment (`thingPrincipalType`) is not modelled: the thing is always the one named by the client id.
 
@@ -360,6 +407,30 @@ Differences from AWS and limits:
 - A broker shutdown publishes no disconnected events.
 - `connect_failed`, `subscribed` and `unsubscribed` events are not emitted.
 
+### Shared subscriptions
+
+A subscription to `$share/<share name>/<topic filter>`, over MQTT 3.1.1 or MQTT 5, joins the group
+that every subscription with the same share name and topic filter belongs to. As on AWS:
+
+- Each message whose topic the filter matches goes to one connected member of each group, chosen at
+  random, at the lower of the publish's and that member's subscription QoS.
+- The share name is required, holds no `/`, `+` or `#`, and is at most 128 characters. The topic
+  filter follows the ordinary filter rules and is at most 256 characters. Any other `$share/` filter
+  is refused in the `SUBACK`.
+- A shared subscription gets no retained message on subscribe.
+
+A client unsubscribes with the same `$share/...` filter, and `ListSubscriptions` reports it in that
+form. The AWS documentation describes neither.
+
+Differences from AWS and limits:
+
+- A group with no connected member gets nothing. AWS queues a QoS 1 message for the group when one of
+  its members has a persistent session.
+- AWS does not document the resource it checks `iot:Subscribe` against for a shared subscription.
+  Floci requires both `topicfilter/$share/<share name>/<topic filter>` and `topicfilter/<topic filter>`
+  to be allowed, so a deny on either refuses it, and a policy that allows only one is refused too.
+- The shared subscription quotas (subscribers per group, queued messages per group) are not enforced.
+
 ## Reserved Topics
 
 AWS IoT reserved topics such as `$aws/things/{thingName}/shadow/update` are service control topics, not ordinary application topics. Floci should handle these publishes by invoking IoT shadow behavior and then publishing the AWS-compatible response topics through the broker.
@@ -410,6 +481,35 @@ Current accepted limitation:
 - MQTT shadow request topics are not themselves delivered to rules or subscribers.
 - An IoT Data `Publish` to a shadow request topic does not update the shadow, and a `republish` that targets a shadow request topic is not processed as a shadow request.
 
+## IAM
+
+With IAM enforcement on (`FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`), each control plane request is checked as the action
+AWS checks for its operation, on the resources it names, from the generated tables: a thing, a policy, a certificate, a
+topic rule, a job, a thing group, a thing type, an authorizer or a package by the name or id its path gives, and a
+domain configuration named by its name alone on the ARN Floci minted for it. A request naming a role passes it to IoT
+and needs `iam:PassRole` on it (a topic rule action's `roleArn`, a role alias, a job's presigned URL configuration, the
+logging options), a create carrying tags needs `iot:TagResource`, and an `aws:ResourceTag` condition reads the tags
+Floci holds on a policy, a topic rule, an authorizer, a domain configuration, a package or a package version. A topic
+rule's payload sent wrapped under `topicRulePayload`, which Floci also takes, is checked as the body AWS's wire form
+sends.
+
+The IoT Data plane signs as `iotdata` and the Jobs Data plane as `iot-jobs-data`, neither an IAM namespace, so each is
+checked under the namespace the Service Authorization Reference lists its actions in: the IoT Data plane's requests as
+`iot:` actions (`Publish` on its topic, a shadow on its thing), and the Jobs Data plane's as `iotjobsdata:` actions on
+the thing they name, with `DescribeJobExecution` and `UpdateJobExecution` checked with their path's `jobId` as
+`iot:JobId`. The Jobs Data plane's `StartCommandExecution` is checked as `iot:StartCommandExecution`, as AWS lists it,
+on the command and the thing its request names; signed for the control plane, the same `POST /command-executions` is
+`ListCommandExecutions`. The two planes also share `GET /things/{thingName}/jobs` and
+`GET /things/{thingName}/jobs/{jobId}`, and each answers only its own members: the Jobs Data plane's
+`GetPendingJobExecutions` lists every queued and in-progress execution and no finished one, and the control plane's
+`DescribeJobExecution` leaves out the job document the Jobs Data plane's carries. `StartNextPendingJobExecution` is
+checked whether its `$next` is sent as itself or as `%24next`.
+
+Not checked yet: `iot:StartCommandExecution`'s `iot:CommandExecutionParameterBoolean`, `...Number` and `...String`
+keys, whose parameter values AWS does not say which member of a request's `parameters` each reads, and the routes
+Floci serves under a method botocore does not model for them (`PUT /rules/{ruleName}`, `GET /attached-policies/{target}`,
+`GET /policy-targets/{policyName}`).
+
 ## Implementation Shape
 
 The MQTT integration should keep service behavior separated from broker mechanics:
@@ -441,6 +541,9 @@ Phase 8 adds stored IoT topic rules and dispatches matching IoT publishes to rul
 Supported rule behavior:
 
 - `CreateTopicRule`, `GetTopicRule`, `ListTopicRules`, `EnableTopicRule`, `DisableTopicRule`, and `DeleteTopicRule` through AWS SDK-compatible IoT control-plane paths.
+- `CreateTopicRule` applies the tags its request sends in the `x-amz-tagging` header (`key1=value1&key2=value2`), so
+  `ListTagsForResource` on the rule's ARN returns them, and refuses more than the 50 tags IoT keeps on a resource as
+  `InvalidRequestException`; `ReplaceTopicRule` keeps the rule's tags.
 - Rule SQL parsing and evaluation for the subset described under [Rule SQL](#rule-sql): the `SELECT` projection,
   the `FROM` topic filter, and the `WHERE` predicate.
 - MQTT-style topic filter matching for exact topics, `+`, and terminal `#`.

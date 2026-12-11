@@ -1,16 +1,12 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -21,7 +17,6 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.ActivityTask;
@@ -33,9 +28,15 @@ import io.floci.aws.services.stepfunctions.model.RoutingConfiguration;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.services.stepfunctions.model.StateMachineAlias;
 import io.floci.aws.services.stepfunctions.model.StateMachineVersion;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -71,6 +72,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private final StorageBackend<String, MapRun> mapRunStore;
     private final Map<String, ExecutionHistory> historyCache = new ConcurrentHashMap<>();
     private final Map<String, BlockingQueue<ActivityTask>> activityQueues = new ConcurrentHashMap<>();
+    private final Map<String, QueuedActivityTask> queuedActivityTasks = new HashMap<>();
     private final Map<String, PendingTask> pendingTaskTokens = new ConcurrentHashMap<>();
     private int tokenResetsInProgress;
     // Only recent closures are classified as TaskTimedOut: five minutes, at most 1,024 tokens.
@@ -81,6 +83,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     private record PendingTask(String accountId, String resourceArn,
                                CompletableFuture<JsonNode> future, TaskResult result) {}
+
+    private record QueuedActivityTask(BlockingQueue<ActivityTask> queue, ActivityTask task) {}
 
     record TaskResult(JsonNode output, AslExecutor.FailStateException failure) {
         JsonNode get() {
@@ -213,10 +217,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             aslExecutor.clearNestedExecutionWaits();
         }
         historyCache.clear();
-        activityQueues.clear();
         Map<String, PendingTask> pending;
         synchronized (this) {
             tokenResetsInProgress++;
+            activityQueues.clear();
+            queuedActivityTasks.clear();
             pendingTaskTokens.replaceAll((token, task) -> task.result() != null ? task
                     : new PendingTask(task.accountId(), task.resourceArn(), task.future(), new TaskResult(null,
                             new AslExecutor.FailStateException("States.TaskFailed", "StepFunctionsService cleared"))));
@@ -1026,7 +1031,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (node.isObject()) {
             JsonNode states = node.get("States");
             if (states != null && states.isObject()) {
-                states.fieldNames().forEachRemaining(names::add);
+                states.propertyNames().iterator().forEachRemaining(names::add);
             }
             node.forEach(child -> collectStateNames(child, names));
         } else if (node.isArray()) {
@@ -1274,7 +1279,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     public void deleteActivity(String arn) {
         activityStore.delete(arn);
-        activityQueues.remove(arn);
+        synchronized (this) {
+            BlockingQueue<ActivityTask> removed = activityQueues.remove(arn);
+            if (removed != null) {
+                queuedActivityTasks.entrySet().removeIf(entry -> entry.getValue().queue() == removed);
+            }
+        }
     }
 
     /**
@@ -1285,8 +1295,29 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         describeActivity(activityArn); // validate exists
         BlockingQueue<ActivityTask> queue = activityQueues.computeIfAbsent(activityArn,
                 k -> new LinkedBlockingQueue<>());
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         try {
-            return queue.poll(60, TimeUnit.SECONDS);
+            while (true) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    return null;
+                }
+                ActivityTask task = queue.poll(remaining, TimeUnit.NANOSECONDS);
+                if (task == null) {
+                    return null;
+                }
+                synchronized (this) {
+                    QueuedActivityTask queued = queuedActivityTasks.get(task.getTaskToken());
+                    if (queued == null || queued.task() != task) {
+                        continue;
+                    }
+                    queuedActivityTasks.remove(task.getTaskToken());
+                    PendingTask pending = pendingTaskTokens.get(task.getTaskToken());
+                    if (pending != null && pending.result() == null && activityArn.equals(pending.resourceArn())) {
+                        return task;
+                    }
+                }
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
@@ -1294,9 +1325,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     public void enqueueActivityTask(String activityArn, String taskToken, String input) {
-        BlockingQueue<ActivityTask> queue = activityQueues.computeIfAbsent(activityArn,
-                k -> new LinkedBlockingQueue<>());
-        queue.add(new ActivityTask(taskToken, input));
+        synchronized (this) {
+            PendingTask pending = pendingTaskTokens.get(taskToken);
+            if (pending == null || pending.result() != null || !activityArn.equals(pending.resourceArn())) {
+                return;
+            }
+            if (queuedActivityTasks.containsKey(taskToken)) {
+                return;
+            }
+            BlockingQueue<ActivityTask> queue = activityQueues.computeIfAbsent(activityArn,
+                    k -> new LinkedBlockingQueue<>());
+            ActivityTask task = new ActivityTask(taskToken, input);
+            queue.add(task);
+            queuedActivityTasks.put(taskToken, new QueuedActivityTask(queue, task));
+        }
     }
 
     public CompletableFuture<JsonNode> registerPendingToken(String token, String accountId, String resourceArn) {
@@ -1371,38 +1413,59 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     enum TokenTimeout { NONE, CLAIMED, EXECUTION, TASK, HEARTBEAT }
 
     /** Selects an expired clock and closes its token under the callback and heartbeat lock. */
-    synchronized TokenWait expirePendingToken(String taskToken, long now, long executionDeadlineNanos,
-                                                 long timeoutDeadlineNanos, int heartbeatSeconds) {
-        PendingTask pending = pendingTaskTokens.get(taskToken);
-        if (pending == null) {
-            return new TokenWait(TokenTimeout.TASK, null);
-        }
-        if (pending.result() != null) {
-            return new TokenWait(TokenTimeout.CLAIMED, pending.result());
-        }
+    TokenWait expirePendingToken(String taskToken, long now, long executionDeadlineNanos,
+                                long timeoutDeadlineNanos, int heartbeatSeconds) {
         TokenTimeout expired;
-        if (now >= executionDeadlineNanos) {
-            expired = TokenTimeout.EXECUTION;
-        } else if (now >= timeoutDeadlineNanos) {
-            expired = TokenTimeout.TASK;
-        } else if (heartbeatSeconds > 0 && now >= lastTaskHeartbeatNanos(taskToken)
-                + TimeUnit.SECONDS.toNanos(heartbeatSeconds)) {
-            expired = TokenTimeout.HEARTBEAT;
-        } else {
-            return new TokenWait(TokenTimeout.NONE, null);
+        QueuedActivityTask queued;
+        synchronized (this) {
+            PendingTask pending = pendingTaskTokens.get(taskToken);
+            if (pending == null) {
+                return new TokenWait(TokenTimeout.TASK, null);
+            }
+            if (pending.result() != null) {
+                return new TokenWait(TokenTimeout.CLAIMED, pending.result());
+            }
+            if (now >= executionDeadlineNanos) {
+                expired = TokenTimeout.EXECUTION;
+            } else if (now >= timeoutDeadlineNanos) {
+                expired = TokenTimeout.TASK;
+            } else if (heartbeatSeconds > 0 && now >= lastTaskHeartbeatNanos(taskToken)
+                    + TimeUnit.SECONDS.toNanos(heartbeatSeconds)) {
+                expired = TokenTimeout.HEARTBEAT;
+            } else {
+                return new TokenWait(TokenTimeout.NONE, null);
+            }
+            queued = retirePendingTokenLocked(taskToken);
         }
-        discardPendingToken(taskToken);
+        removeRetiredActivityTask(queued);
         return new TokenWait(expired, null);
     }
 
     /** Retires a token when its task stops waiting, including timeout and resource failure. */
-    public synchronized void discardPendingToken(String taskToken) {
-        if (taskToken != null) {
-            PendingTask pending = pendingTaskTokens.remove(taskToken);
-            taskHeartbeatNanos.remove(taskToken);
-            if (pending != null) {
-                rememberClosed(taskToken, pending);
-            }
+    public void discardPendingToken(String taskToken) {
+        QueuedActivityTask queued;
+        synchronized (this) {
+            queued = retirePendingTokenLocked(taskToken);
+        }
+        removeRetiredActivityTask(queued);
+    }
+
+    private QueuedActivityTask retirePendingTokenLocked(String taskToken) {
+        if (taskToken == null) {
+            return null;
+        }
+        PendingTask pending = pendingTaskTokens.remove(taskToken);
+        taskHeartbeatNanos.remove(taskToken);
+        QueuedActivityTask queued = queuedActivityTasks.remove(taskToken);
+        if (pending != null) {
+            rememberClosed(taskToken, pending);
+        }
+        return queued;
+    }
+
+    private void removeRetiredActivityTask(QueuedActivityTask queued) {
+        if (queued != null) {
+            queued.queue().remove(queued.task());
         }
     }
 
@@ -1466,7 +1529,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         try {
             result = objectMapper.readTree(output);
-        } catch (JsonProcessingException | IllegalArgumentException e) {
+        } catch (JacksonException | IllegalArgumentException e) {
             throw new AwsException("InvalidOutput", "Output is not valid JSON.", 400);
         }
         if (result == null || result.isMissingNode()) {
@@ -2303,7 +2366,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
 
         JsonNode levelNode = configuration.get("level");
-        String level = levelNode == null ? "OFF" : levelNode.asText(null);
+        String level = levelNode == null ? "OFF" : JsonNodes.asText(levelNode, null);
         if (level == null || !Set.of("ALL", "ERROR", "FATAL", "OFF").contains(level)) {
             throw new AwsException("InvalidLoggingConfiguration",
                     "loggingConfiguration.level must be ALL, ERROR, FATAL, or OFF.", 400);
@@ -2325,8 +2388,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         if (destinations != null) {
             for (JsonNode destination : destinations) {
-                String logGroupArn = destination.path("cloudWatchLogsLogGroup")
-                        .path("logGroupArn").asText(null);
+                String logGroupArn = JsonNodes.asText(destination.path("cloudWatchLogsLogGroup")
+                        .path("logGroupArn"), null);
                 if (logGroupArn == null || logGroupArn.isBlank()) {
                     throw new AwsException("InvalidLoggingConfiguration",
                             "Each logging destination must include a CloudWatch Logs logGroupArn.", 400);
@@ -2353,7 +2416,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     "encryptionConfiguration must be an object.", 400);
         }
         JsonNode typeNode = configuration.get("type");
-        String type = typeNode != null && typeNode.isTextual() ? typeNode.asText() : null;
+        String type = typeNode != null && typeNode.isString() ? JsonNodes.asText(typeNode) : null;
         if (!"AWS_OWNED_KEY".equals(type) && !"CUSTOMER_MANAGED_KMS_KEY".equals(type)) {
             throw new AwsException("InvalidEncryptionConfiguration",
                     "encryptionConfiguration.type must be AWS_OWNED_KEY or CUSTOMER_MANAGED_KMS_KEY.", 400);
@@ -2361,7 +2424,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
         JsonNode keyId = configuration.get("kmsKeyId");
         if (keyId != null
-                && (!keyId.isTextual() || keyId.asText().isBlank() || keyId.asText().length() > 2048)) {
+                && (!keyId.isString() || JsonNodes.asText(keyId).isBlank() || JsonNodes.asText(keyId).length() > 2048)) {
             throw new AwsException("InvalidEncryptionConfiguration",
                     "encryptionConfiguration.kmsKeyId must contain between 1 and 2048 characters.", 400);
         }
@@ -2373,8 +2436,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         JsonNode reusePeriod = configuration.get("kmsDataKeyReusePeriodSeconds");
         if (reusePeriod != null
                 && (!reusePeriod.isIntegralNumber()
-                || reusePeriod.asInt() < 60
-                || reusePeriod.asInt() > 900)) {
+                || JsonNodes.asInt(reusePeriod, 0) < 60
+                || JsonNodes.asInt(reusePeriod, 0) > 900)) {
             throw new AwsException("InvalidEncryptionConfiguration",
                     "encryptionConfiguration.kmsDataKeyReusePeriodSeconds must be between 60 and 900.", 400);
         }
@@ -2441,8 +2504,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
 
         JsonNode startAtNode = def.get("StartAt");
-        String startAt = startAtNode != null && startAtNode.isTextual()
-                ? startAtNode.asText()
+        String startAt = startAtNode != null && startAtNode.isString()
+                ? JsonNodes.asText(startAtNode)
                 : null;
         if (startAt == null || startAt.isBlank()) {
             errors.add("The field 'StartAt' is required and must be a non-empty string");
@@ -2459,9 +2522,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         boolean topLevelJsonata = resolvesToJsonata(def, false);
 
         Set<String> topLevelStateNames = new HashSet<>();
-        states.fieldNames().forEachRemaining(topLevelStateNames::add);
+        states.propertyNames().iterator().forEachRemaining(topLevelStateNames::add);
 
-        Iterator<Map.Entry<String, JsonNode>> fields = states.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = states.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             validateState("/States/" + entry.getKey(), entry.getValue(), topLevelJsonata,
@@ -2484,8 +2547,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             if (!state.isObject()) {
                 continue;
             }
-            String type = state.path("Type").asText(null);
-            if ("Succeed".equals(type) || "Fail".equals(type) || state.path("End").asBoolean(false)) {
+            String type = JsonNodes.asText(state.path("Type"), null);
+            if ("Succeed".equals(type) || "Fail".equals(type) || JsonNodes.asBoolean(state.path("End"), false)) {
                 return true;
             }
         }
@@ -2516,7 +2579,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         } else if (startAt != null && !startAt.isBlank()) {
             errors.add(DANGLING_TARGET_MARKER + startAt + MARKER_PAYLOAD_SEPARATOR + startAtLocation);
         }
-        states.fieldNames().forEachRemaining(name -> {
+        states.propertyNames().iterator().forEachRemaining(name -> {
             if (!reachable.contains(name)) {
                 errors.add(UNREACHABLE_STATE_MARKER + name + MARKER_PAYLOAD_SEPARATOR + containerPath + "/" + name);
             }
@@ -2537,8 +2600,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     private static void addIfTextual(JsonNode node, String field, List<String> targets) {
-        if (node.path(field).isTextual()) {
-            targets.add(node.path(field).asText());
+        if (node.path(field).isString()) {
+            targets.add(JsonNodes.asText(node.path(field)));
         }
     }
 
@@ -2567,8 +2630,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private static void validateTarget(JsonNode node, String field, String location,
                                        Set<String> siblingStateNames, List<String> errors) {
         JsonNode value = node.path(field);
-        if (value.isTextual() && !siblingStateNames.contains(value.asText())) {
-            errors.add(DANGLING_TARGET_MARKER + value.asText() + MARKER_PAYLOAD_SEPARATOR + location);
+        if (value.isString() && !siblingStateNames.contains(JsonNodes.asText(value))) {
+            errors.add(DANGLING_TARGET_MARKER + JsonNodes.asText(value) + MARKER_PAYLOAD_SEPARATOR + location);
         }
     }
 
@@ -2619,7 +2682,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     /** The exact string that is the one way to ask for JSONPath, and the one trigger of the downgrade. */
     private static boolean declaresJsonPath(JsonNode owner) {
-        return "JSONPath".equals(owner.path("QueryLanguage").asText(null));
+        return "JSONPath".equals(JsonNodes.asText(owner.path("QueryLanguage"), null));
     }
 
     /**
@@ -2634,12 +2697,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (declared.isMissingNode()) {
             return;
         }
-        if (!declared.isTextual()) {
+        if (!declared.isString()) {
             errors.add(EXPLICIT_LOCATION_MARKER + "Expected value of type [STRING]"
                     + MARKER_PAYLOAD_SEPARATOR + location);
             return;
         }
-        if (!QUERY_LANGUAGES.contains(declared.asText())) {
+        if (!QUERY_LANGUAGES.contains(JsonNodes.asText(declared))) {
             errors.add(EXPLICIT_LOCATION_MARKER + "Value should be one of the following: "
                     + "[JSONPath, JSONata]" + MARKER_PAYLOAD_SEPARATOR + location);
         }
@@ -2651,15 +2714,15 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             errors.add("State must be an object at " + statePath);
             return;
         }
-        String stateType = stateDef.path("Type").asText(null);
+        String stateType = JsonNodes.asText(stateDef.path("Type"), null);
         if (stateType == null || !STATE_TYPES.contains(stateType)) {
             errors.add("State must declare a valid field 'Type' at " + statePath);
             return;
         }
         boolean terminalType = "Succeed".equals(stateType) || "Fail".equals(stateType);
         boolean choiceType = "Choice".equals(stateType);
-        boolean hasTerminalTransition = stateDef.path("End").asBoolean(false)
-                || stateDef.path("Next").isTextual();
+        boolean hasTerminalTransition = JsonNodes.asBoolean(stateDef.path("End"), false)
+                || stateDef.path("Next").isString();
         if (!terminalType && !choiceType && !hasTerminalTransition) {
             errors.add("State must declare either 'Next' or 'End' at " + statePath);
         }
@@ -2738,7 +2801,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     private static void validateApiGatewayHeaders(String statePath, JsonNode stateDef,
                                                   boolean jsonata, List<String> errors) {
-        if (StatesIntegration.parse(stateDef.path("Resource").asText(null))
+        if (StatesIntegration.parse(JsonNodes.asText(stateDef.path("Resource"), null))
                 .filter(integration -> integration.isAnySuffix("apigateway", "invoke")).isEmpty()) {
             return;
         }
@@ -2748,7 +2811,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             return;
         }
         List<String> unsupported = new ArrayList<>();
-        headers.fieldNames().forEachRemaining(name -> {
+        headers.propertyNames().iterator().forEachRemaining(name -> {
             String lower = name.toLowerCase(Locale.ROOT);
             if (ApiGatewayTaskInvoker.isReservedDefinitionHeader(lower)) {
                 unsupported.add(lower);
@@ -2782,7 +2845,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private static void collectTopLevelReferences(String path, JsonNode node, JsonataScope scope,
                                                   List<String> errors) {
         if (node.isObject()) {
-            node.fields().forEachRemaining(field -> {
+            node.properties().iterator().forEachRemaining(field -> {
                 if (scope.parsesAsJsonata(field.getKey())) {
                     collectTopLevelReferences(path + "/" + field.getKey(), field.getValue(),
                             scope.enter(field.getKey()), errors);
@@ -2796,11 +2859,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             }
             return;
         }
-        if (!node.isTextual() || !JsonataEvaluator.isExpression(node.asText())) {
+        if (!node.isString() || !JsonataEvaluator.isExpression(JsonNodes.asText(node))) {
             return;
         }
         JsonataTopLevelReferences.Analysis analysis =
-                JsonataTopLevelReferences.analyze(JsonataEvaluator.unwrap(node.asText()));
+                JsonataTopLevelReferences.analyze(JsonataEvaluator.unwrap(JsonNodes.asText(node)));
         if (analysis.parseError() != null) {
             errors.add(INVALID_JSONATA_MARKER + analysis.parseError() + MARKER_PAYLOAD_SEPARATOR + path);
             return;
@@ -2893,13 +2956,13 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private static void validatePayloadTemplate(String statePath, String templatePath, JsonNode template,
                                                 List<String> errors) {
         if (template.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> fields = template.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = template.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 String key = entry.getKey();
                 JsonNode value = entry.getValue();
-                if (key.endsWith(".$") && value.isTextual()
-                        && !isValidPayloadTemplateValue(value.asText())) {
+                if (key.endsWith(".$") && value.isString()
+                        && !isValidPayloadTemplateValue(JsonNodes.asText(value))) {
                     errors.add(EXPLICIT_LOCATION_MARKER + "The value for the field '" + key
                             + "' must be a valid JSONPath or a valid intrinsic function call"
                             + MARKER_PAYLOAD_SEPARATOR + statePath + "/" + templatePath);
@@ -2977,12 +3040,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         String statesPath = subWorkflowPath + "/States";
         Set<String> stateNames = new HashSet<>();
-        states.fieldNames().forEachRemaining(stateNames::add);
-        states.fields().forEachRemaining(entry -> validateState(
+        states.propertyNames().iterator().forEachRemaining(stateNames::add);
+        states.properties().iterator().forEachRemaining(entry -> validateState(
                 statesPath + "/" + entry.getKey(), entry.getValue(), inheritedJsonata, stateNames, errors));
         // Unlike the top level, MISSING_END_STATE does not apply here: ItemProcessor and Branches
         // are always walked for reachability regardless of whether they have a terminal state.
-        validateReachability(statesPath, states, subWorkflow.path("StartAt").asText(null),
+        validateReachability(statesPath, states, JsonNodes.asText(subWorkflow.path("StartAt"), null),
                 subWorkflowPath + "/StartAt", errors);
     }
 
@@ -3011,7 +3074,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private static void validateFailPathFieldIsString(String statePath, JsonNode stateDef, String field,
                                                        List<String> errors) {
         JsonNode value = stateDef.get(field);
-        if (value != null && !value.isTextual()) {
+        if (value != null && !value.isString()) {
             errors.add(EXPLICIT_LOCATION_MARKER + "Expected value of type [STRING]"
                     + MARKER_PAYLOAD_SEPARATOR + statePath + "/" + field);
         }
@@ -3026,8 +3089,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
         if (stateDef.has("MaxConcurrency")) {
             JsonNode value = stateDef.get("MaxConcurrency");
-            boolean expression = jsonata && value.isTextual()
-                    && JsonataEvaluator.isExpression(value.asText());
+            boolean expression = jsonata && value.isString()
+                    && JsonataEvaluator.isExpression(JsonNodes.asText(value));
             if (!value.isIntegralNumber() && !expression) {
                 errors.add("The field 'MaxConcurrency' must be a non-negative integer"
                         + (jsonata ? " or a JSONata expression" : "")
@@ -3040,7 +3103,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
         if (!jsonata && stateDef.has("MaxConcurrencyPath")) {
             JsonNode path = stateDef.get("MaxConcurrencyPath");
-            String pathValue = path.isTextual() ? path.asText() : null;
+            String pathValue = path.isString() ? JsonNodes.asText(path) : null;
             if (!isReferencePath(pathValue)) {
                 errors.add("The field 'MaxConcurrencyPath' must be a JSONPath reference path"
                         + " at " + statePath);
@@ -3088,19 +3151,19 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
         if (hasLiteral) {
             JsonNode value = container.get(literalField);
-            boolean expression = jsonata && value.isTextual()
-                    && JsonataEvaluator.isExpression(value.asText());
+            boolean expression = jsonata && value.isString()
+                    && JsonataEvaluator.isExpression(JsonNodes.asText(value));
             boolean numeric = decimal ? value.isNumber() : value.isIntegralNumber();
             if (!numeric && !expression) {
                 errors.add(EXPLICIT_LOCATION_MARKER + "Expected value of type ["
                         + (decimal ? "NUMBER" : "INTEGER") + "]"
                         + MARKER_PAYLOAD_SEPARATOR + containerPath + "/" + literalField);
-            } else if (numeric && value.decimalValue().signum() < 0) {
+            } else if (numeric && JsonNodes.decimalValue(value).signum() < 0) {
                 errors.add(EXPLICIT_LOCATION_MARKER + "Minimum value is "
                         + (decimal ? "0.0" : "0") + MARKER_PAYLOAD_SEPARATOR
                         + containerPath + "/" + literalField);
             } else if (numeric && maximum != null
-                    && value.decimalValue().compareTo(BigDecimal.valueOf(maximum)) > 0) {
+                    && JsonNodes.decimalValue(value).compareTo(BigDecimal.valueOf(maximum)) > 0) {
                 errors.add(EXPLICIT_LOCATION_MARKER + "Maximum value is " + maximum
                         + MARKER_PAYLOAD_SEPARATOR + containerPath + "/" + literalField);
             }
@@ -3108,7 +3171,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
         if (!jsonata && hasPath) {
             JsonNode value = container.get(pathField);
-            if (!value.isTextual() || !isReferencePath(value.asText())) {
+            if (!value.isString() || !isReferencePath(JsonNodes.asText(value))) {
                 errors.add(EXPLICIT_LOCATION_MARKER + "Value is not a Reference Path"
                         + MARKER_PAYLOAD_SEPARATOR + containerPath + "/" + pathField);
             }
@@ -3202,20 +3265,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private void validateItemReader(String statePath, JsonNode stateDef, boolean jsonata,
                                     List<String> errors) {
         JsonNode itemReader = stateDef.get("ItemReader");
-        itemReader.fieldNames().forEachRemaining(field -> {
+        itemReader.propertyNames().iterator().forEachRemaining(field -> {
             if (!ITEM_READER_FIELDS.contains(field)) {
                 errors.add(EXPLICIT_LOCATION_MARKER + "Field '" + field + "' is not supported"
                         + MARKER_PAYLOAD_SEPARATOR + statePath + "/ItemReader");
             }
         });
-        String resource = itemReader.path("Resource").asText(null);
+        String resource = JsonNodes.asText(itemReader.path("Resource"), null);
         if (resource != null && !isItemReaderResource(resource)) {
             errors.add("The field 'Resource' does not match any of the allowed values. Examples: "
                     + "[arn:<partition>:states:::s3:getObject, arn:<partition>:states:::s3:listObjectsV2]"
                     + " at " + statePath + "/ItemReader/Resource");
         }
 
-        String inputType = itemReader.path("ReaderConfig").path("InputType").asText(null);
+        String inputType = JsonNodes.asText(itemReader.path("ReaderConfig").path("InputType"), null);
         if (inputType != null && !ITEM_READER_INPUT_TYPES.contains(inputType)) {
             errors.add("The field 'InputType' should have one of these values: "
                     + "[MANIFEST, JSON, CSV, JSONL, PARQUET]"
@@ -3248,8 +3311,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         boolean hasConfig = writer.has("WriterConfig") && writer.get("WriterConfig").isObject();
         boolean hasResource = writer.has("Resource");
         boolean destinationIsExpression = jsonata
-                && writer.path(destinationField).isTextual()
-                && JsonataEvaluator.isExpression(writer.path(destinationField).asText());
+                && writer.path(destinationField).isString()
+                && JsonataEvaluator.isExpression(JsonNodes.asText(writer.path(destinationField)));
         boolean hasDestination = writer.has(destinationField)
                 && (writer.get(destinationField).isObject() || destinationIsExpression);
 
@@ -3265,8 +3328,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     + destinationField + ", or all three fields at " + statePath);
         }
 
-        if (hasResource && (!writer.get("Resource").isTextual()
-                || !isResultWriterResource(writer.get("Resource").asText()))) {
+        if (hasResource && (!writer.get("Resource").isString()
+                || !isResultWriterResource(JsonNodes.asText(writer.get("Resource"))))) {
             errors.add("The field 'Resource' does not match the allowed value "
                     + "arn:<partition>:states:::s3:putObject at " + writerPath);
         }
@@ -3277,20 +3340,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     || (!jsonata && destination.hasNonNull("Bucket.$"));
             if (!hasBucket) {
                 errors.add("The field 'Bucket' is required at " + writerPath + "/" + destinationField);
-            } else if (destination.has("Bucket") && !destination.get("Bucket").isTextual()) {
+            } else if (destination.has("Bucket") && !destination.get("Bucket").isString()) {
                 errors.add("The field 'Bucket' must be a string at "
                         + writerPath + "/" + destinationField + "/Bucket");
             } else if (!jsonata && destination.has("Bucket.$")
-                    && !destination.get("Bucket.$").isTextual()) {
+                    && !destination.get("Bucket.$").isString()) {
                 errors.add("The field 'Bucket.$' must be a string at "
                         + writerPath + "/" + destinationField + "/Bucket.$");
             }
-            if (destination.has("Prefix") && !destination.get("Prefix").isTextual()) {
+            if (destination.has("Prefix") && !destination.get("Prefix").isString()) {
                 errors.add("The field 'Prefix' must be a string at "
                         + writerPath + "/" + destinationField + "/Prefix");
             }
             if (!jsonata && destination.has("Prefix.$")
-                    && !destination.get("Prefix.$").isTextual()) {
+                    && !destination.get("Prefix.$").isString()) {
                 errors.add("The field 'Prefix.$' must be a string at "
                         + writerPath + "/" + destinationField + "/Prefix.$");
             }
@@ -3300,17 +3363,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             JsonNode config = writer.get("WriterConfig");
             JsonNode transformationNode = config.get("Transformation");
             JsonNode outputTypeNode = config.get("OutputType");
-            if (transformationNode == null || !transformationNode.isTextual()
-                    || outputTypeNode == null || !outputTypeNode.isTextual()) {
+            if (transformationNode == null || !transformationNode.isString()
+                    || outputTypeNode == null || !outputTypeNode.isString()) {
                 errors.add("The field 'WriterConfig' must specify string Transformation and OutputType at "
                         + writerPath + "/WriterConfig");
             } else {
-                String transformation = transformationNode.asText();
+                String transformation = JsonNodes.asText(transformationNode);
                 if (!RESULT_WRITER_TRANSFORMATIONS.contains(transformation)) {
                     errors.add("The field 'Transformation' should have one of these values: "
                             + RESULT_WRITER_TRANSFORMATIONS + " at " + writerPath + "/WriterConfig");
                 }
-                String outputType = outputTypeNode.asText();
+                String outputType = JsonNodes.asText(outputTypeNode);
                 if (!RESULT_WRITER_OUTPUT_TYPES.contains(outputType)) {
                     errors.add("The field 'OutputType' should have one of these values: "
                             + RESULT_WRITER_OUTPUT_TYPES + " at " + writerPath + "/WriterConfig");

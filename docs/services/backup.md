@@ -24,6 +24,13 @@
 | `GetBackupVaultAccessPolicy` | `GET` | `/backup-vaults/{backupVaultName}/access-policy` | Read a vault's resource policy |
 | `DeleteBackupVaultAccessPolicy` | `DELETE` | `/backup-vaults/{backupVaultName}/access-policy` | Remove a vault's resource policy |
 
+With IAM enforcement enabled, the stored policy is the vault's resource-based policy: IAM evaluates it beside
+the caller's own policies for a request on the vault, so an explicit `Deny` in it refuses the request. AWS
+honours one cross-account grant in a vault policy, `backup:CopyIntoBackupVault`, and rejects every other
+request from another account whatever the policy says. Floci does not refuse the others yet: a vault policy
+that allows another account any action lets that account call it. See
+[Resource-based policies](iam.md#resource-based-policies) for the rules.
+
 ### Backup Vault Notifications
 
 | Action | Method | Path | Description |
@@ -243,12 +250,6 @@ Actual backup is simulated — no data is read from or written to the referenced
   `RESTORE_JOB_*` and `COPY_JOB_*` events -- is stored and reported by
   `GetBackupVaultNotifications` but never published. A failed publish (for example, a topic that does not
   exist) is logged and dropped without affecting the job.
-- **Access policy enforcement.** `PutBackupVaultAccessPolicy` stores a resource policy and
-  `GetBackupVaultAccessPolicy` reports it, but no authorization path consults it: a policy
-  denying a vault operation does not prevent that operation, even with IAM enforcement
-  enabled. This matches the rest of Floci rather than being specific to Backup -- S3 bucket
-  policies are the only resource policies any service enforces today. Stated here because a
-  stored-and-ignored policy is otherwise indistinguishable from an enforced one.
 - Restore jobs (`StartRestoreJob`, `DescribeRestoreJob`, `ListRestoreJobs`)
 - Copy jobs (`StartCopyJob`, `DescribeCopyJob`, `ListCopyJobs`)
 - Report plans (`CreateReportPlan`, `DescribeReportPlan`, etc.)

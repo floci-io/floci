@@ -1,20 +1,20 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.RegionScopedStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.model.Crawler;
 import io.floci.aws.services.glue.model.CrawlerRunRecord;
 import io.floci.aws.services.glue.model.FinishedCrawl;
 import io.floci.aws.services.glue.model.LastCrawlInfo;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Duration;

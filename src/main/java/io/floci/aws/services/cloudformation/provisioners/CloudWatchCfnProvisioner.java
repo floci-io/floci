@@ -1,16 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
 
-import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** Provisions {@code AWS::CloudWatch::Alarm}. */
 @ApplicationScoped
@@ -32,6 +32,11 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
     }
 
     @Override
+    public boolean rollsBackByPreviousProperties(String resourceType) {
+        return "AWS::CloudWatch::Alarm".equals(resourceType);
+    }
+
+    @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
         String name = ctx.stablePhysicalName(ctx.resolveOptional(props, "AlarmName"),
                 r.getLogicalId(), ALARM_NAME_MAX_LENGTH, false);
@@ -42,6 +47,8 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         alarm.setMetricName(ctx.resolveOptional(props, "MetricName"));
         alarm.setNamespace(ctx.resolveOptional(props, "Namespace"));
         alarm.setStatistic(ctx.resolveOptional(props, "Statistic"));
+        alarm.setExtendedStatistic(ctx.resolveOptional(props, "ExtendedStatistic"));
+        alarm.setEvaluateLowSampleCountPercentile(ctx.resolveOptional(props, "EvaluateLowSampleCountPercentile"));
         alarm.setUnit(ctx.resolveOptional(props, "Unit"));
         alarm.setComparisonOperator(ctx.resolveOptional(props, "ComparisonOperator"));
         alarm.setPeriod(parseIntProp(props, "Period", ctx, DEFAULT_PERIOD_SECONDS));
@@ -78,19 +85,21 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         addAlarmActions(props, "OKActions", ctx, alarm.getOkActions());
         addAlarmActions(props, "InsufficientDataActions", ctx, alarm.getInsufficientDataActions());
 
-        BigInteger interval = ctx.resolveOptionalBigInteger(props, "EvaluationInterval");
-        if (interval != null && declaresMetrics(props)) {
-            CloudWatchMetricsService.rejectEvaluationInterval(name, interval, true);
-        }
-        cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), interval);
+        JsonNode criteria = props == null ? null : props.path("EvaluationCriteria").path("PromQLCriteria");
+        CloudWatchMetricsService.PromQlCriteria promQl = criteria != null && criteria.isObject()
+                ? new CloudWatchMetricsService.PromQlCriteria(ctx.resolveOptional(criteria, "Query"),
+                        ctx.resolveOptionalBigInteger(criteria, "PendingPeriod"),
+                        ctx.resolveOptionalBigInteger(criteria, "RecoveryPeriod"))
+                : null;
+        // The template's own members, which the defaults above do not count as: the engine has dropped
+        // AWS::NoValue by now.
+        Set<String> members = CloudWatchMetricsService.PROMQL_EXCLUDED_MEMBERS.stream()
+                .filter(member -> props != null && props.hasNonNull(member)).collect(Collectors.toSet());
+        cloudWatchMetricsService.putMetricAlarm(alarm, ctx.region(), new CloudWatchMetricsService.AlarmEvaluation(
+                ctx.resolveOptionalBigInteger(props, "EvaluationInterval"), promQl, members));
         // Ref returns the alarm name; Fn::GetAtt Arn returns the alarm ARN.
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", alarm.getAlarmArn());
-    }
-
-    /** Whether the template sets a non-empty {@code Metrics} (the engine has dropped {@code AWS::NoValue} by now). */
-    private static boolean declaresMetrics(JsonNode props) {
-        return props != null && props.path("Metrics").size() > 0;
     }
 
     private void addAlarmActions(JsonNode props, String field, ProvisionContext ctx, List<String> target) {

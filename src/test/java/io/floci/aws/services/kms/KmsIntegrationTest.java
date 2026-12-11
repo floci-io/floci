@@ -1,5 +1,8 @@
 package io.floci.aws.services.kms;
 
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
@@ -34,6 +37,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -50,6 +54,7 @@ import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -60,9 +65,63 @@ class KmsIntegrationTest {
     @Inject
     KmsService kmsService;
 
+    @Inject
+    IamService iamService;
+
     @BeforeAll
     static void configureRestAssured() {
         RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    /** CreateKey reads MultiRegion as KMS's deserializer reads a boolean, the reading its IAM condition key has. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "true | true", "\"true\" | true", "\"YES\" | true", "\"y\" | true", "\"1\" | true",
+            "false | false", "null | false", "\"false\" | false", "\"No\" | false", "\"0\" | false"
+    })
+    void createKeyReadsMultiRegionAsTheDeserializerReadsABoolean(String value, boolean multiRegion) {
+        createKeyWithMultiRegion(value)
+                .statusCode(200)
+                .body("KeyMetadata.MultiRegion", equalTo(multiRegion))
+                .body("KeyMetadata.KeyId", multiRegion ? startsWith("mrk-") : not(startsWith("mrk-")));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"maybe\" | STRING_VALUE can not be converted to an Boolean",
+            "1 | NUMBER_VALUE can not be converted to a Boolean",
+            "1.5 | DECIMAL_VALUE cannot be converted to Boolean",
+            "[true] | Start of list found where not expected",
+            "{} | Start of structure or map found where not expected."
+    })
+    void createKeyRefusesAMultiRegionValueThatIsNotABoolean(String value, String message) {
+        createKeyWithMultiRegion(value)
+                .statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("message", equalTo(message));
+    }
+
+    private static ValidatableResponse createKeyWithMultiRegion(String value) {
+        return callKms("CreateKey", "{\"MultiRegion\": " + value + "}").then();
+    }
+
+    @Test
+    void rejectsPolicyPrincipalWhenTheRolePathDoesNotMatch() {
+        String roleName = "kms-policy-path-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        IamRole role = iamService.createRole(roleName, "/team/",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},"
+                        + "\"Action\":\"sts:AssumeRole\"}]}",
+                "KMS policy path test", 3600, Map.of());
+        String requestedArn = role.getArn().replace("/team/", "/missing/");
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"kms:DescribeKey","Resource":"*"}]}
+                """.formatted(requestedArn);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> kmsService.createKey("path mismatch", null, null, policy, Map.of(), null, "us-east-1"));
+
+        assertEquals("MalformedPolicyDocumentException", error.getErrorCode());
     }
 
     @Test
@@ -618,6 +677,32 @@ class KmsIntegrationTest {
                 .statusCode(200)
                 .body("KeyMetadata.Enabled", equalTo(true))
                 .body("KeyMetadata.KeyState", equalTo("Enabled"));
+    }
+
+    @Test
+    void scheduleKeyDeletionAnswersTheKeyStateAndTheWaitingPeriod() {
+        for (Integer days : new Integer[] {7, null}) {
+            String keyArn = given()
+                    .header("X-Amz-Target", "TrentService.CreateKey")
+                    .contentType(KMS_CONTENT_TYPE)
+                    .body("{\"Description\":\"schedule-deletion-response\"}")
+                    .when().post("/")
+                    .then().statusCode(200)
+                    .extract().path("KeyMetadata.Arn");
+
+            given()
+                    .header("X-Amz-Target", "TrentService.ScheduleKeyDeletion")
+                    .contentType(KMS_CONTENT_TYPE)
+                    .body(days == null ? "{\"KeyId\":\"" + keyArn + "\"}"
+                            : "{\"KeyId\":\"" + keyArn + "\",\"PendingWindowInDays\":" + days + "}")
+                    .when().post("/")
+                    .then()
+                    .statusCode(200)
+                    .body("KeyId", equalTo(keyArn))
+                    .body("KeyState", equalTo("PendingDeletion"))
+                    .body("PendingWindowInDays", equalTo(days == null ? 30 : days))
+                    .body("DeletionDate", notNullValue());
+        }
     }
 
     @Test

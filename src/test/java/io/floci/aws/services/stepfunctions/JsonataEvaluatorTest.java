@@ -1,14 +1,15 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.NullNode;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.NullNode;
 
 import java.util.Map;
 import java.util.stream.Stream;
@@ -22,7 +23,7 @@ class JsonataEvaluatorTest {
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper();
+        objectMapper = JacksonConfig.jsonMapper();
         evaluator = new JsonataEvaluator(objectMapper);
     }
 
@@ -60,7 +61,7 @@ class JsonataEvaluatorTest {
     void evaluate_stringConcatenation() {
         JsonNode statesVar = objectMapper.createObjectNode();
         JsonNode result = evaluator.evaluate("{% 'hello' & ' ' & 'world' %}", statesVar);
-        assertEquals("hello world", result.asText());
+        assertEquals("hello world", result.asString());
     }
 
     @Test
@@ -69,7 +70,7 @@ class JsonataEvaluatorTest {
                 {"input": {"name": "Alice", "age": 30}}
                 """);
         JsonNode result = evaluator.evaluate("{% $states.input.name %}", statesVar);
-        assertEquals("Alice", result.asText());
+        assertEquals("Alice", result.asString());
     }
 
     @Test
@@ -104,7 +105,7 @@ class JsonataEvaluatorTest {
         JsonNode template = objectMapper.readTree("\"plain text\"");
         JsonNode statesVar = objectMapper.createObjectNode();
         JsonNode result = evaluator.resolveTemplate(template, "Output", statesVar);
-        assertEquals("plain text", result.asText());
+        assertEquals("plain text", result.asString());
     }
 
     @Test
@@ -129,8 +130,8 @@ class JsonataEvaluatorTest {
                 """);
         JsonNode result = evaluator.resolveTemplate(template, "Output", statesVar);
         assertTrue(result.isObject());
-        assertEquals("Hello Bob", result.get("greeting").asText());
-        assertEquals("unchanged", result.get("static").asText());
+        assertEquals("Hello Bob", result.get("greeting").asString());
+        assertEquals("unchanged", result.get("static").asString());
         assertEquals(42, result.get("count").asInt());
     }
 
@@ -145,7 +146,7 @@ class JsonataEvaluatorTest {
         JsonNode result = evaluator.resolveTemplate(template, "Output", statesVar);
         assertTrue(result.isArray());
         assertEquals(1, result.get(0).asInt());
-        assertEquals("static", result.get(1).asText());
+        assertEquals("static", result.get(1).asString());
         assertEquals(2, result.get(2).asInt());
     }
 
@@ -157,8 +158,8 @@ class JsonataEvaluatorTest {
                 {"input": {"name": "Alice", "age": 30}}
                 """);
         JsonNode result = evaluator.resolveTemplate(template, "Output", statesVar);
-        assertTrue(result.isTextual());
-        assertEquals("Hello {% $states.input.name %}, you are {% $states.input.age %} years old", result.asText());
+        assertTrue(result.isString());
+        assertEquals("Hello {% $states.input.name %}, you are {% $states.input.age %} years old", result.asString());
     }
 
     @Test
@@ -169,7 +170,7 @@ class JsonataEvaluatorTest {
                 """);
         JsonNode result = evaluator.resolveTemplate(template, "Output", statesVar);
         assertTrue(result.isObject());
-        assertEquals("Alice", result.get("name").asText());
+        assertEquals("Alice", result.get("name").asString());
     }
 
     @Test
@@ -398,11 +399,11 @@ class JsonataEvaluatorTest {
     void hash_computesKnownDigestsForEachAlgorithm() {
         JsonNode statesVar = objectMapper.createObjectNode();
         assertEquals("8b1a9953c4611296a827abf8c47804d7",
-                evaluator.evaluate("{% $hash('Hello', 'MD5') %}", statesVar).asText());
+                evaluator.evaluate("{% $hash('Hello', 'MD5') %}", statesVar).asString());
         assertEquals("f7ff9e8b7bb2e09b70935a5d785e0cc5d9d0abf0",
-                evaluator.evaluate("{% $hash('Hello', 'SHA-1') %}", statesVar).asText());
+                evaluator.evaluate("{% $hash('Hello', 'SHA-1') %}", statesVar).asString());
         assertEquals("185f8db32271fe25f561a6fc938b2e264306ec304eda518007d1764826381969",
-                evaluator.evaluate("{% $hash('Hello', 'SHA-256') %}", statesVar).asText());
+                evaluator.evaluate("{% $hash('Hello', 'SHA-256') %}", statesVar).asString());
     }
 
     @Test
@@ -440,7 +441,7 @@ class JsonataEvaluatorTest {
     void uuid_generatesCanonicalV4Uuid() {
         JsonNode statesVar = objectMapper.createObjectNode();
         JsonNode result = evaluator.evaluate("{% $uuid() %}", statesVar);
-        assertTrue(result.asText()
+        assertTrue(result.asString()
                 .matches("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"));
     }
 
@@ -518,13 +519,13 @@ class JsonataEvaluatorTest {
         JsonNode statesVar = objectMapper.createObjectNode();
         assertEquals("3519fe5ad2c596efe3e276a6f351b8fc0b03db861782490d45f7598ebd0ab5fd"
                         + "5520ed102f38c4a5ec834e98668035fc",
-                evaluator.evaluate("{% $hash('Hello', 'SHA-384') %}", statesVar).asText());
+                evaluator.evaluate("{% $hash('Hello', 'SHA-384') %}", statesVar).asString());
         assertEquals("3615f80c9d293ed7402687f94b22d58e529b8cc7916f8fac7fddf7fbd5af4cf7"
                         + "77d3d795a7a00a16bf7e7f3fb9561ee9baae480da9fe7a18769e71886b03f315",
-                evaluator.evaluate("{% $hash('Hello', 'SHA-512') %}", statesVar).asText());
+                evaluator.evaluate("{% $hash('Hello', 'SHA-512') %}", statesVar).asString());
         // A non-ASCII character is hashed as UTF-8, not as the platform charset.
         assertEquals("94e9342ecbb1458b6043ecd3bfcbc192",
-                evaluator.evaluate("{% $hash('ñ', 'MD5') %}", statesVar).asText());
+                evaluator.evaluate("{% $hash('ñ', 'MD5') %}", statesVar).asString());
     }
 
     @Test
@@ -638,8 +639,8 @@ class JsonataEvaluatorTest {
     @Test
     @Timeout(30)
     void recursionWithNoBaseCaseFailsOnTheTimeBound() {
-        JsonataEvaluator shortlyBounded =
-                new JsonataEvaluator(objectMapper, 250, JsonataEvaluator.MAX_EVALUATION_DEPTH);
+        JsonataEvaluator shortlyBounded = new JsonataEvaluator(objectMapper, 250,
+                JsonataEvaluator.EVENTS_EVALUATION_TIMEOUT_MILLIS, JsonataEvaluator.MAX_EVALUATION_DEPTH);
         JsonNode statesVar = objectMapper.createObjectNode();
 
         AslExecutor.FailStateException ex = assertThrows(AslExecutor.FailStateException.class,
@@ -706,7 +707,7 @@ class JsonataEvaluatorTest {
         assertEquals(1, evaluator.evaluate("{% " + "(".repeat(99) + "1" + ")".repeat(99) + " %}", statesVar).asInt());
         assertTrue(evaluator.evaluate("{% " + "[".repeat(99) + "1" + "]".repeat(99) + " %}",
                 statesVar).isArray());
-        assertEquals("1", evaluator.evaluate("{% 1" + "~>$string".repeat(99) + " %}", statesVar).asText());
+        assertEquals("1", evaluator.evaluate("{% 1" + "~>$string".repeat(99) + " %}", statesVar).asString());
 
         for (String tooDeep : new String[]{
                 "1" + "+1".repeat(100),
@@ -820,9 +821,9 @@ class JsonataEvaluatorTest {
     void aNonFiniteNumberIsTheStringAwsWritesForIt() {
         JsonNode statesVar = objectMapper.createObjectNode();
 
-        assertEquals("Infinity", evaluator.evaluate("{% 1/0 %}", statesVar).asText());
-        assertEquals("Infinity", evaluator.evaluate("{% 1e308 * 10 %}", statesVar).asText());
-        assertEquals("-Infinity", evaluator.evaluate("{% -1/0 %}", statesVar).asText());
+        assertEquals("Infinity", evaluator.evaluate("{% 1/0 %}", statesVar).asString());
+        assertEquals("Infinity", evaluator.evaluate("{% 1e308 * 10 %}", statesVar).asString());
+        assertEquals("-Infinity", evaluator.evaluate("{% -1/0 %}", statesVar).asString());
     }
 
     /**
@@ -865,7 +866,7 @@ class JsonataEvaluatorTest {
         JsonNode statesVar = objectMapper.createObjectNode();
 
         assertEquals("NaN", evaluator.evaluateField("{% $parseInteger('abc', '0') %}",
-                "Output/r", statesVar, null).asText());
+                "Output/r", statesVar, null).asString());
         // A non-finite number a function answers is carried like any other value, so it reaches the
         // output as AWS writes it wherever it lands, which is what arithmetic cannot do.
         assertEquals("[\"NaN\"]",
@@ -916,17 +917,17 @@ class JsonataEvaluatorTest {
         JsonNode statesVar = objectMapper.createObjectNode();
 
         assertEquals("1,234.57", evaluator.evaluate("{% $formatNumber(1234.5678, '#,##0.00') %}",
-                statesVar).asText());
-        assertEquals("12.3%", evaluator.evaluate("{% $formatNumber(0.123, '#0.0%') %}", statesVar).asText());
+                statesVar).asString());
+        assertEquals("12.3%", evaluator.evaluate("{% $formatNumber(0.123, '#0.0%') %}", statesVar).asString());
         assertEquals("$1,234.57", evaluator.evaluate("{% $formatNumber(1234.5678, '$#,##0.00') %}",
-                statesVar).asText());
+                statesVar).asString());
         // A passive character before the first active one (a currency prefix, or the parenthesis
         // AWS's own negative sub-picture opens with) shifted the exponent separator's index without
         // shifting it back onto the active part, so any of these with an exponent was refused with a
         // spurious D3093.
-        assertEquals("-$12e2", evaluator.evaluate("{% $formatNumber(-1200, '$#0e0') %}", statesVar).asText());
-        assertEquals("-12e2", evaluator.evaluate("{% $formatNumber(-1200, '#0e0;-#0e0') %}", statesVar).asText());
-        assertEquals("(12e2)", evaluator.evaluate("{% $formatNumber(-1200, '#0e0;(#0e0)') %}", statesVar).asText());
+        assertEquals("-$12e2", evaluator.evaluate("{% $formatNumber(-1200, '$#0e0') %}", statesVar).asString());
+        assertEquals("-12e2", evaluator.evaluate("{% $formatNumber(-1200, '#0e0;-#0e0') %}", statesVar).asString());
+        assertEquals("(12e2)", evaluator.evaluate("{% $formatNumber(-1200, '#0e0;(#0e0)') %}", statesVar).asString());
     }
 
     @Test
@@ -934,30 +935,30 @@ class JsonataEvaluatorTest {
         // dashjoin stops writing digits at Long.MAX_VALUE, 9.223372036854776E18, and prints
         // exponent notation from there. AWS keeps writing them until 1e21.
         JsonNode statesVar = objectMapper.createObjectNode();
-        assertEquals("10000000000000000000", evaluator.evaluate("{% $string(1e19) %}", statesVar).asText());
-        assertEquals("100000000000000000000", evaluator.evaluate("{% $string(1e20) %}", statesVar).asText());
-        assertEquals("150000000000000000000", evaluator.evaluate("{% $string(1.5e20) %}", statesVar).asText());
+        assertEquals("10000000000000000000", evaluator.evaluate("{% $string(1e19) %}", statesVar).asString());
+        assertEquals("100000000000000000000", evaluator.evaluate("{% $string(1e20) %}", statesVar).asString());
+        assertEquals("150000000000000000000", evaluator.evaluate("{% $string(1.5e20) %}", statesVar).asString());
         // The largest double under the boundary.
         assertEquals("999999999999999900000",
-                evaluator.evaluate("{% $string(999999999999999868928) %}", statesVar).asText());
+                evaluator.evaluate("{% $string(999999999999999868928) %}", statesVar).asString());
     }
 
     @Test
     void string_switchesToExponentNotationAt1e21() {
         JsonNode statesVar = objectMapper.createObjectNode();
-        assertEquals("1e+21", evaluator.evaluate("{% $string(1e21) %}", statesVar).asText());
+        assertEquals("1e+21", evaluator.evaluate("{% $string(1e21) %}", statesVar).asString());
         // 1e21 - 1 is not a double, so it is the same number as 1e21 and prints the same way.
-        assertEquals("1e+21", evaluator.evaluate("{% $string(1e21 - 1) %}", statesVar).asText());
-        assertEquals("1e+22", evaluator.evaluate("{% $string(1e22) %}", statesVar).asText());
-        assertEquals("1e+100", evaluator.evaluate("{% $string(1e100) %}", statesVar).asText());
+        assertEquals("1e+21", evaluator.evaluate("{% $string(1e21 - 1) %}", statesVar).asString());
+        assertEquals("1e+22", evaluator.evaluate("{% $string(1e22) %}", statesVar).asString());
+        assertEquals("1e+100", evaluator.evaluate("{% $string(1e100) %}", statesVar).asString());
     }
 
     @Test
     void string_flipsAtTheSameBoundaryOnANegativeNumber() {
         JsonNode statesVar = objectMapper.createObjectNode();
-        assertEquals("-100000000000000000000", evaluator.evaluate("{% $string(-1e20) %}", statesVar).asText());
-        assertEquals("-150000000000000000000", evaluator.evaluate("{% $string(-1.5e20) %}", statesVar).asText());
-        assertEquals("-1e+21", evaluator.evaluate("{% $string(-1e21) %}", statesVar).asText());
+        assertEquals("-100000000000000000000", evaluator.evaluate("{% $string(-1e20) %}", statesVar).asString());
+        assertEquals("-150000000000000000000", evaluator.evaluate("{% $string(-1.5e20) %}", statesVar).asString());
+        assertEquals("-1e+21", evaluator.evaluate("{% $string(-1e21) %}", statesVar).asString());
     }
 
     @Test
@@ -967,18 +968,18 @@ class JsonataEvaluatorTest {
         // itself, so 2^63 is 9223372036854776000 and not its exact 9223372036854775808.
         JsonNode statesVar = objectMapper.createObjectNode();
         assertEquals("9223372036854775807",
-                evaluator.evaluate("{% $string($parse('{\"n\":9223372036854775807}').n) %}", statesVar).asText());
+                evaluator.evaluate("{% $string($parse('{\"n\":9223372036854775807}').n) %}", statesVar).asString());
         assertEquals("9223372036854776000",
-                evaluator.evaluate("{% $string($parse('{\"n\":9223372036854775808}').n) %}", statesVar).asText());
+                evaluator.evaluate("{% $string($parse('{\"n\":9223372036854775808}').n) %}", statesVar).asString());
     }
 
     @Test
     void string_writesANumberInsideAnObjectOrAnArrayTheSameWay() {
         JsonNode statesVar = objectMapper.createObjectNode();
         assertEquals("{\"n\":100000000000000000000}",
-                evaluator.evaluate("{% $string({'n': 1e20}) %}", statesVar).asText());
+                evaluator.evaluate("{% $string({'n': 1e20}) %}", statesVar).asString());
         assertEquals("[100000000000000000000,2]",
-                evaluator.evaluate("{% $string([1e20, 2]) %}", statesVar).asText());
+                evaluator.evaluate("{% $string([1e20, 2]) %}", statesVar).asString());
     }
 
     @Test
@@ -986,13 +987,13 @@ class JsonataEvaluatorTest {
         JsonNode statesVar = objectMapper.createObjectNode();
         // AWS switches to exponent notation on the small side too, under 1e-6, and keeps fifteen
         // significant digits on a fractional number. Both already match.
-        assertEquals("0.000001", evaluator.evaluate("{% $string(1e-6) %}", statesVar).asText());
-        assertEquals("1e-7", evaluator.evaluate("{% $string(1e-7) %}", statesVar).asText());
-        assertEquals("0.333333333333333", evaluator.evaluate("{% $string(1/3) %}", statesVar).asText());
-        assertEquals("true", evaluator.evaluate("{% $string(true) %}", statesVar).asText());
-        assertEquals("abc", evaluator.evaluate("{% $string('abc') %}", statesVar).asText());
-        assertEquals("null", evaluator.evaluate("{% $string(null) %}", statesVar).asText());
-        assertEquals("{\n  \"a\": 1\n}", evaluator.evaluate("{% $string({'a': 1}, true) %}", statesVar).asText());
+        assertEquals("0.000001", evaluator.evaluate("{% $string(1e-6) %}", statesVar).asString());
+        assertEquals("1e-7", evaluator.evaluate("{% $string(1e-7) %}", statesVar).asString());
+        assertEquals("0.333333333333333", evaluator.evaluate("{% $string(1/3) %}", statesVar).asString());
+        assertEquals("true", evaluator.evaluate("{% $string(true) %}", statesVar).asString());
+        assertEquals("abc", evaluator.evaluate("{% $string('abc') %}", statesVar).asString());
+        assertEquals("null", evaluator.evaluate("{% $string(null) %}", statesVar).asString());
+        assertEquals("{\n  \"a\": 1\n}", evaluator.evaluate("{% $string({'a': 1}, true) %}", statesVar).asString());
         // $string() with no argument returns nothing, which this change stops reporting as an
         // explicit null. AWS fails the state on it, which is #2665's subject and not this one's.
         assertTrue(evaluator.evaluate("{% $string() %}", statesVar).isMissingNode());
@@ -1170,7 +1171,7 @@ class JsonataEvaluatorTest {
                 """);
 
         assertTrue(evaluator.evaluate("{% $exists($states.input.bar) %}", statesVar).asBoolean());
-        assertEquals("null", evaluator.evaluate("{% $type($states.input.bar) %}", statesVar).asText());
+        assertEquals("null", evaluator.evaluate("{% $type($states.input.bar) %}", statesVar).asString());
     }
 
     @Test

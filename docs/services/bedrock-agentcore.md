@@ -90,9 +90,13 @@ runtimes reach `READY` immediately and hold metadata only. See
 A `DEFAULT` endpoint is created automatically with each runtime, and each runtime
 is associated with an auto-created, resolvable workload identity.
 
-Legacy `agent/<uuid>:<version>` runtime ARNs remain usable for invocation validation and tagging.
-Legacy `agentEndpoint/<uuid>` endpoint IDs resolve for tagging and CloudFormation updates and deletes.
-Responses use `runtime/<agentRuntimeId>` and `runtime/<agentRuntimeId>/runtime-endpoint/<name>`.
+Responses use `runtime/<agentRuntimeId>` and `runtime/<agentRuntimeId>/runtime-endpoint/<name>`,
+and requests take those forms alone, the ones AgentCore's ARN formats give: the
+`agent/<uuid>:<version>` and `agentEndpoint/<uuid>` ARNs Floci wrote before name no AWS
+resource, so the tag routes refuse them
+with `ValidationException` and, with runtime existence validation enabled, an invocation of an
+`agent/` ARN is `ResourceNotFoundException`. A CloudFormation stack that holds an
+`agentEndpoint/<uuid>` physical id still updates and deletes that endpoint.
 With runtime existence validation enabled, a harness runtime ARN is valid while its harness remains
 registered; unknown and deleted runtime ARNs return `ResourceNotFoundException`.
 
@@ -198,6 +202,10 @@ block is ever produced even when a request supplies `tools`.
 
 ## Behavior notes
 
+`TagResource`, `UntagResource` and `ListTagsForResource` take the ARN in their path as the
+model's `/tags/{resourceArn}` gives it, URL-encoded as the SDKs send it; an ARN whose `/` is not
+encoded is refused with `BadRequestException` ("Invalid resource ARN").
+
 `TagResource` requires a string-to-string `tags` map with at most 50 entries. Keys have
 1 to 128 characters and values 0 to 256, using the AgentCore tag character pattern.
 Missing or malformed maps and invalid entries return `ValidationException` without
@@ -242,7 +250,7 @@ API's camelCase shape, so `GetAgentRuntime` returns what the template declared; 
 string `ProtocolConfiguration` becomes the API's `{"serverProtocol": …}`, and an omitted
 `NetworkConfiguration` defaults to `PUBLIC`.
 
-An update that keeps the create-only properties (the runtime's `AgentRuntimeName`, the endpoint's
+An update that keeps the create-only properties (the runtime's `AgentRuntimeName` and `CpuConfigurations`, the endpoint's
 `AgentRuntimeId` and `Name`, the memory's `Name` and `EncryptionKeyArn`) is applied in place with a
 tag diff; a runtime whose declared configuration did not change keeps its version. The template is
 the whole declared configuration: an optional property it no longer carries (a `Description`, the
@@ -252,12 +260,14 @@ memory's `MemoryExecutionRoleArn`) is cleared on the resource. A member whose `F
 stack update, an in-place change is rolled back onto the resource (a runtime as a further
 version, as on AWS), and a provision that fails after its own change undoes it before the failure
 propagates. Changing a create-only property creates a replacement and deletes the displaced
-resource once the stack update commits, as on AWS. Deleting the stack deletes the resources.
+resource once the stack update commits, as on AWS. A runtime always has a custom name, so changing
+its `CpuConfigurations` without a new `AgentRuntimeName` fails the update and rolls it back, as AWS
+does for any custom-named resource that would need replacing. Deleting the stack deletes the resources.
 
-Properties the emulated control plane has no model for are accepted and logged once at `WARN`
-rather than failing the stack: the runtime's `CapacityProviderConfiguration`,
-`FilesystemConfigurations`, `LifecycleConfiguration`, `PlatformVersion` and
-`RequestHeaderConfiguration`; and the memory's `MemoryStrategies`,
+Properties the emulated control plane has no model for are accepted rather than failing the stack,
+logged at `WARN` and named in the resource's stack event: the runtime's `CapacityProviderConfiguration`, `CpuConfigurations`,
+`FilesystemConfigurations`, `HooksConfiguration`, `LifecycleConfiguration`, `PlatformVersion`,
+`RequestHeaderConfiguration`, `ResourceConfigurations` and `WorkloadIdentityTemplateArn`; and the memory's `MemoryStrategies`,
 `IndexedKeys`, `NamespaceKeys` and `StreamDeliveryResources`.
 
 ## Examples

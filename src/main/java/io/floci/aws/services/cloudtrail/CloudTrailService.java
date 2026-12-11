@@ -1,20 +1,17 @@
 package io.floci.aws.services.cloudtrail;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudtrail.model.AdvancedEventSelector;
 import io.floci.aws.services.cloudtrail.model.AdvancedFieldSelector;
@@ -22,13 +19,16 @@ import io.floci.aws.services.cloudtrail.model.DataResource;
 import io.floci.aws.services.cloudtrail.model.EventSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.iam.model.AccessKey;
-import io.floci.aws.services.iam.model.IamUser;
 import io.floci.aws.services.s3.S3ResourceArns;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -58,6 +58,8 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     private static final String S3_EVENT_SOURCE = ServicePrincipals.of("s3");
     /** What a trail's ARN resource starts with, its name following. */
     private static final String TRAIL_RESOURCE = "trail/";
+    /** The global key a session's source identity is carried as ({@link IamService.CallerArns#carriedKeys}). */
+    private static final String SOURCE_IDENTITY_KEY = "aws:SourceIdentity";
     static final int MAX_PENDING_RECORDS_PER_TRAIL = 1024;
     static final long MAX_PENDING_BYTES_PER_TRAIL = 4L * 1024L * 1024L;
 
@@ -281,6 +283,18 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         return results;
     }
 
+    /**
+     * The settings of the one trail {@code GetTrail} names: by name in the caller's Region, or by ARN
+     * in any Region of the account. A request naming none is refused before the lookup, where a null
+     * name would read the key of a trail called {@code null}.
+     */
+    public Trail describeTrail(String region, String trailNameOrArn) {
+        if (trailNameOrArn == null || trailNameOrArn.isEmpty()) {
+            throw new AwsException("InvalidTrailNameException", "Trail name is required.", 400);
+        }
+        return findTrailOrThrow(region, trailNameOrArn);
+    }
+
     public List<EventSelector> putEventSelectors(String region, String trailNameOrArn, List<EventSelector> selectors) {
         Trail trail = findTrailOrThrow(region, trailNameOrArn);
         List<EventSelector> normalized = selectors == null ? List.of() : List.copyOf(selectors);
@@ -499,18 +513,32 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
      * leader Region" (botocore's CloudTrail model, {@code IncludeGlobalServiceEvents}).
      * {@code userIdentity} is the caller as {@link #userIdentity} read it before the call ran, for a call
      * that can remove the key it was signed with; when null it is read from {@code accessKeyId} here.
+     * {@code additionalEventData} and {@code resources} are left out of the record when null.
      */
     public record ManagementEventInput(String eventSource, String eventName, String region, String accessKeyId,
                                        ObjectNode requestParameters, ObjectNode responseElements,
                                        boolean readOnly, String sourceIp, String userAgent, String requestId,
                                        String errorCode, String errorMessage, boolean globalService,
-                                       ObjectNode userIdentity) {
+                                       ObjectNode userIdentity, ObjectNode additionalEventData,
+                                       ArrayNode resources) {
+
+        /**
+         * A call to a Regional service, read as its caller's when it is recorded, whose record carries no
+         * {@code additionalEventData} or {@code resources}.
+         */
+        public ManagementEventInput(String eventSource, String eventName, String region, String accessKeyId,
+                                    ObjectNode requestParameters, ObjectNode responseElements, boolean readOnly,
+                                    String sourceIp, String userAgent, String requestId, String errorCode,
+                                    String errorMessage) {
+            this(eventSource, eventName, region, accessKeyId, requestParameters, responseElements, readOnly,
+                    sourceIp, userAgent, requestId, errorCode, errorMessage, false, null, null, null);
+        }
 
         /** A successful write, from a caller whose address and agent are not known. */
         public ManagementEventInput(String eventSource, String eventName, String region, String accessKeyId,
                                     ObjectNode requestParameters, ObjectNode responseElements) {
             this(eventSource, eventName, region, accessKeyId, requestParameters, responseElements, false,
-                    null, null, null, null, null, false, null);
+                    null, null, null, null, null);
         }
     }
 
@@ -554,6 +582,12 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
                     ? mapper.nullNode() : in.requestParameters().deepCopy());
             record.set("responseElements", in.responseElements() == null
                     ? mapper.nullNode() : in.responseElements().deepCopy());
+            if (in.additionalEventData() != null) {
+                record.set("additionalEventData", in.additionalEventData().deepCopy());
+            }
+            if (in.resources() != null) {
+                record.set("resources", in.resources().deepCopy());
+            }
             eventHistory.record(regionResolver.getAccountId(), region, eventTime, record);
             List<MatchedTrail> matched = trailsMatching(region, entry ->
                     (!in.globalService() || entry.trail().includeGlobalServiceEvents())
@@ -913,19 +947,19 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         if (selectors == null || selectors.isEmpty()) {
             return !entry.trail().hasCustomEventSelectors();
         }
-        String recordType = record.path("readOnly").asBoolean() ? "ReadOnly" : "WriteOnly";
+        String recordType = JsonNodes.asBoolean(record.path("readOnly"), false) ? "ReadOnly" : "WriteOnly";
         return selectors.stream().anyMatch(selector -> !Boolean.FALSE.equals(selector.includeManagementEvents())
                 && (selector.readWriteType() == null || "All".equalsIgnoreCase(selector.readWriteType())
                     || recordType.equalsIgnoreCase(selector.readWriteType()))
                 && (selector.excludeManagementEventSources() == null
-                    || !selector.excludeManagementEventSources().contains(record.path("eventSource").asText())));
+                    || !selector.excludeManagementEventSources().contains(JsonNodes.asText(record.path("eventSource")))));
     }
 
     private static boolean matchesManagementField(AdvancedFieldSelector field, ObjectNode record) {
         String value = switch (field.field()) {
             case "eventCategory", "eventSource", "eventName", "readOnly", "eventType" ->
-                    record.path(field.field()).asText();
-            case "userIdentity.arn" -> record.path("userIdentity").path("arn").asText();
+                    JsonNodes.asText(record.path(field.field()));
+            case "userIdentity.arn" -> JsonNodes.asText(record.path("userIdentity").path("arn"));
             default -> null;
         };
         return matchesFieldValue(field, value);
@@ -1104,15 +1138,23 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         if (in.bucketName() != null) reqParams.put("bucketName", in.bucketName());
         reqParams.put("Host", s3Host);
         if (in.key() != null) reqParams.put("key", in.key());
+        // The bucket, host and key the request was served for stand, whatever its query names.
+        in.queryParameters().forEach((name, value) -> {
+            if (!reqParams.has(name)) {
+                reqParams.put(name, value);
+            }
+        });
+        if (in.requestHeaders() != null) {
+            reqParams.setAll(in.requestHeaders().deepCopy());
+        }
         record.set("requestParameters", reqParams);
-        record.set("responseElements", mapper.nullNode());
+        record.set("responseElements", in.responseElements() == null
+                ? mapper.nullNode() : in.responseElements().deepCopy());
 
-        ObjectNode addl = mapper.createObjectNode();
-        addl.put("SignatureVersion", "SigV4");
-        addl.put("CipherSuite", "TLS_AES_128_GCM_SHA256");
-        addl.put("bytesTransferredIn", in.bytesIn());
-        addl.put("AuthenticationMethod", "AuthHeader");
-        addl.put("bytesTransferredOut", in.bytesOut());
+        ObjectNode addl = s3AdditionalEventData(in.bytesIn(), in.bytesOut());
+        if (in.objectRetentionInfo() != null) {
+            addl.set("objectRetentionInfo", in.objectRetentionInfo().deepCopy());
+        }
         record.set("additionalEventData", addl);
 
         record.put("requestID", UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase());
@@ -1153,41 +1195,190 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
         return buildUserIdentity(accessKeyId);
     }
 
+    /** The {@code additionalEventData} S3 records carry for a request signed in its header. */
+    public ObjectNode s3AdditionalEventData(long bytesIn, long bytesOut) {
+        ObjectNode addl = mapper.createObjectNode();
+        addl.put("SignatureVersion", "SigV4");
+        addl.put("CipherSuite", "TLS_AES_128_GCM_SHA256");
+        addl.put("bytesTransferredIn", bytesIn);
+        addl.put("AuthenticationMethod", "AuthHeader");
+        addl.put("bytesTransferredOut", bytesOut);
+        return addl;
+    }
+
+    /**
+     * The caller as CloudTrail's {@code userIdentity} element describes one
+     * (https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-event-reference-user-identity.html):
+     * {@code Root} for the account's own credentials, with the account as {@code principalId} and no
+     * {@code userName} unless the account has an alias, since "the userName field can't contain Root";
+     * {@code IAMUser} for a user's key and for the credentials a user's {@code GetSessionToken}
+     * issued; {@code AssumedRole} for a role session, with the role in
+     * {@code sessionContext.sessionIssuer}; {@code FederatedUser} for a federation token, with the root
+     * or the user that requested it as its {@code sessionIssuer}. Credentials that are temporary carry
+     * a {@code sessionContext}: "If the request was made with temporary security credentials,
+     * sessionContext provides information about the session created for those credentials."
+     */
     private ObjectNode buildUserIdentity(String accessKeyId) {
         ObjectNode identity = mapper.createObjectNode();
         String accountId = regionResolver.getAccountId();
 
-        if (accessKeyId == null || LEGACY_ACCESS_KEY_ID.equals(accessKeyId)) {
-            identity.put("type", "IAMUser");
-            identity.put("principalId", "AIDA" + repeat('A', 17));
-            identity.put("arn", regionResolver.buildGlobalArn("iam", accountId, "root"));
-            identity.put("accountId", accountId);
-            identity.put("accessKeyId", accessKeyId == null ? "" : accessKeyId);
+        if (accessKeyId == null) {
+            principal(identity, "IAMUser", "AIDA" + repeat('A', 17),
+                    regionResolver.buildGlobalArn("iam", accountId, "root"), accountId, "");
             identity.put("userName", "root");
             return identity;
         }
+        if (LEGACY_ACCESS_KEY_ID.equals(accessKeyId) || AccountResolver.isAccountId(accessKeyId)) {
+            return rootIdentity(identity, AccountResolver.isAccountId(accessKeyId) ? accessKeyId : accountId,
+                    accessKeyId);
+        }
 
-        AccessKey key = iamService.findAccessKey(accessKeyId).orElse(null);
-        if (key != null) {
-            IamUser user = iamService.findUser(key.getUserName()).orElse(null);
-            if (user != null) {
-                identity.put("type", "IAMUser");
-                identity.put("principalId", user.getUserId());
-                identity.put("arn", user.getArn());
-                identity.put("accountId", accountId);
-                identity.put("accessKeyId", accessKeyId);
-                identity.put("userName", user.getUserName());
-                return identity;
+        IamService.CallerArns caller = iamService.resolveCallerArns(accessKeyId).orElse(null);
+        if (caller != null && caller.principalType() != null) {
+            String callerAccount = AwsArnUtils.accountOrDefault(caller.callerArn(), accountId);
+            IamService.SessionOrigin origin = caller.tokenIssueTime() == null
+                    ? null : iamService.findSessionOrigin(accessKeyId).orElse(null);
+            switch (caller.principalType()) {
+                case IamService.CallerArns.TYPE_ACCOUNT -> {
+                    rootIdentity(identity, callerAccount, accessKeyId);
+                    sessionContext(identity, caller, origin, null);
+                    return identity;
+                }
+                case IamService.CallerArns.TYPE_USER -> {
+                    principal(identity, "IAMUser", caller.userId(), caller.callerArn(), callerAccount,
+                            accessKeyId);
+                    identity.put("userName", caller.userName());
+                    sessionContext(identity, caller, origin, null);
+                    return identity;
+                }
+                case IamService.CallerArns.TYPE_ASSUMED_ROLE -> {
+                    principal(identity, "AssumedRole", caller.userId(), caller.callerArn(), callerAccount,
+                            accessKeyId);
+                    ObjectNode issuer = mapper.createObjectNode();
+                    issuer.put("type", "Role");
+                    String userId = caller.userId() == null ? "" : caller.userId();
+                    issuer.put("principalId", userId.contains(":") ? userId.substring(0, userId.indexOf(':')) : userId);
+                    issuer.put("arn", caller.principalArn());
+                    issuer.put("accountId", AwsArnUtils.accountOrDefault(caller.principalArn(), callerAccount));
+                    issuer.put("userName", caller.principalArn().substring(caller.principalArn().lastIndexOf('/') + 1));
+                    ObjectNode sessionContext = sessionContext(identity, caller, origin, issuer);
+                    if (sessionContext != null && origin != null && origin.webIdentityProvider() != null) {
+                        ObjectNode federation = sessionContext.putObject("webIdFederationData");
+                        federation.put("federatedProvider", origin.webIdentityProvider());
+                        federation.putObject("attributes");
+                    }
+                    return identity;
+                }
+                case IamService.CallerArns.TYPE_FEDERATED_USER -> {
+                    principal(identity, "FederatedUser", caller.userId(), caller.callerArn(), callerAccount,
+                            accessKeyId);
+                    sessionContext(identity, caller, origin, origin == null ? null : federationIssuer(origin));
+                    return identity;
+                }
+                default -> {
+                    // Another kind of principal is described as a key Floci cannot name, below.
+                }
             }
         }
 
-        identity.put("type", "IAMUser");
-        identity.put("principalId", "AIDA" + repeat('A', 17));
-        identity.put("arn", regionResolver.buildGlobalArn("iam", accountId, "user/anonymous"));
-        identity.put("accountId", accountId);
-        identity.put("accessKeyId", accessKeyId);
+        principal(identity, "IAMUser", "AIDA" + repeat('A', 17),
+                regionResolver.buildGlobalArn("iam", accountId, "user/anonymous"), accountId, accessKeyId);
         identity.put("userName", "anonymous");
         return identity;
+    }
+
+    /** The fields every {@code userIdentity} type carries, in the order CloudTrail writes them. */
+    private static void principal(ObjectNode identity, String type, String principalId, String arn,
+                                  String accountId, String accessKeyId) {
+        identity.put("type", type);
+        identity.put("principalId", principalId);
+        identity.put("arn", arn);
+        identity.put("accountId", accountId);
+        identity.put("accessKeyId", accessKeyId);
+    }
+
+    /**
+     * The account's root. "If the userIdentity type is Root, and you set an alias for your account,
+     * the userName field contains your account alias"; without one there is no {@code userName}.
+     */
+    private ObjectNode rootIdentity(ObjectNode identity, String accountId, String accessKeyId) {
+        principal(identity, "Root", accountId, regionResolver.buildGlobalArn("iam", accountId, "root"),
+                accountId, accessKeyId);
+        accountAlias(accountId).ifPresent(alias -> identity.put("userName", alias));
+        return identity;
+    }
+
+    /** The alias of {@code accountId}, which IAM holds for the account a request is made in. */
+    private Optional<String> accountAlias(String accountId) {
+        return accountId.equals(regionResolver.getAccountId()) ? iamService.getAccountAlias() : Optional.empty();
+    }
+
+    /**
+     * The {@code sessionIssuer} of a federation token: "If they obtained credentials with root or IAM
+     * user credentials to call AWS STS GetFederationToken, the element provides information about the
+     * root account or IAM user", whose {@code userName} is the user's name, or the root's account
+     * alias where it has one.
+     */
+    private ObjectNode federationIssuer(IamService.SessionOrigin origin) {
+        if (origin.issuerArn() == null) {
+            return null;
+        }
+        String issuerAccount = AwsArnUtils.accountOrDefault(origin.issuerArn(), regionResolver.getAccountId());
+        boolean root = "root".equals(AwsArnUtils.parse(origin.issuerArn()).resource());
+        ObjectNode issuer = mapper.createObjectNode();
+        issuer.put("type", root ? "Root" : "IAMUser");
+        if (origin.issuerId() != null) {
+            issuer.put("principalId", origin.issuerId());
+        }
+        issuer.put("arn", origin.issuerArn());
+        issuer.put("accountId", issuerAccount);
+        if (root) {
+            accountAlias(issuerAccount).ifPresent(alias -> issuer.put("userName", alias));
+        } else {
+            issuer.put("userName", origin.issuerArn().substring(origin.issuerArn().lastIndexOf('/') + 1));
+        }
+        return issuer;
+    }
+
+    /**
+     * The {@code sessionContext} of a caller signing with temporary credentials, and nothing for one
+     * signing with a long-term key: the {@code sessionIssuer} when there is one, the session's
+     * {@code attributes}, and the source identity it was minted with, which "in service API events
+     * ... is found in the sessionContext block". {@code mfaAuthenticated} is "true if the root user or
+     * IAM user who used their credentials for the request also authenticated with an MFA device;
+     * otherwise, false", which a role session assumed with MFA is too: "If the IAM user assumes an IAM
+     * role, CloudTrail will also log mfaAuthenticated: true in the sessionContext attributes for
+     * actions performed using the assumed role"
+     * (https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_mfa_configure-api-require.html).
+     * An instance's role credentials name the metadata service version that delivered them in
+     * {@code ec2RoleDelivery}: "The value is 1.0 if the credentials were provided by Amazon EC2
+     * Instance Metadata Service Version 1 (IMDSv1). The value is 2.0 if the credentials were provided
+     * using the new IMDS scheme."
+     */
+    private ObjectNode sessionContext(ObjectNode identity, IamService.CallerArns caller,
+                                      IamService.SessionOrigin origin, ObjectNode issuer) {
+        if (caller.tokenIssueTime() == null && issuer == null) {
+            return null;
+        }
+        ObjectNode sessionContext = identity.putObject("sessionContext");
+        if (issuer != null) {
+            sessionContext.set("sessionIssuer", issuer);
+        }
+        ObjectNode attributes = sessionContext.putObject("attributes");
+        if (caller.tokenIssueTime() != null) {
+            attributes.put("creationDate", DateTimeFormatter.ISO_INSTANT.format(
+                    caller.tokenIssueTime().truncatedTo(ChronoUnit.SECONDS)));
+        }
+        attributes.put("mfaAuthenticated", String.valueOf(caller.sessionMfa() != null && caller.sessionMfa().present()
+                || origin != null && origin.assumedWithMfa()));
+        String sourceIdentity = caller.carriedKeys().get(SOURCE_IDENTITY_KEY);
+        if (sourceIdentity != null) {
+            sessionContext.put("sourceIdentity", sourceIdentity);
+        }
+        if (origin != null && origin.ec2RoleDelivery() != null) {
+            sessionContext.put("ec2RoleDelivery", origin.ec2RoleDelivery());
+        }
+        return sessionContext;
     }
 
     private static String repeat(char c, int n) {
@@ -1282,7 +1473,15 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             long bytesOut,
             String errorCode,
             String errorMessage,
-            long eventTimeMillis) {
+            long eventTimeMillis,
+            Map<String, String> queryParameters,
+            ObjectNode requestHeaders,
+            ObjectNode objectRetentionInfo,
+            ObjectNode responseElements) {
+
+        public S3EventInput {
+            queryParameters = queryParameters == null ? Map.of() : Map.copyOf(queryParameters);
+        }
 
         public static Builder builder() { return new Builder(); }
 
@@ -1299,6 +1498,10 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             private String errorCode;
             private String errorMessage;
             private long eventTimeMillis;
+            private Map<String, String> queryParameters;
+            private ObjectNode requestHeaders;
+            private ObjectNode objectRetentionInfo;
+            private ObjectNode responseElements;
 
             public Builder region(String v) { this.region = v; return this; }
             public Builder eventName(String v) { this.eventName = v; return this; }
@@ -1312,11 +1515,20 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             public Builder errorCode(String v) { this.errorCode = v; return this; }
             public Builder errorMessage(String v) { this.errorMessage = v; return this; }
             public Builder eventTimeMillis(long v) { this.eventTimeMillis = v; return this; }
+            /** The request's query parameters, which {@code requestParameters} carries, a sub-resource with an empty value. */
+            public Builder queryParameters(Map<String, String> v) { this.queryParameters = v; return this; }
+            /** The request headers {@code requestParameters} carries beside the query parameters; null for none. */
+            public Builder requestHeaders(ObjectNode v) { this.requestHeaders = v; return this; }
+            /** The retention and legal hold an Object Lock call left, carried in {@code additionalEventData}. */
+            public Builder objectRetentionInfo(ObjectNode v) { this.objectRetentionInfo = v; return this; }
+            /** What S3 answered that the record carries in {@code responseElements}; null for none. */
+            public Builder responseElements(ObjectNode v) { this.responseElements = v; return this; }
 
             public S3EventInput build() {
                 return new S3EventInput(region, eventName, bucketName, key, accessKeyId,
                         sourceIp, userAgent, bytesIn, bytesOut,
-                        errorCode, errorMessage, eventTimeMillis);
+                        errorCode, errorMessage, eventTimeMillis, queryParameters, requestHeaders,
+                        objectRetentionInfo, responseElements);
             }
         }
     }

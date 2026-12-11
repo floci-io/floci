@@ -1,0 +1,25 @@
+version=3
+subject=CN=svc.example.test
+issuer=CN=Floci Local CA
+signatureAlgorithm=SHA512withRSA 1.2.840.113549.1.1.13
+key=EC 1.2.840.10045.3.1.7
+validity=PT8760H
+extension=2.5.29.14
+extension=2.5.29.35
+extension=2.5.29.17
+extension=2.5.29.15 critical
+extension=2.5.29.19 critical
+extension=2.5.29.37
+keyUsage=0
+basicConstraints=-1
+extendedKeyUsage=[1.3.6.1.5.5.7.3.1, 1.3.6.1.5.5.7.3.2]
+aki.keyIdentifier=true issuer=false serial=false
+san=2:svc.example.test
+san=2:*.svc.example.test
+san=7:192.0.2.1
+meta.subject=CN=svc.example.test
+meta.issuer=CN=Floci Local CA
+meta.signatureAlgorithm=SHA512WITHRSA
+meta.serialFormat=true
+meta.privateKeyPem=-----BEGIN PRIVATE KEY-----
+detected=EC_prime256v1

@@ -1,15 +1,19 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.stream.Stream;
 
@@ -24,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class CfnPropertyTypesTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final RequestShapeModel MODEL = model("""
             {
@@ -346,6 +350,89 @@ class CfnPropertyTypesTest {
                 + "#/Count: expected type: Integer, found: String" + HINT + ")", failure.getMessage());
     }
 
+    @Test
+    void handlerReaderChecksAListsSizeAndListsItAheadOfItsItems() {
+        RequestShapeModel model = model("""
+                {"operations":{"AWS::Test::Thing":"Root"},"shapes":{
+                  "Root":{"type":"structure","members":{"Names":"Names","Items":"Items"}},
+                  "Names":{"type":"list","member":"String","minItems":1,"maxItems":2},
+                  "Items":{"type":"list","member":"Item","maxItems":1},
+                  "Item":{"type":"structure","members":{"Name":"Name"}},
+                  "Name":{"type":"string","minLength":2},
+                  "String":{"type":"string"}}}
+                """);
+
+        assertEquals("Model validation failed (#/Names: expected minimum item count: 1, found: 0)",
+                assertThrows(AwsException.class, () -> new CfnPropertyTypes.HandlerReader(engine(), model)
+                        .read("AWS::Test::Thing", json("{\"Names\":[]}"))).getMessage());
+        assertEquals("Model validation failed (#/Names: expected maximum item count: 2, found: 3)",
+                assertThrows(AwsException.class, () -> new CfnPropertyTypes.HandlerReader(engine(), model)
+                        .read("AWS::Test::Thing", json("{\"Names\":[\"a\",\"b\",\"c\"]}"))).getMessage());
+        assertEquals("""
+                Model validation failed (#/Items: 2 schema violations found)
+                #/Items: expected maximum item count: 1, found: 2 (#/Items)
+                #/Items/1/Name: expected minLength: 2, actual: 1 (#/Items/1/Name)""",
+                assertThrows(AwsException.class, () -> new CfnPropertyTypes.HandlerReader(engine(), model)
+                        .read("AWS::Test::Thing", json("{\"Items\":[{\"Name\":\"ab\"},{\"Name\":\"c\"}]}")))
+                        .getMessage());
+        assertEquals(json("{\"Names\":[\"a\",\"b\"],\"Items\":[{\"Name\":\"ab\"}]}"),
+                new CfnPropertyTypes.HandlerReader(engine(), model).read("AWS::Test::Thing",
+                        json("{\"Names\":[\"a\",\"b\"],\"Items\":[{\"Name\":\"ab\"}]}")));
+    }
+
+    @Test
+    void handlerReaderRefusesAListWhoseItemsMustBeUniqueGivenOneTwiceExceptForEcs() {
+        String shapes = """
+                "Root":{"type":"structure","members":{"Selectors":"Selectors","Args":"Args"}},
+                "Selectors":{"type":"list","member":"Selector","uniqueItems":true},
+                "Args":{"type":"list","member":"String"},
+                "Selector":{"type":"structure","members":{"Namespace":"String","Size":"Integer"}},
+                "Integer":{"type":"integer"},
+                "String":{"type":"string"}""";
+        RequestShapeModel model = model("{\"operations\":{\"AWS::Test::Thing\":\"Root\","
+                + "\"AWS::ECS::TaskDefinition\":\"Root\"},\"shapes\":{" + shapes + "}}");
+        // The items are compared once converted, so "1" and 1 are the same size.
+        String twice = """
+                {"Selectors":[{"Namespace":"AWS/SQS","Size":"1"},{"Size":1,"Namespace":"AWS/SQS"}],
+                 "Args":["-v","-v"]}""";
+
+        assertEquals("Model validation failed (#/Selectors: array items are not unique)",
+                assertThrows(AwsException.class, () -> new CfnPropertyTypes.HandlerReader(engine(), model)
+                        .read("AWS::Test::Thing", json(twice))).getMessage());
+        assertEquals(2, new CfnPropertyTypes.HandlerReader(engine(), model).read("AWS::Test::Thing",
+                json("{\"Selectors\":[{\"Namespace\":\"AWS/SQS\"},{\"Namespace\":\"AWS/EC2\"}]}"))
+                .path("Selectors").size());
+        assertEquals(2, new CfnPropertyTypes.HandlerReader(engine(), model).read("AWS::ECS::TaskDefinition",
+                json(twice)).path("Selectors").size(), "the ECS handler checks no list constraint");
+    }
+
+    /** Strings built of "Aa" and "BB" share one hash, so the check must still find a repeat among them quickly. */
+    @Test
+    void handlerReaderChecksUniqueItemsWhoseHashesAllCollide() {
+        RequestShapeModel model = model("""
+                {"operations":{"AWS::Test::Thing":"Root"},"shapes":{
+                "Root":{"type":"structure","members":{"Names":"Names"}},
+                "Names":{"type":"list","member":"String","uniqueItems":true},
+                "String":{"type":"string"}}}""");
+        ObjectNode properties = JsonNodeFactory.instance.objectNode();
+        ArrayNode names = properties.putArray("Names");
+        for (int bits = 0; bits < 1 << 16; bits++) {
+            StringBuilder name = new StringBuilder();
+            for (int block = 0; block < 16; block++) {
+                name.append((bits >> block & 1) == 0 ? "Aa" : "BB");
+            }
+            names.add(name.toString());
+        }
+        assertEquals(1, names.valueStream().map(JsonNode::hashCode).distinct().count());
+
+        assertEquals(1 << 16, new CfnPropertyTypes.HandlerReader(engine(), model).read("AWS::Test::Thing", properties)
+                .path("Names").size());
+        names.add("BBAaAaAaAaAaAaAaAaAaAaAaAaAaAaAa");
+        assertEquals("Model validation failed (#/Names: array items are not unique)",
+                assertThrows(AwsException.class, () -> new CfnPropertyTypes.HandlerReader(engine(), model)
+                        .read("AWS::Test::Thing", properties)).getMessage());
+    }
+
     @ParameterizedTest(name = "{0}")
     @MethodSource("invalidSesDestinationStrings")
     void handlerReaderChecksEveryConstrainedSesString(String caseName, String properties,
@@ -548,7 +635,7 @@ class CfnPropertyTypesTest {
     private static JsonNode json(String text) {
         try {
             return MAPPER.readTree(text);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(text, e);
         }
     }

@@ -1,13 +1,10 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -16,6 +13,7 @@ import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsMetricFilterService.M
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.cloudwatch.logs.model.MetricFilter;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -23,6 +21,9 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -46,7 +47,7 @@ import static org.mockito.Mockito.*;
 
 /** Real backing filters, with storage faults at the mutation boundary. No live AWS calls. */
 class LogsMetricFilterCfnProvisionerTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String GROUP = "/aws/lambda/orders";
     private static final String OTHER = "/aws/lambda/payments";
@@ -92,7 +93,7 @@ class LogsMetricFilterCfnProvisionerTest {
         service = new CloudWatchLogsMetricFilterService(logs, mock(CloudWatchMetricsService.class), resolver);
         provisioner = new LogsMetricFilterCfnProvisioner(service);
         engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(i -> ((JsonNode) i.getArgument(0)).asText());
+        when(engine.resolve(any())).thenAnswer(i -> ((JsonNode) i.getArgument(0)).asString());
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         when(engine.resolveStringList(any())).thenCallRealMethod();
     }
@@ -370,7 +371,7 @@ class LogsMetricFilterCfnProvisionerTest {
         JsonNode snapshot = MAPPER.readTree(originalOwner.getAttributes().get(SNAPSHOT));
         assertTrue(snapshot.path("absent").asBoolean());
         assertFalse(snapshot.path("replacement").asBoolean());
-        assertEquals("UNOWNED", snapshot.path("prior").path("ownership").asText());
+        assertEquals("UNOWNED", snapshot.path("prior").path("ownership").asString());
         assertTrue(provisioner.rollbackUpdate(originalOwner));
         assertEquals(expected, MAPPER.valueToTree(filter(GROUP, "errors")));
         originalOwner.setStatus("UPDATE_COMPLETE");
@@ -724,11 +725,11 @@ class LogsMetricFilterCfnProvisionerTest {
         });
         assertTrue(store.inspectionHeldMonitor, phase + "/" + fault + " must inspect under the canonical monitor");
         ObjectNode recorded = mutationState(resource, "rollback".equals(phase));
-        assertEquals("DELETE", recorded.path("operation").asText());
+        assertEquals("DELETE", recorded.path("operation").asString());
         assertEquals(fault.unknown() ? "UNKNOWN" : fault.after() ? "APPLIED" : "NOT_APPLIED",
-                recorded.path("outcome").asText());
+                recorded.path("outcome").asString());
         assertEquals(fault.unknown() ? "UNKNOWN" : fault.after() ? "UNOWNED" : "OWNED",
-                recorded.path("ownership").asText());
+                recorded.path("ownership").asString());
         store.clearMutationFaults();
 
         if (fault == MutationFault.BEFORE) {
@@ -817,11 +818,11 @@ class LogsMetricFilterCfnProvisionerTest {
         assertTrue(store.inspectionHeldMonitor, phase + "/" + fault + " must inspect under the canonical monitor");
         ObjectNode recorded = mutationState(resource, false);
         boolean ownedUpdate = "update".equals(phase) || "restoreUpdate".equals(phase);
-        assertEquals(ownedUpdate ? "UPDATE" : "CREATE", recorded.path("operation").asText());
+        assertEquals(ownedUpdate ? "UPDATE" : "CREATE", recorded.path("operation").asString());
         assertEquals(fault.unknown() ? "UNKNOWN" : fault.after() ? "APPLIED" : "NOT_APPLIED",
-                recorded.path("outcome").asText());
+                recorded.path("outcome").asString());
         assertEquals(fault.unknown() ? "UNKNOWN" : fault.after() || ownedUpdate ? "OWNED" : "UNOWNED",
-                recorded.path("ownership").asText());
+                recorded.path("ownership").asString());
         store.clearMutationFaults();
         if (fault.unknown()) {
             if (service.findMetricFilter(GROUP, "errors", REGION).isPresent()) {
@@ -935,7 +936,7 @@ class LogsMetricFilterCfnProvisionerTest {
         }
         RuntimeException failure = assertThrows(RuntimeException.class, () -> update(resource, props()));
         assertSame(storageAlsoFailed ? store.lastMutationFailure : recordingFailure, failure);
-        assertEquals("UNKNOWN", mutationState(resource, false).path("ownership").asText());
+        assertEquals("UNKNOWN", mutationState(resource, false).path("ownership").asString());
         assertEquals("errors", resource.getPhysicalId(), "failed metadata recording must still reach stack cleanup");
         assertEquals("true", resource.getAttributes().get(CfnRollback.ROLLBACK_OWNED_ATTR));
         rejecting.set(false);
@@ -944,7 +945,7 @@ class LogsMetricFilterCfnProvisionerTest {
         assertNotNull(filter(GROUP, "errors"));
         service.deleteMetricFilter(GROUP, "errors", REGION);
         assertDoesNotThrow(() -> provisioner.delete(resource, REGION));
-        assertEquals("UNOWNED", mutationState(resource, false).path("ownership").asText());
+        assertEquals("UNOWNED", mutationState(resource, false).path("ownership").asString());
     }
 
     @ParameterizedTest
@@ -958,11 +959,11 @@ class LogsMetricFilterCfnProvisionerTest {
         create(props().put("FilterPattern", "UNRELATED"));
         JsonNode otherOwner = MAPPER.valueToTree(filter(GROUP, "errors"));
         assertThrows(IllegalStateException.class, () -> provisioner.delete(resource, REGION));
-        assertEquals("UNKNOWN", mutationState(resource, false).path("ownership").asText());
+        assertEquals("UNKNOWN", mutationState(resource, false).path("ownership").asString());
         assertEquals(otherOwner, MAPPER.valueToTree(filter(GROUP, "errors")));
         service.deleteMetricFilter(GROUP, "errors", REGION);
         assertDoesNotThrow(() -> provisioner.delete(resource, REGION));
-        assertEquals("UNOWNED", mutationState(resource, false).path("ownership").asText());
+        assertEquals("UNOWNED", mutationState(resource, false).path("ownership").asString());
     }
 
     @ParameterizedTest
@@ -977,7 +978,7 @@ class LogsMetricFilterCfnProvisionerTest {
         create(props().put("FilterPattern", "UNRELATED"));
         JsonNode otherOwner = MAPPER.valueToTree(filter(GROUP, "errors"));
         assertThrows(IllegalStateException.class, () -> update(resource, props().put("FilterPattern", "FATAL")));
-        assertEquals("UNKNOWN", mutationState(resource, false).path("ownership").asText());
+        assertEquals("UNKNOWN", mutationState(resource, false).path("ownership").asString());
         assertThrows(IllegalStateException.class, () -> provisioner.delete(resource, REGION));
         assertEquals(otherOwner, MAPPER.valueToTree(filter(GROUP, "errors")));
     }

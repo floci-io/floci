@@ -1,19 +1,17 @@
 package io.floci.aws.services.kms;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
 import io.floci.aws.services.kms.model.KmsMessageType;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.ASN1EncodableVector;
@@ -41,6 +39,9 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
@@ -306,7 +307,7 @@ class KmsServiceTest {
         KmsKey replica = kmsService.replicateKey(primary.getKeyId(), "replica", null, Map.of(), "us-west-2", REGION);
         keyStore.delete(REGION + "::" + primary.getKeyId());
 
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         KmsJsonHandler handler = new KmsJsonHandler(kmsService, objectMapper,
                 new RegionResolver("us-east-1", "000000000000"));
         ObjectNode request = objectMapper.createObjectNode();
@@ -316,9 +317,9 @@ class KmsServiceTest {
         JsonNode body = (JsonNode) response.getEntity();
         JsonNode primaryKey = body.path("KeyMetadata").path("MultiRegionConfiguration").path("PrimaryKey");
 
-        assertEquals("us-east-1", primaryKey.path("Region").asText());
+        assertEquals("us-east-1", primaryKey.path("Region").asString());
         assertEquals("arn:aws:kms:us-east-1:000000000000:key/" + primary.getKeyId(),
-                primaryKey.path("Arn").asText());
+                primaryKey.path("Arn").asString());
     }
 
     @Test
@@ -2241,6 +2242,24 @@ class KmsServiceTest {
         Map<String, Object> result = kmsService.getKeyPolicy(key.getKeyId(), REGION);
         assertEquals(customPolicy, result.get("Policy"));
         assertEquals("default", result.get("PolicyName"));
+    }
+
+    @Test
+    void missingPolicyPrincipalDoesNotCreateOrModifyKeys() {
+        String missing = new RegionResolver(REGION, "000000000000").buildGlobalArn("iam", "role/missing");
+        String policy = "{\"Statement\":[{\"Principal\":{\"AWS\":\"" + missing + "\"}}]}";
+        int before = keyStore.keys().size();
+        assertThrows(AwsException.class, () -> kmsService.createKey("invalid", policy, Map.of(), REGION));
+        assertEquals(before, keyStore.keys().size());
+
+        KmsKey key = kmsService.createKey("valid", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
+                null, Map.of(), null, true, REGION);
+        String originalPolicy = key.getPolicy();
+        assertThrows(AwsException.class, () -> kmsService.putKeyPolicy(key.getKeyId(), policy, REGION));
+        assertEquals(originalPolicy, kmsService.describeKey(key.getKeyId(), REGION).getPolicy());
+        assertThrows(AwsException.class, () -> kmsService.replicateKey(key.getKeyId(), "replica", policy,
+                Map.of(), "us-west-2", REGION));
+        assertEquals(before + 1, keyStore.keys().size());
     }
 
     // ── Issue #259 — PutKeyPolicy ────────────────────────────────────────────

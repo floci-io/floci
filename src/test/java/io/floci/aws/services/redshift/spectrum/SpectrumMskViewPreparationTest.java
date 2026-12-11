@@ -1,6 +1,6 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.kafka.KafkaConsumerHandle;
 import io.floci.aws.core.common.kafka.KafkaPartitionOffsets;
 import io.floci.aws.core.common.kafka.KafkaRecordDto;
@@ -78,7 +78,7 @@ class SpectrumMskViewPreparationTest {
                 restClient, authorizer, Clock.systemUTC());
         backend = mock(BackendSql.class);
         when(backend.permitsCachePublication()).thenReturn(true);
-        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), new ObjectMapper());
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
         KinesisStreamingViews kinesisViews = new KinesisStreamingViews(
                 new KinesisViewRegistry(AccountAwareStorageBackend.<KinesisViewBinding>inMemory(ACCOUNT)),
                 null, null, null, Clock.systemUTC());

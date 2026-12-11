@@ -1,5 +1,6 @@
 package io.floci.aws.services.opensearch;
 
+import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -10,6 +11,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.services.opensearch.model.VolumeOwnership;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -40,6 +42,7 @@ public class OpenSearchDomainManager {
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerDetector containerDetector;
     private final PortAllocator portAllocator;
+    private final OpenSearchSecurityFronts securityFronts;
     private final EmulatorConfig config;
     private volatile boolean dockerUnavailableLogged;
     private boolean shuttingDown;
@@ -56,11 +59,13 @@ public class OpenSearchDomainManager {
                                    ContainerLifecycleManager lifecycleManager,
                                    ContainerDetector containerDetector,
                                    PortAllocator portAllocator,
+                                   OpenSearchSecurityFronts securityFronts,
                                    EmulatorConfig config) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
         this.portAllocator = portAllocator;
+        this.securityFronts = securityFronts;
         this.config = config;
     }
 
@@ -174,7 +179,8 @@ public class OpenSearchDomainManager {
         // Docker name; this container follows the same pattern below.
         //
         // Unlike those services, OpenSearch has no floci-internal proxy fronting the
-        // backend, so the Docker host-port binding is the ONLY way a client outside
+        // backend, but for the SigV4 front of a domain with fine-grained access
+        // control, so the Docker host-port binding is the ONLY way a client outside
         // the Docker network (e.g. on the host, with floci itself containerized)
         // can reach the domain. Publish it in both topologies: dropping it for the
         // in-container case cut off host clients entirely (#2746 follow-up).
@@ -183,9 +189,10 @@ public class OpenSearchDomainManager {
                 config.services().opensearch().proxyMaxPort());
         specBuilder.withPortBinding(OPENSEARCH_PORT, hostPort);
 
+        boolean securityPlugin = OpenSearchSecurityPlugin.appliesTo(domain);
         ContainerInfo info;
         try {
-            applyEngineEnv(specBuilder, domain.getEngineVersion());
+            applyEngineEnv(specBuilder, domain.getEngineVersion(), securityPlugin);
 
             Optional<String> configuredDataVolume = config.services().opensearch().dataVolume()
                     .filter(dataVolume -> !dataVolume.isBlank());
@@ -209,7 +216,9 @@ public class OpenSearchDomainManager {
 
             ContainerSpec spec = specBuilder.build();
 
-            info = lifecycleManager.createAndStart(spec);
+            info = securityPlugin
+                    ? lifecycleManager.createAndStart(spec, containerId -> placeSecurityConfig(containerId, domain))
+                    : lifecycleManager.createAndStart(spec);
         } catch (RuntimeException e) {
             portAllocator.release(hostPort);
             throw e;
@@ -225,13 +234,47 @@ public class OpenSearchDomainManager {
             }
             domain.setContainerId(info.containerId());
             domain.setHostPort(hostPort);
+            domain.setSecurityPluginEnabled(securityPlugin);
         }
 
         EndpointInfo endpoint = info.getEndpoint(OPENSEARCH_PORT);
         domain.setEndpoint("http://" + endpoint.host() + ":" + endpoint.port());
+        if (securityPlugin && OpenSearchSecurityPlugin.hasFront(domain)) {
+            try {
+                startSecurityFront(domain);
+            } catch (RuntimeException e) {
+                // A domain its endpoint can't reach is no domain: its container goes, as for a start that failed.
+                stopDomain(domain);
+                throw e;
+            }
+        }
 
         LOG.infov("OpenSearch container {0} started for domain {1} at {2} (host port {3})",
                 info.containerId(), domain.getDomainName(), endpoint, String.valueOf(hostPort));
+    }
+
+    /**
+     * Starts the domain's SigV4 front, which its endpoint then names. A shutdown that overtook it, having stopped the
+     * domain's front before it listened, finds it stopped again here.
+     */
+    private void startSecurityFront(Domain domain) {
+        securityFronts.start(domain);
+        if (isShuttingDown()) {
+            securityFronts.stop(domain);
+            throw new ShuttingDownException(domain.getDomainName());
+        }
+    }
+
+    /**
+     * The endpoint a client reaches the domain at, as {@code host:port} or a URL: for a domain with a SigV4 front, the
+     * front's, and none until the front has a port, so it never names the node behind the front; otherwise the one
+     * its record names.
+     */
+    public String clientEndpoint(Domain domain) {
+        if (Boolean.TRUE.equals(domain.getSecurityPluginEnabled()) && OpenSearchSecurityPlugin.hasFront(domain)) {
+            return securityFronts.endpoint(domain).orElse(null);
+        }
+        return domain.getEndpoint();
     }
 
     /**
@@ -271,6 +314,18 @@ public class OpenSearchDomainManager {
             domain.setHostPort(hostPort.getAsInt());
             domain.setEndpoint("http://" + endpoint.host() + ":" + endpoint.port());
         }
+        if (Boolean.TRUE.equals(domain.getSecurityPluginEnabled()) && OpenSearchSecurityPlugin.hasFront(domain)) {
+            try {
+                startSecurityFront(domain);
+            } catch (ShuttingDownException e) {
+                return false;
+            } catch (RuntimeException e) {
+                // Not kept: the restart that follows starts the domain afresh, on a container of its own.
+                LOG.warnv("Not keeping the running container {0} of OpenSearch domain {1}: {2}", containerId,
+                        domain.getDomainName(), e.getMessage());
+                return false;
+            }
+        }
         LOG.infov("Kept the running container {0} of OpenSearch domain {1} at {2}", containerId,
                 domain.getDomainName(), domain.getEndpoint());
         return true;
@@ -282,6 +337,7 @@ public class OpenSearchDomainManager {
      * this throws while Docker keeps the container, and the record still names it.
      */
     public void removeDomainContainers(Domain domain) {
+        securityFronts.stop(domain);
         if (domain.getContainerId() != null && !domain.getContainerId().isBlank()) {
             lifecycleManager.removeIfExistsStrict(domain.getContainerId());
         }
@@ -296,6 +352,11 @@ public class OpenSearchDomainManager {
             portAllocator.release(domain.getHostPort());
             domain.setHostPort(null);
         }
+    }
+
+    /** Stops every domain's SigV4 front: Floci is shutting down, whether its containers keep running or not. */
+    public void stopSecurityFronts() {
+        securityFronts.stopAll();
     }
 
     /** Stops any domain container from starting or being kept: shutdown is removing them. */
@@ -342,7 +403,10 @@ public class OpenSearchDomainManager {
         if (endpoint == null || endpoint.isBlank()) {
             return false;
         }
-        String url = endpoint + "/_cluster/health";
+        // The Security plugin answers its own health check without credentials once it has read its security index,
+        // which a single node does only once it is up; the cluster health it guards needs a mapped user.
+        boolean securityPlugin = Boolean.TRUE.equals(domain.getSecurityPluginEnabled());
+        String url = endpoint + (securityPlugin ? OpenSearchSecurityPlugin.HEALTH_PATH : "/_cluster/health");
         try {
             HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
             conn.setConnectTimeout(2000);
@@ -350,7 +414,9 @@ public class OpenSearchDomainManager {
             int code = conn.getResponseCode();
             if (code == 200) {
                 String body = new String(conn.getInputStream().readAllBytes());
-                boolean ready = body.contains("\"green\"") || body.contains("\"yellow\"");
+                boolean ready = securityPlugin
+                        ? body.contains("\"UP\"")
+                        : body.contains("\"green\"") || body.contains("\"yellow\"");
                 if (ready) {
                     LOG.infov("OpenSearch domain {0} is ready (internal check)", domain.getDomainName());
                 }
@@ -363,7 +429,16 @@ public class OpenSearchDomainManager {
         }
     }
 
+    /** Places the Security plugin's configuration in a created container, for its first start to read. */
+    private void placeSecurityConfig(String containerId, Domain domain) {
+        DockerClient docker = lifecycleManager.getDockerClient();
+        // Readable by the image's opensearch user, which runs the node.
+        OpenSearchSecurityPlugin.configFiles(domain).forEach((name, content) -> RetryingTarCopier.copyBytes(
+                docker, containerId, OpenSearchSecurityPlugin.CONFIG_DIRECTORY, name, content, 0644));
+    }
+
     public void stopDomain(Domain domain) {
+        securityFronts.stop(domain);
         if (domain.getContainerId() == null) {
             return;
         }
@@ -500,11 +575,11 @@ public class OpenSearchDomainManager {
 
     /**
      * Engine env that differs between OpenSearch lines and Elasticsearch. Both
-     * the security-plugin disable flag and the v2.12+ initial admin password
+     * the security-plugin setting and the v2.12+ initial admin password
      * are baked here rather than the call site so the {@link #startDomain}
      * builder chain stays linear.
      */
-    private void applyEngineEnv(ContainerBuilder.Builder specBuilder, String engineVersion) {
+    private void applyEngineEnv(ContainerBuilder.Builder specBuilder, String engineVersion, boolean securityPlugin) {
         if (engineVersion != null && engineVersion.startsWith("Elasticsearch")) {
             // The OSS distribution of Elasticsearch ships without x-pack, so
             // any xpack.* setting is rejected as unknown and the node refuses
@@ -512,11 +587,20 @@ public class OpenSearchDomainManager {
             // — leave the env empty and let the image use its bare defaults.
             return;
         }
-        specBuilder.withEnv("DISABLE_SECURITY_PLUGIN", "true");
+        if (securityPlugin) {
+            // Fine-grained access control: the plugin runs from the configuration placed before the first start, and
+            // the image's demo installer still makes its transport certificates. HTTP stays plain, as the endpoint is;
+            // an environment setting overrides the one the installer writes to opensearch.yml.
+            specBuilder.withEnv("plugins.security.ssl.http.enabled", "false");
+        } else {
+            specBuilder.withEnv("DISABLE_SECURITY_PLUGIN", "true");
+        }
         // OpenSearch 2.12+ refuses to start without an initial admin password
         // even when the security plugin is disabled (the bootstrap check fires
-        // before plugin config). Provide a fixed value — the security plugin
-        // is off so this isn't a real credential.
+        // before plugin config). Provide a fixed value: it isn't a real
+        // credential, since with the plugin off nothing checks it, and with it
+        // on the internal user database Floci places has no admin user to set
+        // it on.
         if (requiresInitialAdminPassword(engineVersion)) {
             specBuilder.withEnv("OPENSEARCH_INITIAL_ADMIN_PASSWORD", "FlociAdmin1!");
         }

@@ -1,12 +1,13 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Collections;
 import java.util.stream.Collectors;
@@ -20,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SubscriberFiltersTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void aFilterPerScopeValidates() {
@@ -140,6 +141,36 @@ class SubscriberFiltersTest {
                 (ObjectNode) json("{\"region\":\"US\"}"), system)));
         assertTrue(SubscriberFilters.matches(null, event));
         assertTrue(SubscriberFilters.matches(json("{}"), event));
+    }
+
+    @Test
+    void opaqueDataNeverMatchesADataFilterNotEvenExistsFalse() {
+        ObjectNode system = (ObjectNode) json("{\"ContentType\":\"application/octet-stream\"}");
+        PublishedEvent event = new PublishedEvent(json("\"AQID\""), MAPPER.createObjectNode(), system, "AQID");
+
+        assertFalse(SubscriberFilters.matches(json("{\"Filters\":[" + filter("DATA", "{\"k\":[{\"exists\":false}]}")
+                + "]}"), event));
+        assertFalse(SubscriberFilters.matches(json("{\"Filters\":[" + filter("DATA", "{\"k\":[\"v\"]}") + "]}"),
+                event));
+        assertTrue(SubscriberFilters.matches(json("{\"Filters\":[" + filter("SYSTEM_METADATA",
+                "{\"ContentType\":[\"application/octet-stream\"]}") + "]}"), event));
+    }
+
+    @Test
+    void aTopLevelArrayIsMatchedAsANestedArrayIs() {
+        ObjectNode system = (ObjectNode) json("{\"ContentType\":\"application/json\"}");
+        JsonNode filters = json("{\"Filters\":[" + filter("DATA", "{\"k\":[\"v\"]}") + "]}");
+
+        assertTrue(SubscriberFilters.matches(filters, arrayEvent("[1,{\"k\":\"v\"}]", system)));
+        assertFalse(SubscriberFilters.matches(filters, arrayEvent("[1,{\"k\":\"w\"}]", system)));
+        assertFalse(SubscriberFilters.matches(filters, arrayEvent("[]", system)));
+        JsonNode both = json("{\"Filters\":[" + filter("DATA", "{\"k\":[\"v\"],\"j\":[\"w\"]}") + "]}");
+        assertFalse(SubscriberFilters.matches(both, arrayEvent("[{\"k\":\"v\"},{\"j\":\"w\"}]", system)));
+        assertTrue(SubscriberFilters.matches(both, arrayEvent("[{\"k\":\"v\",\"j\":\"w\"}]", system)));
+    }
+
+    private static PublishedEvent arrayEvent(String data, ObjectNode system) {
+        return new PublishedEvent(json(data), MAPPER.createObjectNode(), system);
     }
 
     private static String filter(String scope, String pattern) {

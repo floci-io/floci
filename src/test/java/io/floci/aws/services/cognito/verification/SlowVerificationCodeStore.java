@@ -1,8 +1,8 @@
 package io.floci.aws.services.cognito.verification;
 
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 
 import java.util.Optional;
 

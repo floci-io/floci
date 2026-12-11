@@ -1,13 +1,14 @@
 package io.floci.aws.services.rekognition;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.EOFException;
@@ -86,7 +87,7 @@ public class RekognitionImageValidator {
         for (String field : fields) {
             JsonNode image = request.get(field);
             if (image.hasNonNull("Bytes")) {
-                bytes.put(field, decoded(image.get("Bytes").asText()));
+                bytes.put(field, decoded(JsonNodes.asText(image.get("Bytes"))));
             }
         }
         requireLengthsWithinLimits(bytes);
@@ -170,9 +171,9 @@ public class RekognitionImageValidator {
      * is streamed, reading only as far as its format needs, so its size does not matter.
      */
     private int[] s3ImageDimensions(JsonNode s3Object, String region) {
-        String bucket = s3Object.path("Bucket").asText(null);
-        String name = s3Object.path("Name").asText(null);
-        String version = s3Object.path("Version").asText(null);
+        String bucket = JsonNodes.asText(s3Object.path("Bucket"), null);
+        String name = JsonNodes.asText(s3Object.path("Name"), null);
+        String version = JsonNodes.asText(s3Object.path("Version"), null);
         if (bucket == null || name == null) {
             throw new AwsException("InvalidS3ObjectException", UNREADABLE_OBJECT, 400);
         }

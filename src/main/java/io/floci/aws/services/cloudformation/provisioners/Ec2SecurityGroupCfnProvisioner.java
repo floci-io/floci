@@ -1,11 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -18,6 +15,11 @@ import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -60,7 +62,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
     static final String TAG_KEYS_ATTR = "__FlociSgTagKeys";
     /** What an update that kept the group changed on it, for {@link #rollbackUpdate} to undo. */
     static final String UPDATE_SNAPSHOT_ATTR = "__FlociSgUpdateSnapshot";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final Ec2Service ec2Service;
 
@@ -129,17 +131,18 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             if (reused && ctx.isUpdate()) {
                 snapshotInPlace(r, region, groupId, ingress, egress, ownedTags, desiredTags);
             }
-            for (IpPermission perm : ingress.authorize()) {
-                ec2Service.authorizeSecurityGroupIngress(region, groupId, List.of(perm));
-            }
+            // Release obsolete owned rules first, so an in-place replacement also works at the quota.
             for (IpPermission perm : ingress.revoke()) {
                 ec2Service.revokeSecurityGroupIngress(region, groupId, List.of(perm));
             }
-            for (IpPermission perm : egress.authorize()) {
-                ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
+            for (IpPermission perm : ingress.authorize()) {
+                ec2Service.authorizeSecurityGroupIngress(region, groupId, List.of(perm));
             }
             for (IpPermission perm : egress.revoke()) {
                 ec2Service.revokeSecurityGroupEgress(region, groupId, List.of(perm));
+            }
+            for (IpPermission perm : egress.authorize()) {
+                ec2Service.authorizeSecurityGroupEgress(region, groupId, List.of(perm));
             }
             Ec2Tags.reconcileOwned(ec2Service, region, groupId, ownedTags, desiredTags);
         });
@@ -277,8 +280,8 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
         if (prior == null) {
             return;
         }
-        String region = prior.path("region").asText();
-        String groupId = prior.path("groupId").asText();
+        String region = JsonNodes.asText(prior.path("region"));
+        String groupId = JsonNodes.asText(prior.path("groupId"));
         SecurityGroup current = ec2Service.describeSecurityGroups(region, List.of(groupId), List.of(), Map.of())
                 .getFirst();
         UnaryOperator<String> peerGroupId = peerGroupIdResolver(region, current.getVpcId());
@@ -309,7 +312,7 @@ public class Ec2SecurityGroupCfnProvisioner implements CfnResourceProvisioner {
             for (JsonNode perm : saved) {
                 permissions.add(MAPPER.treeToValue(perm, IpPermission.class));
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable security group rule in the update snapshot", e);
         }
         return permissions;

@@ -4,23 +4,30 @@
 The AWS Service Reference lists every iam: condition key each IAM action can be evaluated with.
 For each such action and key, pinned botocore says whether the request carries the value: the
 operation of the same name has a top-level string member named after the key, ignoring case
-(iam:PolicyARN is PolicyArn), and the key's type is String or ARN. BY_HAND names the member for a
-pair whose value sits in a member under another name; its type has to fit the key's. Those pairs
-are read. A FROM_TARGET key the request does not carry is the stored role's or user's value, and its
-pair goes in fromTarget with the member that names the target. Every other pair the reference lists
-is notRead, with the reason. An operation that has the member but whose action does not list the key
-is left out, as AWS does not set the key for it.
+(iam:PolicyARN is PolicyArn), and the key's type is String or ARN. A key the IAM user guide describes in the words
+the IAM API reference describes a request parameter of one of its operations with is read from that parameter, or
+the field of it the guide names, whatever its name: tools/aws/fetch_iam_condition_key_members.py copies both sentences
+into tools/aws/sources/iam-condition-key-members.json, and the member's botocore type has to fit the key's. Those
+pairs are read. A key the Service Authorization Reference describes as an IAM entity's own ("the permissions boundary
+on the IAM entity (user or role)"), which the same file copies, is the stored entity's value on an action whose
+request does not carry it, and its pair goes in fromTarget with the member iam-request-resources.json fills the
+entity's ARN from. Every other pair the reference lists is notRead, with the reason. An operation that has the member
+but whose action does not list the key is left out, as AWS does not set the key for it.
 
---check re-derives read, fromTarget and notRead offline from the pairs in the file and pinned botocore, so a
-hand-edited entry fails, as does a BY_HAND member botocore no longer has or a BY_HAND pair the
-file does not list. --verify compares every pair and key type with the live reference and
+--check re-derives read, fromTarget and notRead offline from the pairs in the file, pinned botocore and the vendored
+and generated inputs, so a hand-edited entry fails, as does a vendored member botocore no longer has or a vendored
+pair the reference does not list. --verify compares every pair and key type with the live reference and
 fails on any difference, added pairs included: a key missing from the context stops a
-conditioned Allow matching and a conditioned Deny applying. --source reads a saved reference.
+conditioned Allow matching and a conditioned Deny applying, and checks the vendored pages still say what the file
+copied. --source reads a saved reference.
 
-A key the reference publishes on a resource type rather than on the action is the stored resource's
-value, and MEASURED names the member of that type's record it is read from, which neither botocore nor
-the reference says; its pairs go in fromResource with the type, that member and the type's ARN format,
-and the reader asks the type's service for what the record holds there.
+A key whose action's request names no member after it, and which the vendored pages tie to a request member of
+another operation (iam:DelegationRequestOwner to ListDelegationRequests' OwnerId, "The owner ID to filter delegation
+requests by."), is the value the stored resource the action acts on holds at that member: where botocore's record of
+exactly one of the resource types the reference gives the action (the shape named after the type) holds the member as
+a string, the pair goes in fromResource with that type, the member and the type's ARN format, and the reader asks the
+type's service for what the record holds there. The reference may publish the key on the type or on the action; the
+value is the record's either way.
 
 A key the IAM user guide and the IAM API reference place in a part of each key of a request's map is read from that
 part: tools/aws/fetch_iam_account_property_namespaces.py copies the guide's sentence on iam:AccountPropertyNamespaces
@@ -32,10 +39,16 @@ go in fromMapKeys with those and the name botocore gives the map's keys on the w
 reference must list the pair, and botocore must model the member as a map of string keys.
 
 Resource tag keys use the same fromTarget route as permissions boundaries for existing roles
-and users. Unsupported targets and exceptions are recorded in notRead with a reason. requestTags
-lists the request tag keys of actions marked IsTaggingOnly in the reference, with their list
-and tag field names derived from botocore. --verify checks action/key coverage against the live
-reference; --check re-derives the stored targets and list shapes from pinned botocore.
+and users. A resource tag key on an action whose request names no role or user goes in fromResourceTags when
+iam-request-resources.json resolves the action's request to a resource of one of the pair's types that it gives the
+key's prefix (resourceTagKeys): the condition resolver reads it from the tags IAM holds on that resource, a policy's
+or an instance profile's as a role's. A create the generated tag-on-create table lists with a tagging action
+(iam-tag-on-create.json) acts on a resource that does not exist yet, whose request tags that table handles, and stays
+notRead. Unsupported targets
+are recorded in notRead with a reason. The request tag keys, aws:RequestTag/${TagKey} and aws:TagKeys, are not in this
+file: the tag-on-create table gives them for IAM's tagging operations as for its creates, the tags a TagRole adds and
+the keys an UntagRole removes. --verify checks action/key coverage against the live reference; --check re-derives the
+stored targets from pinned botocore.
 """
 from __future__ import annotations
 
@@ -47,76 +60,27 @@ import urllib.request
 from pathlib import Path
 
 import fetch_iam_account_property_namespaces
+import fetch_iam_condition_key_members
 from regen_partitions import resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
 
 OUTPUT = Path(__file__).resolve().parents[2] / "src/main/resources/aws/iam-condition-keys.json"
+# The generated tables a resource tag key is read through: the resources each request names, with the resource tag key
+# prefixes of their types, and the creates whose request tags tag the resource they make.
+REQUEST_RESOURCES = OUTPUT.parent / "iam-request-resources.json"
+TAG_ON_CREATE = OUTPUT.parent / "iam-tag-on-create.json"
 # What the IAM user guide and API reference say iam:AccountPropertyNamespaces is read from, as
 # tools/aws/fetch_iam_account_property_namespaces.py copies it.
 ACCOUNT_PROPERTY_NAMESPACES = fetch_iam_account_property_namespaces.OUTPUT
+# The request members and entity keys the IAM user guide, API reference and Service Authorization Reference give, as
+# tools/aws/fetch_iam_condition_key_members.py copies them.
+KEY_MEMBERS = fetch_iam_condition_key_members.OUTPUT
 URL = "https://servicereference.us-east-1.amazonaws.com/v1/iam/iam.json"
 READ_TYPES = {"String", "ARN"}
-# Pairs whose value is a request member under another name: the member path, dotted for a nested one.
-BY_HAND = {
-    ("iam:CreateDelegationRequest", "iam:DelegationDuration"): "SessionDuration",
-    ("iam:CreateDelegationRequest", "iam:TemplateArn"): "Permissions.PolicyTemplateArn",
-    ("iam:CreateServiceSpecificCredential", "iam:ServiceSpecificCredentialAgeDays"): "CredentialAgeDays",
-    ("iam:CreateServiceSpecificCredential", "iam:ServiceSpecificCredentialServiceName"): "ServiceName",
-    ("iam:ListDelegationRequests", "iam:DelegationRequestOwner"): "OwnerId",
-}
-# The botocore types a BY_HAND member may have for each key type; the context value is the member's text.
-BY_HAND_TYPES = {"String": {"string", "integer"}, "ARN": {"string"}, "Numeric": {"integer", "long"}}
-# Keys whose value, on an action without the member, is the stored target's: the IAM User Guide's
-# iam:PermissionsBoundary "checks that the specified policy is attached as permissions boundary on the
-# IAM principal resource". The target is the role or user the request names.
+# The botocore types a vendored member may have for each key type; the context value is the member's text.
+MEMBER_TYPES = {"String": {"string", "integer"}, "ARN": {"string"}, "Numeric": {"integer", "long"}}
+# The global resource tag key, and IAM's own.
 RESOURCE_TAG_KEYS = {"aws:ResourceTag/${TagKey}", "iam:ResourceTag/${TagKey}"}
-REQUEST_TAG_KEYS = {"aws:RequestTag/${TagKey}", "aws:TagKeys"}
-FROM_TARGET = {"iam:PermissionsBoundary"} | RESOURCE_TAG_KEYS
-# https://docs.aws.amazon.com/IAM/latest/UserGuide/access_tags.html warns that using ResourceTag
-# with PassRole "does not have reliable results". Keep the reference's pairs with this reason.
-RESOURCE_TAG_EXCEPTIONS = {
-    "iam:PassRole": "AWS warns that ResourceTag conditions with PassRole do not have reliable results",
-}
-TARGET_MEMBERS = ("RoleName", "UserName")
-# Keys whose value, on an action without the member, does not come from the request.
-NOT_IN_REQUEST = {
-    "iam:AccountPropertyNamespaces": "the value is the namespaces of the properties read or written",
-    "iam:FIDO-FIPS-140-2-certification": "the value comes from the FIDO Alliance Metadata Service",
-    "iam:FIDO-FIPS-140-3-certification": "the value comes from the FIDO Alliance Metadata Service",
-    "iam:FIDO-certification": "the value comes from the FIDO Alliance Metadata Service",
-    "iam:RegisterSecurityKey": "the value is the MFA device's registration state",
-    "iam:RoleTemplateARN": "the value is the role template a service acquires the role from",
-    "iam:ServiceSpecificCredentialServiceName": "the value is the named credential's service",
-}
-
-# MEASURED: the member of a resource's record a key's value is read from, where neither botocore nor the
-# Service Reference says it.
-#
-# This is the only place in this generator that states where a value comes from rather than deriving it, and it
-# is closed to everything but AWS's own word. An entry is admitted only when ALL of these hold:
-#
-#   1. From AWS. Its evidence is AWS itself: a policy probe run against real AWS published with its cases and
-#      results in a Floci pull request, an AWS response recorded verbatim, or AWS's documentation saying it in
-#      so many words, the sentence quoted. An analogy with another key, the request's shape and what a Floci
-#      handler does are NOT evidence.
-#   2. Absent from the metadata. The reference publishes the key on a resource type rather than on the action,
-#      so no action list names it, and botocore names no request member after it.
-#   3. Named by botocore. The type's record holds the member, as a string, so the value the reader asks for is
-#      one botocore says the record carries.
-#   4. Linked. The evidence carries an https link to itself.
-#
-# The generator refuses an entry that breaks 3 or 4, and the reference decides 2; review enforces 1.
-MEASURED: dict[str, tuple[str, str]] = {
-    "iam:DelegationRequestOwner": (
-        "OwnerId",
-        'AWS\'s IAM User Guide says the key "Filters access based on the AWS identity or principal that owns '
-        'the delegation request", and that "The owner of a delegation request is the AWS identity or principal '
-        'in the customer account that initiated or received the delegation request", which is what botocore\'s '
-        "record of the type holds in OwnerId; the Service Reference publishes the key on the delegation-request "
-        "type without saying which member carries it "
-        "(https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html)"),
-}
-
 
 def action_keys(reference):
     """Every IAM-specific or resource-tag (action, key) pair, with each key's types."""
@@ -142,6 +106,61 @@ def resource_tag_types(reference):
                 result.setdefault(("iam:" + action["Name"], key), set()).add(resource["Name"])
     return {pair: sorted(names) for pair, names in result.items()}
 
+def tagged_resources(request_resources):
+    """For each IAM action, the types of the resources the request-resources table resolves its request to that the
+    table gives resource tag key prefixes (`resourceTagKeys`), each with those prefixes."""
+    tag_keys = request_resources.get("resourceTagKeys", {}).get("iam", {})
+    result = {}
+    for operation, entry in request_resources["operations"].items():
+        if not operation.startswith("iam:"):
+            continue
+        for resource in entry.get("resources", []):
+            for kind in [resource["type"]] if "type" in resource else resource.get("types", []):
+                if tag_keys.get(kind):
+                    result.setdefault(entry.get("action", operation), {})[kind] = tag_keys[kind]
+    return result
+
+
+def entity_targets(request_resources):
+    """For each IAM action, the members the request-resources table fills the ARN of each type of resource the request
+    names from: a resource of one type named by one member, not the one a rename gives."""
+    result = {}
+    for operation, entry in request_resources["operations"].items():
+        if not operation.startswith("iam:"):
+            continue
+        for resource in entry.get("resources", []):
+            filled = list(resource.get("fill", {}).values())
+            if "type" in resource and len(filled) == 1 and "renames" not in resource:
+                result.setdefault(entry.get("action", operation), {}).setdefault(resource["type"], set()).add(
+                    filled[0])
+    return result
+
+
+def tag_on_create_actions(tag_on_create):
+    """The IAM creates the tag-on-create table lists, whose request tags tag the resource they make: the operations it
+    lists with a tagging action beside their own. A tagging operation it lists for its own action alone tags the
+    resource it names, which exists."""
+    return {operation for operation, entry in tag_on_create["operations"].items()
+            if operation.startswith("iam:") and entry["tagging"]}
+
+
+def load_generated():
+    """The request-resources table's tagged resources, the tag-on-create table's IAM creates, and the members the
+    request-resources table names each action's resources by, as generated."""
+    request_resources = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))
+    return (tagged_resources(request_resources),
+            tag_on_create_actions(json.loads(TAG_ON_CREATE.read_text(encoding="utf-8"))),
+            entity_targets(request_resources))
+
+
+def load_key_members():
+    """The request members and entity keys the vendored pages give: each (action, key) pair's member, and each entity
+    key's types."""
+    vendored = json.loads(KEY_MEMBERS.read_text(encoding="utf-8"))
+    return ({("iam:" + entry["operation"], entry["key"]): entry["member"] for entry in vendored["members"]},
+            {entry["key"]: entry["types"] for entry in vendored["entities"]})
+
+
 def member_type(model, operation, path):
     """The botocore type of the request member at a dotted path, or None when there is none."""
     shape = model["shapes"][operation["input"]["shape"]] if operation and "input" in operation else {}
@@ -152,18 +171,12 @@ def member_type(model, operation, path):
         shape = model["shapes"][member["shape"]]
     return shape["type"]
 
-def measured_resources(reference):
-    """For each pair a resource type carries a MEASURED key on, that type and its ARN format."""
-    resources = {r["Name"]: (set(r.get("ConditionKeys") or []), (r.get("ARNFormats") or [None])[0])
-                 for r in reference["Resources"]}
-    found = {}
-    for action in reference["Actions"]:
-        listed = set(action.get("ActionConditionKeys") or [])
-        for named in action.get("Resources", []):
-            keys, arn = resources.get(named["Name"], (set(), None))
-            for key in set(named.get("ConditionKeys", keys)) & set(MEASURED) - listed:
-                found[("iam:" + action["Name"], key)] = (named["Name"], arn)
-    return dict(sorted(found.items()))
+def resource_records(reference):
+    """For each action, the resource types the reference gives it with their ARN formats."""
+    formats = {r["Name"]: (r.get("ARNFormats") or [None])[0] for r in reference["Resources"]}
+    return {"iam:" + action["Name"]: {named["Name"]: formats.get(named["Name"])
+                                      for named in action.get("Resources", [])}
+            for action in reference["Actions"] if action.get("Resources")}
 
 def record_shape(model, resource_type):
     """The botocore shape holding a resource type's record, named after the type (delegation-request
@@ -171,55 +184,68 @@ def record_shape(model, resource_type):
     name = "".join(part[:1].upper() + part[1:] for part in resource_type.split("-"))
     return model["shapes"].get(name)
 
-def require_measured_admitted(model, measured):
-    """A MEASURED entry is refused unless botocore names its member on the type's record as a string and
-    its evidence links to itself."""
-    for (action, key), (resource_type, arn) in sorted(measured.items()):
-        member, evidence = MEASURED[key]
-        if "https://" not in evidence:
-            raise ValueError(f"MEASURED gives {key} with no link to the evidence of AWS it rests on")
-        if arn is None:
-            raise ValueError(f"MEASURED gives {key} on {resource_type}, which has no ARN format")
-        record = record_shape(model, resource_type)
-        if record is None:
-            raise ValueError(f"MEASURED gives {key} on {resource_type}, whose record botocore does not hold")
-        held = record.get("members", {}).get(member)
-        if held is None:
-            raise ValueError(f"MEASURED reads {key} from {member}, which botocore's {resource_type} record "
-                             f"does not hold")
-        if model["shapes"][held["shape"]]["type"] != "string":
-            raise ValueError(f"MEASURED reads {key} from {member}, which is not a string member")
-        del action
+def stored_record(model, records, key, named):
+    """The resource type of `records`, an action's types and their ARN formats, whose botocore record holds as a
+    string the member the vendored pages tie `key` to on another operation's request, with that member and the type's
+    ARN format: iam:DelegationRequestOwner is tied to ListDelegationRequests' OwnerId, the owner botocore's
+    DelegationRequest record holds. None unless the pages tie the key to one member and exactly one type holds it."""
+    members = {member for (_, tied), member in named.items() if tied == key}
+    if len(members) != 1:
+        return None
+    member = members.pop()
+    found = []
+    for resource_type, arn in sorted(records.items()):
+        held = (record_shape(model, resource_type) or {}).get("members", {}).get(member)
+        if arn is not None and held is not None and model["shapes"][held["shape"]]["type"] == "string":
+            found.append((resource_type, member, arn))
+    return found[0] if len(found) == 1 else None
 
-def classify(pairs, types, model, resource_types=None, measured=None):
-    """The read, fromTarget, fromResource and notRead entries for the reference's pairs."""
+def entity_target(action, key, resource_types, entities, targets):
+    """The member naming the IAM entity whose stored value an entity key or a resource tag key is on `action`: the one
+    the request-resources table names a resource of the key's entity types by (a resource tag key's: those of the
+    entity types the reference lists it on), or None when it names none."""
+    kinds = set(entities[key]) if key in entities \
+        else set(resource_types.get((action, key), [])) & {kind for listed in entities.values() for kind in listed}
+    found = sorted({member for kind, members in targets.get(action, {}).items() if kind in kinds for member in members})
+    if len(found) > 1:
+        raise ValueError(f"{action}: the request names more than one IAM entity {key} could be read from: {found}")
+    return found[0] if found else None
+
+
+def classify(pairs, types, model, resource_types=None, records=None, tagged=None, creates=None, named=None,
+             entities=None, targets=None):
+    """The read, fromTarget, fromResource, fromResourceTags and notRead entries for the reference's pairs: `records`
+    each action's resource types and their ARN formats, `named` the vendored request members by pair, `entities` the
+    vendored entity keys' types, `targets` the members the request-resources table names each action's resources
+    by."""
     resource_types = resource_types or {}
-    measured = measured or {}
-    read, from_target, from_resource, not_read = [], [], [], []
+    records = records or {}
+    tagged = tagged or {}
+    creates = creates or set()
+    named = named or {}
+    entities = entities or {}
+    targets = targets or {}
+    read, from_target, from_resource, from_resource_tags, not_read = [], [], [], [], []
     for action, key in sorted(pairs):
         operation = model["operations"].get(action.split(":", 1)[1])
-        if (action, key) in BY_HAND:
-            path = BY_HAND[(action, key)]
+        if (action, key) in named:
+            path = named[(action, key)]
             found = member_type(model, operation, path)
             if found is None:
-                raise ValueError(f"{action}: BY_HAND member {path} for {key} is not in botocore")
-            if not all(found in BY_HAND_TYPES.get(t, set()) for t in types.get(key) or [None]):
-                raise ValueError(f"{action}: BY_HAND member {path} is {found}, which does not fit {key}")
+                raise ValueError(f"{action}: the vendored member {path} for {key} is not in botocore")
+            if not all(found in MEMBER_TYPES.get(t, set()) for t in types.get(key) or [None]):
+                raise ValueError(f"{action}: the vendored member {path} is {found}, which does not fit {key}")
             read.append({"action": action, "key": key, "member": path})
             continue
         local = key.split(":", 1)[1]
         members = model["shapes"][operation["input"]["shape"]].get("members", {}) \
             if operation and "input" in operation else {}
         member = next((m for m in sorted(members) if m.lower() == local.lower()), None)
-        if key in RESOURCE_TAG_KEYS and action in RESOURCE_TAG_EXCEPTIONS:
-            reason = RESOURCE_TAG_EXCEPTIONS[action]
-        elif operation is None:
+        if operation is None:
             reason = "no SDK operation of this name"
-        elif member is None and key in FROM_TARGET:
-            target = next((m for m in TARGET_MEMBERS if m in members and (
-                key not in RESOURCE_TAG_KEYS
-                or m.removesuffix("Name").lower() in resource_types.get((action, key), []))), None)
-            if target is not None and key in RESOURCE_TAG_KEYS and action == "iam:Create" + target.removesuffix("Name"):
+        elif member is None and (key in entities or key in RESOURCE_TAG_KEYS):
+            target = entity_target(action, key, resource_types, entities, targets)
+            if target is not None and key in RESOURCE_TAG_KEYS and action in creates:
                 not_read.append({"action": action, "key": key,
                                  "reason": "the target does not exist before creation; "
                                            "request tags are handled by TagOnCreate"})
@@ -230,15 +256,23 @@ def classify(pairs, types, model, resource_types=None, measured=None):
                 from_target.append({"action": action, "key": key, "target": target})
                 continue
             if key not in RESOURCE_TAG_KEYS:
-                raise ValueError(f"{action}: no member names the role or user {key} is read from")
+                raise ValueError(f"{action}: the request names no IAM entity {key} is read from")
+            prefix = key.removesuffix("${TagKey}")
+            if any(prefix in tagged.get(action, {}).get(kind, []) for kind in resource_types.get((action, key), [])):
+                if action in creates:
+                    not_read.append({"action": action, "key": key,
+                                     "reason": "the target does not exist before creation; "
+                                               "request tags are handled by TagOnCreate"})
+                else:
+                    from_resource_tags.append({"action": action, "key": key})
+                continue
             reason = "no member names a stored role or user whose resource tags can be read"
-        elif member is None and (action, key) in measured:
-            resource_type, arn = measured[(action, key)]
-            from_resource.append({"action": action, "key": key, "type": resource_type,
-                                  "member": MEASURED[key][0], "arn": arn})
+        elif member is None and (stored := stored_record(model, records.get(action, {}), key, named)) is not None:
+            resource_type, held, arn = stored
+            from_resource.append({"action": action, "key": key, "type": resource_type, "member": held, "arn": arn})
             continue
         elif member is None:
-            reason = NOT_IN_REQUEST.get(key, "no member named after the key")
+            reason = "no member named after the key"
         elif not set(types.get(key, [])) <= READ_TYPES:
             reason = "the key's type is " + ", ".join(types.get(key) or ["not given"])
         elif model["shapes"][members[member]["shape"]]["type"] != "string":
@@ -247,11 +281,10 @@ def classify(pairs, types, model, resource_types=None, measured=None):
             read.append({"action": action, "key": key, "member": member})
             continue
         not_read.append({"action": action, "key": key, "reason": reason})
-    for entry in from_target + not_read:
+    for entry in from_target + from_resource_tags + not_read:
         if entry["key"] in RESOURCE_TAG_KEYS:
             entry["resources"] = resource_types.get((entry["action"], entry["key"]), [])
-    require_measured_admitted(model, measured)
-    return read, from_target, from_resource, not_read
+    return read, from_target, from_resource, from_resource_tags, not_read
 
 def load_map_keys():
     return json.loads(ACCOUNT_PROPERTY_NAMESPACES.read_text(encoding="utf-8"))
@@ -290,62 +323,25 @@ def unclaimed(pairs, map_keys):
     return [pair for pair in pairs if pair not in claimed]
 
 
-def require_by_hand_listed(pairs):
-    stale = sorted(set(BY_HAND) - set(pairs))
+def require_named_listed(pairs, named):
+    """The vendored request members must be of pairs the reference lists."""
+    stale = sorted(set(named) - set(pairs))
     if stale:
-        raise ValueError(f"BY_HAND names pairs the reference does not list: {stale}")
+        raise ValueError(f"the vendored pages give request members to pairs the reference does not list: {stale}")
 
-
-def request_tag_entry(action, key, model):
-    """Find the unique tag structure list or string list in the operation's input shape."""
-    operation = model["operations"].get(action.removeprefix("iam:"))
-    members = model["shapes"][operation["input"]["shape"]].get("members", {}) \
-        if operation and "input" in operation else {}
-    candidates = []
-    for name, member in sorted(members.items()):
-        shape = model["shapes"][member["shape"]]
-        if shape["type"] != "list":
-            continue
-        item = model["shapes"][shape["member"]["shape"]]
-        entry = {"action": action, "key": key, "member": member.get("locationName", name)}
-        if item["type"] == "string" and key == "aws:TagKeys":
-            candidates.append(entry)
-        elif item["type"] == "structure" and key in REQUEST_TAG_KEYS:
-            fields = item.get("members", {})
-            keys = [n for n in fields if n.lower() in {"key", "tagkey"}]
-            values = [n for n in fields if n.lower() in {"value", "tagvalue"}]
-            if len(keys) == len(values) == 1 and all(
-                    model["shapes"][fields[n]["shape"]]["type"] == "string" for n in keys + values):
-                candidates.append({**entry, "keyMember": fields[keys[0]].get("locationName", keys[0]),
-                                   "valueMember": fields[values[0]].get("locationName", values[0])})
-    if len(candidates) != 1:
-        raise ValueError(f"{action}: expected one request tag list for {key}, found {len(candidates)}")
-    return candidates[0]
-
-def request_tag_context(reference, model):
-    return [request_tag_entry("iam:" + action["Name"], key, model)
-            for action in sorted(reference["Actions"], key=lambda a: a["Name"])
-            if action.get("Annotations", {}).get("Properties", {}).get("IsTaggingOnly") is True
-            for key in sorted(set(action.get("ActionConditionKeys", [])) & REQUEST_TAG_KEYS)]
-
-def validate_request_tags(entries, model):
-    pairs = [(entry["action"], entry["key"]) for entry in entries]
-    if len(pairs) != len(set(pairs)) or entries != [request_tag_entry(action, key, model)
-                                                  for action, key in sorted(pairs)]:
-        raise ValueError("IAM request tag members differ from pinned botocore")
 
 def pairs_of(document):
     return sorted((e["action"], e["key"])
                   for e in document["read"] + document["fromTarget"] + document["fromResource"]
-                  + document["fromMapKeys"] + document["notRead"])
+                  + document["fromResourceTags"] + document["fromMapKeys"] + document["notRead"])
 
 def render(document):
     """The document with one entry to a line."""
     lines = ["{"]
     for key in ("source", "botocore", "types"):
         lines.append(f'  "{key}": {json.dumps(document[key])},')
-    for section, tail in (("read", ","), ("fromTarget", ","), ("fromResource", ","), ("fromMapKeys", ","),
-                          ("notRead", ","), ("requestTags", "")):
+    for section, tail in (("read", ","), ("fromTarget", ","), ("fromResource", ","), ("fromResourceTags", ","),
+                          ("fromMapKeys", ","), ("notRead", "")):
         entries = document[section]
         lines.append(f'  "{section}": [')
         lines += [f"    {json.dumps(e)}{',' if i < len(entries) - 1 else ''}" for i, e in enumerate(entries)]
@@ -365,18 +361,24 @@ def main(argv=None):
         pairs = pairs_of(document)
         if len(set(pairs)) != len(pairs):
             raise ValueError("an IAM condition key pair is listed twice")
-        require_by_hand_listed(pairs)
+        named, entities = load_key_members()
+        require_named_listed(pairs, named)
         model = load_model(latest_model_dir(resolve_botocore_data(args.botocore_data)[0], "iam"))
         resource_types = {(e["action"], e["key"]): e["resources"]
-                          for e in document["fromTarget"] + document["notRead"] if e["key"] in RESOURCE_TAG_KEYS}
-        measured = {(e["action"], e["key"]): (e["type"], e["arn"]) for e in document["fromResource"]}
+                          for e in document["fromTarget"] + document["fromResourceTags"] + document["notRead"]
+                          if e["key"] in RESOURCE_TAG_KEYS}
+        records = {}
+        for entry in document["fromResource"]:
+            records.setdefault(entry["action"], {})[entry["type"]] = entry["arn"]
         map_keys = map_key_parts(pairs, document["types"], model, load_map_keys())
         if map_keys != document["fromMapKeys"]:
             raise ValueError("IAM map key condition keys differ from pinned botocore and the vendored pages")
-        if classify(unclaimed(pairs, map_keys), document["types"], model, resource_types, measured) != (
-                document["read"], document["fromTarget"], document["fromResource"], document["notRead"]):
-            raise ValueError("IAM condition key members differ from pinned botocore")
-        validate_request_tags(document["requestTags"], model)
+        tagged, creates, targets = load_generated()
+        if classify(unclaimed(pairs, map_keys), document["types"], model, resource_types, records, tagged,
+                    creates, named, entities, targets) != (document["read"], document["fromTarget"],
+                                                           document["fromResource"], document["fromResourceTags"],
+                                                           document["notRead"]):
+            raise ValueError("IAM condition key members differ from pinned botocore and the generated tables")
         return 0
     try:
         if args.source:
@@ -405,26 +407,34 @@ def main(argv=None):
                 vendored_keys, fetch_iam_account_property_namespaces.fetch_url):
             raise ValueError(f"{ACCOUNT_PROPERTY_NAMESPACES} no longer says what the IAM user guide and API reference "
                              f"do (run tools/aws/fetch_iam_account_property_namespaces.py)")
+        if args.source is None and fetch_iam_condition_key_members.stale(
+                json.loads(KEY_MEMBERS.read_text(encoding="utf-8")),
+                fetch_iam_condition_key_members.cached(fetch_iam_condition_key_members.fetch_url)):
+            raise ValueError(f"{KEY_MEMBERS} no longer says what the IAM user guide, API reference and Service "
+                             f"Authorization Reference do (run tools/aws/fetch_iam_condition_key_members.py)")
+        named, entities = load_key_members()
         map_keys = map_key_parts(pairs, types, model, vendored_keys)
         if map_keys != document["fromMapKeys"]:
             raise ValueError("IAM map key condition keys differ from AWS Service Reference")
+        tagged, creates, targets = load_generated()
         if classify(unclaimed(pairs, map_keys), types, model, resource_tag_types(reference),
-                    measured_resources(reference)) != (
-                document["read"], document["fromTarget"], document["fromResource"], document["notRead"]):
+                    resource_records(reference), tagged, creates, named, entities, targets) != (
+                document["read"], document["fromTarget"], document["fromResource"], document["fromResourceTags"],
+                document["notRead"]):
             raise ValueError("IAM condition key targets differ from AWS Service Reference")
-        if request_tag_context(reference, model) != document["requestTags"]:
-            raise ValueError("IAM tag condition keys differ from AWS Service Reference")
         return 0
-    require_by_hand_listed(pairs)
+    named, entities = load_key_members()
+    require_named_listed(pairs, named)
     data, provenance = resolve_botocore_data(args.botocore_data)
     model = load_model(latest_model_dir(data, "iam"))
     map_keys = map_key_parts(pairs, types, model, load_map_keys())
-    read, from_target, from_resource, not_read = classify(
-        unclaimed(pairs, map_keys), types, model, resource_tag_types(reference), measured_resources(reference))
-    request_tags = request_tag_context(reference, model)
+    tagged, creates, targets = load_generated()
+    read, from_target, from_resource, from_resource_tags, not_read = classify(
+        unclaimed(pairs, map_keys), types, model, resource_tag_types(reference), resource_records(reference),
+        tagged, creates, named, entities, targets)
     OUTPUT.write_text(render({"source": URL, "botocore": provenance, "types": types,
                               "read": read, "fromTarget": from_target, "fromResource": from_resource,
-                              "fromMapKeys": map_keys, "notRead": not_read, "requestTags": request_tags}))
+                              "fromResourceTags": from_resource_tags, "fromMapKeys": map_keys, "notRead": not_read}))
     return 0
 
 

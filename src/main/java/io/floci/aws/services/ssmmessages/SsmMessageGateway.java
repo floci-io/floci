@@ -1,10 +1,8 @@
 package io.floci.aws.services.ssmmessages;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -18,6 +16,9 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -228,18 +229,18 @@ public class SsmMessageGateway implements Resettable {
         }
         try {
             JsonNode opening = text.length() <= 16 * 1024 ? mapper.readTree(text) : null;
-            if (opening == null || !"1.0".equals(opening.path("MessageSchemaVersion").textValue())) {
+            if (opening == null || !"1.0".equals(opening.path("MessageSchemaVersion").stringValue(null))) {
                 reject(connection, (short) 1002, "Malformed opening message");
                 return;
             }
-            String token = opening.path("TokenValue").textValue();
+            String token = opening.path("TokenValue").stringValue(null);
             if (token != null && claim.test(token, opening)) {
                 connection.authenticated = true;
                 vertx.cancelTimer(connection.timer);
             } else {
                 reject(connection, (short) 1008, "Invalid channel token");
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             reject(connection, (short) 1002, "Malformed opening message");
         }
     }
@@ -311,9 +312,9 @@ public class SsmMessageGateway implements Resettable {
     private static boolean matchesAgentOpening(Session session, Grant grant, JsonNode opening) {
         // The stock session worker can use an empty ClientId for both creation and opening.
         JsonNode clientId = opening.path("ClientId");
-        return (clientId.isMissingNode() || clientId.isNull() || clientId.isTextual())
-                && Objects.equals(grant.binding(), clientId.textValue())
-                && session.target.node().instanceId().equals(opening.path("ClientInstanceId").textValue());
+        return (clientId.isMissingNode() || clientId.isNull() || clientId.isString())
+                && Objects.equals(grant.binding(), clientId.stringValue(null))
+                && session.target.node().instanceId().equals(opening.path("ClientInstanceId").stringValue(null));
     }
 
     private void detach(Session session, Peer side, Peer other, Connection connection) {
@@ -422,10 +423,10 @@ public class SsmMessageGateway implements Resettable {
     }
 
     private void readSessionState(Session session, JsonNode payload) {
-        if (!session.id.equals(payload.path("SessionId").textValue())) {
+        if (!session.id.equals(payload.path("SessionId").stringValue(null))) {
             throw new IllegalArgumentException("Session state is for a different session");
         }
-        switch (payload.path("SessionState").asText()) {
+        switch (JsonNodes.asText(payload.path("SessionState"))) {
             case "Connected" -> {
                 session.agentReady = true;
                 updateConnectivity(session);
@@ -452,8 +453,8 @@ public class SsmMessageGateway implements Resettable {
 
     private void completeTask(Node node, AgentMessage message) {
         JsonNode payload = readJson(message);
-        String id = payload.path("TaskId").asText("");
-        String topic = payload.path("Topic").asText("");
+        String id = JsonNodes.asText(payload.path("TaskId"), "");
+        String topic = JsonNodes.asText(payload.path("Topic"), "");
         if (id.isBlank() || topic.isBlank()) {
             throw new IllegalArgumentException("Invalid task completion");
         }
@@ -464,7 +465,7 @@ public class SsmMessageGateway implements Resettable {
         sendControl(node, frame("agent_task_acknowledge", Map.of("SchemaVersion", 1, "TaskId", id,
                 "Topic", topic, "MessageId", message.messageId().toString())));
         if (session != null && session.completion == null) {
-            session.completion = "Success".equals(payload.path("FinalTaskStatus").asText())
+            session.completion = "Success".equals(JsonNodes.asText(payload.path("FinalTaskStatus")))
                     ? SessionState.TERMINATED : SessionState.FAILED;
             if (session.agent.connection == null) {
                 finish(session, session.completion);
@@ -549,7 +550,7 @@ public class SsmMessageGateway implements Resettable {
                 return parsed;
             }
             throw new IllegalArgumentException("Invalid agent message payload");
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException("Invalid agent message payload", e);
         }
     }
@@ -563,7 +564,7 @@ public class SsmMessageGateway implements Resettable {
     private byte[] json(Object payload) {
         try {
             return mapper.writeValueAsBytes(payload);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Message gateway payload could not be serialized", e);
         }
     }

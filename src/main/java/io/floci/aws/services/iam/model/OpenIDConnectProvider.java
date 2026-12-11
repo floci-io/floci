@@ -27,8 +27,23 @@ public class OpenIDConnectProvider {
     private List<String> thumbprintList = new ArrayList<>();
     private Instant createDate = Instant.now();
     private Map<String, String> tags = new ConcurrentHashMap<>();
+    private ContextProvider contextProvider;
+    private String identityCenterInstanceArn;
 
     public OpenIDConnectProvider() {}
+
+    public OpenIDConnectProvider copy() {
+        OpenIDConnectProvider copy = new OpenIDConnectProvider();
+        copy.setArn(arn);
+        copy.setUrl(url);
+        copy.setClientIdList(clientIdList == null ? new ArrayList<>() : new ArrayList<>(clientIdList));
+        copy.setThumbprintList(thumbprintList == null ? new ArrayList<>() : new ArrayList<>(thumbprintList));
+        copy.setCreateDate(createDate);
+        copy.setTags(tags == null ? Map.of() : tags);
+        copy.setContextProvider(contextProvider == null ? null : contextProvider.copy());
+        copy.setIdentityCenterInstanceArn(identityCenterInstanceArn);
+        return copy;
+    }
 
     public String getArn() { return arn; }
     public void setArn(String arn) { this.arn = arn; }
@@ -47,4 +62,12 @@ public class OpenIDConnectProvider {
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = new ConcurrentHashMap<>(tags); }
+
+    public ContextProvider getContextProvider() { return contextProvider; }
+    public void setContextProvider(ContextProvider contextProvider) { this.contextProvider = contextProvider; }
+
+    public String getIdentityCenterInstanceArn() { return identityCenterInstanceArn; }
+    public void setIdentityCenterInstanceArn(String identityCenterInstanceArn) {
+        this.identityCenterInstanceArn = identityCenterInstanceArn;
+    }
 }

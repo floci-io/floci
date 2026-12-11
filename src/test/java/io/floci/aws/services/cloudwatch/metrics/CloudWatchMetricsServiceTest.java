@@ -1,12 +1,10 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmHistoryItem;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmMetricDataQuery;
@@ -14,12 +12,15 @@ import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.time.Duration;
@@ -35,7 +36,7 @@ class CloudWatchMetricsServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String NAMESPACE = "MyApp/Metrics";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CloudWatchMetricsService service;
 
@@ -137,7 +138,7 @@ class CloudWatchMetricsServiceTest {
     // Alarms stored before StateTransitionedTimestamp existed report their last state update.
     @Test
     void anAlarmStoredWithoutATransitionTimestampReportsItsLastStateUpdate() throws Exception {
-        Alarm legacy = new ObjectMapper().readValue(
+        Alarm legacy = JacksonConfig.jsonMapper().readValue(
                 "{\"alarmType\":\"MetricAlarm\",\"alarmName\":\"old\",\"stateUpdatedTimestamp\":123}", Alarm.class);
         assertEquals(0, legacy.getStateTransitionedTimestamp());
         assertEquals(123, legacy.lastTransitionTimestamp());
@@ -775,13 +776,13 @@ class CloudWatchMetricsServiceTest {
         assertTrue(history("never-existed", null, null, null, null, null, null).isEmpty());
 
         JsonNode create = MAPPER.readTree(items.get(2).historyData());
-        assertEquals("1.0", create.path("version").asText());
-        assertEquals("Create", create.path("type").asText());
+        assertEquals("1.0", create.path("version").asString());
+        assertEquals("Create", create.path("type").asString());
         JsonNode createdAlarm = create.path("createdAlarm");
-        assertEquals("original", createdAlarm.path("alarmDescription").asText());
-        assertEquals(original.getAlarmArn(), createdAlarm.path("alarmArn").asText());
-        assertEquals("INSUFFICIENT_DATA", createdAlarm.path("stateValue").asText());
-        assertEquals(created, createdAlarm.path("alarmConfigurationUpdatedTimestamp").asText());
+        assertEquals("original", createdAlarm.path("alarmDescription").asString());
+        assertEquals(original.getAlarmArn(), createdAlarm.path("alarmArn").asString());
+        assertEquals("INSUFFICIENT_DATA", createdAlarm.path("stateValue").asString());
+        assertEquals(created, createdAlarm.path("alarmConfigurationUpdatedTimestamp").asString());
         assertTrue(created.endsWith("+0000"));
         for (String hidden : List.of("region", "tags", "stateReason", "stateReasonData", "alarmType", "unit",
                 "stateTransitionedTimestamp")) {
@@ -789,18 +790,18 @@ class CloudWatchMetricsServiceTest {
         }
 
         JsonNode update = MAPPER.readTree(items.get(1).historyData());
-        assertEquals("Update", update.path("type").asText());
+        assertEquals("Update", update.path("type").asString());
         assertEquals(2.0, update.path("updatedAlarm").path("threshold").asDouble());
         JsonNode originalFields = update.path("originalUpdatedFields");
-        assertEquals("original", originalFields.path("alarmDescription").asText());
+        assertEquals("original", originalFields.path("alarmDescription").asString());
         assertEquals(1.0, originalFields.path("threshold").asDouble());
         assertTrue(originalFields.path("unit").isNull());
         assertFalse(originalFields.has("alarmName"));
         assertFalse(originalFields.has("stateValue"));
 
         JsonNode delete = MAPPER.readTree(items.getFirst().historyData());
-        assertEquals("Delete", delete.path("type").asText());
-        assertEquals("updated", delete.path("deletedAlarm").path("alarmDescription").asText());
+        assertEquals("Delete", delete.path("type").asString());
+        assertEquals("updated", delete.path("deletedAlarm").path("alarmDescription").asString());
     }
 
     @Test
@@ -1059,16 +1060,16 @@ class CloudWatchMetricsServiceTest {
         assertEquals(2.0, store.scan(k -> true).getFirst().getValue());
     }
 
-    // M: MetricName, X: Metrics, C: neither (an EvaluationCriteria alarm); "-" is no interval
+    // M: MetricName, X: Metrics, C: neither, and no EvaluationCriteria either way; "-" is no interval
     @ParameterizedTest
     @CsvSource(nullValues = "-", value = {
             "5, M, true, LOW", "9, M, true, LOW", "9, C, true, LOW", "-99999999999999999999, C, true, LOW",
-            "10, M, true, COMBINATION", "45, M, true, COMBINATION", "60, X, true, COMBINATION",
-            "3600, M, true, COMBINATION", "3601, M, true, HIGH", "99999999999999999999, M, true, HIGH",
-            "60, C, true, STORED", "3600, C, true, STORED", "-, M, true, STORED",
+            "10, M, true, REQUIRED", "45, M, true, REQUIRED", "60, X, true, REQUIRED",
+            "3600, M, true, REQUIRED", "3601, M, true, HIGH", "99999999999999999999, M, true, HIGH",
+            "60, C, true, REQUIRED", "3600, C, true, REQUIRED", "-, M, true, STORED",
             "60, M, false, NAME", "60, C, false, NAME", "-, M, false, NAME",
             "5, M, false, NAME_LOW", "99999999999999999999, M, false, NAME_HIGH"})
-    void evaluationIntervalIsCheckedAfterTheNameThenItsRangeThenTheAlarmKind(String interval, String kind,
+    void evaluationIntervalIsCheckedAfterTheNameThenItsRangeThenNeedsCriteria(String interval, String kind,
             boolean named, String expected) {
         MetricAlarm alarm = new MetricAlarm();
         alarm.setAlarmName(named ? "a" : null);
@@ -1092,10 +1093,11 @@ class CloudWatchMetricsServiceTest {
         String range = "Value '" + interval + "' at 'evaluationInterval' failed to satisfy constraint: Member must "
                 + "have value " + bound;
         switch (expected) {
-            case "COMBINATION" -> {
-                assertEquals("InvalidParameterCombination", refused.getErrorCode());
-                assertEquals("EvaluationInterval cannot be specified for alarms configured with MetricName or "
-                        + "Metrics.", refused.getMessage());
+            case "REQUIRED" -> {
+                // AWS's answer to an interval on an alarm without PromQL criteria, a MetricName alarm's included.
+                assertEquals("ValidationError", refused.getErrorCode());
+                assertEquals("EvaluationCriteria is required when EvaluationInterval is specified",
+                        refused.getMessage());
             }
             case "NAME" -> assertEquals(nameOnly, refused.getMessage());
             case "LOW", "HIGH" -> assertEquals("1 validation error detected: " + range, refused.getMessage());

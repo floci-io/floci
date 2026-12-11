@@ -1,25 +1,29 @@
 package io.floci.aws.services.account;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.aws.services.account.AccountRequests.account;
+import static io.floci.aws.services.account.AccountRequests.textedMessages;
 import static io.floci.aws.services.account.ContactInformationRequests.contactInformationRequest;
 import static io.floci.aws.services.account.ContactInformationRequests.contactOf;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 
 @QuarkusTest
 class AccountContactInformationIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final AtomicInteger ACCOUNTS = new AtomicInteger();
 
     @BeforeAll
@@ -46,7 +50,7 @@ class AccountContactInformationIntegrationTest {
                 .body("ContactInformation.CompanyName", equalTo("Example Corp"))
                 .body("ContactInformation", not(hasKey("AddressLine2")))
                 .body("ContactInformation", not(hasKey("WebsiteUrl")))
-                .body("VerificationStatus", equalTo("NOT_SUPPORTED"));
+                .body("VerificationStatus", equalTo("UNVERIFIED"));
     }
 
     @Test
@@ -146,12 +150,113 @@ class AccountContactInformationIntegrationTest {
                 .statusCode(403).body("__type", equalTo("AccessDeniedException"));
     }
 
+    @Test
+    void sendPhoneNumberVerificationTextsAPasscodeThatVerifyPhoneNumberAccepts() {
+        String account = newAccount();
+        String phoneNumber = phoneNumberOf(account);
+        put(account, contactWithPhoneNumber(phoneNumber)).statusCode(200);
+
+        account(account, "/sendPhoneNumberVerification", "{}").statusCode(200)
+                .body("Status", equalTo("PENDING"));
+        // The SMS is kept for the account whose contact it is, which the request's credentials name.
+        String message = textedMessages(account, phoneNumber)
+                .body("messages", hasSize(1))
+                .body("messages[0].Region", equalTo("us-east-1"))
+                .body("messages[0].Message", matchesPattern("Your verification code is [0-9]{6}"))
+                .extract().path("messages[0].Message");
+        get(account, "{}").statusCode(200).body("VerificationStatus", equalTo("UNVERIFIED"));
+
+        verify(account, message.substring(message.length() - 6)).statusCode(200)
+                .body("Status", equalTo("VERIFIED"));
+        get(account, "{}").statusCode(200).body("VerificationStatus", equalTo("VERIFIED"));
+    }
+
+    @Test
+    void verifyPhoneNumberAfterThePhoneNumberChangedReturnsConflictException() {
+        String account = newAccount();
+        String phoneNumber = phoneNumberOf(account);
+        put(account, contactWithPhoneNumber(phoneNumber)).statusCode(200);
+        account(account, "/sendPhoneNumberVerification", "{}").statusCode(200);
+        String message = textedMessages(account, phoneNumber).body("messages", hasSize(1))
+                .extract().path("messages[0].Message");
+
+        put(account, contactWithPhoneNumber("+1425555" + phoneNumber.substring(phoneNumber.length() - 4)))
+                .statusCode(200);
+
+        verify(account, message.substring(message.length() - 6))
+                .statusCode(409).body("__type", equalTo("ConflictException"));
+        get(account, "{}").statusCode(200).body("VerificationStatus", equalTo("UNVERIFIED"));
+    }
+
+    @Test
+    void verifyPhoneNumberWithoutAPasscodeSentReturnsValidationException() {
+        String account = newAccount();
+        put(account, contactInformationRequest()).statusCode(200);
+
+        verify(account, "123456").statusCode(400).body("__type", equalTo("ValidationException"));
+    }
+
+    @Test
+    void verifyPhoneNumberRejectsAnOtpOutsideTheModel() {
+        String account = newAccount();
+        put(account, contactInformationRequest()).statusCode(200);
+
+        verify(account, "12345").statusCode(400).body("__type", equalTo("ValidationException"));
+        account(account, "/verifyPhoneNumber", "{}").statusCode(400).body("__type", equalTo("ValidationException"));
+    }
+
+    @Test
+    void phoneVerificationWithoutContactInformationReturnsResourceNotFound() {
+        String account = newAccount();
+
+        account(account, "/sendPhoneNumberVerification", "{}")
+                .statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
+        verify(account, "123456").statusCode(404).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void sendPhoneNumberVerificationRefusesANumberThatCannotReceiveSms() {
+        String account = newAccount();
+        put(account, contactWithPhoneNumber("+0 206 555 0100")).statusCode(200);
+
+        account(account, "/sendPhoneNumberVerification", "{}")
+                .statusCode(400).body("__type", equalTo("ValidationException"));
+    }
+
+    @Test
+    void phoneVerificationForAnotherAccountIsRefusedOutsideAnOrganization() {
+        String account = newAccount();
+        put(account, contactInformationRequest()).statusCode(200);
+
+        account(account, "/sendPhoneNumberVerification", "{\"AccountId\":\"111122223333\"}")
+                .statusCode(403).body("__type", equalTo("AccessDeniedException"));
+        account(account, "/verifyPhoneNumber", "{\"AccountId\":\"111122223333\",\"Otp\":\"123456\"}")
+                .statusCode(403).body("__type", equalTo("AccessDeniedException"));
+    }
+
     /**
      * Contact information cannot be deleted, so every test acts on an account of its own. A 12-digit access key
      * ID is the account ID a request acts as.
      */
     private static String newAccount() {
         return String.format("7310008259%02d", ACCOUNTS.incrementAndGet());
+    }
+
+    /** A phone number of the account's own, so the SMS read back is the one its request sent. */
+    private static String phoneNumberOf(String account) {
+        return "+1206555" + account.substring(account.length() - 4);
+    }
+
+    private static ObjectNode contactWithPhoneNumber(String phoneNumber) {
+        ObjectNode request = contactInformationRequest();
+        contactOf(request).put("PhoneNumber", phoneNumber);
+        return request;
+    }
+
+    private static ValidatableResponse verify(String caller, String otp) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("Otp", otp);
+        return account(caller, "/verifyPhoneNumber", request.toString());
     }
 
     private static ValidatableResponse put(String caller, ObjectNode request) {

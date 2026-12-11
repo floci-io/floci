@@ -2,6 +2,7 @@ package io.floci.aws.services.redshiftdata;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -23,7 +24,6 @@ import software.amazon.awssdk.services.redshiftdata.model.StatusString;
 
 import java.net.URI;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.UUID;
@@ -56,11 +56,11 @@ class RedshiftDataIdempotencyIntegrationTest {
     void setup() throws Exception {
         Driver.load();
         String jdbcUrl = "jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1";
-        try (Connection connection = DriverManager.getConnection(jdbcUrl); Statement statement = connection.createStatement()) {
+        try (Connection connection = JdbcConnections.open(jdbcUrl); Statement statement = connection.createStatement()) {
             statement.execute("CREATE TABLE mutations (id INT)");
         }
-        when(factory.open(any())).thenAnswer(invocation -> DriverManager.getConnection(jdbcUrl));
-        when(resolver.resolve(any(), any())).thenAnswer(invocation -> {
+        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(jdbcUrl));
+        when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
             String arn = AwsArnUtils.Arn.of("redshift", invocation.getArgument(1), regions.getAccountId(), "cluster:wh").toString();
             return new RedshiftDataResourceResolver.DatabaseTarget(arn, "localhost", 5439, "dev", "admin", "password");
         });

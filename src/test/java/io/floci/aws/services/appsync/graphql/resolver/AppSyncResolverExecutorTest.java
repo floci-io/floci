@@ -1,8 +1,8 @@
 package io.floci.aws.services.appsync.graphql.resolver;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.graphql.AppSyncVtlEngine;
 import io.floci.aws.services.appsync.graphql.datasource.AppSyncDataSourceAuthorizer;
@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -62,7 +63,7 @@ class AppSyncResolverExecutorTest {
             new RecordingInvoker(DataSourceType.AMAZON_DYNAMODB);
     private final RecordingInvoker lambdaInvoker = new RecordingInvoker(DataSourceType.AWS_LAMBDA);
     private final RecordingInvoker httpInvoker = new RecordingInvoker(DataSourceType.HTTP);
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final AppSyncResolverExecutor executor = new AppSyncResolverExecutor(appSync, jsRuntime,
             new AppSyncDataSourceInvokers(List.of(invoker, noneInvoker, dynamoDbInvoker, lambdaInvoker, httpInvoker),
                     mock(AppSyncDataSourceAuthorizer.class)), vtlEngine(), objectMapper);

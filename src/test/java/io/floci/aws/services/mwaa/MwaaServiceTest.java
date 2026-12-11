@@ -1,14 +1,11 @@
 package io.floci.aws.services.mwaa;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.mwaa.model.CreateEnvironmentRequest;
 import io.floci.aws.services.mwaa.model.Environment;
@@ -21,12 +18,15 @@ import io.floci.aws.services.mwaa.proxy.MwaaWebProxy;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import tools.jackson.core.type.TypeReference;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -128,6 +128,20 @@ class MwaaServiceTest {
         currentAccount = "111111111111";
         currentRegion = "us-east-1";
         assertEquals(eastEnvironment.getArn(), mwaaService.getEnvironment("shared-name").getArn());
+    }
+
+    @Test
+    void storedTagsAreReadOnlyAtTheArnMwaaMadeTheEnvironmentAt() {
+        currentAccount = "111111111111";
+        currentRegion = "us-east-1";
+        CreateEnvironmentRequest request = createRequest("arn:aws:s3:::east-bucket", "dags");
+        request.setTags(Map.of("team", "data"));
+        String arn = mwaaService.createEnvironment("tagged", request).getArn();
+
+        assertEquals(Map.of("team", "data"), mwaaService.storedTags(arn));
+        assertEquals(Map.of(), mwaaService.storedTags(arn.replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), mwaaService.storedTags(arn.replace(":us-east-1:", ":eu-west-1:")));
+        assertEquals(Map.of(), mwaaService.storedTags(arn.replace(":111111111111:", ":222222222222:")));
     }
 
     @Test
@@ -1734,7 +1748,7 @@ class MwaaServiceTest {
         environment.setFernetKey("fernet-secret");
         environment.setAirflowAdminPassword("admin-secret");
 
-        String json = new ObjectMapper().writeValueAsString(environment);
+        String json = JacksonConfig.jsonMapper().writeValueAsString(environment);
 
         assertFalse(json.contains("db-secret"), json);
         assertFalse(json.contains("fernet-secret"), json);

@@ -1,11 +1,9 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.RegisterTaskDefinitionRequest;
@@ -17,6 +15,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -69,7 +70,7 @@ class EcsJsonHandlerVolumesTest {
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper();
+        objectMapper = JacksonConfig.jsonMapper();
         service = mock(EcsService.class);
         // Echo the parsed container definitions (arg index 1) back inside a task definition.
         when(service.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), anyString()))
@@ -193,7 +194,7 @@ class EcsJsonHandlerVolumesTest {
 
         JsonNode taskDefinition = objectMapper.valueToTree(response.getEntity()).path("taskDefinition");
         assertEquals(2, taskDefinition.path("volumes").size());
-        assertEquals("docker", taskDefinition.path("volumes").get(1).path("name").asText());
+        assertEquals("docker", taskDefinition.path("volumes").get(1).path("name").asString());
     }
 
     @Test
@@ -228,19 +229,19 @@ class EcsJsonHandlerVolumesTest {
         // Task-level volumes round-trip with the EC2 host.sourcePath shape.
         JsonNode volumes = td.path("volumes");
         assertTrue(volumes.isArray() && volumes.size() == 2, "two volumes expected");
-        assertEquals("config-vol", volumes.get(0).path("name").asText());
-        assertEquals("/host/abs/config.yml", volumes.get(0).path("host").path("sourcePath").asText());
-        assertEquals("aws-vol", volumes.get(1).path("name").asText());
-        assertEquals("/host/abs/.aws", volumes.get(1).path("host").path("sourcePath").asText());
+        assertEquals("config-vol", volumes.get(0).path("name").asString());
+        assertEquals("/host/abs/config.yml", volumes.get(0).path("host").path("sourcePath").asString());
+        assertEquals("aws-vol", volumes.get(1).path("name").asString());
+        assertEquals("/host/abs/.aws", volumes.get(1).path("host").path("sourcePath").asString());
 
         // Per-container mountPoints round-trip with sourceVolume/containerPath/readOnly.
         JsonNode mps = td.path("containerDefinitions").get(0).path("mountPoints");
         assertTrue(mps.isArray() && mps.size() == 2, "two mountPoints expected");
-        assertEquals("config-vol", mps.get(0).path("sourceVolume").asText());
-        assertEquals("/app/config.yml", mps.get(0).path("containerPath").asText());
+        assertEquals("config-vol", mps.get(0).path("sourceVolume").asString());
+        assertEquals("/app/config.yml", mps.get(0).path("containerPath").asString());
         assertTrue(mps.get(0).path("readOnly").asBoolean(), "config mount is read-only");
-        assertEquals("aws-vol", mps.get(1).path("sourceVolume").asText());
-        assertEquals("/root/.aws", mps.get(1).path("containerPath").asText());
+        assertEquals("aws-vol", mps.get(1).path("sourceVolume").asString());
+        assertEquals("/root/.aws", mps.get(1).path("containerPath").asString());
         assertFalse(mps.get(1).path("readOnly").asBoolean(), "aws mount is read-write");
     }
 
@@ -360,15 +361,15 @@ class EcsJsonHandlerVolumesTest {
 
         // The efsVolumeConfiguration round-trips faithfully (no drift on Terraform reads).
         JsonNode vol = td.path("volumes").get(0);
-        assertEquals("customer-data", vol.path("name").asText());
+        assertEquals("customer-data", vol.path("name").asString());
         assertTrue(vol.path("host").isMissingNode(), "EFS volume must not carry a host shape");
         JsonNode efs = vol.path("efsVolumeConfiguration");
-        assertEquals("fs-0123456789abcdef0", efs.path("fileSystemId").asText());
-        assertEquals("/", efs.path("rootDirectory").asText());
-        assertEquals("ENABLED", efs.path("transitEncryption").asText());
+        assertEquals("fs-0123456789abcdef0", efs.path("fileSystemId").asString());
+        assertEquals("/", efs.path("rootDirectory").asString());
+        assertEquals("ENABLED", efs.path("transitEncryption").asString());
         assertEquals(2999, efs.path("transitEncryptionPort").asInt());
-        assertEquals("fsap-0abc", efs.path("authorizationConfig").path("accessPointId").asText());
-        assertEquals("ENABLED", efs.path("authorizationConfig").path("iam").asText());
+        assertEquals("fsap-0abc", efs.path("authorizationConfig").path("accessPointId").asString());
+        assertEquals("ENABLED", efs.path("authorizationConfig").path("iam").asString());
     }
 
     @Test
@@ -436,7 +437,7 @@ class EcsJsonHandlerVolumesTest {
         Response response = handler.handle("RegisterTaskDefinition", request, "us-east-1");
         JsonNode efs = objectMapper.valueToTree(response.getEntity())
                 .path("taskDefinition").path("volumes").get(0).path("efsVolumeConfiguration");
-        assertEquals("fsap-0abc", efs.path("authorizationConfig").path("accessPointId").asText());
+        assertEquals("fsap-0abc", efs.path("authorizationConfig").path("accessPointId").asString());
         assertTrue(efs.path("rootDirectory").isMissingNode(), "rootDirectory should not be set");
     }
 
@@ -470,7 +471,7 @@ class EcsJsonHandlerVolumesTest {
         Response response = handler.handle("RegisterTaskDefinition", request, "us-east-1");
         JsonNode efs = objectMapper.valueToTree(response.getEntity())
                 .path("taskDefinition").path("volumes").get(0).path("efsVolumeConfiguration");
-        assertEquals("/dps", efs.path("rootDirectory").asText());
+        assertEquals("/dps", efs.path("rootDirectory").asString());
         assertTrue(efs.path("authorizationConfig").path("accessPointId").isMissingNode(),
                 "accessPointId should not be set");
     }
@@ -577,7 +578,7 @@ class EcsJsonHandlerVolumesTest {
         Response response = handler.handle("RegisterTaskDefinition", request, "us-east-1");
         JsonNode td = objectMapper.valueToTree(response.getEntity()).path("taskDefinition");
         assertEquals("/approved/sub/data",
-                td.path("volumes").get(0).path("host").path("sourcePath").asText());
+                td.path("volumes").get(0).path("host").path("sourcePath").asString());
     }
 
     @Test
@@ -589,7 +590,7 @@ class EcsJsonHandlerVolumesTest {
         Response response = handler.handle("RegisterTaskDefinition", outsideRoot, "us-east-1");
         JsonNode td = objectMapper.valueToTree(response.getEntity()).path("taskDefinition");
         assertEquals("/anywhere/else",
-                td.path("volumes").get(0).path("host").path("sourcePath").asText());
+                td.path("volumes").get(0).path("host").path("sourcePath").asString());
 
         JsonNode socket = objectMapper.readTree(registerRequestWithHostVolume("/var/run/docker.sock"));
         AwsException ex = assertThrows(AwsException.class,

@@ -1,12 +1,12 @@
 package io.floci.aws.services.wafv2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.wafv2.model.RegexPatternSet;
 import io.floci.aws.services.wafv2.model.RuleGroup;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -36,7 +36,7 @@ class WafV2TagPersistenceTest {
                     default -> AccountAwareStorageBackend.inMemory("000000000000");
                 });
         WafV2Service service = new WafV2Service(storageFactory, new RegionResolver("us-east-1", "000000000000"),
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
 
         RegexPatternSet regex = new RegexPatternSet();
         regex.setId("regex-id");

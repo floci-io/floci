@@ -59,6 +59,9 @@ class RdsPostgresMasterRoleIntegrationTest {
 
                 sql.execute("CREATE ROLE cdc LOGIN");
                 sql.execute("GRANT rds_replication TO cdc");
+                sql.execute("CREATE ROLE dba LOGIN");
+                sql.execute("GRANT rds_superuser TO dba");
+                assertEquals("true", row(sql, "SELECT pg_has_role('dba', 'rds_superuser', 'member')::text"));
                 sql.execute("CREATE ROLE app_user LOGIN");
                 sql.execute("GRANT rds_iam TO app_user");
             }
@@ -84,6 +87,42 @@ class RdsPostgresMasterRoleIntegrationTest {
         } finally {
             deleteInstance(restored);
             rds("DeleteDBSnapshot").formParam("DBSnapshotIdentifier", snapshot).when().post("/");
+            deleteInstance(id);
+        }
+    }
+
+    /**
+     * As on RDS, where rds_superuser installs the extensions an instance supports, the master creates a trusted
+     * extension in a database another role owns. Terraform's PostgreSQL provider creates such a database from
+     * template0, as a member of the owner only while it does, so the database gets Floci's functions when the
+     * master first connects to it.
+     */
+    @Test
+    void theMasterCreatesATrustedExtensionInADatabaseAnotherRoleOwns() throws Exception {
+        String id = "master-extension-" + Long.toString(System.nanoTime(), 36);
+        try {
+            int port = createPostgresInstance(id, MASTER, PASSWORD, false);
+            try (Connection connection = connect(port, "appdb", login(MASTER, PASSWORD));
+                 Statement sql = connection.createStatement()) {
+                sql.execute("CREATE ROLE migrator");
+                sql.execute("GRANT migrator TO master");
+                sql.execute("CREATE DATABASE core OWNER migrator TEMPLATE template0");
+                sql.execute("REVOKE migrator FROM master");
+            }
+            try (Connection connection = connect(port, "core", login(MASTER, PASSWORD));
+                 Statement sql = connection.createStatement()) {
+                String privilege = "SELECT has_database_privilege(current_database(), 'CREATE')::text";
+                assertEquals("false", row(sql, privilege));
+                sql.execute("CREATE EXTENSION pg_trgm");
+                sql.execute("CREATE EXTENSION IF NOT EXISTS fuzzystrmatch");
+                assertEquals("fuzzystrmatch:master,pg_trgm:master", row(sql, "SELECT string_agg(extname || ':' "
+                        + "|| extowner::regrole, ',' ORDER BY extname) FROM pg_extension WHERE extname <> 'plpgsql'"));
+                assertEquals("false", row(sql, privilege));
+                SQLException untrusted = assertThrows(SQLException.class,
+                        () -> sql.execute("CREATE EXTENSION file_fdw"));
+                assertEquals("42501", untrusted.getSQLState(), untrusted.getMessage());
+            }
+        } finally {
             deleteInstance(id);
         }
     }

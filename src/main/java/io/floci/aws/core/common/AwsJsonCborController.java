@@ -1,13 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.JacksonException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.DecimalNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
-import com.fasterxml.jackson.dataformat.cbor.CBORGenerator;
 import com.google.gson.JsonParseException;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsJsonHandler;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
@@ -34,6 +26,13 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.DecimalNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.dataformat.cbor.CBORGenerator;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -61,7 +60,7 @@ import java.util.zip.GZIPInputStream;
 public class AwsJsonCborController {
 
     private static final Logger LOG = Logger.getLogger(AwsJsonCborController.class);
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     private static final RpcV2CborCodec RPC_CODEC = RpcV2CborCodec.load();
     private static final String GENERIC_CBOR_MEDIA_TYPE = "application/cbor";
     private static final String EVENT_STREAM_MEDIA_TYPE = "application/vnd.amazon.eventstream";
@@ -159,8 +158,7 @@ public class AwsJsonCborController {
     private static byte[] writeCbor(JsonNode node, boolean legacyDialect, Set<String> timestampMembers)
             throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        CBORFactory factory = (CBORFactory) CBOR_MAPPER.getFactory();
-        try (CBORGenerator gen = factory.createGenerator(out)) {
+        try (CBORGenerator gen = (CBORGenerator) CBOR_MAPPER.createGenerator(out)) {
             writeNodeToCbor(gen, node, false, legacyDialect, timestampMembers);
         }
         return out.toByteArray();
@@ -180,10 +178,10 @@ public class AwsJsonCborController {
             boolean legacyDialect, Set<String> timestampMembers) throws Exception {
         if (node.isObject()) {
             gen.writeStartObject();
-            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
-                gen.writeFieldName(entry.getKey());
+                gen.writeName(entry.getKey());
                 boolean timestamp = isTimestampField(entry.getKey()) || timestampMembers.contains(entry.getKey());
                 writeNodeToCbor(gen, entry.getValue(), timestamp, legacyDialect, timestampMembers);
             }
@@ -202,18 +200,18 @@ public class AwsJsonCborController {
             // A blob member (e.g. Translate's TranslatedDocument.Content) is a CBOR byte
             // string on the wire, never base64 text.
             gen.writeBinary(node.binaryValue());
-        } else if (node.isTextual()) {
-            gen.writeString(node.textValue());
+        } else if (node.isString()) {
+            gen.writeString(node.stringValue(null));
         } else if (node.isDouble() || node.isFloat()) {
             gen.writeNumber(node.doubleValue());
         } else if (node.isLong() || node.isInt()) {
-            gen.writeNumber(node.longValue());
+            gen.writeNumber(JsonNodes.longValue(node));
         } else if (node.isBoolean()) {
             gen.writeBoolean(node.booleanValue());
         } else if (node.isNull()) {
             gen.writeNull();
         } else {
-            gen.writeString(node.asText());
+            gen.writeString(JsonNodes.asText(node));
         }
     }
 
@@ -255,13 +253,13 @@ public class AwsJsonCborController {
         gen.writeTag(1);
         if (!legacyDialect) {
             if (node.isIntegralNumber()) {
-                gen.writeNumber(node.longValue());
+                gen.writeNumber(JsonNodes.longValue(node));
             } else {
-                gen.writeNumber(node.doubleValue());
+                gen.writeNumber(JsonNodes.doubleValue(node));
             }
             return;
         }
-        BigDecimal epochSeconds = node.decimalValue();
+        BigDecimal epochSeconds = JsonNodes.decimalValue(node);
         long epochMillis = epochSeconds.movePointRight(3).setScale(0, RoundingMode.HALF_UP).longValueExact();
         gen.writeNumber(epochMillis);
     }
@@ -296,7 +294,7 @@ public class AwsJsonCborController {
     private static void normalizeLegacyCborTimestampsFromMillis(JsonNode node, boolean isTimestamp) {
         if (node.isObject()) {
             ObjectNode object = (ObjectNode) node;
-            Iterator<Map.Entry<String, JsonNode>> fields = object.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = object.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 boolean fieldIsTimestamp = isTimestampField(entry.getKey());
@@ -322,7 +320,7 @@ public class AwsJsonCborController {
 
     /** Exact millis-to-seconds conversion (see {@link #normalizeLegacyCborTimestampsFromMillis}). */
     private static JsonNode millisToSeconds(JsonNode millisNode) {
-        BigDecimal epochMillis = millisNode.decimalValue();
+        BigDecimal epochMillis = JsonNodes.decimalValue(millisNode);
         return DecimalNode.valueOf(epochMillis.movePointLeft(3));
     }
 
@@ -347,6 +345,7 @@ public class AwsJsonCborController {
 
         LOG.debugv("Smithy RPC v2 CBOR: service={0}, operation={1}", serviceId, operation);
 
+        ServiceDescriptor service = catalog.byCborSdkServiceId(serviceId).orElse(null);
         try {
             JsonNode request = bodyToJson(httpHeaders, body);
             boolean modeled = RPC_CODEC.supports(serviceId);
@@ -358,7 +357,7 @@ public class AwsJsonCborController {
             Response delegated = dispatchCbor(serviceId, operation, request, region, httpHeaders, uriInfo);
             if (delegated == null) {
                 return cborUnknownOperationError("Unknown service or operation: " + serviceId + "." + operation,
-                        httpHeaders);
+                        httpHeaders, service);
             }
 
             boolean successful = delegated.getStatus() >= 200 && delegated.getStatus() < 300;
@@ -381,10 +380,10 @@ public class AwsJsonCborController {
                     : nodeToSmithyCbor(responseNode, timestampMembers(serviceId));
             return response.type(responseContentType(httpHeaders)).entity(cborBytes).build();
         } catch (AwsException e) {
-            return cborErrorResponse(e, "smithy-protocol", responseContentType(httpHeaders));
+            return cborErrorResponse(e, "smithy-protocol", responseContentType(httpHeaders), service);
         } catch (JacksonException e) {
            return cborErrorResponse(new AwsException("SerializationException", e.getMessage(), 400),
-                    "smithy-protocol", responseContentType(httpHeaders));
+                    "smithy-protocol", responseContentType(httpHeaders), service);
         } catch (Exception e) {
             LOG.error("Error processing Smithy CBOR request: " + serviceId + "." + operation, e);
             return Response.status(500).build();
@@ -416,8 +415,9 @@ public class AwsJsonCborController {
         return request;
     }
 
-    // Package-private: PassedRoles reads the same body before this controller runs.
-    static boolean isGZipped(List<String> contentEncodingHeaders) {
+    // Shared: PassedRoles reads the same body before this controller runs, and AthenaRestController reads a
+    // REST-JSON body as PassedRoles did.
+    public static boolean isGZipped(List<String> contentEncodingHeaders) {
         if (contentEncodingHeaders == null) {
             return false;
         }
@@ -511,7 +511,7 @@ public class AwsJsonCborController {
         }
     }
 
-    static byte[] decodeBody(byte[] compressed) {
+    public static byte[] decodeBody(byte[] compressed) {
         return decodeBody(compressed, 10 * 1024 * 1024, "PayloadTooLargeException");
     }
 
@@ -603,13 +603,22 @@ public class AwsJsonCborController {
     }
 
     private Response cborUnknownOperationError(String message, HttpHeaders httpHeaders) {
+        return cborUnknownOperationError(message, httpHeaders, null);
+    }
+
+    private Response cborUnknownOperationError(String message, HttpHeaders httpHeaders, ServiceDescriptor service) {
         return cborErrorResponse(
                 new AwsException("UnknownOperationException", message, 404),
-                "smithy-protocol", responseContentType(httpHeaders));
+                "smithy-protocol", responseContentType(httpHeaders), service);
     }
 
     private Response cborErrorResponse(AwsException e, String protocolHeader, String mediaType) {
-        return CborErrorResponses.of(e, mediaType);
+        return cborErrorResponse(e, protocolHeader, mediaType, null);
+    }
+
+    private Response cborErrorResponse(AwsException e, String protocolHeader, String mediaType,
+                                       ServiceDescriptor service) {
+        return CborErrorResponses.of(e, mediaType, service);
     }
 
     private String responseContentType(HttpHeaders httpHeaders) {

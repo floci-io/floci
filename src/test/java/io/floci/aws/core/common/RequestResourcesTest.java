@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.testing.MockQueryRequests;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
@@ -9,9 +7,10 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -30,7 +29,7 @@ import static org.mockito.Mockito.when;
 /** How {@link RequestResources} builds the ARNs of the resources a request names. */
 class RequestResourcesTest {
 
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final String MACHINE = "arn:aws:states:us-east-1:000000000000:stateMachine:orders";
     private static final RegionResolver US_EAST_1 = new RegionResolver("us-east-1", "000000000000");
 
@@ -52,6 +51,43 @@ class RequestResourcesTest {
                     : Optional.empty();
         }
     };
+
+    @Test
+    void sqsGetQueueUrlNamesTheOwnerAndIgnoresAnUnrelatedQueueUrl() {
+        String request = """
+                {"QueueName":"orders","QueueUrl":"http://localhost/111122223333/decoy",
+                 "QueueOwnerAWSAccountId":"111122223333"}
+                """;
+        assertEquals(List.of("arn:aws:sqs:us-east-1:111122223333:orders"),
+                of("sqs:GetQueueUrl", json(request)));
+        assertEquals(List.of("arn:aws:sqs:us-east-1:000000000000:orders"),
+                of("sqs:CreateQueue", json(request)));
+        assertEquals(List.of("arn:aws:sqs:us-east-1:111122223333:orders"),
+                of("sqs:GetQueueUrl", form("QueueName=orders&QueueOwnerAWSAccountId=111122223333")));
+    }
+
+    @Test
+    void sqsQueueOwnerDefaultsToTheCallerAndKeepsTheRequestPartition() {
+        for (String request : List.of("{\"QueueName\":\"orders\"}",
+                "{\"QueueName\":\"orders\",\"QueueOwnerAWSAccountId\":\"\"}",
+                "{\"QueueName\":\"orders\",\"QueueOwnerAWSAccountId\":null}")) {
+            assertEquals(List.of("arn:aws:sqs:us-east-1:000000000000:orders"),
+                    of("sqs:GetQueueUrl", json(request)));
+        }
+        assertEquals(List.of("arn:aws-us-gov:sqs:us-gov-west-1:111122223333:orders"),
+                RequestResources.of("sqs:GetQueueUrl",
+                        form("QueueName=orders&QueueOwnerAWSAccountId=111122223333"),
+                        "aws-us-gov", "us-gov-west-1", "000000000000"));
+    }
+
+    @Test
+    void sqsMalformedOwnerNamesNoResourceForTheHandlerToUse() {
+        assertEquals(List.of(), of("sqs:GetQueueUrl",
+                form("QueueName=orders&QueueOwnerAWSAccountId=not-an-account")));
+        assertEquals(List.of(), of("sqs:GetQueueUrl",
+                json("{\"QueueName\":\"orders\",\"QueueOwnerAWSAccountId\":\"not-an-account\"}")));
+    }
+
 
     @Test
     void detachFindsBothAttachmentEndpointsAndKeepsTypedMissingFallbacks() {
@@ -206,6 +242,32 @@ class RequestResourcesTest {
         assertEquals(List.of(), of("controltower:ListTagsForResource", absentQuery));
     }
 
+    /**
+     * A REST request on an older API version's route of an operation the latest has is read as the latest reads it,
+     * as the latest's handler serves it: Lambda's GetFunction on {@code /2014-11-13/} takes a partial ARN in its
+     * FunctionName as on {@code /2015-03-31/}.
+     */
+    @Test
+    void aRequestOnAnOlderRouteOfAnOperationTheLatestHasIsReadAsTheLatestReadsIt() {
+        String name = "111122223333:function:web";
+        for (String version : List.of("2015-03-31", "2014-11-13")) {
+            assertEquals(List.of("arn:aws:lambda:us-east-1:111122223333:function:web",
+                    "arn:aws:lambda:us-east-1:000000000000:function:web"), getFunction(version, name), version);
+            assertEquals(List.of("arn:aws:lambda:us-east-1:000000000000:function:web"), getFunction(version, "web"),
+                    version);
+        }
+    }
+
+    private static List<String> getFunction(String pathVersion, String name) {
+        ContainerRequestContext request = RequestResourceMembersTest.servedBy(rest("GET", null, Map.of()), "lambda",
+                WireProtocol.REST);
+        when(request.getUriInfo().getRequestUri())
+                .thenReturn(URI.create("http://localhost/" + pathVersion + "/functions/" + name));
+        when(request.getUriInfo().getBaseUri()).thenReturn(URI.create("http://localhost/"));
+        return RequestResources.of("lambda:GetFunction", request, "aws", "us-east-1", "000000000000", null,
+                Map.of("FunctionName", name));
+    }
+
     @Test
     void sharedSignerBareTagsUseTheSameLocatedMemberContract() {
         String arn = "arn:aws:signer:us-east-1:000000000000:/signing-profiles/profile";
@@ -222,7 +284,7 @@ class RequestResourcesTest {
                     "arn:aws-us-gov:ec2:us-gov-west-1:111111111111:network-interface/eni-11111111",
                     "arn:aws-us-gov:ec2:us-gov-west-1:111111111111:vpc-endpoint/vpce-22222222");
             assertEquals(expected, RequestResources.ofBody(operation,
-                    new ObjectMapper().readTree("{\"Resources\":[\"eni-11111111\",\"vpce-22222222\"]}"),
+                    JacksonConfig.jsonMapper().readTree("{\"Resources\":[\"eni-11111111\",\"vpce-22222222\"]}"),
                     "aws-us-gov", "us-gov-west-1", "111111111111", null));
             assertEquals(expected, RequestResources.of(operation,
                     form("ResourceId.1=eni-11111111&ResourceId.2=vpce-22222222"),
@@ -239,7 +301,7 @@ class RequestResourcesTest {
                 "arn:aws:ec2:us-east-1:000000000000:vpc-endpoint/vpce-22222222");
         assertEquals(expected, of("ec2:DeleteVpcEndpoints", form("VpcEndpointId.1=vpce-11111111"
                 + "&VpcEndpointId.2=vpce-22222222&VpcEndpointId.3=vpce-11111111&ResourceId.1=vpce-33333333")));
-        assertEquals(expected, RequestResources.ofBody("ec2:DeleteVpcEndpoints", new ObjectMapper().readTree(
+        assertEquals(expected, RequestResources.ofBody("ec2:DeleteVpcEndpoints", JacksonConfig.jsonMapper().readTree(
                 "{\"VpcEndpointIds\":[\"vpce-11111111\",\"vpce-22222222\",\"vpce-11111111\"]}"),
                 "aws", "us-east-1", "000000000000", null));
     }
@@ -253,16 +315,16 @@ class RequestResourcesTest {
             assertEquals(List.of(instance, "*", instance), of(operation,
                     json("{\"Resources\":[\"i-one\",\"vpc-one\",\"i-one\"]}")));
             assertEquals(List.of(instance, "*", instance), RequestResources.ofBody(operation,
-                    new ObjectMapper().readTree("{\"Resources\":[\"i-one\",\"vpc-one\",\"i-one\"]}"),
+                    JacksonConfig.jsonMapper().readTree("{\"Resources\":[\"i-one\",\"vpc-one\",\"i-one\"]}"),
                     "aws", "us-east-1", "000000000000", null));
             assertEquals(List.of(), of(operation, json("{\"Resources\":\"i-one\"}")));
         }
         assertFalse(RequestResources.hasIndividualTargets("ec2:DescribeInstances"));
         assertEquals(List.of(instance), RequestResources.ofBody("ec2:TerminateInstances",
-                new ObjectMapper().readTree("{\"InstanceIds\":[\"i-one\"]}"), "aws", "us-east-1",
+                JacksonConfig.jsonMapper().readTree("{\"InstanceIds\":[\"i-one\"]}"), "aws", "us-east-1",
                 "000000000000", null));
         assertEquals(List.of(), RequestResources.ofBody("ec2:DescribeInstances",
-                new ObjectMapper().readTree("{\"InstanceIds\":[\"i-one\"]}"), "aws", "us-east-1",
+                JacksonConfig.jsonMapper().readTree("{\"InstanceIds\":[\"i-one\"]}"), "aws", "us-east-1",
                 "000000000000", null));
     }
 
@@ -270,7 +332,7 @@ class RequestResourcesTest {
     void anAssociationOnASharedDocumentGivenByItsArnIsCheckedOnThatArn() throws Exception {
         String shared = "arn:aws:ssm:us-east-1:100000008230:document/shared";
         List<String> arns = RequestResources.ofBody("ssm:CreateAssociation",
-                new ObjectMapper().readTree("{\"Name\":\"" + shared + "\"}"), "aws", "us-east-1", "000000000000",
+                JacksonConfig.jsonMapper().readTree("{\"Name\":\"" + shared + "\"}"), "aws", "us-east-1", "000000000000",
                 null);
         assertTrue(arns.contains(shared), arns.toString());
         assertFalse(arns.stream().anyMatch(arn -> arn.contains("document/arn:")), arns.toString());
@@ -464,6 +526,26 @@ class RequestResourcesTest {
                 created("memorydb:CreateCluster", cluster));
     }
 
+    /**
+     * A create tags what its tagging action takes of what it makes. Batch's RegisterJobDefinition makes a
+     * {@code job-definition}, and {@code batch:TagResource} takes the revision it registers, the type whose format
+     * lies within the definition's, its revision open, while the registration itself is checked on the definition;
+     * Marketplace's StartChangeSet tags the change set it makes in the catalog the request names.
+     */
+    @Test
+    void aCreateTagsWhatItsTaggingActionTakesOfWhatItMakes() {
+        ContainerRequestContext definition = json("{\"jobDefinitionName\":\"nightly\",\"type\":\"container\"}");
+        assertEquals(List.of("arn:aws:batch:us-east-1:000000000000:job-definition/nightly:*"),
+                RequestResources.created("batch:RegisterJobDefinition", "batch:TagResource", definition, "aws",
+                        "us-east-1", "000000000000", Map.of()));
+        assertEquals(List.of("arn:aws:batch:us-east-1:000000000000:job-definition/nightly"),
+                created("batch:RegisterJobDefinition", definition));
+        assertEquals(List.of("arn:aws:aws-marketplace:us-east-1:000000000000:AWSMarketplace/ChangeSet/*"),
+                RequestResources.created("aws-marketplace:StartChangeSet", "aws-marketplace:TagResource",
+                        json("{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[]}"), "aws", "us-east-1",
+                        "000000000000", Map.of()));
+    }
+
     /** A namespace's stored ARNs that find nothing, and act on the resource {@code arn} names in its own account. */
     private static StoredResourceArns reaching(String namespace, String arn) {
         return new StoredResourceArns() {
@@ -580,6 +662,20 @@ class RequestResourcesTest {
         assertEquals(List.of("arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/classic"),
                 of("elasticloadbalancing:DeleteLoadBalancer",
                         form("Action=DeleteLoadBalancer&LoadBalancerName=classic")));
+    }
+
+    /**
+     * CloudWatch's Query handler reads each list through AwsQueryLists, every member in index order past a gap and in
+     * either spelling, so the alarms and dashboards a delete acts on are each checked, the one after a gap too.
+     */
+    @Test
+    void aCloudWatchFormsListIsReadPastAGapAsItsHandlerReadsIt() {
+        String alarm = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:";
+        assertEquals(List.of(alarm + "a", alarm + "c", alarm + "b"), of("cloudwatch:DeleteAlarms",
+                form("Action=DeleteAlarms&AlarmNames.member.3=b&AlarmNames.member.1=a&AlarmNames.2=c")));
+        assertEquals(List.of("arn:aws:cloudwatch::000000000000:dashboard/a",
+                "arn:aws:cloudwatch::000000000000:dashboard/b"), of("cloudwatch:DeleteDashboards",
+                form("Action=DeleteDashboards&DashboardNames.member.1=a&DashboardNames.member.4=b")));
     }
 
     /**
@@ -1453,6 +1549,26 @@ class RequestResourcesTest {
     }
 
     /**
+     * An SSM service setting or OpsMetadata object given by its id names the ARN its service gives it, the id without
+     * its leading slash ({@code /ssm/x} is {@code servicesetting/ssm/x}), as botocore documents each; its ARN names
+     * itself.
+     */
+    @Test
+    void anSsmIdGivenWithItsLeadingSlashNamesTheArnItsServiceGivesIt() {
+        String setting = "arn:aws:ssm:us-east-1:000000000000:servicesetting/ssm/managed-instance/"
+                + "default-ec2-instance-management-role";
+        for (String id : List.of("/ssm/managed-instance/default-ec2-instance-management-role", setting)) {
+            assertEquals(List.of(setting), of("ssm:UpdateServiceSetting",
+                    json("{\"SettingId\":\"" + id + "\",\"SettingValue\":\"r\"}")), id);
+        }
+        String metadata = "arn:aws:ssm:us-east-1:000000000000:opsmetadata/aws/ssm/MyGroup/appmanager";
+        for (String id : List.of("/aws/ssm/MyGroup/appmanager", "aws/ssm/MyGroup/appmanager")) {
+            assertEquals(List.of(metadata), of("ssm:AddTagsToResource", json("{\"ResourceType\":\"OpsMetadata\","
+                    + "\"ResourceId\":\"" + id + "\",\"Tags\":[]}")), id);
+        }
+    }
+
+    /**
      * A Parameter Store parameter is {@code parameter/<name>} whether its name starts with a slash or not, without the
      * whitespace around it, a name of two leading slashes keeping the second and one beginning {@code /parameter/}
      * keeping that; a version or a label after its name, or after its ARN, is checked on the parameter; a path is
@@ -1524,7 +1640,8 @@ class RequestResourcesTest {
     void identifierInferenceDoesNotAuthorizeUnrelatedArnPatternMembers() {
         String prefix = "arn:aws:";
         assertEquals(List.of(prefix + "athena:us-east-1:000000000000:workgroup/team"), of("athena:StartSession",
-                json("{\"WorkGroup\":\"team\",\"ExecutionRole\":\"arn:aws:iam::000000000000:role/runner\"}")));
+                RequestResourceMembersTest.servedBy(json("{\"WorkGroup\":\"team\",\"ExecutionRole\":"
+                        + "\"arn:aws:iam::000000000000:role/runner\"}"), "athena")));
         assertEquals(List.of(prefix + "kinesisanalytics:us-east-1:000000000000:application/job"),
                 of("kinesisanalytics:UpdateApplication", json("{\"ApplicationName\":\"job\","
                         + "\"ServiceExecutionRoleUpdate\":\"arn:aws:iam::000000000000:role/runner\"}")));
@@ -1761,9 +1878,9 @@ class RequestResourcesTest {
     private static ContainerRequestContext v2(String body) {
         try {
             return RequestResourceMembersTest.servedBy(request("application/cbor",
-                    CBOR.writeValueAsBytes(new ObjectMapper().readTree(body))), "eventsv2");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+                    CBOR.writeValueAsBytes(JacksonConfig.jsonMapper().readTree(body))), "eventsv2");
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 

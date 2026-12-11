@@ -1,10 +1,8 @@
 package io.floci.aws.services.lambda.durable;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.Resettable;
@@ -29,8 +27,11 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -603,7 +604,7 @@ public class DurableExecutionService implements Resettable {
                 traceId = DurableTraceHeader.forInvocation(execution.getTraceHeader(), target.activeTracing());
                 payload = objectMapper.writeValueAsBytes(
                         DurableWire.invocationEvent(execution, token, updatedOperationIds));
-            } catch (AwsException | IOException e) {
+            } catch (AwsException | JacksonException e) {
                 target = null;
                 payload = null;
                 LOG.warnv("Durable execution {0} cannot be invoked: {1}", execution.getExecutionArn(), e.getMessage());
@@ -729,7 +730,7 @@ public class DurableExecutionService implements Resettable {
         try {
             JsonNode body = objectMapper.readTree(payload);
             return DurableWire.parseHandlerResponse(body);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.debugv("Durable handler returned a body that is not JSON: {0}", e.getMessage());
             return null;
         }
@@ -1195,18 +1196,18 @@ public class DurableExecutionService implements Resettable {
             try {
                 JsonNode body = objectMapper.readTree(payload);
                 if (body.isObject() && body.hasNonNull("errorMessage")) {
-                    DurableErrorObject error = DurableErrorObject.of(body.get("errorMessage").asText(),
-                            body.path("errorType").isTextual() ? body.get("errorType").asText() : functionError);
+                    DurableErrorObject error = DurableErrorObject.of(JsonNodes.asText(body.get("errorMessage")),
+                            body.path("errorType").isString() ? JsonNodes.asText(body.get("errorType")) : functionError);
                     JsonNode stackTrace = body.get("stackTrace");
                     if (stackTrace != null && stackTrace.isArray()) {
                         List<String> lines = new ArrayList<>();
-                        stackTrace.forEach(line -> lines.add(line.isTextual() ? line.asText() : line.toString()));
+                        stackTrace.forEach(line -> lines.add(line.isString() ? JsonNodes.asText(line) : line.toString()));
                         error.setStackTrace(lines);
                     }
                     return error;
                 }
                 return DurableErrorObject.of(body.toString(), functionError);
-            } catch (IOException expected) {
+            } catch (JacksonException expected) {
                 // A runtime may report a plain-text error. Its text becomes the message.
                 return DurableErrorObject.of(new String(payload, StandardCharsets.UTF_8), functionError);
             }

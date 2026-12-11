@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -104,7 +104,7 @@ public class ApiGatewayGatewayResponseCfnProvisioner implements CfnResourceProvi
         if (resolved == null || !resolved.isObject()) {
             return out;
         }
-        resolved.fields().forEachRemaining(field -> {
+        resolved.properties().iterator().forEachRemaining(field -> {
             String value = ctx.engine().resolve(field.getValue());
             if (value != null) {
                 out.put(field.getKey(), value);

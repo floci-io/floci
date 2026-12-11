@@ -1,12 +1,13 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -21,7 +22,7 @@ import static org.hamcrest.Matchers.nullValue;
 @QuarkusTest
 class CognitoPasswordUserExistenceIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -37,7 +38,7 @@ class CognitoPasswordUserExistenceIntegrationTest {
     void passwordAuthHonorsUserExistenceErrorSetting(String flow, String prevention) throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"password-user-existence"}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         try {
             Map<String, Object> clientRequest = new LinkedHashMap<>(Map.of(
                     "UserPoolId", poolId, "ClientName", "password-client",
@@ -46,7 +47,7 @@ class CognitoPasswordUserExistenceIntegrationTest {
                 clientRequest.put("PreventUserExistenceErrors", prevention);
             }
             String clientId = cognitoJson("CreateUserPoolClient", MAPPER.writeValueAsString(clientRequest))
-                    .path("UserPoolClient").path("ClientId").asText();
+                    .path("UserPoolClient").path("ClientId").asString();
             cognitoAction("AdminCreateUser", """
                     {"UserPoolId":"%s","Username":"alice","MessageAction":"SUPPRESS"}
                     """.formatted(poolId)).then().statusCode(200);
@@ -57,14 +58,14 @@ class CognitoPasswordUserExistenceIntegrationTest {
             passwordAuth(poolId, clientId, flow, "alice", "wrong").then()
                     .statusCode(400)
                     .body("__type", equalTo("NotAuthorizedException"))
-                    .body("message", equalTo("Incorrect username or password"))
+                    .body("message", equalTo("Incorrect username or password."))
                     .body("AuthenticationResult", nullValue());
 
             boolean hidden = "ENABLED".equals(prevention);
             passwordAuth(poolId, clientId, flow, "nobody", "wrong").then()
                     .statusCode(400)
                     .body("__type", equalTo(hidden ? "NotAuthorizedException" : "UserNotFoundException"))
-                    .body("message", equalTo(hidden ? "Incorrect username or password" : "User not found"))
+                    .body("message", equalTo(hidden ? "Incorrect username or password." : "User does not exist."))
                     .body("AuthenticationResult", nullValue());
 
             passwordAuth(poolId, clientId, flow, "alice", "Perm1234!").then()

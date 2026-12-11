@@ -26,7 +26,9 @@ import jakarta.ws.rs.ext.Provider;
 import java.net.URI;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 
@@ -680,6 +682,39 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
             return true;
         }
         return false;
+    }
+
+    /** The bucket a virtual-hosted {@code host} names, under Floci's own hosts or an AWS S3 one; null if none. */
+    String bucketOf(String host) {
+        return extractBucket(host, baseHostname, serviceHostSuffixes);
+    }
+
+    /**
+     * The virtual-hosted authorities under Floci's own endpoint hosts that this filter routes to {@code bucket}:
+     * {@code <bucket>.<host>}, {@code <bucket>.s3.<host>} and {@code <bucket>.s3.<region>.<host>} for every endpoint
+     * host, each bare and with every port in {@code ports}. These are the hosts a client configured with Floci's
+     * endpoint signs a presigned request for.
+     */
+    Set<String> flociBucketAuthorities(String bucket, String region, Set<Integer> ports) {
+        Set<String> endpointHosts = new LinkedHashSet<>(serviceHostSuffixes);
+        if (baseHostname != null) {
+            endpointHosts.add(baseHostname.toLowerCase(Locale.ROOT));
+        }
+        List<String> qualifiers = region == null ? List.of("", "s3.") : List.of("", "s3.", "s3." + region + ".");
+        Set<String> authorities = new LinkedHashSet<>();
+        for (String endpointHost : endpointHosts) {
+            for (String qualifier : qualifiers) {
+                String host = bucket + "." + qualifier + endpointHost;
+                if (!bucket.equals(extractBucket(host, baseHostname, serviceHostSuffixes))) {
+                    continue;
+                }
+                authorities.add(host);
+                for (Integer port : ports) {
+                    authorities.add(host + ":" + port);
+                }
+            }
+        }
+        return authorities;
     }
 
     /** Extracts the hostname (without scheme or port) from a URL string. */

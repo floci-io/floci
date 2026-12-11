@@ -1,14 +1,14 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -23,7 +23,7 @@ class CloudWatchLogsCrossAccountServiceTest {
 
     private final CloudWatchLogsCrossAccountService service = new CloudWatchLogsCrossAccountService(
             new InMemoryStorage<>(), new InMemoryStorage<>(),
-            new RegionResolver(REGION, "000000000000"), new ObjectMapper());
+            new RegionResolver(REGION, "000000000000"), JacksonConfig.jsonMapper());
 
     @Test
     void destinationTagsSurvivePersistentStorageReload(@TempDir Path tempDir) {
@@ -32,7 +32,7 @@ class CloudWatchLogsCrossAccountServiceTest {
         RegionResolver regionResolver = new RegionResolver(REGION, "000000000000");
         PersistentStorage<String, LogDestination> firstStore = new PersistentStorage<>(file, type);
         CloudWatchLogsCrossAccountService first = new CloudWatchLogsCrossAccountService(
-                firstStore, new InMemoryStorage<>(), regionResolver, new ObjectMapper());
+                firstStore, new InMemoryStorage<>(), regionResolver, JacksonConfig.jsonMapper());
         LogDestination destination = first.putDestination("persisted-tags",
                 "arn:aws:kinesis:us-east-1:000000000000:stream/logs",
                 "arn:aws:iam::000000000000:role/logs", Map.of("team", "red"), REGION);
@@ -41,14 +41,14 @@ class CloudWatchLogsCrossAccountServiceTest {
         PersistentStorage<String, LogDestination> secondStore = new PersistentStorage<>(file, type);
         secondStore.load();
         CloudWatchLogsCrossAccountService second = new CloudWatchLogsCrossAccountService(
-                secondStore, new InMemoryStorage<>(), regionResolver, new ObjectMapper());
+                secondStore, new InMemoryStorage<>(), regionResolver, JacksonConfig.jsonMapper());
         assertEquals(Map.of("team", "red", "env", "dev"), second.listDestinationTags(destination.getArn(), REGION));
         second.untagDestination(destination.getArn(), List.of("team"), REGION);
 
         PersistentStorage<String, LogDestination> thirdStore = new PersistentStorage<>(file, type);
         thirdStore.load();
         CloudWatchLogsCrossAccountService third = new CloudWatchLogsCrossAccountService(
-                thirdStore, new InMemoryStorage<>(), regionResolver, new ObjectMapper());
+                thirdStore, new InMemoryStorage<>(), regionResolver, JacksonConfig.jsonMapper());
         assertEquals(Map.of("env", "dev"), third.listDestinationTags(destination.getArn(), REGION));
     }
 

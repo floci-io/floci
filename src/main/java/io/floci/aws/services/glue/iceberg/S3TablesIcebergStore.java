@@ -1,10 +1,10 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.s3tables.S3TablesService;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -15,7 +15,8 @@ import java.util.Optional;
  * is one of the bucket's namespaces, which take no properties, and a table one of its tables. S3 Tables decides where
  * a table lives (its warehouse location) when the table is created, and moves the table's metadata location with
  * {@code UpdateTableMetadataLocation}, refused when the version token is no longer the table's. A table S3 Tables holds
- * but nothing has committed to yet, as a staged create leaves it, has no metadata location.
+ * but nothing has committed to yet, as a staged create or a {@code CreateTable} without a schema leaves it, has no
+ * metadata location: S3 Tables' own endpoint lists such a table, AWS Glue's does not.
  */
 final class S3TablesIcebergStore implements IcebergCatalogStore {
 
@@ -25,11 +26,14 @@ final class S3TablesIcebergStore implements IcebergCatalogStore {
     private final S3TablesService s3Tables;
     private final String bucketArn;
     private final String region;
+    private final boolean listsTablesWithoutMetadata;
 
-    S3TablesIcebergStore(S3TablesService s3Tables, String bucketArn, String region) {
+    S3TablesIcebergStore(S3TablesService s3Tables, String bucketArn, String region,
+                         boolean listsTablesWithoutMetadata) {
         this.s3Tables = s3Tables;
         this.bucketArn = bucketArn;
         this.region = region;
+        this.listsTablesWithoutMetadata = listsTablesWithoutMetadata;
     }
 
     @Override
@@ -91,12 +95,13 @@ final class S3TablesIcebergStore implements IcebergCatalogStore {
         }
     }
 
-    /** The namespace's tables that hold Iceberg metadata; one a staged create holds, empty, is not loadable yet. */
+    /** The namespace's tables: only those that hold Iceberg metadata, unless the endpoint lists every table. */
     @Override
     public List<String> tables(String namespace) {
         requireNamespace(namespace);
         return s3Tables.listTables(bucketArn, namespace, null, region).stream()
-                .filter(table -> table.getMetadataLocation() != null && !table.getMetadataLocation().isBlank())
+                .filter(table -> listsTablesWithoutMetadata
+                        || table.getMetadataLocation() != null && !table.getMetadataLocation().isBlank())
                 .map(S3Table::getName)
                 .toList();
     }

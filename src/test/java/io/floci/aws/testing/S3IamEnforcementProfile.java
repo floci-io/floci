@@ -29,7 +29,8 @@ import java.util.Map;
  *   {@code ResourcePolicyPrincipalTypeEnforcementIntegrationTest},
  *   {@code S3BucketPolicyEnforcementIntegrationTest},
  *   {@code S3BucketCollisionIamEnforcementIntegrationTest},
- *   {@code S3CopyObjectSourcePermissionIntegrationTest} and
+ *   {@code S3CopyObjectSourcePermissionIntegrationTest},
+ *   {@code S3CrossAccountWriteNotificationIntegrationTest} and
  *   {@code S3DeleteObjectsSignedIamEnforcementIntegrationTest} call another account's bucket, and
  *   {@code StsIssuedSessionEnforcementIntegrationTest} reads one anonymously, which Floci serves as
  *   the default account.</li>

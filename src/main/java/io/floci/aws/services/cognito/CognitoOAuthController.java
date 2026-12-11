@@ -1,12 +1,9 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationCode;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationTransaction;
 import io.floci.aws.services.cognito.model.CognitoUser;
@@ -26,11 +23,15 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -45,9 +46,11 @@ import java.util.regex.Pattern;
 
 @ApplicationScoped
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class CognitoOAuthController {
 
+    /** What the hosted sign-in form shows for a wrong password; not the IDP API's wording, which ends in a period. */
+    private static final String PAGE_INCORRECT_CREDENTIALS = "Incorrect username or password";
     private static final Logger LOG = Logger.getLogger(CognitoOAuthController.class);
 
     /** The {@code identity_provider} value, and the SupportedIdentityProviders entry, of the pool's own users. */
@@ -146,7 +149,7 @@ public class CognitoOAuthController {
 
     @GET
     @Path("/cognito-idp/login")
-    @Produces({MediaType.TEXT_HTML, MediaType.APPLICATION_JSON})
+    @Produces({MediaType.TEXT_HTML, MediaTypes.APPLICATION_JSON_UTF8})
     public Response loginPage(@Context ContainerRequestContext requestContext,
                               @QueryParam("client_id") String clientId,
                               @QueryParam("redirect_uri") String redirectUri,
@@ -175,7 +178,7 @@ public class CognitoOAuthController {
     @POST
     @Path("/cognito-idp/login")
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
-    @Produces({MediaType.TEXT_HTML, MediaType.APPLICATION_JSON})
+    @Produces({MediaType.TEXT_HTML, MediaTypes.APPLICATION_JSON_UTF8})
     public Response login(@Context ContainerRequestContext requestContext,
                           @CookieParam(CSRF_COOKIE) String csrfCookie,
                           MultivaluedMap<String, String> formParams) {
@@ -290,7 +293,7 @@ public class CognitoOAuthController {
         Optional<String> code = issueAuthorizationCode(sessionId, client, request);
         if (code.isEmpty()) {
             return firstPage(requestContext, request, choiceBased, Response.Status.BAD_REQUEST,
-                    CognitoAuthFlowHandler.INCORRECT_CREDENTIALS, username);
+                    PAGE_INCORRECT_CREDENTIALS, username);
         }
         return Response.fromResponse(redirectWithCode(request, code.get()))
                 .header(HttpHeaders.SET_COOKIE, cookie(SESSION_COOKIE, sessionId,
@@ -394,6 +397,48 @@ public class CognitoOAuthController {
         }
     }
 
+    /**
+     * The assertion consumer service of a SAML provider (HTTP-POST binding). The {@code RelayState}
+     * is the state Floci sent with the {@code AuthnRequest}, so it names the transaction; the
+     * response must answer that request.
+     */
+    @POST
+    @Path("/cognito-idp/saml2/idpresponse")
+    @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
+    public Response samlIdpResponse(@Context ContainerRequestContext requestContext,
+                                    MultivaluedMap<String, String> formParams) {
+        String samlResponse = trimToNull(formParams.getFirst("SAMLResponse"));
+        String relayState = trimToNull(formParams.getFirst("RelayState"));
+        if (samlResponse == null || relayState == null) {
+            return oauthError("invalid_request", "SAMLResponse and RelayState are required");
+        }
+        Optional<CognitoAuthorizationTransaction> transaction = stateStore.consumeTransaction(relayState);
+        if (transaction.isEmpty()) {
+            return oauthError("invalid_request", "Invalid relayState from identity provider");
+        }
+        String domainPoolId = (String) requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY);
+        if (domainPoolId != null && !domainPoolId.equals(transaction.get().userPoolId())) {
+            return oauthError("invalid_request", "Invalid relayState from identity provider");
+        }
+        try {
+            String authorizationCode = federationService.completeSamlAuthorization(transaction.get(), relayState,
+                    samlResponse);
+            Map<String, String> parameters = new LinkedHashMap<>();
+            parameters.put("code", authorizationCode);
+            putRelyingPartyState(parameters, transaction.get());
+            return redirect(transaction.get().redirectUri(), parameters);
+        } catch (CognitoSamlProtocol.Rejected e) {
+            // In the order AWS sends them.
+            Map<String, String> parameters = new LinkedHashMap<>();
+            parameters.put("error_description", e.getMessage());
+            putRelyingPartyState(parameters, transaction.get());
+            parameters.put("error", "server_error");
+            return redirect(transaction.get().redirectUri(), parameters);
+        } catch (AwsException e) {
+            return oauthError("invalid_request", e.getMessage());
+        }
+    }
+
     @POST
     @Path("/cognito-idp/oauth2/token")
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
@@ -401,7 +446,7 @@ public class CognitoOAuthController {
                           @Context ContainerRequestContext requestContext,
                           MultivaluedMap<String, String> formParams) {
         String domainPoolId = (String) requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY);
-        return issueToken(authorization, formParams, domainPoolId);
+        return issueToken(authorization, formOrQueryParameters(requestContext, formParams), domainPoolId);
     }
 
     /**
@@ -417,12 +462,13 @@ public class CognitoOAuthController {
     public Response revoke(@HeaderParam("Authorization") String authorization,
                            @Context ContainerRequestContext requestContext,
                            MultivaluedMap<String, String> formParams) {
-        String token = trimToNull(formParams.getFirst("token"));
+        MultivaluedMap<String, String> parameters = formOrQueryParameters(requestContext, formParams);
+        String token = trimToNull(parameters.getFirst("token"));
         if (token == null) {
             return oauthError("invalid_request", INVALID_PARAMETER);
         }
         Optional<BasicCredentials> client = revokingClient(authorization,
-                trimToNull(formParams.getFirst("client_id")));
+                trimToNull(parameters.getFirst("client_id")));
         String domainPoolId = (String) requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY);
         if (client.isEmpty() || (domainPoolId != null && !isClientOfPool(client.get().clientId(), domainPoolId))) {
             return invalidClient();
@@ -433,6 +479,20 @@ public class CognitoOAuthController {
             return revocationError(e, token);
         }
         return Response.ok().build();
+    }
+
+    /**
+     * The OAuth 2.0 parameters of a request: its form body, and for any the body leaves out, its query
+     * string. AWS reads both endpoints from either place, and a client that posts an empty body sends
+     * them all in the query string. A body parameter wins, because the form post is the shape the
+     * specification describes.
+     */
+    private static MultivaluedMap<String, String> formOrQueryParameters(ContainerRequestContext requestContext,
+                                                                       MultivaluedMap<String, String> formParams) {
+        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>(formParams);
+        requestContext.getUriInfo().getQueryParameters()
+                .forEach((name, values) -> parameters.putIfAbsent(name, values));
+        return parameters;
     }
 
     /**
@@ -487,8 +547,8 @@ public class CognitoOAuthController {
             return false;
         }
         try {
-            return objectMapper.readTree(Base64.getUrlDecoder().decode(parts[0])).path("alg").isTextual();
-        } catch (IllegalArgumentException | IOException expected) {
+            return objectMapper.readTree(Base64.getUrlDecoder().decode(parts[0])).path("alg").isString();
+        } catch (IllegalArgumentException | JacksonException expected) {
             // A header that is not Base64url JSON is not a JWT's, so AWS takes the token as not valid.
             return false;
         }
@@ -504,7 +564,7 @@ public class CognitoOAuthController {
 
     private boolean isClientOfPool(String clientId, String poolId) {
         try {
-            return poolId.equals(cognitoService.findClientById(clientId).getUserPoolId());
+            return poolId.equals(cognitoService.describeUserPoolClient(clientId).getUserPoolId());
         } catch (AwsException e) {
             return false;
         }
@@ -596,7 +656,7 @@ public class CognitoOAuthController {
         JsonNode root;
         try {
             root = objectMapper.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             LOG.debugv(e, "Rejecting malformed aws_client_metadata");
             return Optional.empty();
         }
@@ -608,10 +668,10 @@ public class CognitoOAuthController {
         }
         Map<String, String> metadata = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> member : root.properties()) {
-            if (!member.getValue().isTextual()) {
+            if (!member.getValue().isString()) {
                 return Optional.empty();
             }
-            metadata.put(member.getKey(), member.getValue().textValue());
+            metadata.put(member.getKey(), member.getValue().stringValue(null));
         }
         return Optional.of(metadata);
     }
@@ -625,7 +685,7 @@ public class CognitoOAuthController {
         }
         UserPoolClient client;
         try {
-            client = cognitoService.findClientById(clientId);
+            client = cognitoService.describeUserPoolClient(clientId);
         } catch (AwsException e) {
             return oauthError("invalid_client", "Client not found");
         }
@@ -711,7 +771,7 @@ public class CognitoOAuthController {
     private UserPoolClient clientOfDomain(String clientId, String domainPoolId) {
         UserPoolClient client;
         try {
-            client = cognitoService.findClientById(clientId);
+            client = cognitoService.describeUserPoolClient(clientId);
         } catch (AwsException e) {
             return null;
         }
@@ -846,7 +906,7 @@ public class CognitoOAuthController {
     private AuthorizationCheck lookUpClient(ContainerRequestContext requestContext, String clientId) {
         UserPoolClient client;
         try {
-            client = cognitoService.findClientById(clientId);
+            client = cognitoService.describeUserPoolClient(clientId);
         } catch (AwsException e) {
             return AuthorizationCheck.rejected(oauthError("invalid_client", "Client not found"));
         }
@@ -985,7 +1045,7 @@ public class CognitoOAuthController {
      */
     private Response signInPage(ContainerRequestContext requestContext, AuthorizationRequest request,
                                 Response.Status status, String error, List<String> fields) {
-        UserPoolClient client = cognitoService.findClientById(request.clientId());
+        UserPoolClient client = cognitoService.describeUserPoolClient(request.clientId());
         if (client.getSupportedIdentityProviders().isEmpty() && error == null) {
             error = "No sign-in providers are enabled for this application. Contact your administrator.";
         }
@@ -1050,8 +1110,9 @@ public class CognitoOAuthController {
 
     /** The reason a sign-in failed, as the form shows it. An unknown user reads the same as a wrong password. */
     private static String signInError(AwsException e) {
-        if ("UserNotFoundException".equals(e.getErrorCode())) {
-            return CognitoAuthFlowHandler.INCORRECT_CREDENTIALS;
+        if ("UserNotFoundException".equals(e.getErrorCode())
+                || CognitoErrors.INCORRECT_CREDENTIALS.equals(e.getMessage())) {
+            return PAGE_INCORRECT_CREDENTIALS;
         }
         return e.getMessage();
     }

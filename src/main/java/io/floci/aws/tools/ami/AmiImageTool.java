@@ -1,9 +1,10 @@
 package io.floci.aws.tools.ami;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.DockerPlatforms;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,7 +28,7 @@ public final class AmiImageTool {
     public static final Path DEFAULT_METADATA = Path.of("docker/ec2/ami-images/image-build-metadata.yaml");
     public static final Path DEFAULT_OUTPUT = Path.of("target/ami-images");
     private static final String NETWORKD_WAIT_ONLINE_DROP_IN = "systemd-networkd-wait-online-floci.conf";
-    private static final ObjectMapper YAML = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML = JacksonConfig.yamlMapper();
     private static final HttpClient HTTP = HttpClient.newHttpClient();
 
     private AmiImageTool() {}
@@ -54,7 +55,7 @@ public final class AmiImageTool {
             Metadata metadata = YAML.readValue(path.toFile(), Metadata.class);
             validate(metadata);
             return metadata;
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read AMI image metadata: " + path, e);
         }
     }
@@ -87,7 +88,7 @@ public final class AmiImageTool {
                 YAML.writerWithDefaultPrettyPrinter().writeValue(context.resolve("provenance.yaml").toFile(), provenance);
             }
             return provenance;
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Could not resolve AMI image metadata for " + image.id, e);
         }
     }
@@ -109,7 +110,7 @@ public final class AmiImageTool {
                 YAML.writerWithDefaultPrettyPrinter().writeValue(context.resolve("provenance.yaml").toFile(), provenance);
             }
             return context;
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new IllegalStateException("Could not generate AMI image context for " + image.id, e);
         }
     }
@@ -132,7 +133,7 @@ public final class AmiImageTool {
             staged.name = image.aws.name;
             staged.description = "Canonical, Ubuntu, " + image.version + " LTS cloud image";
             staged.ownerId = image.aws.ownerId;
-            staged.imageOwnerAlias = "canonical";
+            staged.imageOwnerAlias = "amazon";
             staged.architecture = awsArchitecture(image.architecture);
             staged.creationDate = image.aws.creationDate;
             staged.rootDeviceType = image.aws.rootDeviceType;
@@ -143,7 +144,7 @@ public final class AmiImageTool {
             if (write) {
                 YAML.writerWithDefaultPrettyPrinter().writeValue(catalogPath.toFile(), catalog);
             }
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not update EC2 image catalog: " + catalogPath, e);
         }
     }

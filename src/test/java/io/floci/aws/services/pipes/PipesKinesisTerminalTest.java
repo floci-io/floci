@@ -1,7 +1,7 @@
 package io.floci.aws.services.pipes;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -15,6 +15,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -29,9 +30,11 @@ import static org.mockito.Mockito.*;
 class PipesKinesisTerminalTest {
     @ParameterizedTest
     @CsvSource({"true,0,success", "false,0,success", "true,1,success", "false,1,success", "true,2,success", "false,2,success",
-            "true,1,filtered", "true,2,filtered", "true,1,dlq", "true,2,dlq", "true,1,drop", "true,2,drop"})
+            "true,1,filtered", "true,2,filtered", "true,1,dlq", "true,2,dlq", "true,1,drop", "true,2,drop", "true,1,topic", "true,2,topic"})
     void terminalPagesAdvanceBeforeFilteringOrDelivery(boolean account, int recordCount, String outcome) throws Exception {
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         StorageFactory factory = mock(StorageFactory.class);
         Map<String, AccountAwareStorageBackend<?>> stores = new HashMap<>();
         when(factory.create(anyString(), anyString(), any())).thenAnswer(inv -> stores.computeIfAbsent(
@@ -65,17 +68,20 @@ class PipesKinesisTerminalTest {
         pipe.setSource("arn:aws:kinesis:eu-west-1:111111111111:stream/s");
         pipe.setTarget("arn:aws:lambda:eu-west-1:111111111111:function:target");
         pipe.setAccountId(account ? "111111111111" : null);
+        // A Kinesis source's dead-letter queue can be an SNS topic, as on AWS.
+        String dlq = "topic".equals(outcome) ? "arn:aws:sns:eu-west-1:111111111111:dlq" : "arn:aws:sqs:eu-west-1:111111111111:dlq";
         pipe.setSourceParameters(mapper.readTree("""
                 {"KinesisStreamParameters":{"BatchSize":1,
-                 "DeadLetterConfig":{"Arn":"arn:aws:sqs:eu-west-1:111111111111:dlq"}}}
-                """));
+                 "DeadLetterConfig":{"Arn":"%s"}}}
+                """.formatted(dlq)));
         if ("filtered".equals(outcome)) {
             pipe.getSourceParameters().withObject("/FilterCriteria").putArray("Filters").addObject()
                     .put("Pattern", "{\"eventSource\":[\"aws:sqs\"]}");
         }
         SqsService sqs = mock(SqsService.class);
         PipesTargetInvoker target = mock(PipesTargetInvoker.class);
-        if ("dlq".equals(outcome) || "drop".equals(outcome)) {
+        boolean failing = "dlq".equals(outcome) || "drop".equals(outcome) || "topic".equals(outcome);
+        if (failing) {
             doThrow(new RuntimeException("target down")).when(target).invoke(eq(pipe), anyString(), eq("eu-west-1"));
         }
         if ("drop".equals(outcome)) {
@@ -95,6 +101,8 @@ class PipesKinesisTerminalTest {
                     .invoke(eq(pipe), anyString(), eq("eu-west-1"));
             verify(sqs, times("dlq".equals(outcome) || "drop".equals(outcome) ? recordCount : 0))
                     .sendMessage(anyString(), anyString(), eq(0), eq("eu-west-1"));
+            verify(target, times("topic".equals(outcome) ? recordCount : 0))
+                    .publishDeadLetter(eq(dlq), anyString(), eq("eu-west-1"));
             assertEquals(recordCount == 0 ? 0 : 1, terminalRecordPages.get(), "the terminal record page must be consumed once");
         } finally {
             poller.shutdown();

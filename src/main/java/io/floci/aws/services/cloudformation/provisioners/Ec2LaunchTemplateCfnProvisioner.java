@@ -1,17 +1,20 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2UserDataDecoder;
 import io.floci.aws.services.ec2.model.LaunchTemplate;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -25,7 +28,7 @@ import java.util.Set;
 public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
 
     private static final Logger LOG = Logger.getLogger(Ec2LaunchTemplateCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final Ec2Service ec2Service;
 
@@ -57,11 +60,11 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         LaunchTemplateData data = new LaunchTemplateData();
         if (props != null && props.has("LaunchTemplateData")) {
             JsonNode node = ctx.engine().resolveNode(props.get("LaunchTemplateData"));
-            data.setImageId(node.path("ImageId").asText(null));
-            data.setInstanceType(node.path("InstanceType").asText(null));
-            data.setKeyName(node.path("KeyName").asText(null));
+            data.setImageId(JsonNodes.asText(node.path("ImageId"), null));
+            data.setInstanceType(JsonNodes.asText(node.path("InstanceType"), null));
+            data.setKeyName(JsonNodes.asText(node.path("KeyName"), null));
             // CFN carries UserData already base64-encoded.
-            String encodedUserData = node.path("UserData").asText(null);
+            String encodedUserData = JsonNodes.asText(node.path("UserData"), null);
             data.setEncodedUserData(encodedUserData);
             data.setUserData(Ec2UserDataDecoder.decode(encodedUserData));
             data.setIamInstanceProfile(iamInstanceProfile(node.path("IamInstanceProfile")));
@@ -79,7 +82,7 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
             if (node.has("SecurityGroupIds")) {
                 List<String> securityGroupIds = new ArrayList<>();
                 for (JsonNode securityGroup : node.get("SecurityGroupIds")) {
-                    securityGroupIds.add(securityGroup.asText());
+                    securityGroupIds.add(JsonNodes.asText(securityGroup));
                 }
                 data.setSecurityGroupIds(securityGroupIds);
             }
@@ -98,7 +101,7 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
                     ctx.region(), lt.getLaunchTemplateId(), lt.getLatestVersionNumber(), priorLatest, priorDefault);
             try {
                 r.getAttributes().put(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR, MAPPER.writeValueAsString(snapshot));
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.warnv("Could not serialize Launch Template update snapshot for {0}: {1}",
                         r.getLogicalId(), e.getMessage());
             }
@@ -154,6 +157,7 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         resource.getAttributes().remove(CfnRollback.LAUNCH_TEMPLATE_UPDATE_SNAPSHOT_ATTR);
     }
 
+    @RegisterForReflection
     public record LaunchTemplateSnapshot(
             String region,
             String launchTemplateId,
@@ -185,13 +189,13 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
         }
         LaunchTemplateData.CapacityReservationSpecification specification =
                 new LaunchTemplateData.CapacityReservationSpecification();
-        specification.setCapacityReservationPreference(block.path("CapacityReservationPreference").asText(null));
+        specification.setCapacityReservationPreference(JsonNodes.asText(block.path("CapacityReservationPreference"), null));
         JsonNode targetNode = block.path("CapacityReservationTarget");
         if (targetNode.isObject()) {
             LaunchTemplateData.CapacityReservationTarget target = new LaunchTemplateData.CapacityReservationTarget();
-            target.setCapacityReservationId(targetNode.path("CapacityReservationId").asText(null));
+            target.setCapacityReservationId(JsonNodes.asText(targetNode.path("CapacityReservationId"), null));
             target.setCapacityReservationResourceGroupArn(
-                    targetNode.path("CapacityReservationResourceGroupArn").asText(null));
+                    JsonNodes.asText(targetNode.path("CapacityReservationResourceGroupArn"), null));
             specification.setCapacityReservationTarget(target);
         }
         return specification;
@@ -203,8 +207,8 @@ public class Ec2LaunchTemplateCfnProvisioner implements CfnResourceProvisioner {
      * back the drift this provisioner's template data is read back through.
      */
     private LaunchTemplateData.IamInstanceProfile iamInstanceProfile(JsonNode profile) {
-        String arn = profile.path("Arn").asText(null);
-        String profileName = profile.path("Name").asText(null);
+        String arn = JsonNodes.asText(profile.path("Arn"), null);
+        String profileName = JsonNodes.asText(profile.path("Name"), null);
         boolean hasArn = arn != null && !arn.isBlank();
         boolean hasName = profileName != null && !profileName.isBlank();
         if (!hasArn && !hasName) {

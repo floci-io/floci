@@ -32,13 +32,7 @@ public class GlueViewDdlBuilder {
          * Hive-format-sniffed {@code read_*} functions, so it is installed and loaded once, up
          * front, only when the batch actually contains an Iceberg table.
          */
-        ICEBERG_EXTENSION("INSTALL iceberg; LOAD iceberg;\n"),
-        /**
-         * A view reading a Parquet timestamp converts in the session's time zone, which must be
-         * Athena's, UTC: see {@link GlueTableResolver#readsParquetTimestamps}. floci-duck's sessions
-         * default to UTC only because its container does; this keeps the result from depending on it.
-         */
-        UTC_SESSION("SET TimeZone = 'UTC';\n");
+        ICEBERG_EXTENSION("INSTALL iceberg; LOAD iceberg;\n");
 
         private final String sql;
 
@@ -151,9 +145,6 @@ public class GlueViewDdlBuilder {
                 String target = qualified
                         ? quote(schemaOrNull) + "." + quote(t.getName())
                         : quote(t.getName());
-                if (GlueTableResolver.readsParquetTimestamps(t)) {
-                    setup.add(SessionSetup.UTC_SESSION);
-                }
                 String fromClause;
                 if (GlueTableResolver.isIcebergTable(t) && GlueTableResolver.icebergMetadataLocation(t) != null
                         && !GlueTableResolver.icebergMetadataLocation(t).isBlank()) {
@@ -306,7 +297,8 @@ public class GlueViewDdlBuilder {
     /**
      * The dotted names {@code query} references, each part lowercased, a quoted part decoded ({@code "a""b"} is
      * {@code a"b}), in the order they appear: keywords too, since a table may share a keyword's name. String
-     * literals and comments are skipped, so a name only they hold is no reference.
+     * literals and comments are skipped, so a name only they hold is no reference; a comment counts as whitespace, so a
+     * name may span one around its dots.
      */
     static List<List<String>> references(String query) {
         List<List<String>> names = new ArrayList<>();
@@ -319,11 +311,11 @@ public class GlueViewDdlBuilder {
             if (c == '-' && i + 1 < n && query.charAt(i + 1) == '-') {
                 int end = query.indexOf('\n', i);
                 i = end < 0 ? n : end + 1;
-                current = null;
+                continue;
             } else if (c == '/' && i + 1 < n && query.charAt(i + 1) == '*') {
                 int end = query.indexOf("*/", i + 2);
                 i = end < 0 ? n : end + 2;
-                current = null;
+                continue;
             } else if (c == '\'') {
                 i = skipQuoted(query, i, '\'');
                 current = null;
@@ -354,7 +346,7 @@ public class GlueViewDdlBuilder {
                 i++;
                 continue;
             } else if (Character.isWhitespace(c)) {
-                // A name may span whitespace around its dots (db . t); anything else between parts ends it.
+                // A name may span whitespace or a comment around its dots (db . t); anything else between parts ends it.
                 i++;
                 continue;
             } else {

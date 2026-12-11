@@ -61,15 +61,25 @@ fi
 if starts RdsIntegrationRetryPermissionDockerNightlyIntegrationTest; then
     pull postgres:16-alpine
 fi
+# RdsPostgresReplicationSlotsDockerNightlyIntegrationTest starts an instance of each PostgreSQL major from 13 to 18.
+if starts RdsPostgresReplicationSlotsDockerNightlyIntegrationTest; then
+    for major in 13 14 15 16 17 18; do
+        pull "postgres:$major-alpine"
+    done
+fi
 if starts Ec2PublishedConnectionNightlyIntegrationTest; then
     ecr public.ecr.aws/docker/library/alpine:latest
-    pull alpine/socat
+    pull alpine/socat:1.8.1.3
 fi
 # Ec2GuestShutdownDockerNightlyIntegrationTest launches ami-alpine and attaches a volume through the
 # volume helper (floci.services.ec2.volume-helper-image).
 if starts Ec2GuestShutdownDockerNightlyIntegrationTest; then
     ecr public.ecr.aws/docker/library/alpine:latest
     pull alpine:3.21
+fi
+# Ec2SshdRestartDockerNightlyIntegrationTest launches ami-alpine with a key pair.
+if starts Ec2SshdRestartDockerNightlyIntegrationTest; then
+    ecr public.ecr.aws/docker/library/alpine:latest
 fi
 # EksNodeRestartDockerNightlyIntegrationTest attaches a volume to a k3s node through the same volume helper; the k3s
 # image is pulled for the /eks/ package below.
@@ -92,6 +102,7 @@ BUSYBOX_IMAGE="$(test_image BUSYBOX)"
 starts ContainerHostNetworkDockerIntegrationTest ContainerBindDirectoryDockerIntegrationTest EcsServiceDiscoveryDockerNightlyIntegrationTest \
        EcsContainerManagerEfsIsolationDockerIntegrationTest EcsContainerManagerFirelensDockerNightlyIntegrationTest \
        EcsContainerManagerStatsDockerIntegrationTest EcsContainerManagerVolumesFromDockerNightlyIntegrationTest \
+       EcsHealthCheckDockerNightlyIntegrationTest \
        EcsExecChannelDockerIntegrationTest EcsImagePullDockerIntegrationTest EcsLeftoverContainersDockerIntegrationTest \
        BatchDockerRunnerDockerIntegrationTest SageMakerDockerNightlyIntegrationTest DockerPoolSaturationNightlyIntegrationTest \
     && [ -n "$BUSYBOX_IMAGE" ] && pull "$BUSYBOX_IMAGE"
@@ -142,6 +153,13 @@ if starts EcsPrivateDnsGuestDockerNightlyIntegrationTest EcsSharedPrivateDnsGues
           EcsProtectedPrivateDnsGuestDockerNightlyIntegrationTest Ec2PrivateDnsGuestDockerNightlyIntegrationTest \
           Ec2ProtectedPrivateDnsGuestDockerNightlyIntegrationTest; then
     [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
+    pull alpine:3.21
+fi
+# VPC route scripts run from the network helper, built from alpine:3.21 locally, in a busybox container's namespace;
+# a VPC peering router runs the network helper too.
+if starts Ec2InstanceRoutesDockerNightlyIntegrationTest EksVpcRouteProgrammingDockerNightlyIntegrationTest \
+        VpcPeeringDockerNightlyIntegrationTest; then
+    [ -n "$BUSYBOX_IMAGE" ] && pull "$BUSYBOX_IMAGE"
     pull alpine:3.21
 fi
 CORRETTO_8_IMAGE="$(test_image CORRETTO_8)"
@@ -201,10 +219,13 @@ starts EmrContainersSparkNightlyIntegrationTest && ecr public.ecr.aws/emr-on-eks
 # kernel in the emr-7.5.0 release's notebook-spark image, about 6 GB.
 starts EmrContainersGatewayNightlyIntegrationTest \
     && ecr public.ecr.aws/emr-on-eks/notebook-spark/emr-7.5.0:latest
+# The nightly GlueRedshiftEtlDockerNightlyIntegrationTest runs a Glue Spark job in the image glue.image pins,
+# AWS's Glue 5.0 image, several GB, so its pull overlaps compilation rather than the test's wait.
+GLUE_IMAGE="$(bash .github/ci/service-image.sh glue image)"
+starts GlueRedshiftEtlDockerNightlyIntegrationTest && [ -n "$GLUE_IMAGE" ] && ecr "$GLUE_IMAGE"
 
 # package token in shard.txt -> images its tests are known to launch
 # (measured inline pulls; update alongside image-catalog changes)
-grep -q '/docdb/'       "$SHARD_FILE" && pull mongo:7.0
 configured_image() {
     image="$(bash .github/ci/service-image.sh "$1" "$2")"
     if [ -n "$image" ]; then
@@ -223,8 +244,12 @@ if starts NeptuneGraphVolumeDockerNightlyIntegrationTest NeptuneClusterRestartDo
     configured_image neptune default-image
     configured_image neptune default-neo4j-image
 fi
-# DocDbClusterRestartDockerNightlyIntegrationTest restarts clusters on the configured MongoDB image.
-starts DocDbClusterRestartDockerNightlyIntegrationTest && configured_image docdb default-image
+if starts DocDbClusterRestartDockerNightlyIntegrationTest DocDbClusterSnapshotDockerNightlyIntegrationTest \
+    || grep -q '/docdb/' "$SHARD_FILE"; then
+    configured_image docdb default-image
+fi
+# ElastiCacheOTelMetricsDockerNightlyIntegrationTest reads the metrics of a Valkey group on the default image.
+starts ElastiCacheOTelMetricsDockerNightlyIntegrationTest && pull valkey/valkey:8
 grep -q '/elasticache/' "$SHARD_FILE" && { pull valkey/valkey:8; pull memcached:1.6; }
 grep -q '/memorydb/'    "$SHARD_FILE" && pull valkey/valkey:8
 grep -q '/ecr/'         "$SHARD_FILE" && pull registry:2
@@ -249,14 +274,19 @@ grep -q 'RdsAwsDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$SQLSERVER_I
 # postgres:<version>-alpine to the engine version its tests request (16.3), and the CloudFormation
 # provisioner tests reach it through Redshift. It was pulled inline in every shard.
 REDSHIFT_PG_IMAGE="$(grep -oE 'image-version: *postgres:[^ ]+' src/main/resources/application.yml | awk '{print $2}')"
-grep -qE '/redshift/|/cloudformation/' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
+grep -qE '/redshift/|/cloudformation/|GlueRedshiftEtlDockerNightlyIntegrationTest|RdsZeroEtlInitialLoadDockerNightlyIntegrationTest|RdsZeroEtlReplicationDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
 grep -qE '/rds/|/rdsdata/' "$SHARD_FILE" && pull postgres:16.3-alpine
 # RdsEndpointsInVpcDockerNightlyIntegrationTest serves each instance through a relay on EC2's socat image.
 starts RdsEndpointsInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
+# ElbV2AddressesInVpcDockerNightlyIntegrationTest runs its node relays, targets and client on EC2's socat image.
+starts ElbV2AddressesInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
 # The template-database restore fixture selects its own PostgreSQL image.
-# Read that override so its first CreateDBInstance does not also have to pull PostGIS.
+# Read its inline override or named test profile so the first CreateDBInstance need not pull PostGIS.
 POSTGIS_TEST="$(find src/test/java -name RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest.java -print -quit)"
-POSTGIS_IMAGE="$(awk -F'"' '$2 == "floci.services.rds.default-postgres-image" { print $4 }' "${POSTGIS_TEST:-/dev/null}")"
+POSTGIS_PROFILE_NAME="$(sed -nE 's/^@TestProfile\(([[:alnum:]_]+)\.class\).*$/\1/p' "${POSTGIS_TEST:-/dev/null}")"
+POSTGIS_PROFILE="$(find src/test/java -name "${POSTGIS_PROFILE_NAME:-__none__}.java" -print -quit)"
+POSTGIS_IMAGE="$(awk -F'"' '$2 == "floci.services.rds.default-postgres-image" { print $4; exit }' \
+    "${POSTGIS_TEST:-/dev/null}" "${POSTGIS_PROFILE:-/dev/null}")"
 [ -n "$POSTGIS_IMAGE" ] \
     || echo "$(date -u +%H:%M:%S) prefetch skipped: RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest default-postgres-image not readable" >> "$PREFETCH_LOG"
 starts RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest \

@@ -1,10 +1,8 @@
 package io.floci.aws.services.bedrock;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -12,6 +10,7 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.floci.aws.services.bedrock.model.EnforcedGuardrailConfiguration;
 import io.floci.aws.services.bedrock.model.Guardrail;
+import io.floci.aws.services.iam.CallerIdentityArn;
 import io.floci.aws.services.iam.IamService;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -28,6 +27,10 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -43,7 +46,7 @@ import java.util.Map;
  * which signs under the same {@code bedrock} name.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class BedrockController {
 
@@ -329,7 +332,7 @@ public class BedrockController {
         List<String> tagKeys = new ArrayList<>();
         JsonNode keys = request.get("tagKeys");
         if (keys != null && keys.isArray()) {
-            keys.forEach(key -> tagKeys.add(key.asText()));
+            keys.forEach(key -> tagKeys.add(JsonNodes.asText(key)));
         }
         bedrockService.untagResource(textOrNull(request, "resourceARN"), tagKeys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -456,8 +459,8 @@ public class BedrockController {
 
     /** The calling identity's ARN, or the account root when the access key belongs to no IAM identity. */
     private String callerArn() {
-        return iamService.resolveCallerArn(requestContext.getAccessKeyId())
-                .orElseGet(() -> regionResolver.buildGlobalArn("iam", "root"));
+        return CallerIdentityArn.of(iamService, regionResolver, requestContext.getAccessKeyId(),
+                regionResolver.getAccountId());
     }
 
     private void setIfPresent(ObjectNode node, String field, JsonNode value) {
@@ -483,7 +486,7 @@ public class BedrockController {
         if (value == null || value.isNull()) {
             return null;
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 
     private static Map<String, String> applicationProfileTags(JsonNode tags) {

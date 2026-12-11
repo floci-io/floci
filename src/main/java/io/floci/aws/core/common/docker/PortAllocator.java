@@ -87,8 +87,26 @@ public class PortAllocator {
      * the same namespace the listener binds in.
      */
     public synchronized int allocateForInProcessListener(int basePort, int maxPort) {
-        String ownContainer = currentContainer != null ? currentContainer.resolveContainerId().orElse(null) : null;
-        return allocateFrom(basePort, maxPort, publishedHostPorts(ownContainer));
+        return allocateFrom(basePort, maxPort, publishedHostPorts(ownContainer()));
+    }
+
+    /**
+     * Allocates {@code port} itself for a listener Floci binds in its own process, as {@link #allocateIfFree} does,
+     * counting the ports Floci's own container publishes as free, as {@link #allocateForInProcessListener} does: a
+     * listener that kept its port across a restart finds it again inside a container that publishes the range.
+     */
+    public synchronized OptionalInt allocateIfFreeForInProcessListener(int port) {
+        if (!available(port, publishedHostPorts(ownContainer()))) {
+            return OptionalInt.empty();
+        }
+        reserved.add(port);
+        LOG.debugv("Allocated port {0}", String.valueOf(port));
+        return OptionalInt.of(port);
+    }
+
+    /** Floci's own container, as its hostname names it, or null outside a container or when it can't be told. */
+    private String ownContainer() {
+        return currentContainer != null ? currentContainer.resolveContainerId().orElse(null) : null;
     }
 
     private int allocateFrom(int basePort, int maxPort, Set<Integer> published) {
@@ -114,6 +132,20 @@ public class PortAllocator {
         reserved.add(port);
         LOG.debugv("Allocated port {0}", String.valueOf(port));
         return OptionalInt.of(port);
+    }
+
+    /**
+     * Keeps {@code port}, which the caller already holds, when no container publishes it and nothing binds it, and
+     * answers empty, releasing it, otherwise. The reservation stays in place while the port is checked, so no other
+     * caller can take it meanwhile, as one could between a {@link #release} and an {@link #allocateIfFree}.
+     */
+    public synchronized OptionalInt keepIfFree(int port) {
+        if (!publishedHostPorts(null).contains(port) && isPortFree(port)) {
+            reserved.add(port);
+            return OptionalInt.of(port);
+        }
+        reserved.remove(port);
+        return OptionalInt.empty();
     }
 
     private boolean available(int port, Set<Integer> published) {

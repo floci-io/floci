@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.CfnStackWaits;
@@ -18,6 +17,8 @@ import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.List;
@@ -54,7 +55,7 @@ class CloudFormationIntegrationTest {
     private static final String SM_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String COGNITO_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String TAGGING_CONTENT_TYPE = "application/x-amz-json-1.1";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     MutableClock clock;
@@ -2220,67 +2221,21 @@ class CloudFormationIntegrationTest {
     }
 
     @Test
-    void describeDeletedStackEvents_byArn_returnsDeleteCompleteEvents() throws Exception {
-        String template = """
-            {
-              "Resources": {
-                "MyBucket": {
-                  "Type": "AWS::S3::Bucket",
-                  "Properties": {
-                    "BucketName": "deleted-arn-events-test-bucket"
-                  }
-                }
-              }
-            }
-            """;
+    void describeDeletedStackEvents_byArn_returnsDeleteCompleteEvents() {
+        String stackArn = createAndDeleteStack("deleted-arn-events-stack", "deleted-arn-events-test-bucket");
 
-        String createResponse = given()
+        given()
             .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateStack")
-            .formParam("StackName", "deleted-arn-events-stack")
-            .formParam("TemplateBody", template)
+            .formParam("Action", "DescribeStackEvents")
+            .formParam("StackName", stackArn)
         .when()
             .post("/")
         .then()
             .statusCode(200)
-            .body(containsString("<StackId>"))
-            .extract().asString();
-        CfnStackWaits.awaitStatus("deleted-arn-events-stack", "CREATE_COMPLETE");
-
-        String stackArn = createResponse.substring(
-                createResponse.indexOf("<StackId>") + "<StackId>".length(),
-                createResponse.indexOf("</StackId>"));
-
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", "deleted-arn-events-stack")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
-
-        String deletedEventsXml = null;
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            deletedEventsXml = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStackEvents")
-                .formParam("StackName", stackArn)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract().asString();
-
-            if (deletedEventsXml.contains("<ResourceStatus>DELETE_COMPLETE</ResourceStatus>")) {
-                break;
-            }
-            Thread.sleep(200);
-        }
-
-        assertThat(deletedEventsXml, containsString("<StackId>" + stackArn + "</StackId>"));
-        assertThat(deletedEventsXml, containsString("<ResourceStatus>DELETE_COMPLETE</ResourceStatus>"));
+            .body("DescribeStackEventsResponse.DescribeStackEventsResult.StackEvents.member"
+                    + ".find { it.ResourceType.text() == 'AWS::CloudFormation::Stack'"
+                    + " && it.ResourceStatus.text() == 'DELETE_COMPLETE' }?.StackId?.text()",
+                    equalTo(stackArn));
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -2547,7 +2502,7 @@ class CloudFormationIntegrationTest {
     }
 
     @Test
-    void describeDeletedStack_byArn_expiresAfterRetentionWindow() throws Exception {
+    void describeDeletedStack_byArn_expiresAfterRetentionWindow() {
         String stackArn = createAndDeleteStack("deleted-arn-expiry-stack", "deleted-arn-expiry-test-bucket");
         List<String> resourceActions = List.of("ListStackResources", "DescribeStackResources", "DescribeStackResource");
         for (String action : resourceActions) {
@@ -2592,7 +2547,7 @@ class CloudFormationIntegrationTest {
     }
 
     @Test
-    void describeDeletedStack_byArn_reportsItsDeletionTime() throws Exception {
+    void describeDeletedStack_byArn_reportsItsDeletionTime() {
         String stackArn = createAndDeleteStack("deleted-deletion-time-stack",
                 "deleted-deletion-time-test-bucket");
 
@@ -2647,7 +2602,7 @@ class CloudFormationIntegrationTest {
     }
 
     @Test
-    void listStacks_includesADeletedStackAsDeleteComplete() throws Exception {
+    void listStacks_includesADeletedStackAsDeleteComplete() {
         String stackArn = createAndDeleteStack("listed-deleted-stack",
                 "listed-deleted-test-bucket");
 
@@ -2659,7 +2614,7 @@ class CloudFormationIntegrationTest {
     }
 
     @Test
-    void listStacks_filteredToDeleteComplete_returnsTheDeletedStackAndNoLiveOne() throws Exception {
+    void listStacks_filteredToDeleteComplete_returnsTheDeletedStackAndNoLiveOne() {
         String stackArn = createAndDeleteStack("listed-filtered-deleted-stack",
                 "listed-filtered-deleted-test-bucket");
 
@@ -2670,7 +2625,7 @@ class CloudFormationIntegrationTest {
     }
 
     @Test
-    void listStacks_afterTheRetentionWindow_dropsTheDeletedStack() throws Exception {
+    void listStacks_afterTheRetentionWindow_dropsTheDeletedStack() {
         String stackArn = createAndDeleteStack("listed-expiring-deleted-stack",
                 "listed-expiring-deleted-test-bucket");
 
@@ -2681,12 +2636,8 @@ class CloudFormationIntegrationTest {
         assertThat(listStacksXml(null), not(containsString("<StackId>" + stackArn + "</StackId>")));
     }
 
-    /**
-     * Creates a single-bucket stack, deletes it, and answers its stack ARN once the delete has
-     * reached DELETE_COMPLETE. DeleteStack hands the work to a background executor, so the
-     * DELETE_COMPLETE event is what says the retained record is in place.
-     */
-    private String createAndDeleteStack(String stackName, String bucketName) throws Exception {
+    /** Returns the stack ID after deletion has removed the stack from lookups by name. */
+    private String createAndDeleteStack(String stackName, String bucketName) {
         String template = """
             {
               "Resources": {
@@ -2715,33 +2666,8 @@ class CloudFormationIntegrationTest {
                 createResponse.indexOf("<StackId>") + "<StackId>".length(),
                 createResponse.indexOf("</StackId>"));
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
-
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            String events = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStackEvents")
-                .formParam("StackName", stackArn)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract().asString();
-
-            if (events.contains("<ResourceStatus>DELETE_COMPLETE</ResourceStatus>")) {
-                return stackArn;
-            }
-            Thread.sleep(200);
-        }
-        throw new AssertionError("stack " + stackName + " never reached DELETE_COMPLETE");
+        CfnStackWaits.deleteStack(stackName);
+        return stackArn;
     }
 
     private String listStacksXml(String statusFilter) {
@@ -3516,7 +3442,7 @@ class CloudFormationIntegrationTest {
 
         try {
             JsonNode json = OBJECT_MAPPER.readTree(body);
-            String secretString = json.get("SecretString").asText();
+            String secretString = json.get("SecretString").asString();
             assertThat(secretString, notNullValue());
             assertThat(secretString.length(), equalTo(32));
         } catch (Exception e) {
@@ -3566,7 +3492,7 @@ class CloudFormationIntegrationTest {
 
         try {
             JsonNode json = OBJECT_MAPPER.readTree(body);
-            String secretString = json.get("SecretString").asText();
+            String secretString = json.get("SecretString").asString();
             assertThat(secretString.length(), equalTo(64));
             // No punctuation
             assertThat(secretString, not(matchesRegex(".*[!\"#$%&'()*+,\\-./:;<=>?@\\[\\\\\\]^_`{|}~].*")));
@@ -3619,13 +3545,13 @@ class CloudFormationIntegrationTest {
 
         try {
             JsonNode json = OBJECT_MAPPER.readTree(body);
-            String secretString = json.get("SecretString").asText();
+            String secretString = json.get("SecretString").asString();
             assertThat(secretString, notNullValue());
             // Parse the secret value as JSON
             JsonNode secretJson = OBJECT_MAPPER.readTree(secretString);
-            assertThat(secretJson.get("username").asText(), equalTo("admin"));
+            assertThat(secretJson.get("username").asString(), equalTo("admin"));
             assertThat(secretJson.has("password"), equalTo(true));
-            assertThat(secretJson.get("password").asText().length(), equalTo(20));
+            assertThat(secretJson.get("password").asString().length(), equalTo(20));
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -3727,7 +3653,7 @@ class CloudFormationIntegrationTest {
 
         try {
             JsonNode json = OBJECT_MAPPER.readTree(body);
-            String secretString = json.get("SecretString").asText();
+            String secretString = json.get("SecretString").asString();
             assertThat(secretString.length(), equalTo(16));
             assertThat(secretString, not(matchesRegex(".*[0-9].*")));
         } catch (Exception e) {
@@ -5358,7 +5284,7 @@ class CloudFormationIntegrationTest {
             .extract().body().asString();
 
         JsonNode esmList = OBJECT_MAPPER.readTree(esmJson);
-        String esmUuid = esmList.path("EventSourceMappings").get(0).path("UUID").asText();
+        String esmUuid = esmList.path("EventSourceMappings").get(0).path("UUID").asString();
 
         // github.com/floci-io/floci/issues/2848: the CloudFormation path never read
         // FunctionResponseTypes, so a CFN-provisioned mapping always came back with an empty
@@ -5366,7 +5292,7 @@ class CloudFormationIntegrationTest {
         // path already honored it.
         JsonNode responseTypes = esmList.path("EventSourceMappings").get(0).path("FunctionResponseTypes");
         assertTrue(responseTypes.isArray() && responseTypes.size() == 1
-                        && "ReportBatchItemFailures".equals(responseTypes.get(0).asText()),
+                        && "ReportBatchItemFailures".equals(responseTypes.get(0).asString()),
                 "expected FunctionResponseTypes to carry through from the template but was: " + responseTypes);
 
         // 5. Delete stack and verify ESM is gone
@@ -5469,7 +5395,7 @@ class CloudFormationIntegrationTest {
         JsonNode esmList = OBJECT_MAPPER.readTree(esmJson);
         JsonNode responseTypes = esmList.path("EventSourceMappings").get(0).path("FunctionResponseTypes");
         assertTrue(responseTypes.isArray() && responseTypes.size() == 1
-                        && "ReportBatchItemFailures".equals(responseTypes.get(0).asText()),
+                        && "ReportBatchItemFailures".equals(responseTypes.get(0).asString()),
                 "expected the Fn::If-selected branch to carry through but was: " + responseTypes);
     }
 
@@ -5569,7 +5495,7 @@ class CloudFormationIntegrationTest {
         JsonNode esmList = OBJECT_MAPPER.readTree(esmJson);
         assertEquals(1, esmList.path("EventSourceMappings").size());
         JsonNode esmNode = esmList.path("EventSourceMappings").get(0);
-        String esmUuid = esmNode.path("UUID").asText();
+        String esmUuid = esmNode.path("UUID").asString();
 
         // Verify Fn::GetAtt attributes and Ref
         assertEquals(esmUuid, getAttId);
@@ -5579,20 +5505,20 @@ class CloudFormationIntegrationTest {
         // Verify Topics
         JsonNode topics = esmNode.path("Topics");
         assertTrue(topics.isArray() && topics.size() == 1);
-        assertEquals("orders-topic", topics.get(0).asText());
+        assertEquals("orders-topic", topics.get(0).asString());
 
         // Verify SelfManagedEventSource
         JsonNode smes = esmNode.path("SelfManagedEventSource");
         assertTrue(smes.isObject());
         JsonNode endpoints = smes.path("Endpoints").path("KAFKA_BOOTSTRAP_SERVERS");
         assertTrue(endpoints.isArray() && endpoints.size() == 2);
-        assertEquals("kafka-broker-1:9092", endpoints.get(0).asText());
+        assertEquals("kafka-broker-1:9092", endpoints.get(0).asString());
 
         // Verify SourceAccessConfigurations
         JsonNode accessConfigs = esmNode.path("SourceAccessConfigurations");
         assertTrue(accessConfigs.isArray() && accessConfigs.size() == 1);
-        assertEquals("SASL_SCRAM_512_AUTH", accessConfigs.get(0).path("Type").asText());
-        assertEquals("arn:aws:secretsmanager:us-east-1:000000000000:secret:kafka-auth", accessConfigs.get(0).path("URI").asText());
+        assertEquals("SASL_SCRAM_512_AUTH", accessConfigs.get(0).path("Type").asString());
+        assertEquals("arn:aws:secretsmanager:us-east-1:000000000000:secret:kafka-auth", accessConfigs.get(0).path("URI").asString());
 
         // 4. Delete stack
         given()

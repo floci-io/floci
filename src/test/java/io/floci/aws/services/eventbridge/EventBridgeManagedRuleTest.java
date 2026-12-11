@@ -1,18 +1,19 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -26,7 +27,7 @@ import static org.mockito.Mockito.mock;
 
 class EventBridgeManagedRuleTest {
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PRINCIPAL = "events.amazonaws.com";
     private static final String RULE = "abcdefghijklmnopqrstuvwxy";
     private static final String RULE_ARN = "arn:aws:events:us-east-1:000000000000:rule/" + RULE;
@@ -50,11 +51,11 @@ class EventBridgeManagedRuleTest {
     @Test
     void describeAndListAnswerManagedBy() throws Exception {
         JsonNode described = call("DescribeRule", "{\"Name\":\"" + RULE + "\"}");
-        assertEquals(PRINCIPAL, described.path("ManagedBy").textValue());
-        assertEquals("{\"source\":[\"aws.ssm\"]}", described.path("EventPattern").textValue());
+        assertEquals(PRINCIPAL, described.path("ManagedBy").stringValue());
+        assertEquals("{\"source\":[\"aws.ssm\"]}", described.path("EventPattern").stringValue());
 
         JsonNode listed = call("ListRules", "{}");
-        assertEquals(PRINCIPAL, listed.path("Rules").get(0).path("ManagedBy").textValue());
+        assertEquals(PRINCIPAL, listed.path("Rules").get(0).path("ManagedBy").stringValue());
     }
 
     @Test

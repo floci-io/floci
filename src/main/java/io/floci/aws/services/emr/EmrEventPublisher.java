@@ -1,14 +1,16 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.emr.model.EmrCluster;
+import io.floci.aws.services.emr.model.EmrInstanceFleet;
+import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -22,7 +24,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * The {@code aws.emr} events AWS sends to the default EventBridge bus as a cluster or a step changes
  * state, "EMR Cluster State Change" and "EMR Step Status Change": the detail of the Management Guide's
- * examples, with the severity and message its "Monitoring Amazon EMR events" tables give each state.
+ * examples, with the severity and message its "Monitoring Amazon EMR events" tables give each state; and
+ * as an instance group or fleet starts and ends a resize, "EMR Instance Group State Change" and "EMR
+ * Instance Fleet State Change", with the fields of their EventBridge schemas, which the guide gives no
+ * example of.
  * {@link EmrService} queues an event while it holds the cluster and publishes the queue once it does
  * not, so a rule's target that calls EMR never waits on the call that made the change, and events go
  * out in the order their changes were made.
@@ -33,6 +38,8 @@ public class EmrEventPublisher {
     static final String SOURCE = "aws.emr";
     static final String CLUSTER_STATE_CHANGE = "EMR Cluster State Change";
     static final String STEP_STATUS_CHANGE = "EMR Step Status Change";
+    static final String INSTANCE_GROUP_STATE_CHANGE = "EMR Instance Group State Change";
+    static final String INSTANCE_FLEET_STATE_CHANGE = "EMR Instance Fleet State Change";
     // The guide's examples, and an event recorded from AWS, write times to the minute: "at 2016-12-16 21:00 UTC".
     private static final DateTimeFormatter TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'").withZone(ZoneOffset.UTC);
@@ -114,6 +121,87 @@ public class EmrEventPublisher {
         detail.put("state", state);
         detail.put("message", message);
         return new Event(STEP_STATUS_CHANGE, detail.toString());
+    }
+
+    /**
+     * {@code group} of {@code cluster} going RESIZING at {@code at}, from the instances it runs to those it asks for:
+     * the guide's "From RUNNING to RESIZING" event, INFO.
+     */
+    Event instanceGroupResizing(EmrCluster cluster, EmrInstanceGroup group, Instant at) {
+        return instanceGroupEvent(cluster, group, "A resize for instance group " + group.getId()
+                + " in Amazon EMR cluster " + named(cluster) + " started at " + time(at)
+                + ". It is resizing from an instance count of " + group.getRunningInstanceCount() + " to "
+                + group.getRequestedInstanceCount() + ".");
+    }
+
+    /**
+     * {@code group} of {@code cluster} RUNNING again at {@code at}, its resize done: the guide's "From RESIZING to
+     * Running" event, INFO.
+     */
+    Event instanceGroupResized(EmrCluster cluster, EmrInstanceGroup group, Instant started, Instant at) {
+        return instanceGroupEvent(cluster, group, "The resizing operation for instance group " + group.getId()
+                + " in Amazon EMR cluster " + named(cluster) + " is complete. It now has an instance count of "
+                + group.getRunningInstanceCount() + ". The resize started at " + time(started) + " and took "
+                + Duration.between(started, at).toMinutes() + " minutes to complete.");
+    }
+
+    // The detail of an instance group event, in the group's state now, with the fields its schema gives.
+    private Event instanceGroupEvent(EmrCluster cluster, EmrInstanceGroup group, String message) {
+        ObjectNode detail = objectMapper.createObjectNode();
+        detail.put("severity", "INFO");
+        detail.put("clusterId", cluster.getId());
+        detail.put("instanceGroupId", group.getId());
+        detail.put("instanceGroupType", group.getInstanceGroupType());
+        detail.put("instanceType", group.getInstanceType());
+        detail.put("market", group.getMarket());
+        if (group.getBidPrice() != null) {
+            detail.put("bidPrice", group.getBidPrice());
+        }
+        detail.put("requestedInstanceCount", group.getRequestedInstanceCount());
+        detail.put("runningInstanceCount", group.getRunningInstanceCount());
+        detail.put("state", group.getState());
+        detail.put("message", message);
+        return new Event(INSTANCE_GROUP_STATE_CHANGE, detail.toString());
+    }
+
+    /**
+     * {@code fleet} of {@code cluster} going RESIZING at {@code at}, from the capacity it has to its targets: the
+     * guide's resize started event, INFO.
+     */
+    Event instanceFleetResizing(EmrCluster cluster, EmrInstanceFleet fleet, Instant at) {
+        return instanceFleetEvent(cluster, fleet, "A resize for instance fleet " + fleet.getId()
+                + " in Amazon EMR cluster " + named(cluster) + " started at " + time(at)
+                + ". The instance fleet is resizing from an On-Demand capacity of "
+                + fleet.getProvisionedOnDemandCapacity() + " to a target of " + fleet.getTargetOnDemandCapacity()
+                + ", and from a Spot capacity of " + fleet.getProvisionedSpotCapacity() + " to a target of "
+                + fleet.getTargetSpotCapacity() + ".");
+    }
+
+    /** {@code fleet} of {@code cluster} RUNNING again at {@code at}, its resize done: the guide's event, INFO. */
+    Event instanceFleetResized(EmrCluster cluster, EmrInstanceFleet fleet, Instant started, Instant at) {
+        return instanceFleetEvent(cluster, fleet, "The resizing operation for instance fleet " + fleet.getId()
+                + " in Amazon EMR cluster " + named(cluster) + " is complete. The resize started at " + time(started)
+                + " and took " + Duration.between(started, at).toMinutes() + " minutes. The instance fleet now has "
+                + "On-Demand capacity of " + fleet.getProvisionedOnDemandCapacity() + " and Spot capacity of "
+                + fleet.getProvisionedSpotCapacity() + ". Target On-Demand capacity was "
+                + fleet.getTargetOnDemandCapacity() + " and target Spot capacity was " + fleet.getTargetSpotCapacity()
+                + ".");
+    }
+
+    // The detail of an instance fleet event, in the fleet's state now, with the fields its schema gives.
+    private Event instanceFleetEvent(EmrCluster cluster, EmrInstanceFleet fleet, String message) {
+        ObjectNode detail = objectMapper.createObjectNode();
+        detail.put("severity", "INFO");
+        detail.put("clusterId", cluster.getId());
+        detail.put("instanceFleetId", fleet.getId());
+        detail.put("instanceFleetType", fleet.getInstanceFleetType());
+        detail.put("targetOnDemandCapacity", fleet.getTargetOnDemandCapacity());
+        detail.put("targetSpotCapacity", fleet.getTargetSpotCapacity());
+        detail.put("provisionedOnDemandCapacity", fleet.getProvisionedOnDemandCapacity());
+        detail.put("provisionedSpotCapacity", fleet.getProvisionedSpotCapacity());
+        detail.put("state", fleet.getState());
+        detail.put("message", message);
+        return new Event(INSTANCE_FLEET_STATE_CHANGE, detail.toString());
     }
 
     /**

@@ -1,12 +1,9 @@
 package io.floci.aws.services.kinesisvideo;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.kinesisvideo.model.KinesisVideoStream;
 import jakarta.inject.Inject;
@@ -19,13 +16,18 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** Kinesis Video Streams control plane (rest-json, API version 2017-09-30): the stream lifecycle. */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class KinesisVideoController {
     private final KinesisVideoService kinesisVideoService;
@@ -123,12 +125,12 @@ public class KinesisVideoController {
     // null, or of its modeled type.
     private static String text(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        return value == null || value.isNull() ? null : value.textValue();
+        return value == null || value.isNull() ? null : value.stringValue(null);
     }
 
     private static Integer integer(JsonNode request, String field) {
         JsonNode value = request.get(field);
-        return value == null || value.isNull() ? null : value.intValue();
+        return value == null || value.isNull() ? null : JsonNodes.intValue(value);
     }
 
     private static Map<String, String> tags(JsonNode request) {
@@ -138,7 +140,7 @@ public class KinesisVideoController {
         }
         Map<String, String> tags = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> field : value.properties()) {
-            tags.put(field.getKey(), field.getValue().textValue());
+            tags.put(field.getKey(), field.getValue().stringValue(null));
         }
         return tags;
     }
@@ -154,7 +156,7 @@ public class KinesisVideoController {
                 throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
             }
             return tree;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
         }
     }

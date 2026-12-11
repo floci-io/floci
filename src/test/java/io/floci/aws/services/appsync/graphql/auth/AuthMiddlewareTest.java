@@ -1,6 +1,6 @@
 package io.floci.aws.services.appsync.graphql.auth;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.graphql.AppSyncTransportException;
 import io.floci.aws.services.appsync.model.AdditionalAuthenticationProvider;
 import io.floci.aws.services.appsync.model.ApiKey;
@@ -43,7 +43,7 @@ class AuthMiddlewareTest {
     void setUp() {
         middleware = new AuthMiddleware(
                 apiKeyAuthValidator, iamAuthValidator, cognitoAuthValidator, oidcAuthValidator,
-                lambdaAuthorizerValidator, new JwtClaimsDecoder(new ObjectMapper()));
+                lambdaAuthorizerValidator, new JwtClaimsDecoder(JacksonConfig.jsonMapper()));
         info = new AuthRequestInfo("{ hello }", null, Map.of(), List.of("127.0.0.1"),
                 "req", "000000000000", "us-east-1", Map.of(), "{ hello }");
     }
@@ -114,7 +114,7 @@ class AuthMiddlewareTest {
                 "sub", "s",
                 "iss", "https://cognito-idp.us-east-1.amazonaws.com/pool",
                 "exp", 9999999999L);
-        String jwt = JwtClaimsDecoder.encode(new HashMap<>(claims), new ObjectMapper());
+        String jwt = JwtClaimsDecoder.encode(new HashMap<>(claims), JacksonConfig.jsonMapper());
         when(cognitoAuthValidator.matchesProvider(any(), any())).thenReturn(true);
         when(cognitoAuthValidator.validate(any(), any(), any())).thenReturn(Map.of("sub", "s"));
 
@@ -128,7 +128,7 @@ class AuthMiddlewareTest {
     void bareJwtWithoutBearerPrefixAuthenticatesAgainstCognito() {
         GraphqlApi api = api(AuthenticationType.AMAZON_COGNITO_USER_POOLS);
         api.setUserPoolConfig(Map.of("userPoolId", "pool", "awsRegion", "us-east-1"));
-        String jwt = JwtClaimsDecoder.encode(new HashMap<>(Map.of("sub", "s", "exp", 9999999999L)), new ObjectMapper());
+        String jwt = JwtClaimsDecoder.encode(new HashMap<>(Map.of("sub", "s", "exp", 9999999999L)), JacksonConfig.jsonMapper());
         when(cognitoAuthValidator.matchesProvider(any(), any())).thenReturn(true);
         when(cognitoAuthValidator.validate(any(), any(), any())).thenReturn(Map.of("sub", "s"));
 
@@ -142,7 +142,7 @@ class AuthMiddlewareTest {
     @ValueSource(strings = {"Bearer ", ""})
     void rejectedJwtIs401AndNotSentToLambda(String scheme) {
         GraphqlApi api = cognitoAndLambdaApi();
-        String jwt = JwtClaimsDecoder.encode(new HashMap<>(Map.of("sub", "s")), new ObjectMapper());
+        String jwt = JwtClaimsDecoder.encode(new HashMap<>(Map.of("sub", "s")), JacksonConfig.jsonMapper());
 
         AppSyncTransportException ex = assertThrows(AppSyncTransportException.class,
                 () -> middleware.authenticate(Map.of("Authorization", scheme + jwt), api, info));
@@ -155,7 +155,7 @@ class AuthMiddlewareTest {
     @ValueSource(strings = {"prefix:%s", "%s:suffix"})
     void wrappedJwtStillReachesLambdaWhenCognitoIsConfigured(String wrapper) {
         GraphqlApi api = cognitoAndLambdaApi();
-        String token = wrapper.formatted(JwtClaimsDecoder.encode(new HashMap<>(Map.of("sub", "s")), new ObjectMapper()));
+        String token = wrapper.formatted(JwtClaimsDecoder.encode(new HashMap<>(Map.of("sub", "s")), JacksonConfig.jsonMapper()));
         when(lambdaAuthorizerValidator.authorize(eq("api-1"), eq(token), any(), any()))
                 .thenReturn(new LambdaAuthorizerResult(true, List.of(), Map.of(), null, 10));
 
@@ -167,7 +167,7 @@ class AuthMiddlewareTest {
     @Test
     void jwtWithRandomAlphanumericPrefixStillReachesLambda() {
         GraphqlApi api = cognitoAndLambdaApi();
-        String token = "x7f" + JwtClaimsDecoder.encode(new HashMap<>(Map.of("sub", "s")), new ObjectMapper());
+        String token = "x7f" + JwtClaimsDecoder.encode(new HashMap<>(Map.of("sub", "s")), JacksonConfig.jsonMapper());
         when(lambdaAuthorizerValidator.authorize(eq("api-1"), eq(token), any(), any()))
                 .thenReturn(new LambdaAuthorizerResult(true, List.of(), Map.of(), null, 10));
 

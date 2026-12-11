@@ -4,6 +4,7 @@ import com.github.dockerjava.api.model.AccessMode;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Device;
 import com.github.dockerjava.api.model.DeviceRequest;
+import com.github.dockerjava.api.model.HealthCheck;
 import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
@@ -12,7 +13,6 @@ import com.github.dockerjava.api.model.VolumesFrom;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -266,6 +266,8 @@ public class ContainerBuilder {
         private boolean javaTrustStore;
         private String dnsName;
         private final List<String> joinedNetworks = new ArrayList<>();
+        private HealthCheck healthCheck;
+        private String httpsFlociEndpoint;
         private GelfLogListener logDriver;
         private boolean pushedLogs;
 
@@ -408,6 +410,20 @@ public class ContainerBuilder {
         }
 
         /**
+         * Names Floci over https, {@code httpsFlociEndpoint}, instead of over http in the container's
+         * {@code AWS_ENDPOINT_URL} and {@code FLOCI_ENDPOINT}, once the container trusts Floci's CA: the CA bundle
+         * went in, the Java trust store too when {@link #withJavaTrustStore} asked for it, and neither the
+         * environment nor, for the JVM's options, the image names a trust store of its own. Otherwise both stay
+         * http. Only Floci's own entry for each is switched, the first in the environment, so an entry the workload
+         * adds after it, which the container gets instead, is kept as it is. For a container whose every runtime
+         * reads the CA bundle's variables, or the Java trust store, so an https endpoint works wherever http did.
+         */
+        public Builder withHttpsFlociEndpoint(String httpsFlociEndpoint) {
+            this.httpsFlociEndpoint = httpsFlociEndpoint;
+            return this;
+        }
+
+        /**
          * Adds a port binding from container port to a specific host port.
          */
         public Builder withPortBinding(int containerPort, int hostPort) {
@@ -499,6 +515,15 @@ public class ContainerBuilder {
             if (network != null && !network.isBlank() && !joinedNetworks.contains(network)) {
                 joinedNetworks.add(network);
             }
+            return this;
+        }
+
+        /**
+         * Replaces the image's HEALTHCHECK. Docker takes a member left unset from the image's, and a test of
+         * {@code NONE} turns the image's check off.
+         */
+        public Builder withHealthCheck(HealthCheck healthCheck) {
+            this.healthCheck = healthCheck;
             return this;
         }
 
@@ -940,7 +965,9 @@ public class ContainerBuilder {
                             shmSizeBytes, Map.copyOf(tmpfs), memorySwapBytes, memorySwappiness),
                     javaTrustStore,
                     dnsName,
-                    List.copyOf(joinedNetworks)
+                    List.copyOf(joinedNetworks),
+                    healthCheck,
+                    httpsFlociEndpoint
             );
         }
     }

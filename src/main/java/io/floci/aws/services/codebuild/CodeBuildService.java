@@ -1,15 +1,11 @@
 package io.floci.aws.services.codebuild;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackedMap;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codebuild.model.Build;
 import io.floci.aws.services.codebuild.model.BuildPhase;
@@ -19,9 +15,14 @@ import io.floci.aws.services.codebuild.model.ProjectEnvironment;
 import io.floci.aws.services.codebuild.model.ProjectSource;
 import io.floci.aws.services.codebuild.model.ReportGroup;
 import io.floci.aws.services.codebuild.model.SourceCredential;
+import io.floci.core.storage.StorageBackedMap;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -458,22 +459,22 @@ public class CodeBuildService {
         JsonNode lastName = cursor == null ? null : cursor.path("lastName");
         JsonNode sortValue = cursor == null ? null : cursor.path("sortValue");
         JsonNode lastId = cursor == null || idField == null ? null : cursor.path(idField);
-        if (cursor == null || !action.equals(cursor.path("action").asText(null))
-                || !region.equals(cursor.path("region").asText(null))
-                || !cursor.has("sortBy") || !Objects.equals(sortBy, cursor.path("sortBy").asText(null))
-                || !cursor.has("sortOrder") || !Objects.equals(sortOrder, cursor.path("sortOrder").asText(null))
-                || !lastName.isTextual() || lastName.asText().isEmpty()
-                || idField != null && (!lastId.isTextual() || lastId.asText().isEmpty())
+        if (cursor == null || !action.equals(JsonNodes.asText(cursor.path("action"), null))
+                || !region.equals(JsonNodes.asText(cursor.path("region"), null))
+                || !cursor.has("sortBy") || !Objects.equals(sortBy, JsonNodes.asText(cursor.path("sortBy"), null))
+                || !cursor.has("sortOrder") || !Objects.equals(sortOrder, JsonNodes.asText(cursor.path("sortOrder"), null))
+                || !lastName.isString() || JsonNodes.asText(lastName).isEmpty()
+                || idField != null && (!lastId.isString() || JsonNodes.asText(lastId).isEmpty())
                 || (sortBy == null || "NAME".equals(sortBy)) && !sortValue.isNull()
                 || !sortValue.isNull() && !sortValue.isNumber()) {
             throw new AwsException("InvalidInputException", "Invalid nextToken", 400);
         }
-        Double value = sortValue.isNull() ? null : sortValue.asDouble();
+        Double value = sortValue.isNull() ? null : JsonNodes.asDouble(sortValue, 0.0);
         if (value != null && !Double.isFinite(value)) {
             throw new AwsException("InvalidInputException", "Invalid nextToken", 400);
         }
-        String name = lastName.asText();
-        return new ListSortKey(value, value, name, idField == null ? name : lastId.asText());
+        String name = JsonNodes.asText(lastName);
+        return new ListSortKey(value, value, name, idField == null ? name : JsonNodes.asText(lastId));
     }
 
     private String encodeListToken(ListSortKey last, String region, String sortBy,
@@ -609,6 +610,9 @@ public class CodeBuildService {
         if (project == null) {
             throw new AwsException("ResourceNotFoundException", "Project not found: " + projectName, 400);
         }
+        ProjectEnvironment env = buildEnvironment(project.getEnvironment(), environmentOverride, imageOverride,
+                computeTypeOverride);
+        refusePrivilegedUnlessAllowed(env);
 
         String counterKey = account + ":" + region + ":" + projectName;
         AtomicLong counter = buildCounters.computeIfAbsent(counterKey,
@@ -639,18 +643,7 @@ public class CodeBuildService {
         build.setEncryptionKey(project.getEncryptionKey());
         build.setVpcConfig(project.getVpcConfig());
 
-        ProjectEnvironment env = environmentOverride != null ? environmentOverride : project.getEnvironment();
-        if (imageOverride != null || computeTypeOverride != null) {
-            ProjectEnvironment merged = new ProjectEnvironment();
-            merged.setType(env != null ? env.getType() : null);
-            merged.setImage(imageOverride != null ? imageOverride : (env != null ? env.getImage() : null));
-            merged.setComputeType(computeTypeOverride != null ? computeTypeOverride : (env != null ? env.getComputeType() : null));
-            merged.setEnvironmentVariables(env != null ? env.getEnvironmentVariables() : null);
-            merged.setPrivilegedMode(env != null ? env.getPrivilegedMode() : null);
-            build.setEnvironment(merged);
-        } else {
-            build.setEnvironment(env);
-        }
+        build.setEnvironment(env);
 
         build.setPhases(new CopyOnWriteArrayList<>());
 
@@ -663,6 +656,69 @@ public class CodeBuildService {
         runner.startBuild(region, build, project, buildspecOverride);
 
         return responseBuild;
+    }
+
+    /**
+     * The build's own environment: the project's with StartBuild's overrides applied, each override
+     * replacing the project's value, as {@code privilegedModeOverride} does on AWS. It is a copy, so
+     * an UpdateProject after StartBuild changes neither what the build reports nor how the runner
+     * starts its container.
+     */
+    static ProjectEnvironment buildEnvironment(ProjectEnvironment projectEnvironment, ProjectEnvironment override,
+                                               String imageOverride, String computeTypeOverride) {
+        if (projectEnvironment == null && override == null && imageOverride == null && computeTypeOverride == null) {
+            return null;
+        }
+        ProjectEnvironment env = new ProjectEnvironment();
+        for (ProjectEnvironment source : new ProjectEnvironment[]{projectEnvironment, override}) {
+            if (source == null) {
+                continue;
+            }
+            if (source.getType() != null) {
+                env.setType(source.getType());
+            }
+            if (source.getImage() != null) {
+                env.setImage(source.getImage());
+            }
+            if (source.getComputeType() != null) {
+                env.setComputeType(source.getComputeType());
+            }
+            if (source.getEnvironmentVariables() != null) {
+                env.setEnvironmentVariables(new ArrayList<>(source.getEnvironmentVariables()));
+            }
+            if (source.getPrivilegedMode() != null) {
+                env.setPrivilegedMode(source.getPrivilegedMode());
+            }
+            if (source.getCertificate() != null) {
+                env.setCertificate(source.getCertificate());
+            }
+            if (source.getImagePullCredentialsType() != null) {
+                env.setImagePullCredentialsType(source.getImagePullCredentialsType());
+            }
+        }
+        if (imageOverride != null) {
+            env.setImage(imageOverride);
+        }
+        if (computeTypeOverride != null) {
+            env.setComputeType(computeTypeOverride);
+        }
+        return env;
+    }
+
+    /**
+     * The runner starts the container privileged when the build's environment asks for it, so such a
+     * build is refused here, before it is recorded, unless the operator has set
+     * {@code floci.services.codebuild.allow-privileged-containers}.
+     */
+    private void refusePrivilegedUnlessAllowed(ProjectEnvironment buildEnvironment) {
+        if (config.services().codebuild().allowPrivilegedContainers()) {
+            return;
+        }
+        if (buildEnvironment != null && Boolean.TRUE.equals(buildEnvironment.getPrivilegedMode())) {
+            throw new AwsException("InvalidInputException",
+                    "Privileged mode requires floci.services.codebuild.allow-privileged-containers"
+                            + " (FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS) to be enabled.", 400);
+        }
     }
 
     public Build getBuild(String region, String account, String buildId) {
@@ -746,22 +802,22 @@ public class CodeBuildService {
                                    String projectName, String sortOrder, boolean forProject) {
         JsonNode cursor = CodeBuildPagination.readToken(token);
         if (cursor == null || !cursor.isObject()
-                || !action.equals(cursor.path("action").asText(null))
-                || !region.equals(cursor.path("region").asText(null))
-                || !account.equals(cursor.path("account").asText(null))
+                || !action.equals(JsonNodes.asText(cursor.path("action"), null))
+                || !region.equals(JsonNodes.asText(cursor.path("region"), null))
+                || !account.equals(JsonNodes.asText(cursor.path("account"), null))
                 || !cursor.has("projectName")
-                || !Objects.equals(projectName, cursor.path("projectName").asText(null))
+                || !Objects.equals(projectName, JsonNodes.asText(cursor.path("projectName"), null))
                 || !cursor.has("sortOrder")
-                || !Objects.equals(sortOrder, cursor.path("sortOrder").asText(null))
-                || !cursor.path("lastId").isTextual() || cursor.path("lastId").asText().isEmpty()
+                || !Objects.equals(sortOrder, JsonNodes.asText(cursor.path("sortOrder"), null))
+                || !cursor.path("lastId").isString() || JsonNodes.asText(cursor.path("lastId")).isEmpty()
                 || forProject && (!cursor.path("buildNumber").isIntegralNumber()
-                        || !cursor.path("buildNumber").canConvertToLong())) {
+                        || !JsonNodes.canConvertToLong(cursor.path("buildNumber")))) {
             throw new AwsException("InvalidInputException", "Invalid nextToken", 400);
         }
         Build anchor = new Build();
-        anchor.setId(cursor.path("lastId").asText());
+        anchor.setId(JsonNodes.asText(cursor.path("lastId")));
         if (forProject) {
-            anchor.setBuildNumber(cursor.path("buildNumber").longValue());
+            anchor.setBuildNumber(JsonNodes.longValue(cursor.path("buildNumber")));
         }
         return anchor;
     }

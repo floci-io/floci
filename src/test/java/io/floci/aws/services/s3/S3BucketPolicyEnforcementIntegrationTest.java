@@ -1,6 +1,5 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.services.cloudtrail.CloudTrailLogWriter;
 import io.floci.aws.testing.CloudTrailLogFiles;
@@ -19,6 +18,7 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.net.URI;
@@ -120,10 +120,10 @@ class S3BucketPolicyEnforcementIntegrationTest {
                 + "action", message);
         writer.flushNow();
         JsonNode record = CloudTrailLogFiles.records(logs, owner.signer()).stream()
-                .filter(r -> "GetObject".equals(r.path("eventName").asText()))
-                .filter(r -> "AccessDenied".equals(r.path("errorCode").asText()))
+                .filter(r -> "GetObject".equals(r.path("eventName").asString()))
+                .filter(r -> "AccessDenied".equals(r.path("errorCode").asString()))
                 .findFirst().orElseThrow();
-        assertEquals(message, record.path("errorMessage").asText());
+        assertEquals(message, record.path("errorMessage").asString());
     }
 
     @Test

@@ -1,9 +1,10 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -11,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IcebergTableMetadataTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** The commit DuckDB 1.5.4 sends after a staged create of {@code (id BIGINT, name VARCHAR)}. */
     private static final String DUCKDB_CREATE_COMMIT = """
@@ -51,16 +52,16 @@ class IcebergTableMetadataTest {
     void duckdbsStagedCreateCommitBuildsTheTablesMetadata() throws Exception {
         ObjectNode metadata = created();
 
-        assertEquals("11111111-2222-3333-4444-555555555555", metadata.path("table-uuid").asText());
+        assertEquals("11111111-2222-3333-4444-555555555555", metadata.path("table-uuid").asString());
         assertEquals(2, metadata.path("format-version").asInt());
         assertEquals(0, metadata.path("current-schema-id").asInt());
         assertEquals(2, metadata.path("last-column-id").asInt());
-        assertEquals("long", IcebergTableMetadata.currentSchema(metadata).path("fields").get(0).path("type").asText());
+        assertEquals("long", IcebergTableMetadata.currentSchema(metadata).path("fields").get(0).path("type").asString());
         assertEquals(0, metadata.path("default-spec-id").asInt());
         assertEquals(999, metadata.path("last-partition-id").asInt());
         assertEquals(0, metadata.path("default-sort-order-id").asInt());
-        assertEquals("s3://lake-bucket/lake/events", metadata.path("location").asText());
-        assertEquals("2", metadata.path("properties").path("format-version").asText());
+        assertEquals("s3://lake-bucket/lake/events", metadata.path("location").asString());
+        assertEquals("2", metadata.path("properties").path("format-version").asString());
         assertEquals(2_000L, metadata.path("last-updated-ms").asLong());
     }
 
@@ -75,7 +76,7 @@ class IcebergTableMetadataTest {
         assertEquals(7L, metadata.path("current-snapshot-id").asLong());
         assertEquals(1L, metadata.path("last-sequence-number").asLong());
         assertEquals(7L, metadata.path("refs").path("main").path("snapshot-id").asLong());
-        assertEquals("branch", metadata.path("refs").path("main").path("type").asText());
+        assertEquals("branch", metadata.path("refs").path("main").path("type").asString());
         assertEquals(1, metadata.path("snapshots").size());
         assertEquals(5_000L, metadata.path("snapshot-log").get(0).path("timestamp-ms").asLong());
     }
@@ -111,7 +112,7 @@ class IcebergTableMetadataTest {
                  {"action":"remove-snapshots","snapshot-ids":[7]}]
                 """), 7_000L);
 
-        assertEquals("parquet", metadata.path("properties").path("write.format.default").asText());
+        assertEquals("parquet", metadata.path("properties").path("write.format.default").asString());
         assertTrue(metadata.path("properties").path("format-version").isMissingNode());
         assertTrue(metadata.path("refs").path("main").isMissingNode());
         assertEquals(0, metadata.path("snapshots").size());
@@ -235,8 +236,8 @@ class IcebergTableMetadataTest {
         assertEquals(3, metadata.path("last-column-id").asInt());
         assertEquals(1000, metadata.path("last-partition-id").asInt());
         assertTrue(metadata.path("partition-specs").get(0).path("type").isMissingNode());
-        assertEquals("lake", metadata.path("properties").path("owner").asText());
-        assertEquals("s3://lake-bucket/lake/events", metadata.path("location").asText());
+        assertEquals("lake", metadata.path("properties").path("owner").asString());
+        assertEquals("s3://lake-bucket/lake/events", metadata.path("location").asString());
     }
 
     @Test

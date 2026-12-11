@@ -1,11 +1,9 @@
 package io.floci.aws.services.elasticache;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerHandle;
 import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
@@ -14,9 +12,11 @@ import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -206,7 +206,7 @@ public class ElastiCacheMemcachedService {
 
     /**
      * Restarts the container behind every cache cluster restored from disk. Invoked from
-     * {@code EmulatorLifecycle} after {@code storageFactory.loadAll()}, for the same reason
+     * {@link ElastiCacheMemcachedStartupHook} after {@code storageFactory.loadAll()}, for the same reason
      * {@code ElastiCacheService.restorePersistedRuntime} exists: only the record is persisted,
      * the container is process-local, and a cluster left unreconciled reports {@code available}
      * with nothing behind its endpoint. A cluster whose container cannot be brought back reports

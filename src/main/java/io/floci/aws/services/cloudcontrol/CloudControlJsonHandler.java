@@ -1,13 +1,14 @@
 package io.floci.aws.services.cloudcontrol;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 @ApplicationScoped
 public class CloudControlJsonHandler {
@@ -27,7 +28,7 @@ public class CloudControlJsonHandler {
             case "GetResource" -> getResource(request, region, accountId);
             case "CreateResource" -> progressResponse(
                     service.createResource(region, accountId, required(request, "TypeName"),
-                            request.path("DesiredState").asText(null)));
+                            JsonNodes.asText(request.path("DesiredState"), null)));
             case "DeleteResource" -> progressResponse(
                     service.deleteResource(region, accountId, required(request, "TypeName"), required(request, "Identifier")));
             case "GetResourceRequestStatus" -> progressResponse(
@@ -78,7 +79,7 @@ public class CloudControlJsonHandler {
      * what an SDK maps onto a typed exception. ValidationException is not in the service model.
      */
     private String required(JsonNode request, String field) {
-        String value = request.path(field).asText(null);
+        String value = JsonNodes.asText(request.path(field), null);
         if (value == null || value.isBlank()) {
             throw new AwsException("InvalidRequestException", field + " is required.", 400);
         }
@@ -90,7 +91,7 @@ public class CloudControlJsonHandler {
      * reports that rather than the InvalidRequestException the other operations declare.
      */
     private String requestToken(JsonNode request) {
-        String value = request.path("RequestToken").asText(null);
+        String value = JsonNodes.asText(request.path("RequestToken"), null);
         if (value == null || value.isBlank()) {
             throw new AwsException("RequestTokenNotFoundException", "RequestToken is required.", 404);
         }

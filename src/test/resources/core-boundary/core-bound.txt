@@ -1,0 +1,85 @@
+# Classes bound for floci-core: the Tier 1 and Tier 2 lists of the floci-core ADR, mapped to their
+# floci-aws sources. CoreBoundImportGuardTest checks that none of them references AWS service code.
+#
+# One entry per line:
+#   io.floci.aws.some.Class     a class
+#   io.floci.aws.some.pkg.*     every class directly in that package (not its subpackages)
+#   !io.floci.aws.some.Class    a class excluded from a package entry above
+# Every named class and package must exist, so a rename or move fails until this file follows it.
+
+# Storage (Tier 1 PersistentPathValidator; Tier 2 storage; scoped storage). The backends, the storage
+# batch, the storage-backed map, the storage JSON mappers, the file helpers and the generic factory
+# now come from floci-core (io.floci.core.storage); what is listed here is what floci-aws still holds.
+io.floci.aws.core.storage.*
+# AWS's own account and region key scoping stays in floci-aws, as its layer on floci-core's scoped
+# storage: the account and Region key codecs, the account store, the Region view, the factory facade
+# services inject, and the settings and producer that configure floci-core's factory.
+!io.floci.aws.core.storage.StorageFactory
+!io.floci.aws.core.storage.AccountAwareStorageBackend
+!io.floci.aws.core.storage.RegionScopedStorage
+!io.floci.aws.core.storage.AwsAccountKeys
+!io.floci.aws.core.storage.AwsRegionKeys
+!io.floci.aws.core.storage.EmulatorStorageSettings
+!io.floci.aws.core.storage.StorageFactoryProducer
+
+# Docker (Tier 1 ContainerDetector, DockerHostResolver, CurrentContainerNetworkResolver, DockerRetry,
+# RetryingTarCopier, ContainerExec, ContainerReachableEndpoint, the io.floci.* label constants in
+# ContainerStorageHelper; Tier 2 ContainerBuilder, ContainerSpec, ContainerLifecycleManager,
+# ContainerStorageHelper, DockerClientProducer, PortAllocator, ContainerLogStreamer)
+io.floci.aws.core.common.docker.*
+# Replaced by the floci-core deployment module's native registration rather than moved.
+!io.floci.aws.core.common.docker.DockerJavaNativeSupport
+io.floci.aws.core.common.ContainerTeardown
+io.floci.aws.core.common.ContainerTeardowns
+
+# DNS (Tier 1 DnsRecord, DnsAnswer, DnsRecordSource; Tier 2 EmbeddedDnsServer). AWS endpoint spoofing is
+# an AWS DnsSuffixSource (io.floci.aws.config.AwsEndpointSpoofingDnsSuffixSource) and stays here.
+io.floci.aws.core.common.dns.*
+
+# TLS (Tier 1 CertificateMetadata; Tier 2). core.common.tls holds the certificate generator, its key
+# algorithm and the TlsHostnameContributor SPI; the IoT and AWS endpoint-spoofing contributors stay here.
+io.floci.aws.config.CertificateMetadata
+io.floci.aws.config.TlsProxyServer
+io.floci.aws.config.TlsConfigSource
+io.floci.aws.config.FlociCertificateAuthority
+io.floci.aws.config.TlsCertificateManager
+io.floci.aws.config.ServerCertificateRenewal
+io.floci.aws.config.ContainerCaBundle
+io.floci.aws.core.common.tls.*
+
+# HTTP and runtime (Tier 1)
+io.floci.aws.config.ClockProducer
+io.floci.aws.config.HttpOptionsCustomizer
+io.floci.aws.core.common.GlobalCorsFilter
+io.floci.aws.core.common.JacksonConfig
+io.floci.aws.core.common.Resettable
+
+# Lifecycle (Tier 1 InitLifecycleState; Tier 2 lifecycle and control plane)
+io.floci.aws.lifecycle.InitLifecycleState
+io.floci.aws.lifecycle.EmulatorLifecycle
+io.floci.aws.lifecycle.BannerContributor
+io.floci.aws.lifecycle.HttpStartedHook
+io.floci.aws.lifecycle.ShutdownHook
+io.floci.aws.lifecycle.ShutdownOrder
+io.floci.aws.lifecycle.StartupHook
+io.floci.aws.lifecycle.StartupOrder
+io.floci.aws.lifecycle.HealthController
+io.floci.aws.lifecycle.EmulatorInfoController
+io.floci.aws.lifecycle.InfoContributor
+io.floci.aws.lifecycle.ControlPlaneNotFoundFilter
+io.floci.aws.lifecycle.inithook.*
+
+# Service registry SPI (Tier 2)
+io.floci.aws.core.common.ServiceRegistry
+io.floci.aws.core.common.ServiceDescriptor
+io.floci.aws.core.common.ServiceEnabledFilter
+io.floci.aws.core.common.ServiceConfigAccess
+
+# Request plumbing (Tier 2)
+io.floci.aws.core.common.RequestContext
+io.floci.aws.core.common.RequestScopes
+io.floci.aws.core.common.ServiceProtocol
+
+# XML (Tier 2)
+io.floci.aws.core.common.XmlBuilder
+io.floci.aws.core.common.XmlParser

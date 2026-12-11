@@ -1,11 +1,10 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.auth.CredentialScope;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
@@ -15,6 +14,7 @@ import io.floci.aws.services.apigateway.model.RestApi;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ScpProvider;
@@ -30,6 +30,9 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -63,7 +66,7 @@ class ApiGatewayTaskInvokerTest {
             + "\"Action\":\"sts:AssumeRole\"}]}";
     private static final String ALLOW = "{\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"execute-api:Invoke\","
             + "\"Resource\":\"arn:aws:execute-api:eu-west-1:111111111111:owned/gamma/POST/create-workflow-execution\"}]}";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final IamService iam = mock(IamService.class);
     private final ApiGatewayService api = mock(ApiGatewayService.class);
     private final AtomicReference<String[]> credentials = new AtomicReference<>();
@@ -90,7 +93,8 @@ class ApiGatewayTaskInvokerTest {
         AssumeRolePolicyEvaluator trust = new AssumeRolePolicyEvaluator(mapper, policies);
         Instance<ResourcePolicyProvider> resourcePolicies = mock(Instance.class);
         when(resourcePolicies.isUnsatisfied()).thenReturn(true);
-        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, policies, resourcePolicies, scps);
+        RoleResourceAccessAuthorizer access = new RoleResourceAccessAuthorizer(iam, policies, resourcePolicies, scps,
+                new ResourceArnBuilder(), mock(IamConditionContextResolver.class));
         LambdaTaskAuthorizer authorizer = new LambdaTaskAuthorizer(iam, policies, trust, resourcePolicies, access);
         when(config.services().iam().enforcementEnabled()).thenReturn(true);
         invoker = new ApiGatewayTaskInvoker(api, iam, trust, authorizer, config, mapper, listener);
@@ -162,8 +166,8 @@ class ApiGatewayTaskInvokerTest {
     void signedSelectedRequestUsesOwnedRoleAndRevokesSession() throws Exception {
         JsonNode result = invoker.invoke(request, machine, null);
         assertEquals(200, result.path("StatusCode").asInt());
-        assertEquals("OK", result.path("StatusText").asText());
-        assertEquals("owned", result.path("ResponseBody").path("workflow_id").asText());
+        assertEquals("OK", result.path("StatusText").asString());
+        assertEquals("owned", result.path("ResponseBody").path("workflow_id").asString());
         assertEquals(request.path("RequestBody"), received.get());
         assertEquals(null, serverFailure.get());
         verify(iam).unregisterSession(ACCOUNT, credentials.get()[0]);

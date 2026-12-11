@@ -1,19 +1,22 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestHost;
+import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.WebSocketUpgrades;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
+import io.floci.aws.services.apigateway.ApiGatewayService;
+import io.floci.aws.services.apigateway.model.BasePathMapping;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.vertx.core.Vertx;
-import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.net.HostAndPort;
 import io.vertx.ext.web.Router;
@@ -27,6 +30,8 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -38,6 +43,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Predicate;
 
 /**
  * Vert.x-based WebSocket handler for API Gateway v2 WebSocket APIs.
@@ -54,6 +60,7 @@ public class WebSocketHandler {
     private static final Logger LOG = Logger.getLogger(WebSocketHandler.class);
 
     private final ApiGatewayV2Service apiGatewayV2Service;
+    private final ApiGatewayService apiGatewayService;
     private final WebSocketConnectionManager connectionManager;
     private final RouteSelectionEvaluator routeSelectionEvaluator;
     private final WebSocketProxyEventBuilder proxyEventBuilder;
@@ -66,6 +73,7 @@ public class WebSocketHandler {
 
     @Inject
     public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
+                            ApiGatewayService apiGatewayService,
                             WebSocketConnectionManager connectionManager,
                             RouteSelectionEvaluator routeSelectionEvaluator,
                             WebSocketProxyEventBuilder proxyEventBuilder,
@@ -76,6 +84,7 @@ public class WebSocketHandler {
                             ObjectMapper objectMapper,
                             Vertx vertx) {
         this.apiGatewayV2Service = apiGatewayV2Service;
+        this.apiGatewayService = apiGatewayService;
         this.connectionManager = connectionManager;
         this.routeSelectionEvaluator = routeSelectionEvaluator;
         this.proxyEventBuilder = proxyEventBuilder;
@@ -92,13 +101,72 @@ public class WebSocketHandler {
      * This runs before JAX-RS routing and intercepts WebSocket upgrade requests.
      */
     void init(@Observes Router router) {
+        // Custom domain form: ws://{domain}:4566/{apiMappingKey}, for a domain mapped to a WebSocket API stage.
+        // It goes first, so that a mapping key such as "ws" is not read as the path form below.
+        router.route().handler(this::handleCustomDomainWebSocketUpgrade);
         // Path form: ws://localhost:4566/ws/{apiId}/{stage}
         router.route("/ws/*").handler(this::handleWebSocketUpgrade);
         // AWS-style subdomain host form: ws://{apiId}.execute-api.{region}.localhost:4566/{stage}
         // The connect URL is a single stage segment; a host+Upgrade check inside the handler
         // keeps this route transparent to every other request (issue #1871).
         router.route("/:stage").handler(this::handleSubdomainWebSocketUpgrade);
-        LOG.debug("Registered WebSocket handler on /ws/* and execute-api subdomain hosts");
+        LOG.debug("Registered WebSocket handler on custom domains, /ws/* and execute-api subdomain hosts");
+    }
+
+    /**
+     * Handle a WebSocket upgrade addressed to an API Gateway custom domain,
+     * {@code ws://{domain}:4566/{apiMappingKey}}, as AWS serves {@code wss://{domain}/{apiMappingKey}}: the
+     * domain's API mapping for the path names the WebSocket API and stage. The domain is matched by its name or
+     * its regional hostname, as {@link io.floci.aws.services.apigateway.ApiGatewayCustomDomainFilter} matches it.
+     * Any request that is not a WebSocket upgrade to a path mapped to a WebSocket API passes through untouched, so
+     * that filter routes it as before.
+     */
+    private void handleCustomDomainWebSocketUpgrade(RoutingContext ctx) {
+        String host = WebSocketUpgrades.isHandshake(ctx.request()) ? RequestHost.of(ctx.request()) : null;
+        if (host == null) {
+            ctx.next();
+            return;
+        }
+        ApiGatewayService.CustomDomainRoute domain;
+        BasePathMapping mapping;
+        boolean webSocketDomain;
+        try {
+            domain = apiGatewayService.findDomainByHost(host);
+            mapping = domain != null ? apiGatewayService.resolveBasePathMapping(domain, ctx.request().path()) : null;
+            webSocketDomain = domain != null && mapping == null && apiGatewayService.domainMappings(domain).stream()
+                    .anyMatch(candidate -> mapsWebSocketApi(domain, candidate));
+        } catch (AwsException e) {
+            LOG.debugv("Could not resolve custom domain {0} for a WebSocket upgrade: {1}", host, e.getMessage());
+            ctx.next();
+            return;
+        }
+        if (webSocketDomain) {
+            // A domain's mappings are all WebSocket or none are, so no other API serves the path: AWS refuses it.
+            LOG.debugv("WebSocket upgrade rejected: no API mapping of {0} covers {1}", host, ctx.request().path());
+            ctx.response().setStatusCode(403).putHeader("Content-Type", "application/json")
+                    .end("{\"message\":\"Forbidden\"}");
+            return;
+        }
+        if (mapping == null || mapping.getStage() == null || mapping.getStage().isEmpty()
+                || !mapsWebSocketApi(domain, mapping)) {
+            ctx.next();
+            return;
+        }
+        processUpgrade(ctx, mapping.getRestApiId(), mapping.getStage(), domain.region());
+    }
+
+    /**
+     * Whether an API mapping names a WebSocket API. A mapping stored without its API type is
+     * read from the API it names in the domain's account, as the custom domain filter reads it.
+     */
+    private boolean mapsWebSocketApi(ApiGatewayService.CustomDomainRoute domain, BasePathMapping mapping) {
+        if (mapping.getApiType() != null) {
+            return "WEBSOCKET".equals(mapping.getApiType());
+        }
+        String apiId = mapping.getRestApiId();
+        return apiId != null && RequestScopes.callAs(domain.accountId(), domain.region(),
+                () -> apiGatewayV2Service.hasApi(domain.region(), apiId)
+                        && "WEBSOCKET".equals(apiGatewayV2Service.getApi(domain.region(), apiId).getProtocolType()));
     }
 
     /**
@@ -184,8 +252,8 @@ public class WebSocketHandler {
 
     /**
      * Validate the API and stage, run the $connect lifecycle, and complete the upgrade.
-     * Shared by the path form ({@code /ws/{apiId}/{stage}}) and the AWS-style execute-api
-     * subdomain host route.
+     * Shared by the custom domain route, the path form ({@code /ws/{apiId}/{stage}}) and the
+     * AWS-style execute-api subdomain host route.
      */
     private void processUpgrade(RoutingContext ctx, String apiId, String stageName, String region) {
         // Validate the API exists and is a WEBSOCKET protocol API
@@ -314,7 +382,7 @@ public class WebSocketHandler {
         final Integration finalIntegration = integration;
         final Map<String, String> finalStageVariables = stageVariables;
         vertx.<WebSocketIntegrationInvoker.IntegrationResult>executeBlocking(() -> {
-            return integrationInvoker.invoke(region, finalIntegration, eventJson,
+            return integrationInvoker.invoke(region, finalIntegration, "$connect", eventJson,
                     finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
         }).onSuccess(result -> {
             // Check for function error (Lambda invocation error)
@@ -589,7 +657,7 @@ public class WebSocketHandler {
         final Route finalRoute = route;
         final String finalConnectionId = connectionId;
         vertx.executeBlocking(() -> {
-            return integrationInvoker.invoke(region, finalIntegration, eventJson,
+            return integrationInvoker.invoke(region, finalIntegration, finalRoute.getRouteKey(), eventJson,
                     finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
         }).onSuccess(result -> {
             // Route response handling (Requirements 5.1–5.3)
@@ -597,7 +665,7 @@ public class WebSocketHandler {
                 try {
                     JsonNode responseJson = objectMapper.readTree(result.body());
                     if (responseJson.has("body")) {
-                        String responseBody = responseJson.get("body").asText();
+                        String responseBody = JsonNodes.asText(responseJson.get("body"));
                         safeWriteTextMessage(ws, responseBody, finalConnectionId);
                     } else {
                         // If no "body" field, send the entire body as-is
@@ -687,7 +755,7 @@ public class WebSocketHandler {
             final Integration finalIntegration = integration;
             final Map<String, String> finalStageVariables = stageVariables;
             vertx.executeBlocking(() -> {
-                integrationInvoker.invoke(region, finalIntegration, eventJson,
+                integrationInvoker.invoke(region, finalIntegration, "$disconnect", eventJson,
                         finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
                 return null;
             }).onComplete(ar -> {
@@ -803,6 +871,19 @@ public class WebSocketHandler {
                 return List.of(authorizationHeader);
             }
             return Collections.emptyList();
+        }
+
+        /** Jakarta REST 4: whether any value of {@code name}, split on {@code valueSeparatorRegex} and trimmed, matches. */
+        @Override
+        public boolean containsHeaderString(String name, String valueSeparatorRegex, Predicate<String> valuePredicate) {
+            for (String value : getRequestHeader(name)) {
+                for (String part : value.split(valueSeparatorRegex)) {
+                    if (valuePredicate.test(part.trim())) {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         @Override

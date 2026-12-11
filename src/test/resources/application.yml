@@ -199,7 +199,7 @@ floci:
       enabled: true
       mock: true
       scram-reconciliation-interval-ms: 5000
-      default-image: "redpandadata/redpanda:latest"
+      default-image: "redpandadata/redpanda:v26.3.1"
     amazonmq:
       enabled: true
       mock: true
@@ -217,6 +217,7 @@ floci:
       default-image: "valkey/valkey:8"
       default-memcached-image: "memcached:1.6"
       shell-less-backend: false
+      shell-less-backend-dbfilename: dump.rdb
     memorydb:
       enabled: true
       mock: false
@@ -248,7 +249,7 @@ floci:
       mock: false
       proxy-base-port: 7001
       proxy-max-port: 7099
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-latest"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
       proxy-handshake-timeout-millis: 10000
       proxy-backend-connect-timeout-millis: 5000
       proxy-max-connections: 100
@@ -290,6 +291,7 @@ floci:
       enabled: true
     emr:
       enabled: true
+      managed-scaling-enabled: false   # tests scale themselves, so no tick resizes another test's cluster behind its back
     wafv2:
       enabled: true
     scheduler:
@@ -358,8 +360,11 @@ floci:
     ec2:
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
+      enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
+      # Optional catalog merged over the one in effect, by image id.
+      image-catalog-overlay-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH:}
       managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
       enabled: true
       imds-port: 9169
@@ -369,12 +374,24 @@ floci:
       app-port-range-start: 30000
       app-port-range-end: 30999
       max-published-ports-per-instance: 20
-      socat-image: alpine/socat
+      socat-image: "alpine/socat:1.8.1.3"
       volume-block-devices: false
       volume-helper-image: alpine:3.21
       mock: true
       mock-public-addresses: none
       instance-resource-limits: true
+      gpu:
+        # Off by default: an existing deployment keeps launching CPU-only
+        # containers. How many GPUs an EC2 type has is shipped in
+        # ec2/instance-type-gpus.yaml; this is only about which of this
+        # machine's devices Floci may hand out.
+        enabled: false
+        # cdi | device-ids | count. Podman resolves only cdi, and accepts
+        # count while attaching no device, so cdi fails loudly instead.
+        mode: cdi
+        # Required for cdi and device-ids modes; unset allows no device.
+        # devices:
+        #   - nvidia.com/gpu=GPU-<uuid>
       aws-faithful-private-ip: false
       # container-ips-routable: true  # see src/main/resources/application.yml
       # Off explicitly, not merely by implication of mock: true above. Tests must not create or
@@ -422,6 +439,7 @@ floci:
       enabled: true
       mock: true
     elbv2:
+      max-health-check-interval-millis: 0
       enabled: true
       mock: true
       backend-keep-alive: true
@@ -431,6 +449,7 @@ floci:
     codebuild:
       enabled: true
       # docker-network: floci-network
+      allow-privileged-containers: false
     sagemaker:
       enabled: true
       # docker-network: floci-network
@@ -481,6 +500,7 @@ floci:
       enabled: true
     pricing:
       enabled: true
+      aws-price-list: false
     ce:
       enabled: true
     cur:
@@ -563,6 +583,8 @@ floci:
       enabled: true
     kinesisvideo:
       enabled: true
+    observabilityadmin:
+      enabled: true
     account:
       enabled: true
     controlcatalog:
@@ -624,6 +646,7 @@ floci:
     servicequotas:
       enabled: true
       standard-on-demand-vcpus: 5
+      rules-per-security-group: 60
     verifiedpermissions:
       enabled: true
     ram:

@@ -1,6 +1,5 @@
 package io.floci.aws.services.kinesis;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -10,15 +9,16 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kinesis.model.KinesisConsumer;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisShard;
 import io.floci.aws.services.kinesis.model.KinesisStream;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -53,6 +53,9 @@ public class KinesisService implements ResourceProvider {
     private static final String DEFAULT_STREAM_MODE = "PROVISIONED";
     private static final int DEFAULT_INSPECTION_RECORD_LIMIT = 100;
     private static final int MAX_INSPECTION_RECORD_LIMIT = 1000;
+    // GetRecords caps a page at 10,000 records and defaults to that cap when Limit is absent. The request
+    // shape refuses a larger Limit, so this bound is what a page stops at, not what it asks for.
+    private static final int MAX_RECORDS_PER_PAGE = 10_000;
     // MaxRecordSizeInKiB bounds, as AWS constrains them on CreateStream and
     // UpdateMaxRecordSize. The per-stream default lives on KinesisStream.
     private static final int MIN_RECORD_SIZE_KIB = 1024;
@@ -1439,7 +1442,7 @@ public class KinesisService implements ResourceProvider {
     private Map<String, Object> recordsPage(String streamName, String shardId, ShardReadSnapshot read,
                                              int startIndex, Integer limit) {
         List<KinesisRecord> allRecords = read.records().records();
-        int max = limit != null ? Math.min(limit, 1000) : 1000;
+        int max = limit != null ? Math.min(limit, MAX_RECORDS_PER_PAGE) : MAX_RECORDS_PER_PAGE;
         List<KinesisRecord> result = new ArrayList<>();
         int nextIndex = startIndex;
         for (int i = startIndex; i < allRecords.size() && result.size() < max; i++) {

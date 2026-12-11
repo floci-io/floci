@@ -1,19 +1,22 @@
 package io.floci.aws.services.cloudfront;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CloudFrontEdgeDomain;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
+import io.floci.aws.services.acm.AcmService;
+import io.floci.aws.services.acm.model.Certificate;
+import io.floci.aws.services.acm.model.DomainValidation;
 import io.floci.aws.services.cloudfront.model.CacheBehavior;
 import io.floci.aws.services.cloudfront.model.CachePolicy;
 import io.floci.aws.services.cloudfront.model.CloudFrontFunction;
@@ -24,11 +27,15 @@ import io.floci.aws.services.cloudfront.model.DefaultCacheBehavior;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionConfig;
 import io.floci.aws.services.cloudfront.model.DistributionTenant;
+import io.floci.aws.services.cloudfront.model.DnsConfiguration;
+import io.floci.aws.services.cloudfront.model.DomainConflict;
 import io.floci.aws.services.cloudfront.model.FieldLevelEncryptionConfig;
 import io.floci.aws.services.cloudfront.model.FieldLevelEncryptionProfile;
 import io.floci.aws.services.cloudfront.model.Invalidation;
 import io.floci.aws.services.cloudfront.model.KeyGroup;
 import io.floci.aws.services.cloudfront.model.KeyValueStore;
+import io.floci.aws.services.cloudfront.model.ManagedCertificateDetails;
+import io.floci.aws.services.cloudfront.model.ManagedCertificateRequest;
 import io.floci.aws.services.cloudfront.model.MonitoringSubscription;
 import io.floci.aws.services.cloudfront.model.Origin;
 import io.floci.aws.services.cloudfront.model.OriginAccessControl;
@@ -40,13 +47,21 @@ import io.floci.aws.services.cloudfront.model.StreamingDistribution;
 import io.floci.aws.services.cloudfront.model.TenantCustomizations;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
+import io.floci.aws.services.route53.Route53Service;
+import io.floci.aws.services.route53.model.ResourceRecord;
+import io.floci.aws.services.route53.model.ResourceRecordSet;
+import io.floci.aws.services.wafv2.WafV2Service;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.net.URI;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -102,10 +117,52 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     /** The pattern a tenant parameter's Name declares, and the length its Value is held to. */
     private static final Pattern TENANT_PARAMETER_NAME = Pattern.compile("[a-zA-Z0-9-_]{1,128}");
     private static final int TENANT_PARAMETER_VALUE_MAX_LENGTH = 256;
+    /**
+     * A parameter in an origin's domain name or path, which each tenant's value replaces at the edge, as the
+     * Developer Guide's {@code {{parameter1}}.amzn-s3-demo-logging-bucket.s3.us-east-1.amazonaws.com} reads.
+     */
+    private static final Pattern TENANT_PARAMETER_PLACEHOLDER = Pattern.compile("\\{\\{([^{}]+)}}");
+    /**
+     * What a {@code tenant-only} distribution reports as its domain name: AWS answers {@code -}, the distribution
+     * being reached only through its tenants' domains.
+     */
+    private static final String TENANT_ONLY_DOMAIN_NAME = "-";
+    /** How many parameters one origin field of a multi-tenant distribution may hold; AWS refuses a third. */
+    private static final int TENANT_PARAMETERS_PER_FIELD = 2;
+    /**
+     * Which of the tenants claiming one domain holds it. A domain is claimed twice only while a claimant's managed
+     * certificate is pending, so a tenant whose certificate does not await issue comes first, and the earliest
+     * claimant among equals, whatever order the store keeps them in.
+     */
+    private static final Comparator<DistributionTenant> TENANT_CLAIM_ORDER =
+            Comparator.comparing(DistributionTenant::awaitsManagedCertificate)
+                    .thenComparing(DistributionTenant::getCreatedTime, Comparator.nullsLast(Comparator.naturalOrder()))
+                    .thenComparing(DistributionTenant::getId);
     /** UpdateDistributionTenant documents "up to 5 domains" for a tenant. */
     private static final int TENANT_MAX_DOMAINS = 5;
     private static final Set<String> TENANT_WEB_ACL_ACTIONS = Set.of("override", "disable");
+    /**
+     * A distribution tenant Id as CloudFront issues it, {@code dt_} and 27 letters and digits. AWS refuses an Id of
+     * another shape with "Id format is invalid" before it looks the tenant up.
+     */
+    private static final Pattern TENANT_ID = Pattern.compile("dt_[A-Za-z0-9]{27}");
+    private static final int TENANT_ID_SUFFIX_LENGTH = 27;
+    private static final String INVALID_WEB_ACL =
+            "The specified web ACL isn't valid. Specify a web ACL that was previously validated and try again.";
     private static final Set<String> TENANT_GEO_RESTRICTION_TYPES = Set.of("blacklist", "whitelist", "none");
+    private static final Set<String> VALIDATION_TOKEN_HOSTS = Set.of("cloudfront", "self-hosted");
+    private static final Set<String> TRANSPARENCY_LOGGING_PREFERENCES = Set.of("enabled", "disabled");
+    private static final String UNVERIFIED_DOMAIN = "The provided Domain Name is not valid. Could not verify Domain "
+            + "Name ownership. It may not be pointing to a valid CloudFront resource.";
+    private static final String DOMAIN_NOT_ON_TENANT = "The specified domain name isn't associated with the "
+            + "distribution tenant. Specify another domain name and try again.";
+    private static final String NO_CERTIFICATE = "There must be at least one certificate in the distribution tenant "
+            + "or distribution, or there must be a managed certificate request";
+    // The model's own explanation of each DnsConfiguration status, which a Reason carries.
+    private static final String DNS_INVALID_REASON = "There is either a missing DNS record or the DNS record exists "
+            + "but it's using an incorrect routing endpoint. Update the DNS record to point to the correct routing "
+            + "endpoint.";
+    private static final String DNS_UNKNOWN_REASON = "CloudFront can't validate your DNS configuration.";
     /** The documented maximum a connection group's Name may reach (AWS's own limit). */
     private static final int CONNECTION_GROUP_NAME_MAX_LENGTH = 256;
     /**
@@ -169,7 +226,10 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private final AccountAwareStorageBackend<Distribution> distStore;
     private final AccountAwareStorageBackend<ConnectionGroup> connectionGroupStore;
     private final AccountAwareStorageBackend<DistributionTenant> tenantStore;
+    /** Copies a tenant's distribution for serving, the way storage writes and reads it back. */
+    private final JsonMapper tenantViewMapper = JacksonConfig.jsonMapper();
     private final StorageBackend<String, List<Invalidation>> invalidationStore;
+    private final StorageBackend<String, List<Invalidation>> tenantInvalidationStore;
     private final StorageBackend<String, CachePolicy> cachePolicyStore;
     private final StorageBackend<String, OriginRequestPolicy> orpStore;
     private final StorageBackend<String, ResponseHeadersPolicy> rhpStore;
@@ -190,6 +250,10 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     private final IamService iamService;
     private final CertificateReferenceResolver certificates;
     private final CloudFrontKeyValueStoreService keyValueStores;
+    /** Answers whether a web ACL a tenant names exists; null in a unit test that builds this service alone. */
+    private final WafV2Service wafV2;
+    private final AcmService acm;
+    private final Route53Service route53;
     private final String configuredDomainSuffix;
     /**
      * Host suffixes under which every distribution is served as {@code <id><suffix>}, whatever
@@ -205,16 +269,30 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public CloudFrontService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver) {
         this(factory, config, regionResolver, null, null,
-                new CloudFrontKeyValueStoreService(factory, regionResolver));
+                new CloudFrontKeyValueStoreService(factory, regionResolver), null);
     }
 
+    public CloudFrontService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
+                             IamService iamService, CertificateReferenceResolver certificates,
+                             CloudFrontKeyValueStoreService keyValueStores, WafV2Service wafV2) {
+        this(factory, config, regionResolver, iamService, certificates, keyValueStores, wafV2, null, null);
+    }
+
+    /**
+     * @param acm requests a tenant's managed certificate; null leaves a ManagedCertificateRequest refused
+     * @param route53 the DNS a {@code cloudfront}-hosted managed certificate checks; null finds no record
+     */
     @Inject
     public CloudFrontService(StorageFactory factory, EmulatorConfig config, RegionResolver regionResolver,
                              IamService iamService, CertificateReferenceResolver certificates,
-                             CloudFrontKeyValueStoreService keyValueStores) {
+                             CloudFrontKeyValueStoreService keyValueStores, WafV2Service wafV2,
+                             AcmService acm, Route53Service route53) {
+        this.acm = acm;
+        this.route53 = route53;
         this.iamService = iamService;
         this.certificates = certificates;
         this.keyValueStores = keyValueStores;
+        this.wafV2 = wafV2;
         this.distStore = factory.create("cloudfront", "cloudfront-distributions.json",
                 new TypeReference<Map<String, Distribution>>() {});
         this.connectionGroupStore = factory.create("cloudfront", "cloudfront-connection-groups.json",
@@ -222,6 +300,8 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         this.tenantStore = factory.create("cloudfront", "cloudfront-distribution-tenants.json",
                 new TypeReference<Map<String, DistributionTenant>>() {});
         this.invalidationStore = factory.create("cloudfront", "cloudfront-invalidations.json",
+                new TypeReference<Map<String, List<Invalidation>>>() {});
+        this.tenantInvalidationStore = factory.create("cloudfront", "cloudfront-tenant-invalidations.json",
                 new TypeReference<Map<String, List<Invalidation>>>() {});
         this.cachePolicyStore = factory.create("cloudfront", "cloudfront-cache-policies.json",
                 new TypeReference<Map<String, CachePolicy>>() {});
@@ -266,10 +346,12 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         ensureAliasesAvailable(dist.getConfig(), null);
         validateOriginSettings(dist.getConfig());
         validateOriginCustomHeaders(dist.getConfig());
+        validateEdgeAssociations(dist.getConfig());
         validateResponseHeadersPolicyReferences(dist.getConfig(), null);
         validateTrustedKeyGroups(dist.getConfig());
         validateOriginAccessControls(dist.getConfig());
         validateConnectionMode(dist.getConfig());
+        validateTenantConfigRules(dist.getConfig());
         validateViewerCertificateSettings(dist.getConfig(), DistributionWrite.CREATE);
         applyDefaultCertificateProtocolVersion(dist.getConfig());
         return whileCertificatesHeld(dist.getConfig(), () -> {
@@ -277,7 +359,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             String id = generateDistributionId();
             dist.setId(id);
             dist.setArn(arn("distribution/" + id));
-            dist.setDomainName(domainNameFor(id));
+            dist.setDomainName(distributionDomainName(id, dist.getConfig(), null));
             dist.setStatus("Deployed");
             dist.setLastModifiedTime(Instant.now());
             dist.setEtag(UUID.randomUUID().toString());
@@ -305,17 +387,24 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         ensureAliasesAvailable(updated.getConfig(), id);
         validateOriginSettings(updated.getConfig());
         validateOriginCustomHeaders(updated.getConfig());
+        validateEdgeAssociations(updated.getConfig());
         validateResponseHeadersPolicyReferences(updated.getConfig(), id);
         validateTrustedKeyGroups(updated.getConfig());
         validateOriginAccessControls(updated.getConfig());
         validateConnectionMode(updated.getConfig());
+        // A distribution keeps the mode it was created in; an omitted mode reads as direct, as on the create.
+        if (!effectiveConnectionMode(existing).equals(effectiveConnectionMode(updated))) {
+            throw new AwsException("IllegalUpdate",
+                    "You can't update the ConnectionMode field for this distribution.", 400);
+        }
+        validateTenantConfigRules(updated.getConfig());
         validateViewerCertificateSettings(updated.getConfig(), DistributionWrite.UPDATE);
         applyDefaultCertificateProtocolVersion(updated.getConfig());
         return whileCertificatesHeld(updated.getConfig(), () -> {
             validateViewerCertificate(updated.getConfig());
             updated.setId(id);
             updated.setArn(existing.getArn());
-            updated.setDomainName(existing.getDomainName());
+            updated.setDomainName(distributionDomainName(id, updated.getConfig(), existing.getDomainName()));
             updated.setStatus("Deployed");
             updated.setLastModifiedTime(Instant.now());
             updated.setEtag(UUID.randomUUID().toString());
@@ -328,10 +417,11 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     /**
      * The account's default connection group stands behind every {@code tenant-only} distribution, so
-     * it is minted when a distribution first selects the mode, on the create as on the update.
+     * it is minted with the first one. The update calls it too, so a {@code tenant-only} distribution
+     * stored without the group gets it.
      */
     private void ensureDefaultConnectionGroupForTenantOnly(DistributionConfig config) {
-        if (config != null && "tenant-only".equals(config.getConnectionMode())) {
+        if (isTenantOnly(config)) {
             ensureDefaultConnectionGroup();
         }
     }
@@ -359,6 +449,12 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             String certificateArn = acmCertificateArn(distribution.getConfig());
             if (certificateArn != null) {
                 references.add(new CertificateReference(certificateArn, distribution.getArn()));
+            }
+        }
+        // A tenant's managed certificate "can only be used through CloudFront" (ACM User Guide), by that tenant.
+        for (DistributionTenant tenant : tenantStore.scan(k -> true)) {
+            if (tenant.getManagedCertificateArn() != null) {
+                references.add(new CertificateReference(tenant.getManagedCertificateArn(), tenant.getArn()));
             }
         }
         return references;
@@ -415,6 +511,72 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return parsed;
     }
 
+    // Event types accepted by AWS for each association kind. Lambda@Edge runs at all
+    // four points; CloudFront Functions only at the viewer edge.
+    private static final Set<String> LAMBDA_EVENT_TYPES = Set.of(
+            "viewer-request", "viewer-response", "origin-request", "origin-response");
+    private static final Set<String> FUNCTION_EVENT_TYPES = Set.of(
+            "viewer-request", "viewer-response");
+
+    static void validateLambdaFunctionAssociations(List<Map<String, Object>> associations) {
+        for (Map<String, Object> a : associations) {
+            if (associationText(a.get("LambdaFunctionARN")).isEmpty()) {
+                throw new AwsException("InvalidArgument",
+                        "The Lambda function association must include a LambdaFunctionARN.", 400);
+            }
+            if (!LAMBDA_EVENT_TYPES.contains(associationText(a.get("EventType")))) {
+                throw new AwsException("InvalidArgument",
+                        "The event type for the Lambda function association is not valid.", 400);
+            }
+        }
+    }
+
+    static void validateFunctionAssociations(List<Map<String, String>> associations) {
+        for (Map<String, String> a : associations) {
+            if (associationText(a.get("FunctionARN")).isEmpty()) {
+                throw new AwsException("InvalidArgument",
+                        "The CloudFront function association must include a FunctionARN.", 400);
+            }
+            if (!FUNCTION_EVENT_TYPES.contains(associationText(a.get("EventType")))) {
+                throw new AwsException("InvalidArgument",
+                        "The event type for the CloudFront function association is not valid.", 400);
+            }
+        }
+    }
+
+    /**
+     * Checks every behavior's edge associations, whichever way the configuration arrived: the API
+     * parser checks them as it reads the XML, and a CloudFormation stack reaches only this check.
+     */
+    private static void validateEdgeAssociations(DistributionConfig config) {
+        if (config == null) {
+            return;
+        }
+        DefaultCacheBehavior dflt = config.getDefaultCacheBehavior();
+        if (dflt != null) {
+            validateEdgeAssociations(dflt.getLambdaFunctionAssociations(), dflt.getFunctionAssociations());
+        }
+        if (config.getCacheBehaviors() != null) {
+            for (CacheBehavior behavior : config.getCacheBehaviors()) {
+                validateEdgeAssociations(behavior.getLambdaFunctionAssociations(), behavior.getFunctionAssociations());
+            }
+        }
+    }
+
+    private static void validateEdgeAssociations(List<Map<String, Object>> lambdaAssociations,
+                                                 List<Map<String, String>> functionAssociations) {
+        if (lambdaAssociations != null) {
+            validateLambdaFunctionAssociations(lambdaAssociations);
+        }
+        if (functionAssociations != null) {
+            validateFunctionAssociations(functionAssociations);
+        }
+    }
+
+    private static String associationText(Object value) {
+        return value == null ? "" : value.toString();
+    }
+
     /**
      * {@code ConnectionMode} is held to the enumeration its shape declares, {@code direct} or
      * {@code tenant-only}. The member has no code of its own, so a value outside the set reads as
@@ -430,6 +592,100 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (!CONNECTION_MODES.contains(config.getConnectionMode())) {
             throw new AwsException("InvalidArgument", "The ConnectionMode specified is not valid.", 400);
         }
+    }
+
+    /**
+     * The rules a distribution's tenant settings are held to beyond their shape, as AWS answers them. A standard
+     * distribution takes no {@code {{name}}} parameter in an origin path and no {@code TenantConfig}. A
+     * {@code tenant-only} one takes no {@code ForwardedValues} on any cache behavior, no parameter definition that
+     * is both required and given a default, and at most {@value #TENANT_PARAMETERS_PER_FIELD} parameters in an
+     * origin's domain name or path, each one a parameter its {@code TenantConfig} defines. {@code IsIPV6Enabled} is
+     * refused where the value is read, by {@link #refuseIpv6OnAMultiTenantDistribution}.
+     */
+    private static void validateTenantConfigRules(DistributionConfig config) {
+        if (config == null) {
+            return;
+        }
+        List<Origin> origins = config.getOrigins() == null ? List.of() : config.getOrigins();
+        if (!isTenantOnly(config)) {
+            if (origins.stream().anyMatch(origin -> !tenantParametersIn(origin.getOriginPath()).isEmpty())) {
+                throw new AwsException("InvalidArgument",
+                        "The parameter originPath contains one or more parameters that are not valid.", 400);
+            }
+            if (config.getTenantConfig() != null) {
+                throw new AwsException("InvalidArgument",
+                        "The parameter TenantConfig cannot be set for a direct distribution.", 400);
+            }
+            return;
+        }
+        boolean forwardedValues = config.getDefaultCacheBehavior() != null
+                && config.getDefaultCacheBehavior().getForwardedValues() != null
+                || config.getCacheBehaviors() != null && config.getCacheBehaviors().stream()
+                .anyMatch(behavior -> behavior.getForwardedValues() != null);
+        if (forwardedValues) {
+            throw fieldNotForMultiTenantDistribution("ForwardedValues");
+        }
+        Set<String> defined = new HashSet<>();
+        for (DistributionConfig.ParameterDefinition definition : parameterDefinitions(config)) {
+            DistributionConfig.StringSchema schema = stringSchema(definition);
+            if (schema != null && Boolean.TRUE.equals(schema.getRequired()) && schema.getDefaultValue() != null) {
+                throw new AwsException("InvalidArgument", "One or more parameter definition schemas aren't valid. "
+                        + "Review the parameters for the multi-tenant distribution and try again.", 400);
+            }
+            defined.add(definition.getName());
+        }
+        for (Origin origin : origins) {
+            for (String field : Arrays.asList(origin.getDomainName(), origin.getOriginPath())) {
+                List<String> parameters = tenantParametersIn(field);
+                if (parameters.size() > TENANT_PARAMETERS_PER_FIELD) {
+                    throw new AwsException("InvalidArgument", "Your request exceeds the maximum number of parameters "
+                            + "per field. Specify fewer parameters and try again.", 400);
+                }
+                if (!defined.containsAll(parameters)) {
+                    throw new AwsException("InvalidArgument", "A parameter in the DistributionConfig doesn't exist in "
+                            + "the ParameterDefinitions list. Remove the parameter and try again.", 400);
+                }
+            }
+        }
+    }
+
+    /** The string schema of a parameter definition, or null when it has none. */
+    private static DistributionConfig.StringSchema stringSchema(DistributionConfig.ParameterDefinition definition) {
+        return definition.getDefinition() == null ? null : definition.getDefinition().getStringSchema();
+    }
+
+    /** The parameter definitions of {@code config}'s {@code TenantConfig}; none when it has none. */
+    private static List<DistributionConfig.ParameterDefinition> parameterDefinitions(DistributionConfig config) {
+        List<DistributionConfig.ParameterDefinition> definitions = config == null || config.getTenantConfig() == null
+                ? null : config.getTenantConfig().getParameterDefinitions();
+        return definitions == null ? List.of() : definitions;
+    }
+
+    /**
+     * Refuses an {@code IsIPV6Enabled} of {@code true} that a request or a stack gives a {@code tenant-only}
+     * distribution, which takes its IPv6 setting from its connection group. It is checked where the value is read,
+     * since the stored flag defaults to true and so can't tell whether it was given.
+     *
+     * @param ipv6Enabled the value as given, or null when it wasn't
+     */
+    public static void refuseIpv6OnAMultiTenantDistribution(String connectionMode, String ipv6Enabled) {
+        if ("tenant-only".equals(connectionMode) && "true".equalsIgnoreCase(ipv6Enabled)) {
+            throw fieldNotForMultiTenantDistribution("IsIPV6Enabled");
+        }
+    }
+
+    /** AWS's refusal of a direct-distribution field on a multi-tenant one, naming the field. */
+    private static AwsException fieldNotForMultiTenantDistribution(String field) {
+        return new AwsException("InvalidArgument",
+                "You can't specify the " + field + " field for a multi-tenant distribution.", 400);
+    }
+
+    /** The name of each {@code {{name}}} parameter in {@code value}, in order; none for null. */
+    private static List<String> tenantParametersIn(String value) {
+        if (value == null || value.indexOf('{') < 0) {
+            return List.of();
+        }
+        return TENANT_PARAMETER_PLACEHOLDER.matcher(value).results().map(match -> match.group(1)).toList();
     }
 
     /**
@@ -839,8 +1095,10 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      * header. A distribution matches when the host equals its assigned CloudFront domain name
      * ({@code <id>.cloudfront.net}), one of its alternate domain names (CNAME aliases), or one of
      * the local delivery hostnames {@code <id>.cloudfront.localhost.floci.io} and
-     * {@code <id>.cloudfront.localhost}. Any port suffix is ignored and matching is
-     * case-insensitive. Returns {@code null} when nothing matches.
+     * {@code <id>.cloudfront.localhost}. A {@code tenant-only} distribution matches none of these: it is reached
+     * through its tenants' domains, where it answers as {@link #tenantView} describes. An exact name, an alias's or
+     * a tenant's, wins over a wildcard. Any port suffix is ignored and matching is case-insensitive. Returns
+     * {@code null} when nothing matches.
      */
     public Distribution findByHost(String host) {
         if (host == null || host.isBlank()) {
@@ -849,7 +1107,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         String hostname = stripPort(host);
         // Every request gets here once a distribution exists, so this lookup avoids copying strings.
         String rawPrefix = AccountAwareStorageBackend.rawKey(distStore.accountId(), "");
-        List<Distribution> distributions = distStore.scanRaw(rawKey -> rawKey.startsWith(rawPrefix));
+        List<Distribution> distributions = distStore.scanRaw(rawKey -> rawKey.startsWith(rawPrefix)).stream()
+                .filter(dist -> !isTenantOnly(dist.getConfig()))
+                .toList();
         for (Distribution dist : distributions) {
             if (hostname.equalsIgnoreCase(dist.getDomainName())) {
                 return dist;
@@ -870,6 +1130,12 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 return dist;
             }
         }
+        String tenantRawPrefix = AccountAwareStorageBackend.rawKey(tenantStore.accountId(), "");
+        List<DistributionTenant> tenants = tenantStore.isEmptyInAllAccounts() ? List.of()
+                : tenantStore.scanRaw(rawKey -> rawKey.startsWith(tenantRawPrefix));
+        if (tenants.stream().anyMatch(tenant -> containsIgnoreCase(tenant.getDomains(), hostname))) {
+            return tenantView(holderOf(hostname, tenants));
+        }
         Distribution best = null;
         int bestSpecificity = -1;
         for (Distribution dist : distributions) {
@@ -884,7 +1150,115 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 }
             }
         }
-        return best;
+        String bestTenantDomain = null;
+        for (DistributionTenant tenant : tenants) {
+            for (String domain : tenant.getDomains() == null ? List.<String>of() : tenant.getDomains()) {
+                if (wildcardAliasMatches(domain, hostname) && domain.length() > bestSpecificity) {
+                    bestTenantDomain = domain;
+                    bestSpecificity = domain.length();
+                }
+            }
+        }
+        return bestTenantDomain != null ? tenantView(holderOf(bestTenantDomain, tenants)) : best;
+    }
+
+    /**
+     * The tenant among {@code tenants} that holds {@code domain}, which at least one of them claims. A pending managed
+     * certificate may have issued since the tenants were read, so when a claimant awaits one the claim is settled the
+     * way GetDistributionTenantByDomain settles it, reading ACM; otherwise without the lock. Null when the claimants
+     * were deleted in between; any other failure, ACM's included, is the request's.
+     */
+    private DistributionTenant holderOf(String domain, List<DistributionTenant> tenants) {
+        List<DistributionTenant> claimants = tenants.stream()
+                .filter(tenant -> containsIgnoreCase(tenant.getDomains(), domain))
+                .toList();
+        if (claimants.stream().noneMatch(DistributionTenant::awaitsManagedCertificate)) {
+            return claimants.stream().min(TENANT_CLAIM_ORDER).orElse(null);
+        }
+        try {
+            return getDistributionTenantByDomain(domain);
+        } catch (AwsException e) {
+            if (!"EntityNotFound".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return null;
+        }
+    }
+
+    /**
+     * What a viewer request for one of {@code tenant}'s domains is served by: a copy of the tenant's multi-tenant
+     * distribution whose origins carry the tenant's parameters, the stored distribution left as it is. Each
+     * {@code {{name}}} in an origin's domain name and path takes the tenant's value, or the default the
+     * distribution's {@code TenantConfig} defines for a parameter the tenant leaves out. The copy is enabled only
+     * while the distribution, the tenant and its connection group all are (a disabled tenant "won't serve traffic").
+     * A domain that is inactive, the tenant's managed certificate still pending, is not served at all
+     * ({@code null}), as the Developer Guide has CloudFront not respond to viewer requests for it; nor is a tenant
+     * whose distribution isn't {@code tenant-only}.
+     */
+    private Distribution tenantView(DistributionTenant tenant) {
+        if (tenant == null || tenant.awaitsManagedCertificate()) {
+            return null;
+        }
+        Distribution parent = distStore.get(tenant.getDistributionId()).orElse(null);
+        if (parent == null || !isTenantOnly(parent.getConfig())) {
+            return null;
+        }
+        ConnectionGroup group = tenant.getConnectionGroupId() == null ? null
+                : connectionGroupStore.get(tenant.getConnectionGroupId()).orElse(null);
+        Distribution view = tenantViewMapper.convertValue(parent, Distribution.class);
+        DistributionConfig config = view.getConfig();
+        config.setEnabled(parent.getConfig().isEnabled() && !Boolean.FALSE.equals(tenant.getEnabled())
+                && (group == null || !Boolean.FALSE.equals(group.getEnabled())));
+        Map<String, String> values = tenantParameterValues(parent.getConfig(), tenant);
+        for (Origin origin : config.getOrigins() == null ? List.<Origin>of() : config.getOrigins()) {
+            origin.setDomainName(withTenantParameters(origin.getDomainName(), values));
+            origin.setOriginPath(withTenantParameters(origin.getOriginPath(), values));
+        }
+        // The distribution itself has no domain name; the tenant is reached through its connection group.
+        if (group != null && group.getRoutingEndpoint() != null) {
+            view.setDomainName(group.getRoutingEndpoint());
+        }
+        return view;
+    }
+
+    /** Each parameter's value for {@code tenant}: its own, or the default its distribution defines. */
+    private static Map<String, String> tenantParameterValues(DistributionConfig config, DistributionTenant tenant) {
+        Map<String, String> values = new LinkedHashMap<>();
+        for (DistributionConfig.ParameterDefinition definition : parameterDefinitions(config)) {
+            DistributionConfig.StringSchema schema = stringSchema(definition);
+            if (definition.getName() != null && schema != null && schema.getDefaultValue() != null) {
+                values.put(definition.getName(), schema.getDefaultValue());
+            }
+        }
+        if (tenant.getParameters() != null) {
+            values.putAll(tenant.getParameters());
+        }
+        return values;
+    }
+
+    /** {@code value} with each {@code {{name}}} that has a value replaced by it; one without a value stays. */
+    private static String withTenantParameters(String value, Map<String, String> values) {
+        if (value == null || value.indexOf('{') < 0) {
+            return value;
+        }
+        Matcher placeholder = TENANT_PARAMETER_PLACEHOLDER.matcher(value);
+        return placeholder.replaceAll(match -> Matcher.quoteReplacement(
+                values.getOrDefault(match.group(1), match.group())));
+    }
+
+    /**
+     * A distribution's domain name: {@code -} for a {@code tenant-only} one, and otherwise the one it has, or a new
+     * one on the create.
+     */
+    private String distributionDomainName(String id, DistributionConfig config, String current) {
+        if (isTenantOnly(config)) {
+            return TENANT_ONLY_DOMAIN_NAME;
+        }
+        return current == null ? domainNameFor(id) : current;
+    }
+
+    private static boolean isTenantOnly(DistributionConfig config) {
+        return config != null && "tenant-only".equals(config.getConnectionMode());
     }
 
     /**
@@ -1255,14 +1629,29 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                                                                     Map<String, String> parameters,
                                                                     String connectionGroupId,
                                                                     Boolean enabled) {
+        return createDistributionTenant(distributionId, name, domains, tags, customizations, parameters,
+                connectionGroupId, enabled, null);
+    }
+
+    /** @param managedCertificate the {@code ManagedCertificateRequest}, or null when the request has none */
+    public synchronized DistributionTenant createDistributionTenant(String distributionId, String name,
+                                                                    List<String> domains,
+                                                                    Map<String, String> tags,
+                                                                    TenantCustomizations customizations,
+                                                                    Map<String, String> parameters,
+                                                                    String connectionGroupId,
+                                                                    Boolean enabled,
+                                                                    ManagedCertificateRequest managedCertificate) {
         requireTenantName(name);
         requireTenantDomains(domains);
-        requireTenantOnlyDistribution(distributionId);
+        Distribution distribution = requireTenantOnlyDistribution(distributionId);
+        requireEnabledForANewTenant(distribution);
         String groupId = connectionGroupId == null || connectionGroupId.isBlank()
                 ? ensureDefaultConnectionGroup().getId()
                 : getConnectionGroup(connectionGroupId).getId();
-        validateTenantCustomizations(customizations);
+        validateTenantCustomizations(customizations, null);
         validateTenantParameters(parameters);
+        requireRequiredTenantParameters(distribution, parameters);
         for (DistributionTenant existing : tenantStore.scan(k -> true)) {
             if (name.equals(existing.getName())) {
                 throw new AwsException("EntityAlreadyExists",
@@ -1270,8 +1659,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             }
         }
         ensureTenantDomainsAvailable(domains, null);
+        List<String> certificateDomains = managedCertificateDomains(managedCertificate, domains, groupId);
         DistributionTenant tenant = new DistributionTenant();
-        String id = "dt_" + randomIdSuffix(24);
+        String id = "dt_" + randomIdSuffix(TENANT_ID_SUFFIX_LENGTH);
         tenant.setId(id);
         tenant.setArn(regionResolver.buildGlobalArn("cloudfront", "distribution-tenant/" + id));
         tenant.setName(name);
@@ -1285,10 +1675,18 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         tenant.setCreatedTime(Instant.now());
         tenant.setLastModifiedTime(tenant.getCreatedTime());
         tenant.setEtag("E" + randomIdSuffix(12));
-        if (tags != null && !tags.isEmpty()) {
-            tagStore.put(tenant.getArn(), new LinkedHashMap<>(tags));
+        Certificate certificate = requestManagedCertificate(managedCertificate, certificateDomains);
+        recordManagedCertificate(tenant, managedCertificate, certificate);
+        try {
+            if (tags != null && !tags.isEmpty()) {
+                tagStore.put(tenant.getArn(), new LinkedHashMap<>(tags));
+            }
+            tenantStore.put(id, tenant);
+        } catch (RuntimeException e) {
+            tagStore.delete(tenant.getArn());
+            releaseManagedCertificate(certificate, e);
+            throw e;
         }
-        tenantStore.put(id, tenant);
         return tenant;
     }
 
@@ -1320,15 +1718,367 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         throw tenantNotFound();
     }
 
-    public DistributionTenant getDistributionTenantByDomain(String domain) {
-        if (domain != null) {
-            for (DistributionTenant tenant : tenantStore.scan(k -> true)) {
-                if (containsIgnoreCase(tenant.getDomains(), domain)) {
-                    return tenant;
+    /**
+     * GetDistributionTenant: the tenant {@link #getDistributionTenant} finds, with its managed certificate's
+     * current status recorded first, so the ETag it answers is the one UpdateDistributionTenant takes.
+     */
+    public synchronized DistributionTenant readDistributionTenant(String identifier) {
+        DistributionTenant tenant = getDistributionTenant(identifier);
+        syncManagedCertificate(tenant);
+        return tenant;
+    }
+
+    /**
+     * GetManagedCertificateDetails for the tenant {@code identifier} names (its id, name or ARN). A tenant that
+     * never requested a managed certificate answers with no member set: they are all optional, and AWS's own
+     * checks poll until {@code CertificateStatus} appears.
+     */
+    public synchronized ManagedCertificateDetails getManagedCertificateDetails(String identifier) {
+        DistributionTenant tenant = getDistributionTenant(identifier);
+        if (tenant.getManagedCertificateArn() == null) {
+            return new ManagedCertificateDetails(null, null, null, List.of());
+        }
+        Certificate certificate = syncManagedCertificate(tenant);
+        List<ManagedCertificateDetails.ValidationTokenDetail> tokens = new ArrayList<>();
+        if (certificate != null && certificate.getDomainValidationOptions() != null) {
+            for (DomainValidation validation : certificate.getDomainValidationOptions()) {
+                if (validation.httpRedirect() != null) {
+                    tokens.add(new ManagedCertificateDetails.ValidationTokenDetail(validation.domainName(),
+                            validation.httpRedirect().redirectFrom(), validation.httpRedirect().redirectTo()));
                 }
             }
         }
-        throw tenantNotFound();
+        return new ManagedCertificateDetails(tenant.getManagedCertificateArn(), tenant.getManagedCertificateStatus(),
+                tenant.getManagedCertificateRequest() == null ? null
+                        : tenant.getManagedCertificateRequest().validationTokenHost(), tokens);
+    }
+
+    /**
+     * Records the managed certificate's current status on the tenant. AWS updates the tenant when that status
+     * changes ("use the latest value for the ETag"), so a change moves the tenant's ETag. Answers the certificate,
+     * or null when the tenant has none or it was deleted from ACM, which leaves the recorded status.
+     */
+    private Certificate syncManagedCertificate(DistributionTenant tenant) {
+        if (tenant.getManagedCertificateArn() == null || acm == null) {
+            return null;
+        }
+        Certificate certificate;
+        try {
+            certificate = acm.describeCertificate(tenant.getManagedCertificateArn(), certificateRegion());
+        } catch (AwsException e) {
+            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return null;
+        }
+        String status = managedCertificateStatus(certificate);
+        if (!status.equals(tenant.getManagedCertificateStatus())) {
+            tenant.setManagedCertificateStatus(status);
+            saveTenantChange(tenant);
+        }
+        return certificate;
+    }
+
+    /** ACM's status as CloudFront spells it, {@code PENDING_VALIDATION} as {@code pending-validation}. */
+    private static String managedCertificateStatus(Certificate certificate) {
+        return certificate.getStatus().name().toLowerCase(Locale.ROOT).replace('_', '-');
+    }
+
+    /** CloudFront's certificates live in its partition's global region, {@code us-east-1} in {@code aws}. */
+    private String certificateRegion() {
+        return AwsPartitions.byId(regionResolver.getPartition()).implicitGlobalRegion();
+    }
+
+    /**
+     * Checks a ManagedCertificateRequest and answers the domains its certificate covers: the tenant's domains, with
+     * {@code PrimaryDomainName} first. HTTP validation covers no wildcard domain, which the distribution's or the
+     * tenant's own certificate has to cover instead. With {@code ValidationTokenHost: cloudfront} CloudFront serves
+     * the token itself, so each covered domain has to point at the tenant's connection group already; AWS refuses
+     * one that does not and creates nothing. Null when there is no request.
+     */
+    private List<String> managedCertificateDomains(ManagedCertificateRequest request, List<String> domains,
+                                                   String connectionGroupId) {
+        if (request == null) {
+            return null;
+        }
+        if (acm == null) {
+            throw new AwsException("InvalidArgument", "Managed certificates are not available.", 400);
+        }
+        if (request.validationTokenHost() == null) {
+            throw new AwsException("InvalidArgument",
+                    "The ManagedCertificateRequest ValidationTokenHost must be specified.", 400);
+        }
+        if (!VALIDATION_TOKEN_HOSTS.contains(request.validationTokenHost())) {
+            throw new AwsException("InvalidArgument",
+                    "The ManagedCertificateRequest ValidationTokenHost is not valid.", 400);
+        }
+        if (request.certificateTransparencyLoggingPreference() != null
+                && !TRANSPARENCY_LOGGING_PREFERENCES.contains(request.certificateTransparencyLoggingPreference())) {
+            throw new AwsException("InvalidArgument",
+                    "The ManagedCertificateRequest CertificateTransparencyLoggingPreference is not valid.", 400);
+        }
+        List<String> covered = new ArrayList<>();
+        for (String domain : domains) {
+            if (!domain.startsWith("*.") && covered.stream().noneMatch(domain::equalsIgnoreCase)) {
+                covered.add(domain);
+            }
+        }
+        if (request.primaryDomainName() != null) {
+            String primary = covered.stream().filter(request.primaryDomainName()::equalsIgnoreCase).findFirst()
+                    .orElseThrow(() -> new AwsException("InvalidArgument", "The ManagedCertificateRequest "
+                            + "PrimaryDomainName must be one of the distribution tenant's domains.", 400));
+            covered.remove(primary);
+            covered.addFirst(primary);
+        }
+        if (covered.isEmpty()) {
+            throw new AwsException("InvalidArgument", "A managed certificate can't cover a wildcard domain.", 400);
+        }
+        if ("cloudfront".equals(request.validationTokenHost())) {
+            String routingEndpoint = getConnectionGroup(connectionGroupId).getRoutingEndpoint();
+            for (String domain : covered) {
+                if (!pointsAt(domain, routingEndpoint)) {
+                    throw new AwsException("InvalidArgument", UNVERIFIED_DOMAIN, 400);
+                }
+            }
+        }
+        return covered;
+    }
+
+    /** Requests the certificate {@code request} asks for over {@code covered}; null when there is no request. */
+    private Certificate requestManagedCertificate(ManagedCertificateRequest request, List<String> covered) {
+        if (request == null) {
+            return null;
+        }
+        String preference = request.certificateTransparencyLoggingPreference() == null ? "ENABLED"
+                : request.certificateTransparencyLoggingPreference().toUpperCase(Locale.ROOT);
+        return acm.requestCloudFrontManagedCertificate(covered.getFirst(), covered.subList(1, covered.size()),
+                preference, certificateRegion());
+    }
+
+    private static void recordManagedCertificate(DistributionTenant tenant, ManagedCertificateRequest request,
+                                                 Certificate certificate) {
+        if (certificate == null) {
+            return;
+        }
+        tenant.setManagedCertificateArn(certificate.getArn());
+        tenant.setManagedCertificateRequest(request);
+        tenant.setManagedCertificateStatus(managedCertificateStatus(certificate));
+    }
+
+    /** Deletes a certificate requested for a tenant change that could not be stored, so no tenant-less one stays. */
+    private void releaseManagedCertificate(Certificate certificate, RuntimeException failure) {
+        if (certificate == null) {
+            return;
+        }
+        try {
+            acm.deleteCertificate(certificate.getArn(), certificateRegion());
+        } catch (RuntimeException e) {
+            failure.addSuppressed(e);
+        }
+    }
+
+    /** Whether a CNAME of {@code domain} in Floci's public Route 53 DNS names {@code target}, a {@link #dnsName}. */
+    private boolean cnameNames(String domain, String target) {
+        return route53.publicRecordSets(domain, "CNAME").stream()
+                .anyMatch(cname -> recordValues(cname).contains(target));
+    }
+
+    /**
+     * Whether {@code domain}'s public DNS in Floci's Route 53 points at {@code routingEndpoint}, by the records the
+     * CloudFront Developer Guide lists: a CNAME of the domain naming the endpoint, or a TXT record naming it, at
+     * {@code _cf-challenge.<domain>} or at the name the domain's type takes ({@code _www.example.com} for a
+     * subdomain, {@code _.example.com} for a zone apex, {@code _*.example.com} for a wildcard).
+     */
+    private boolean pointsAt(String domain, String routingEndpoint) {
+        if (route53 == null || routingEndpoint == null) {
+            return false;
+        }
+        String target = dnsName(routingEndpoint);
+        if (cnameNames(domain, target)) {
+            return true;
+        }
+        String typed = route53.isPublicZoneApex(domain) ? "_." + domain : "_" + domain;
+        for (String name : List.of("_cf-challenge." + domain, typed)) {
+            for (ResourceRecordSet txt : route53.publicRecordSets(name, "TXT")) {
+                if (recordValues(txt).contains(target)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** A record set's values as DNS names: unquoted, lower-cased, without the trailing dot. */
+    private static Set<String> recordValues(ResourceRecordSet set) {
+        Set<String> values = new HashSet<>();
+        if (set.getRecords() != null) {
+            for (ResourceRecord record : set.getRecords()) {
+                if (record.getValue() != null) {
+                    values.add(dnsName(record.getValue().replace("\"", "")));
+                }
+            }
+        }
+        return values;
+    }
+
+    private static String dnsName(String name) {
+        String trimmed = name.strip().toLowerCase(Locale.ROOT);
+        return trimmed.endsWith(".") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
+    }
+
+    /**
+     * VerifyDnsConfiguration: whether {@code domain}, or each of the tenant's domains when it is null, points at the
+     * routing endpoint of the tenant's connection group in Floci's public Route 53 DNS. A CNAME naming the endpoint,
+     * or an A or AAAA alias record targeting it, is {@code valid-configuration}. Any other answer of the zone Floci's
+     * DNS server is authoritative for, a missing record included, is {@code invalid-configuration}. A name no zone
+     * answers for is {@code unknown-configuration}, which is what AWS answers for a domain no DNS knows.
+     */
+    public List<DnsConfiguration> verifyDnsConfiguration(String identifier, String domain) {
+        DistributionTenant tenant = getDistributionTenant(identifier);
+        List<String> verified = tenant.getDomains() == null ? List.of() : tenant.getDomains();
+        if (domain != null) {
+            verified = verified.stream().filter(held -> held.equalsIgnoreCase(domain)).toList();
+            if (verified.isEmpty()) {
+                throw new AwsException("InvalidArgument", DOMAIN_NOT_ON_TENANT, 400);
+            }
+        }
+        String routingEndpoint = getConnectionGroup(tenant.getConnectionGroupId()).getRoutingEndpoint();
+        return verified.stream().map(name -> dnsConfiguration(name, routingEndpoint)).toList();
+    }
+
+    private DnsConfiguration dnsConfiguration(String domain, String routingEndpoint) {
+        if (route53 == null || routingEndpoint == null || !route53.hasAuthoritativePublicZone(domain)) {
+            return new DnsConfiguration(domain, "unknown-configuration", DNS_UNKNOWN_REASON);
+        }
+        String target = dnsName(routingEndpoint);
+        boolean routed = cnameNames(domain, target);
+        for (String type : List.of("A", "AAAA")) {
+            for (ResourceRecordSet alias : route53.publicRecordSets(domain, type)) {
+                routed |= alias.getAliasTarget() != null && alias.getAliasTarget().getDnsName() != null
+                        && dnsName(alias.getAliasTarget().getDnsName()).equals(target);
+            }
+        }
+        return routed ? new DnsConfiguration(domain, "valid-configuration", null)
+                : new DnsConfiguration(domain, "invalid-configuration", DNS_INVALID_REASON);
+    }
+
+    /**
+     * ListDomainConflicts: the distribution aliases and tenant domains, in every account of the validation resource's
+     * partition, that overlap {@code domain}: the same name, a wildcard that covers it, or a name its wildcard covers.
+     * Exactly one validation resource is named, and it must carry a certificate (its own, its distribution's or an
+     * issued managed one), which AWS checks before the domain. IDs and account IDs come back with their first half
+     * hidden, as AWS shows them.
+     */
+    public synchronized List<DomainConflict> listDomainConflicts(String domain, String distributionId,
+                                                                 String tenantId, String marker, int maxItems) {
+        if ((distributionId == null) == (tenantId == null)) {
+            throw new AwsException("InvalidArgument", "An argument is invalid.", 400);
+        }
+        String partition;
+        boolean certified;
+        if (tenantId != null) {
+            DistributionTenant tenant = getDistributionTenant(tenantId);
+            partition = partitionOf(tenant.getArn());
+            certified = tenantHasCertificate(tenant);
+        } else {
+            Distribution distribution = distStore.get(distributionId).orElseThrow(() ->
+                    new AwsException("EntityNotFound", "The specified distribution does not exist.", 404));
+            partition = partitionOf(distribution.getArn());
+            certified = distributionHasCertificate(distribution);
+        }
+        if (!certified) {
+            throw new AwsException("InvalidArgument", NO_CERTIFICATE, 400);
+        }
+        if (domain == null || domain.isBlank()) {
+            throw new AwsException("InvalidArgument", "The Domain specified is not valid.", 400);
+        }
+        List<DomainConflict> conflicts = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<Distribution> entry : distStore.scanAllAccountEntries(k -> true)) {
+            if (!partition.equals(partitionOf(entry.value().getArn()))) {
+                continue;
+            }
+            DistributionConfig config = entry.value().getConfig();
+            for (String alias : config == null || config.getAliases() == null ? List.<String>of()
+                    : config.getAliases()) {
+                if (domainsOverlap(domain, alias)) {
+                    conflicts.add(new DomainConflict(alias, "distribution", entry.value().getId(), entry.accountId()));
+                }
+            }
+        }
+        for (AccountAwareStorageBackend.AccountEntry<DistributionTenant> entry
+                : tenantStore.scanAllAccountEntries(k -> true)) {
+            if (!partition.equals(partitionOf(entry.value().getArn()))) {
+                continue;
+            }
+            List<String> domains = entry.value().getDomains();
+            for (String held : domains == null ? List.<String>of() : domains) {
+                if (domainsOverlap(domain, held)) {
+                    conflicts.add(new DomainConflict(held, "distribution-tenant", entry.value().getId(),
+                            entry.accountId()));
+                }
+            }
+        }
+        conflicts.sort(Comparator.comparing(DomainConflict::domain, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(DomainConflict::resourceType)
+                .thenComparing(DomainConflict::resourceId)
+                .thenComparing(DomainConflict::accountId));
+        List<DomainConflict> shown = conflicts.stream()
+                .map(conflict -> new DomainConflict(conflict.domain(), conflict.resourceType(),
+                        halfHidden(conflict.resourceId()), halfHidden(conflict.accountId())))
+                .toList();
+        return paginate(shown, marker, maxItems, DomainConflict::marker);
+    }
+
+    /** The partition a stored resource was created in, read from its ARN, or the request's for a record without one. */
+    private String partitionOf(String arn) {
+        return AwsArnUtils.partitionOrDefault(arn, regionResolver.getPartition());
+    }
+
+    private boolean tenantHasCertificate(DistributionTenant tenant) {
+        syncManagedCertificate(tenant);
+        if (tenant.getCustomizations() != null && tenant.getCustomizations().getCertificateArn() != null) {
+            return true;
+        }
+        // A pending managed certificate does not count yet: AWS refused a tenant holding only that.
+        if (tenant.getManagedCertificateArn() != null && "issued".equals(tenant.getManagedCertificateStatus())) {
+            return true;
+        }
+        return distributionHasCertificate(distStore.get(tenant.getDistributionId()).orElse(null));
+    }
+
+    /**
+     * Whether a distribution names a certificate of its own. The default CloudFront certificate doesn't count: AWS
+     * refused a distribution created without a {@code ViewerCertificate}, which is on that certificate.
+     */
+    private static boolean distributionHasCertificate(Distribution distribution) {
+        return distribution != null && (acmCertificateArn(distribution.getConfig()) != null
+                || iamCertificateId(distribution.getConfig()) != null);
+    }
+
+    /** Whether two domains claim a name in common: equal, or one a wildcard that covers the other. */
+    private static boolean domainsOverlap(String asked, String held) {
+        return asked.equalsIgnoreCase(held) || wildcardAliasMatches(held, asked) || wildcardAliasMatches(asked, held);
+    }
+
+    /** {@code value} with its first half hidden, the way ListDomainConflicts shows resource and account IDs. */
+    private static String halfHidden(String value) {
+        int hidden = value.length() / 2;
+        return "*".repeat(hidden) + value.substring(hidden);
+    }
+
+    /** The tenant holding {@code domain}, in {@link #TENANT_CLAIM_ORDER} when more than one claims it. */
+    public synchronized DistributionTenant getDistributionTenantByDomain(String domain) {
+        if (domain == null) {
+            throw tenantNotFound();
+        }
+        List<DistributionTenant> claimants = new ArrayList<>();
+        for (DistributionTenant tenant : tenantStore.scan(k -> true)) {
+            if (containsIgnoreCase(tenant.getDomains(), domain)) {
+                syncManagedCertificate(tenant);
+                claimants.add(tenant);
+            }
+        }
+        return claimants.stream().min(TENANT_CLAIM_ORDER).orElseThrow(CloudFrontService::tenantNotFound);
     }
 
     /**
@@ -1343,8 +2093,25 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                                                                     Map<String, String> parameters,
                                                                     String connectionGroupId,
                                                                     Boolean enabled) {
+        return updateDistributionTenant(id, ifMatch, distributionId, domains, customizations, parameters,
+                connectionGroupId, enabled, null);
+    }
+
+    /**
+     * @param managedCertificate a {@code ManagedCertificateRequest}, which requests a new certificate for the
+     *                           tenant's domains as they stand after the update; null keeps the current one
+     */
+    public synchronized DistributionTenant updateDistributionTenant(String id, String ifMatch,
+                                                                    String distributionId,
+                                                                    List<String> domains,
+                                                                    TenantCustomizations customizations,
+                                                                    Map<String, String> parameters,
+                                                                    String connectionGroupId,
+                                                                    Boolean enabled,
+                                                                    ManagedCertificateRequest managedCertificate) {
         requireIfMatch(ifMatch);
         DistributionTenant tenant = requireDistributionTenant(id);
+        syncManagedCertificate(tenant);
         if (!tenant.getEtag().equals(ifMatch)) {
             throw new AwsException("PreconditionFailed",
                     "The specified If-Match didn't match the ETag header.", 412);
@@ -1353,13 +2120,27 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             requireTenantDomains(domains);
             ensureTenantDomainsAvailable(domains, id);
         }
+        Distribution distribution;
         if (distributionId != null && !distributionId.isBlank()) {
-            requireTenantOnlyDistribution(distributionId);
+            distribution = requireTenantOnlyDistribution(distributionId);
+            // Naming the distribution the tenant already has, as a stack's update does, moves nothing.
+            if (!distributionId.equals(tenant.getDistributionId())) {
+                requireEnabledForANewTenant(distribution);
+            }
+        } else {
+            distribution = distStore.get(tenant.getDistributionId()).orElse(null);
         }
         String groupId = connectionGroupId == null || connectionGroupId.isBlank() ? null
                 : getConnectionGroup(connectionGroupId).getId();
-        validateTenantCustomizations(customizations);
+        validateTenantCustomizations(customizations,
+                tenant.getCustomizations() == null ? null : tenant.getCustomizations().getWebAclArn());
         validateTenantParameters(parameters);
+        requireRequiredTenantParameters(distribution, parameters != null ? parameters : tenant.getParameters());
+        List<String> certificateDomains = managedCertificateDomains(managedCertificate,
+                domains != null ? domains : tenant.getDomains(),
+                groupId != null ? groupId : tenant.getConnectionGroupId());
+        // ACM may still refuse the request, so it goes before the first change to the stored tenant.
+        Certificate certificate = requestManagedCertificate(managedCertificate, certificateDomains);
         if (distributionId != null && !distributionId.isBlank()) {
             tenant.setDistributionId(distributionId);
         }
@@ -1378,29 +2159,118 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (enabled != null) {
             tenant.setEnabled(enabled);
         }
-        tenant.setLastModifiedTime(Instant.now());
-        tenant.setEtag("E" + randomIdSuffix(12));
-        tenantStore.put(id, tenant);
-        return tenant;
+        String priorArn = tenant.getManagedCertificateArn();
+        ManagedCertificateRequest priorRequest = tenant.getManagedCertificateRequest();
+        String priorStatus = tenant.getManagedCertificateStatus();
+        recordManagedCertificate(tenant, managedCertificate, certificate);
+        try {
+            return saveTenantChange(tenant);
+        } catch (RuntimeException e) {
+            if (certificate != null) {
+                // The tenant must stop naming the certificate first, or ACM refuses the delete as in use.
+                tenant.setManagedCertificateArn(priorArn);
+                tenant.setManagedCertificateRequest(priorRequest);
+                tenant.setManagedCertificateStatus(priorStatus);
+                releaseManagedCertificate(certificate, e);
+            }
+            throw e;
+        }
     }
 
     public synchronized void deleteDistributionTenant(String id, String ifMatch) {
-        requireIfMatch(ifMatch);
-        DistributionTenant tenant = requireDistributionTenant(id);
-        if (!tenant.getEtag().equals(ifMatch)) {
-            throw new AwsException("PreconditionFailed",
-                    "Your request is missing requirements for this operation. Update your request and try again.",
-                    412);
-        }
+        DistributionTenant tenant = requireTenantForWrite(id, ifMatch);
         if (Boolean.TRUE.equals(tenant.getEnabled())) {
             throw new AwsException("ResourceNotDisabled",
                     "You must disable the distribution tenant before you can delete it.", 409);
         }
         tenantStore.delete(id);
+        tenantInvalidationStore.delete(id);
         tagStore.delete(tenant.getArn());
     }
 
-    public List<DistributionTenant> listDistributionTenants(String marker, int maxItems,
+    /**
+     * Sets {@code webAclArn} as the tenant's web ACL override, which GetDistributionTenant then reads back as
+     * {@code Customizations.WebAcl}. The checks run in the order AWS answers them: the Id's shape, the If-Match
+     * header, the tenant, its ETag, then the web ACL.
+     */
+    public synchronized DistributionTenant associateDistributionTenantWebAcl(String id, String webAclArn,
+                                                                             String ifMatch) {
+        DistributionTenant tenant = requireTenantForWrite(id, ifMatch);
+        requireValidWebAcl(webAclArn);
+        TenantCustomizations customizations = tenant.getCustomizations() == null
+                ? new TenantCustomizations() : tenant.getCustomizations();
+        customizations.setWebAclAction("override");
+        customizations.setWebAclArn(webAclArn);
+        tenant.setCustomizations(customizations);
+        return saveTenantChange(tenant);
+    }
+
+    /**
+     * Removes the tenant's web ACL override. A tenant with no web ACL is left as it is and the call still
+     * succeeds, as AWS answers it; a {@code disable} customization names no web ACL, so it stays.
+     */
+    public synchronized DistributionTenant disassociateDistributionTenantWebAcl(String id, String ifMatch) {
+        DistributionTenant tenant = requireTenantForWrite(id, ifMatch);
+        TenantCustomizations customizations = tenant.getCustomizations();
+        if (customizations == null || customizations.getWebAclArn() == null) {
+            return tenant;
+        }
+        customizations.setWebAclAction(null);
+        customizations.setWebAclArn(null);
+        tenant.setCustomizations(customizations.isEmpty() ? null : customizations);
+        return saveTenantChange(tenant);
+    }
+
+    private DistributionTenant saveTenantChange(DistributionTenant tenant) {
+        tenant.setLastModifiedTime(Instant.now());
+        tenant.setEtag("E" + randomIdSuffix(12));
+        tenantStore.put(tenant.getId(), tenant);
+        return tenant;
+    }
+
+    /**
+     * The tenant a write guarded by If-Match acts on, checked in the order AWS answers Delete and the web ACL
+     * calls.
+     */
+    private DistributionTenant requireTenantForWrite(String id, String ifMatch) {
+        requireTenantIdFormat(id);
+        requireIfMatch(ifMatch);
+        DistributionTenant tenant = requireDistributionTenant(id);
+        syncManagedCertificate(tenant);
+        if (!tenant.getEtag().equals(ifMatch)) {
+            throw new AwsException("PreconditionFailed",
+                    "Your request is missing requirements for this operation. Update your request and try again.",
+                    412);
+        }
+        return tenant;
+    }
+
+    private void requireTenantIdFormat(String id) {
+        if (!wellFormedOrStoredTenantId(id)) {
+            throw new AwsException("InvalidArgument", "Id format is invalid", 400);
+        }
+    }
+
+    /**
+     * Whether {@code id} has the shape of a tenant Id, or names a tenant stored before Floci issued Ids of that
+     * shape, which stays reachable.
+     */
+    private boolean wellFormedOrStoredTenantId(String id) {
+        return id != null && (TENANT_ID.matcher(id).matches() || tenantStore.get(id).isPresent());
+    }
+
+    /**
+     * A web ACL a tenant uses must be a {@code CLOUDFRONT}-scope web ACL of the account that exists. AWS refuses
+     * any other ARN, a {@code REGIONAL} web ACL's included, with InvalidArgument.
+     */
+    private void requireValidWebAcl(String webAclArn) {
+        if (webAclArn == null || webAclArn.isBlank()
+                || wafV2 != null && !wafV2.cloudFrontWebAclExists(webAclArn)) {
+            throw new AwsException("InvalidArgument", INVALID_WEB_ACL, 400);
+        }
+    }
+
+    public synchronized List<DistributionTenant> listDistributionTenants(String marker, int maxItems,
                                                             String distributionIdFilter,
                                                             String connectionGroupIdFilter) {
         List<DistributionTenant> all = new ArrayList<>(tenantStore.scan(k -> true));
@@ -1409,11 +2279,11 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         all.removeIf(tenant -> connectionGroupIdFilter != null
                 && !connectionGroupIdFilter.equals(tenant.getConnectionGroupId()));
         all.sort((a, b) -> a.getName().compareTo(b.getName()));
-        return paginate(all, marker, maxItems, DistributionTenant::getName);
+        return syncManagedCertificates(paginate(all, marker, maxItems, DistributionTenant::getName));
     }
 
     /** AWS: "You must specify either the CertificateArn parameter or WebACLArn parameter, but not both". */
-    public List<DistributionTenant> listDistributionTenantsByCustomization(String marker, int maxItems,
+    public synchronized List<DistributionTenant> listDistributionTenantsByCustomization(String marker, int maxItems,
                                                                            String webAclArn,
                                                                            String certificateArn) {
         boolean byWebAcl = webAclArn != null && !webAclArn.isBlank();
@@ -1432,7 +2302,13 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                     : !certificateArn.equals(customizations.getCertificateArn());
         });
         all.sort((a, b) -> a.getName().compareTo(b.getName()));
-        return paginate(all, marker, maxItems, DistributionTenant::getName);
+        return syncManagedCertificates(paginate(all, marker, maxItems, DistributionTenant::getName));
+    }
+
+    /** A page of tenants, each with its managed certificate's current status recorded. */
+    private List<DistributionTenant> syncManagedCertificates(List<DistributionTenant> page) {
+        page.forEach(this::syncManagedCertificate);
+        return page;
     }
 
     private DistributionTenant requireDistributionTenant(String id) {
@@ -1452,7 +2328,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
      * The API declares no code for a standard distribution, so Floci reads it as
      * {@code InvalidArgument}; a distribution that does not exist is {@code EntityNotFound}.
      */
-    private void requireTenantOnlyDistribution(String distributionId) {
+    private Distribution requireTenantOnlyDistribution(String distributionId) {
         Distribution dist = distributionId == null || distributionId.isBlank() ? null
                 : distStore.get(distributionId).orElse(null);
         if (dist == null) {
@@ -1461,6 +2337,33 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (!"tenant-only".equals(effectiveConnectionMode(dist))) {
             throw new AwsException("InvalidArgument",
                     "The distribution " + distributionId + " is not a multi-tenant distribution.", 400);
+        }
+        return dist;
+    }
+
+    /**
+     * A disabled distribution takes no new tenant until it is enabled: AWS answers {@code InvalidAssociation} before
+     * it looks at the tenant's parameters. A tenant it already has keeps it, and can still be updated.
+     */
+    private static void requireEnabledForANewTenant(Distribution distribution) {
+        if (!distribution.getConfig().isEnabled()) {
+            throw new AwsException("InvalidAssociation", "The specified multi-tenant distribution is disabled.", 409);
+        }
+    }
+
+    /**
+     * A tenant gives a value for each parameter its distribution's {@code TenantConfig} marks required, as AWS
+     * refuses a tenant that leaves one out. On an update the check reads the tenant as the update leaves it.
+     */
+    private static void requireRequiredTenantParameters(Distribution distribution, Map<String, String> parameters) {
+        for (DistributionConfig.ParameterDefinition definition
+                : parameterDefinitions(distribution == null ? null : distribution.getConfig())) {
+            DistributionConfig.StringSchema schema = stringSchema(definition);
+            if (schema != null && Boolean.TRUE.equals(schema.getRequired())
+                    && (parameters == null || !parameters.containsKey(definition.getName()))) {
+                throw new AwsException("InvalidArgument", "A parameter referenced in the multi-tenant distribution "
+                        + "configuration is missing. Specify the parameter and try again.", 400);
+            }
         }
     }
 
@@ -1493,7 +2396,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     /** A domain belongs to one tenant or one distribution alias; the check is case-insensitive. */
     private void ensureTenantDomainsAvailable(List<String> domains, String currentTenantId) {
         for (String domain : domains) {
-            if (tenantHoldsDomain(domain, currentTenantId)) {
+            if (tenantHoldsDomain(domain, currentTenantId, false)) {
                 throw domainTaken();
             }
         }
@@ -1510,12 +2413,23 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     }
 
     private boolean tenantHoldsDomain(String domain) {
-        return tenantHoldsDomain(domain, null);
+        return tenantHoldsDomain(domain, null, true);
     }
 
-    private boolean tenantHoldsDomain(String domain, String exceptTenantId) {
+    /**
+     * @param pendingClaimsHold whether a tenant whose managed certificate is not issued yet holds its domains. Against
+     *                          another tenant it does not: AWS lets a second tenant claim such a domain too.
+     */
+    private boolean tenantHoldsDomain(String domain, String exceptTenantId, boolean pendingClaimsHold) {
         for (DistributionTenant tenant : tenantStore.scan(k -> true)) {
-            if (!tenant.getId().equals(exceptTenantId) && containsIgnoreCase(tenant.getDomains(), domain)) {
+            if (tenant.getId().equals(exceptTenantId) || !containsIgnoreCase(tenant.getDomains(), domain)) {
+                continue;
+            }
+            if (pendingClaimsHold) {
+                return true;
+            }
+            syncManagedCertificate(tenant);
+            if (!tenant.awaitsManagedCertificate()) {
                 return true;
             }
         }
@@ -1539,7 +2453,11 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         return false;
     }
 
-    private static void validateTenantCustomizations(TenantCustomizations customizations) {
+    /**
+     * {@code keptWebAclArn} is the web ACL the tenant already uses, which is not checked again: WAFv2 lets that web
+     * ACL be deleted, and an update that sends the stored customizations back unchanged still goes through.
+     */
+    private void validateTenantCustomizations(TenantCustomizations customizations, String keptWebAclArn) {
         if (customizations == null) {
             return;
         }
@@ -1549,6 +2467,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         if (customizations.getWebAclAction() != null
                 && !TENANT_WEB_ACL_ACTIONS.contains(customizations.getWebAclAction())) {
             throw new AwsException("InvalidArgument", "The WebAcl Action specified is not valid.", 400);
+        }
+        if (customizations.getWebAclArn() != null && !customizations.getWebAclArn().equals(keptWebAclArn)) {
+            requireValidWebAcl(customizations.getWebAclArn());
         }
         if (customizations.getGeoRestrictionType() != null
                 && !TENANT_GEO_RESTRICTION_TYPES.contains(customizations.getGeoRestrictionType())) {
@@ -1574,13 +2495,31 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     public synchronized Invalidation createInvalidation(String distributionId, Invalidation inv) {
         getDistribution(distributionId);
+        return appendInvalidation(invalidationStore, distributionId, inv);
+    }
+
+    /**
+     * Records {@code inv} under {@code key}, unless the key already holds a batch with its CallerReference. AWS
+     * answers a replay of the same paths with the original invalidation, and the reference with other paths with
+     * InvalidArgument; a reference is only compared within one distribution or tenant.
+     */
+    private static Invalidation appendInvalidation(StorageBackend<String, List<Invalidation>> store, String key,
+                                                   Invalidation inv) {
+        for (Invalidation existing : store.get(key).orElse(List.of())) {
+            if (Objects.equals(existing.getCallerReference(), inv.getCallerReference())) {
+                if (pathSet(existing).equals(pathSet(inv))) {
+                    return existing;
+                }
+                throw new AwsException("InvalidArgument", "Your request contains a caller reference that was used "
+                        + "for a previous invalidation batch for the same distribution.", 400);
+            }
+        }
         inv.setId(generateInvalidationId());
         inv.setStatus("Completed");
         inv.setCreateTime(Instant.now());
-        List<Invalidation> list = new ArrayList<>(
-                invalidationStore.get(distributionId).orElse(new ArrayList<>()));
+        List<Invalidation> list = new ArrayList<>(store.get(key).orElse(new ArrayList<>()));
         list.add(inv);
-        invalidationStore.put(distributionId, list);
+        store.put(key, list);
         return inv;
     }
 
@@ -1598,6 +2537,48 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         getDistribution(distributionId);
         List<Invalidation> all = new ArrayList<>(
                 invalidationStore.get(distributionId).orElse(List.of()));
+        return paginate(all, marker, maxItems, Invalidation::getId);
+    }
+
+    // ── Distribution tenant invalidations ─────────────────────────────────────
+
+    private static Set<String> pathSet(Invalidation inv) {
+        return inv.getPaths() == null ? Set.of() : new HashSet<>(inv.getPaths());
+    }
+
+    /**
+     * Checks in the order AWS answers: the tenant Id format, then the batch {@code readBatch} parses, then whether
+     * the tenant exists.
+     */
+    public synchronized Invalidation createInvalidationForDistributionTenant(String tenantId,
+                                                                             Supplier<Invalidation> readBatch) {
+        requireTenantIdFormat(tenantId);
+        Invalidation inv = readBatch.get();
+        requireDistributionTenant(tenantId);
+        return appendInvalidation(tenantInvalidationStore, tenantId, inv);
+    }
+
+    /**
+     * AWS answers an Id not shaped like a tenant's, and an invalidation the tenant does not have, with
+     * EntityNotFound, as recorded GetInvalidationForDistributionTenant answers show.
+     */
+    public Invalidation getInvalidationForDistributionTenant(String tenantId, String invId) {
+        if (!wellFormedOrStoredTenantId(tenantId)) {
+            throw new AwsException("EntityNotFound", "DistributionTenantId format is invalid", 404);
+        }
+        requireDistributionTenant(tenantId);
+        return tenantInvalidationStore.get(tenantId).orElse(List.of()).stream()
+                .filter(i -> i.getId().equals(invId))
+                .findFirst()
+                .orElseThrow(() -> new AwsException("EntityNotFound",
+                        "The specified invalidation does not exist.", 404));
+    }
+
+    /** The tenant's invalidations, most recent first, the order AWS lists them in. */
+    public List<Invalidation> listInvalidationsForDistributionTenant(String tenantId, String marker, int maxItems) {
+        requireDistributionTenant(tenantId);
+        List<Invalidation> all = new ArrayList<>(
+                tenantInvalidationStore.get(tenantId).orElse(List.of()).reversed());
         return paginate(all, marker, maxItems, Invalidation::getId);
     }
 
@@ -1621,8 +2602,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized CachePolicy updateCachePolicy(String id, String ifMatch, CachePolicy updated) {
         CachePolicy existing = getCachePolicy(id);
         if (isManagedCachePolicy(id)) {
-            throw new AwsException("IllegalUpdate",
-                    "AWS managed cache policies cannot be updated.", 400);
+            throw CloudFrontErrors.illegalPolicyUpdate();
         }
         if (!existing.getEtag().equals(ifMatch)) {
             throw new AwsException("InvalidIfMatchVersion",
@@ -1638,8 +2618,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized void deleteCachePolicy(String id, String ifMatch) {
         CachePolicy existing = getCachePolicy(id);
         if (isManagedCachePolicy(id)) {
-            throw new AwsException("IllegalDelete",
-                    "AWS managed cache policies cannot be deleted.", 400);
+            throw CloudFrontErrors.illegalPolicyDelete();
         }
         if (!existing.getEtag().equals(ifMatch)) {
             throw new AwsException("InvalidIfMatchVersion",
@@ -1693,8 +2672,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                                                                        OriginRequestPolicy updated) {
         OriginRequestPolicy existing = getOriginRequestPolicy(id);
         if (isManagedOriginRequestPolicy(id)) {
-            throw new AwsException("IllegalUpdate",
-                    "AWS managed origin request policies cannot be updated.", 400);
+            throw CloudFrontErrors.illegalPolicyUpdate();
         }
         if (!existing.getEtag().equals(ifMatch)) {
             throw new AwsException("InvalidIfMatchVersion",
@@ -1710,8 +2688,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public synchronized void deleteOriginRequestPolicy(String id, String ifMatch) {
         OriginRequestPolicy existing = getOriginRequestPolicy(id);
         if (isManagedOriginRequestPolicy(id)) {
-            throw new AwsException("IllegalDelete",
-                    "AWS managed origin request policies cannot be deleted.", 400);
+            throw CloudFrontErrors.illegalPolicyDelete();
         }
         if (!existing.getEtag().equals(ifMatch)) {
             throw new AwsException("InvalidIfMatchVersion",
@@ -1763,8 +2740,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     public ResponseHeadersPolicy getResponseHeadersPolicy(String id) {
         return rhpStore.get(id)
                 .or(() -> Optional.ofNullable(MANAGED_RESPONSE_HEADERS_POLICIES.get(id)))
-                .orElseThrow(() -> new AwsException("NoSuchResponseHeadersPolicy",
-                        "The specified response headers policy does not exist.", 404));
+                .orElseThrow(() -> CloudFrontErrors.noSuchResponseHeadersPolicy(id));
     }
 
     public synchronized ResponseHeadersPolicy updateResponseHeadersPolicy(String id, String ifMatch,
@@ -1838,22 +2814,19 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         boolean duplicateManaged = MANAGED_RESPONSE_HEADERS_POLICIES.values().stream()
                 .anyMatch(existing -> name.equals(existing.getName()));
         if (duplicateCustom || duplicateManaged) {
-            throw new AwsException("ResponseHeadersPolicyAlreadyExists",
-                    "A response headers policy with this name already exists.", 409);
+            throw CloudFrontErrors.responseHeadersPolicyAlreadyExists();
         }
     }
 
     private static void rejectManagedResponseHeadersPolicyUpdate(String id) {
         if (isManagedResponseHeadersPolicy(id)) {
-            throw new AwsException("IllegalUpdate",
-                    "AWS managed response headers policies cannot be updated.", 400);
+            throw CloudFrontErrors.illegalPolicyUpdate();
         }
     }
 
     private static void rejectManagedResponseHeadersPolicyDelete(String id) {
         if (isManagedResponseHeadersPolicy(id)) {
-            throw new AwsException("IllegalDelete",
-                    "AWS managed response headers policies cannot be deleted.", 400);
+            throw CloudFrontErrors.illegalPolicyDelete();
         }
     }
 
@@ -1901,7 +2874,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     private void requireResponseHeadersPolicy(String policyId) {
         if (policyId != null && !policyId.isBlank()) {
-            getResponseHeadersPolicy(policyId);
+            rhpStore.get(policyId)
+                    .or(() -> Optional.ofNullable(MANAGED_RESPONSE_HEADERS_POLICIES.get(policyId)))
+                    .orElseThrow(CloudFrontErrors::noSuchResponseHeadersPolicy);
         }
     }
 
@@ -2248,9 +3223,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                     "The If-Match version is missing or not valid for the resource.", 400);
         }
         if (originAccessControlInUse(id)) {
-            throw new AwsException("OriginAccessControlInUse",
-                    "Cannot delete the origin access control because it's in use by one or more distributions.",
-                    409);
+            throw CloudFrontErrors.originAccessControlInUse();
         }
         oacStore.delete(id);
     }
@@ -2269,8 +3242,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         for (CloudFrontOriginAccessIdentity existing : oaiStore.scan(k -> true)) {
             if (oai.getCallerReference() != null
                     && oai.getCallerReference().equals(existing.getCallerReference())) {
-                throw new AwsException("CloudFrontOriginAccessIdentityAlreadyExists",
-                        "An origin access identity with the caller reference already exists.", 409);
+                throw CloudFrontErrors.cloudFrontOriginAccessIdentityAlreadyExists();
             }
         }
         oai.setId(generateDistributionId());
@@ -2281,9 +3253,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     }
 
     public CloudFrontOriginAccessIdentity getCloudFrontOriginAccessIdentity(String id) {
-        return oaiStore.get(id).orElseThrow(() ->
-                new AwsException("NoSuchCloudFrontOriginAccessIdentity",
-                        "The specified origin access identity does not exist.", 404));
+        return oaiStore.get(id).orElseThrow(CloudFrontErrors::noSuchCloudFrontOriginAccessIdentity);
     }
 
     public synchronized CloudFrontOriginAccessIdentity updateCloudFrontOriginAccessIdentity(
@@ -2307,8 +3277,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                     "The If-Match version is missing or not valid for the resource.", 400);
         }
         if (originAccessIdentityInUse(id)) {
-            throw new AwsException("CloudFrontOriginAccessIdentityInUse",
-                    "The Origin Access Identity specified is already in use.", 409);
+            throw CloudFrontErrors.cloudFrontOriginAccessIdentityInUse();
         }
         oaiStore.delete(id);
     }
@@ -2535,23 +3504,29 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── CloudFront Functions ──────────────────────────────────────────────────
 
-    public synchronized CloudFrontFunction createFunction(CloudFrontFunction fn) {
+    public CloudFrontFunction createFunction(CloudFrontFunction fn) {
+        return createFunction(fn, Map.of());
+    }
+
+    public synchronized CloudFrontFunction createFunction(CloudFrontFunction fn, Map<String, String> tags) {
         validateFunctionRuntime(fn.getRuntime());
         validateKeyValueStoreAssociations(fn);
         // The bare name holds the DEVELOPMENT stage, and the LIVE stage of releases before
         // stage-aware keys.
         if (functionStore.get(fn.getName()).isPresent()
                 || functionStore.get(functionKey(fn.getName(), "LIVE")).isPresent()) {
-            throw new AwsException("FunctionAlreadyExists",
-                    "A function with the same name already exists in this AWS account.", 409);
+            throw CloudFrontErrors.functionAlreadyExists();
         }
         fn.setStage("DEVELOPMENT");
         fn.setStatus("UNPUBLISHED");
         fn.setEtag(UUID.randomUUID().toString());
         fn.setCreatedTime(Instant.now());
         fn.setLastModifiedTime(Instant.now());
-        // A function's ARN is its name: a new one starts with no tags, whatever was left under that ARN before.
+        // A function's ARN is its name: only the new request's tags survive recreation.
         tagStore.delete(functionArn(fn.getName()));
+        if (!tags.isEmpty()) {
+            tagStore.put(functionArn(fn.getName()), new LinkedHashMap<>(tags));
+        }
         functionStore.put(fn.getName(), fn);
         return fn;
     }
@@ -2834,10 +3809,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                                 existing.getCallerReference(),
                                 key.getCallerReference()));
         if (duplicateCallerReference) {
-            throw new AwsException(
-                    "PublicKeyAlreadyExists",
-                    "A public key with this caller reference already exists.",
-                    409);
+            throw CloudFrontErrors.publicKeyAlreadyExists();
         }
         key.setId(generatePublicKeyId());
         key.setCreatedTime(Instant.now());
@@ -2847,8 +3819,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     }
 
     public PublicKey getPublicKey(String id) {
-        return publicKeyStore.get(id).orElseThrow(() ->
-                new AwsException("NoSuchPublicKey", "The specified public key does not exist.", 404));
+        return publicKeyStore.get(id).orElseThrow(CloudFrontErrors::noSuchPublicKey);
     }
 
     public synchronized PublicKey updatePublicKey(String id, String ifMatch, PublicKey updated) {
@@ -2866,10 +3837,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 || !Objects.equals(existing.getName(), updated.getName())
                 || !Objects.equals(
                     existing.getEncodedKey(), updated.getEncodedKey())) {
-            throw new AwsException(
-                    "CannotChangeImmutablePublicKeyFields",
-                    "The caller reference, name, and encoded public key cannot be changed.",
-                    400);
+            throw CloudFrontErrors.cannotChangeImmutablePublicKeyFields();
         }
         updated.setId(id);
         updated.setCreatedTime(existing.getCreatedTime());
@@ -2887,8 +3855,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                     412);
         }
         if (publicKeyInUse(id)) {
-            throw new AwsException(
-                    "PublicKeyInUse", "The specified public key is in use.", 409);
+            throw CloudFrontErrors.publicKeyInUse();
         }
         publicKeyStore.delete(id);
     }
@@ -2957,8 +3924,12 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     }
 
     public KeyGroup getKeyGroup(String id) {
-        return keyGroupStore.get(id).orElseThrow(() ->
-                new AwsException("NoSuchResource", "The specified key group does not exist.", 404));
+        return keyGroupStore.get(id).orElseThrow(CloudFrontErrors::noSuchKeyGroup);
+    }
+
+    /** GetKeyGroup: an id outside the UUID shape is reported as unreadable. */
+    public KeyGroup describeKeyGroup(String id) {
+        return keyGroupStore.get(id).orElseThrow(() -> CloudFrontErrors.noSuchKeyGroup(id));
     }
 
     public synchronized KeyGroup updateKeyGroup(String id, String ifMatch, KeyGroup updated) {
@@ -3000,10 +3971,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                 .anyMatch(group -> !Objects.equals(excludedId, group.getId())
                         && Objects.equals(name, group.getName()));
         if (duplicate) {
-            throw new AwsException(
-                    "KeyGroupAlreadyExists",
-                    "A key group with this name already exists.",
-                    409);
+            throw CloudFrontErrors.keyGroupAlreadyExists();
         }
     }
 
@@ -3073,10 +4041,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             if (publicKeyId == null
                     || publicKeyId.isBlank()
                     || publicKeyStore.get(publicKeyId).isEmpty()) {
-                throw new AwsException(
-                        "InvalidArgument",
-                        "The specified public key does not exist.",
-                        400);
+                throw CloudFrontErrors.publicKeyMissingFromKeyGroup();
             }
         }
     }
@@ -3106,19 +4071,13 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
             boolean enabled, List<String> keyGroupIds) {
         List<String> ids = keyGroupIds != null ? keyGroupIds : List.of();
         if (enabled && ids.isEmpty()) {
-            throw new AwsException(
-                    "InvalidArgument",
-                    "TrustedKeyGroups cannot be enabled without a key group.",
-                    400);
+            throw CloudFrontErrors.trustedKeyGroupsEnabledWithoutItems();
         }
         for (String keyGroupId : ids) {
             if (keyGroupId == null
                     || keyGroupId.isBlank()
                     || keyGroupStore.get(keyGroupId).isEmpty()) {
-                throw new AwsException(
-                        "TrustedKeyGroupDoesNotExist",
-                        "The specified key group does not exist.",
-                        400);
+                throw CloudFrontErrors.trustedKeyGroupDoesNotExist();
             }
         }
     }
@@ -3161,6 +4120,10 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     // ── Realtime Log Configs ──────────────────────────────────────────────────
 
     public synchronized RealtimeLogConfig createRealtimeLogConfig(RealtimeLogConfig cfg) {
+        if (realtimeLogConfigStore.get(cfg.getName()).isPresent()) {
+            throw new AwsException("RealtimeLogConfigAlreadyExists",
+                    "A real-time log configuration with this name already exists.", 409);
+        }
         String arn = arn("realtime-log-config/" + cfg.getName());
         cfg.setArn(arn);
         realtimeLogConfigStore.put(cfg.getName(), cfg);
@@ -3168,29 +4131,64 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     }
 
     public RealtimeLogConfig getRealtimeLogConfig(String nameOrArn) {
+        if (nameOrArn == null) {
+            throw new AwsException("InvalidArgument", "The parameter Name/ARN must be provided.", 400);
+        }
         if (AwsArnUtils.looksLikeArn(nameOrArn)) {
+            // The ARN must equal the stored one, so another account's ARN ending in the same name misses.
             String name = nameOrArn.substring(nameOrArn.lastIndexOf('/') + 1);
-            return realtimeLogConfigStore.get(name).orElseThrow(() ->
+            return realtimeLogConfigStore.get(name).filter(c -> nameOrArn.equals(c.getArn())).orElseThrow(() ->
                     new AwsException("NoSuchRealtimeLogConfig",
-                            "The specified realtime log configuration does not exist.", 404));
+                            "The specified real-time log configuration does not exist.", 404));
         }
         return realtimeLogConfigStore.get(nameOrArn).orElseThrow(() ->
                 new AwsException("NoSuchRealtimeLogConfig",
-                        "The specified realtime log configuration does not exist.", 404));
+                        "The specified real-time log configuration does not exist.", 404));
     }
 
-    public synchronized RealtimeLogConfig updateRealtimeLogConfig(RealtimeLogConfig updated) {
-        getRealtimeLogConfig(updated.getName());
-        String arn = arn("realtime-log-config/" + updated.getName());
-        updated.setArn(arn);
+    /**
+     * Resolves the config an update or delete names. A pair naming different configs is refused with
+     * {@code mismatchMessage} and changes nothing; Name and ARN naming the same config is accepted.
+     */
+    private RealtimeLogConfig resolveRealtimeLogConfig(String name, String arn, String missingMessage,
+                                                       String mismatchMessage) {
+        boolean hasName = name != null && !name.isEmpty();
+        boolean hasArn = arn != null && !arn.isEmpty();
+        if (!hasName && !hasArn) {
+            throw new AwsException("InvalidArgument", missingMessage, 400);
+        }
+        RealtimeLogConfig existing = getRealtimeLogConfig(hasName ? name : arn);
+        if (hasName && hasArn && !arn.equals(existing.getArn())) {
+            throw new AwsException("InvalidArgument", mismatchMessage, 400);
+        }
+        return existing;
+    }
+
+    public synchronized RealtimeLogConfig updateRealtimeLogConfig(RealtimeLogConfig updated, String name, String arn,
+                                                                  boolean keepSamplingRate) {
+        String message = "Invalid parameter received. Name/ARN";
+        RealtimeLogConfig existing = resolveRealtimeLogConfig(name, arn, message, message);
+        updated.setName(existing.getName());
+        if (keepSamplingRate) {
+            updated.setSamplingRate(existing.getSamplingRate());
+        }
+        // EndPoints, Fields and SamplingRate are optional on update; an omitted list keeps the saved value.
+        if (updated.getEndPoints() == null || updated.getEndPoints().isEmpty()) {
+            updated.setEndPoints(existing.getEndPoints());
+        }
+        if (updated.getFields() == null || updated.getFields().isEmpty()) {
+            updated.setFields(existing.getFields());
+        }
+        updated.setArn(arn("realtime-log-config/" + updated.getName()));
         realtimeLogConfigStore.put(updated.getName(), updated);
         return updated;
     }
 
-    public synchronized void deleteRealtimeLogConfig(String nameOrArn) {
-        RealtimeLogConfig existing = getRealtimeLogConfig(nameOrArn);
-        String name = existing.getName();
-        realtimeLogConfigStore.delete(name);
+    public synchronized void deleteRealtimeLogConfig(String name, String arn) {
+        RealtimeLogConfig existing = resolveRealtimeLogConfig(name, arn,
+                "The parameter Name/ARN must be provided.",
+                "The parameter Name/ARN must refer to the same realtime log config.");
+        realtimeLogConfigStore.delete(existing.getName());
     }
 
     public List<RealtimeLogConfig> listRealtimeLogConfigs(String marker, int maxItems) {
@@ -3201,7 +4199,12 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
 
     // ── Streaming Distributions ───────────────────────────────────────────────
 
-    public synchronized StreamingDistribution createStreamingDistribution(StreamingDistribution sd) {
+    public StreamingDistribution createStreamingDistribution(StreamingDistribution sd) {
+        return createStreamingDistribution(sd, Map.of());
+    }
+
+    public synchronized StreamingDistribution createStreamingDistribution(StreamingDistribution sd,
+                                                                          Map<String, String> tags) {
         String id = generateDistributionId();
         sd.setId(id);
         sd.setArn(arn("streaming-distribution/" + id));
@@ -3209,6 +4212,9 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
         sd.setStatus("Deployed");
         sd.setLastModifiedTime(Instant.now());
         sd.setEtag(UUID.randomUUID().toString());
+        if (!tags.isEmpty()) {
+            tagStore.put(sd.getArn(), new LinkedHashMap<>(tags));
+        }
         streamingDistStore.put(id, sd);
         return sd;
     }
@@ -3247,6 +4253,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
                     "The streaming distribution you are trying to delete has not been disabled.", 409);
         }
         streamingDistStore.delete(id);
+        tagStore.delete(existing.getArn());
     }
 
     // ── Field-Level Encryption Configs ────────────────────────────────────────
@@ -3261,9 +4268,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     }
 
     public FieldLevelEncryptionConfig getFieldLevelEncryptionConfig(String id) {
-        return fleConfigStore.get(id).orElseThrow(() ->
-                new AwsException("NoSuchFieldLevelEncryptionConfig",
-                        "The specified field-level encryption configuration does not exist.", 404));
+        return fleConfigStore.get(id).orElseThrow(CloudFrontErrors::noSuchFieldLevelEncryptionConfig);
     }
 
     public synchronized FieldLevelEncryptionConfig updateFieldLevelEncryptionConfig(
@@ -3307,9 +4312,12 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     }
 
     public FieldLevelEncryptionProfile getFieldLevelEncryptionProfile(String id) {
-        return fleProfileStore.get(id).orElseThrow(() ->
-                new AwsException("NoSuchFieldLevelEncryptionProfile",
-                        "The specified field-level encryption profile does not exist.", 404));
+        return fleProfileStore.get(id).orElseThrow(CloudFrontErrors::noSuchFieldLevelEncryptionProfile);
+    }
+
+    /** GetFieldLevelEncryptionProfile: an id of another resource kind is reported as unreadable. */
+    public FieldLevelEncryptionProfile describeFieldLevelEncryptionProfile(String id) {
+        return fleProfileStore.get(id).orElseThrow(() -> CloudFrontErrors.noSuchFieldLevelEncryptionProfile(id));
     }
 
     public synchronized FieldLevelEncryptionProfile updateFieldLevelEncryptionProfile(
@@ -3352,9 +4360,7 @@ public class CloudFrontService implements ServerCertificateReferenceProvider {
     }
 
     public MonitoringSubscription getMonitoringSubscription(String distributionId) {
-        return monitoringStore.get(distributionId).orElseThrow(() ->
-                new AwsException("NoSuchMonitoringSubscription",
-                        "A monitoring subscription does not exist for the specified distribution.", 404));
+        return monitoringStore.get(distributionId).orElseThrow(CloudFrontErrors::noSuchMonitoringSubscription);
     }
 
     public synchronized void deleteMonitoringSubscription(String distributionId) {

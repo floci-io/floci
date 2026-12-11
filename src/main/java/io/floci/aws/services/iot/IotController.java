@@ -1,13 +1,12 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SignedServiceRoute;
+import io.floci.aws.core.common.UrlEncodedTags;
 import io.floci.aws.services.iot.model.IotCertificate;
 import io.floci.aws.services.iot.model.IotJob;
 import io.floci.aws.services.iot.model.IotJobExecution;
@@ -32,7 +31,13 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -41,22 +46,26 @@ import java.util.List;
 import java.util.Map;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class IotController {
 
     private static final Logger LOG = Logger.getLogger(IotController.class);
+    /** The header CreateTopicRule's {@code tags} member is sent in. */
+    private static final String TAGGING_HEADER = "x-amz-tagging";
 
     private final IotService iotService;
     private final IotTagHandler iotTagHandler;
+    private final IotJobTemplateService jobTemplateService;
     private final RegionResolver regionResolver;
     private final ObjectMapper objectMapper;
 
     @Inject
-    public IotController(IotService iotService, IotTagHandler iotTagHandler, RegionResolver regionResolver,
-                         ObjectMapper objectMapper) {
+    public IotController(IotService iotService, IotTagHandler iotTagHandler, IotJobTemplateService jobTemplateService,
+                         RegionResolver regionResolver, ObjectMapper objectMapper) {
         this.iotService = iotService;
         this.iotTagHandler = iotTagHandler;
+        this.jobTemplateService = jobTemplateService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
     }
@@ -76,7 +85,7 @@ public class IotController {
                                 String body) {
         String region = regionResolver.resolveRegion(headers);
         Thing thing = iotService.createThing(thingName, parseAttributes(body), parseThingTypeName(body), region);
-        return Response.ok(buildThingResponse(thing)).build();
+        return Response.ok(iotService.thingDescription(thing)).build();
     }
 
     @GET
@@ -84,7 +93,7 @@ public class IotController {
     public Response describeThing(@PathParam("thingName") String thingName,
                                   @Context HttpHeaders headers) {
         String region = regionResolver.resolveRegion(headers);
-        return Response.ok(buildThingResponse(iotService.describeThing(thingName, region))).build();
+        return Response.ok(iotService.thingDescription(iotService.describeThing(thingName, region))).build();
     }
 
     @GET
@@ -117,16 +126,16 @@ public class IotController {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
             JsonNode payload = request.path("attributePayload");
             Map<String, String> attributes = payload.path("attributes").isObject() ? parseAttributes(body) : null;
-            Long expectedVersion = request.hasNonNull("expectedVersion") ? request.path("expectedVersion").asLong() : null;
-            Thing thing = iotService.updateThing(thingName, attributes, payload.path("merge").asBoolean(),
-                    request.path("thingTypeName").asText(null), request.path("removeThingType").asBoolean(),
+            Long expectedVersion = request.hasNonNull("expectedVersion") ? JsonNodes.asLong(request.path("expectedVersion"), 0L) : null;
+            Thing thing = iotService.updateThing(thingName, attributes, JsonNodes.asBoolean(payload.path("merge"), false),
+                    JsonNodes.asText(request.path("thingTypeName"), null), JsonNodes.asBoolean(request.path("removeThingType"), false),
                     expectedVersion, regionResolver.resolveRegion(headers));
             ObjectNode response = objectMapper.createObjectNode();
             response.put("thingName", thing.getThingName());
             response.put("thingArn", thing.getThingArn());
             response.put("version", thing.getVersion());
             return Response.ok(response).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -148,9 +157,9 @@ public class IotController {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
             // Through the tag handler, like /tags, so every IoT resource kind is reachable here.
             iotTagHandler.untagResource(regionResolver.resolveRegion(headers),
-                    request.path("resourceArn").asText(null), parseTagKeys(request.path("tagKeys")));
+                    JsonNodes.asText(request.path("resourceArn"), null), parseTagKeys(request.path("tagKeys")));
             return Response.ok(objectMapper.createObjectNode()).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -179,13 +188,13 @@ public class IotController {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
             IotCertificate certificate = iotService.createCertificateFromCsr(
-                    request.path("certificateSigningRequest").asText(null), setAsActive, regionResolver.resolveRegion(headers));
+                    JsonNodes.asText(request.path("certificateSigningRequest"), null), setAsActive, regionResolver.resolveRegion(headers));
             ObjectNode response = objectMapper.createObjectNode();
             response.put("certificateArn", certificate.getCertificateArn());
             response.put("certificateId", certificate.getCertificateId());
             response.put("certificatePem", certificate.getCertificatePem());
             return Response.ok(response).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -196,13 +205,13 @@ public class IotController {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
             IotCertificate certificate = iotService.registerCertificateWithoutCa(
-                    request.path("certificatePem").asText(null), request.path("status").asText(null),
+                    JsonNodes.asText(request.path("certificatePem"), null), JsonNodes.asText(request.path("status"), null),
                     regionResolver.resolveRegion(headers));
             ObjectNode response = objectMapper.createObjectNode();
             response.put("certificateArn", certificate.getCertificateArn());
             response.put("certificateId", certificate.getCertificateId());
             return Response.ok(response).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -242,11 +251,11 @@ public class IotController {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
             String status = newStatus != null ? newStatus
-                    : request.hasNonNull("newStatus") ? request.path("newStatus").asText()
-                    : request.path("status").asText();
+                    : request.hasNonNull("newStatus") ? JsonNodes.asText(request.path("newStatus"))
+                    : JsonNodes.asText(request.path("status"));
             iotService.updateCertificate(certificateId, status, regionResolver.resolveRegion(headers));
             return Response.ok(objectMapper.createObjectNode()).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -267,9 +276,9 @@ public class IotController {
                                  String body) {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            IotPolicy policy = iotService.createPolicy(policyName, request.path("policyDocument").asText(), regionResolver.resolveRegion(headers));
+            IotPolicy policy = iotService.createPolicy(policyName, JsonNodes.asText(request.path("policyDocument")), regionResolver.resolveRegion(headers));
             return Response.ok(buildPolicyResponse(policy)).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -313,9 +322,9 @@ public class IotController {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
             IotPolicy policy = iotService.getPolicy(policyName, regionResolver.resolveRegion(headers));
             IotPolicy.PolicyVersion version = iotService.createPolicyVersion(policyName,
-                    request.path("policyDocument").asText(), setAsDefault, regionResolver.resolveRegion(headers));
+                    JsonNodes.asText(request.path("policyDocument")), setAsDefault, regionResolver.resolveRegion(headers));
             return Response.ok(buildPolicyVersionResponse(policy, version, setAsDefault)).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -598,13 +607,13 @@ public class IotController {
                                      String body) {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            Long expectedVersion = request.hasNonNull("expectedVersion") ? request.path("expectedVersion").asLong() : null;
+            Long expectedVersion = request.hasNonNull("expectedVersion") ? JsonNodes.asLong(request.path("expectedVersion"), 0L) : null;
             IotThingGroup group = iotService.updateThingGroup(thingGroupName, request.path("thingGroupProperties"), expectedVersion,
                     regionResolver.resolveRegion(headers));
             ObjectNode response = objectMapper.createObjectNode();
             response.put("version", group.getVersion());
             return Response.ok(response).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -662,14 +671,15 @@ public class IotController {
                               @PathParam("jobId") String jobId,
                               String body) {
         try {
-            IotJob job = iotService.createJob(jobId, objectMapper.readTree(body == null || body.isBlank() ? "{}" : body),
-                    regionResolver.resolveRegion(headers));
+            String region = regionResolver.resolveRegion(headers);
+            JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
+            IotJob job = iotService.createJob(jobId, jobTemplateService.applyTemplate(request, region), region);
             ObjectNode response = objectMapper.createObjectNode();
             response.put("jobArn", job.getJobArn());
             response.put("jobId", job.getJobId());
             response.put("description", job.getDescription());
             return Response.ok(response).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -702,22 +712,32 @@ public class IotController {
         return Response.ok(response).build();
     }
 
+    /**
+     * ListJobExecutionsForThing and the Jobs data plane's GetPendingJobExecutions share this method and path: the
+     * signing name tells them apart. GetPendingJobExecutions answers only the queued and in-progress executions, every
+     * one of them, as it takes no page.
+     */
     @GET
     @Path("/things/{thingName}/jobs")
-    public Response listJobExecutionsForThing(@Context HttpHeaders headers,
+    public Response listJobExecutionsForThing(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                               @PathParam("thingName") String thingName,
                                               @QueryParam("maxResults") Integer maxResults,
                                               @QueryParam("nextToken") String nextToken) {
+        boolean pendingOnly = SignedServiceRoute.signingService(headers, uriInfo)
+                .filter(IotCommandController.JOBS_DATA_SCOPE::equals)
+                .isPresent();
         IotService.Page<IotJobExecution> page = iotService.listJobExecutionsForThing(thingName,
-                regionResolver.resolveRegion(headers), maxResults, nextToken);
+                regionResolver.resolveRegion(headers), pendingOnly ? null : maxResults, pendingOnly ? null : nextToken);
         ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode executionSummaries = response.putArray("executionSummaries");
+        ArrayNode executionSummaries = pendingOnly ? null : response.putArray("executionSummaries");
         ArrayNode queuedJobs = response.putArray("queuedJobs");
         ArrayNode inProgressJobs = response.putArray("inProgressJobs");
         page.items().forEach(execution -> {
-            ObjectNode controlSummary = executionSummaries.addObject();
-            controlSummary.put("jobId", execution.getJobId());
-            controlSummary.set("jobExecutionSummary", buildJobExecutionSummary(execution));
+            if (executionSummaries != null) {
+                ObjectNode controlSummary = executionSummaries.addObject();
+                controlSummary.put("jobId", execution.getJobId());
+                controlSummary.set("jobExecutionSummary", buildJobExecutionSummary(execution));
+            }
             if ("IN_PROGRESS".equals(execution.getStatus())) {
                 inProgressJobs.add(buildJobsDataExecutionSummary(execution));
             } else if ("QUEUED".equals(execution.getStatus())) {
@@ -730,14 +750,23 @@ public class IotController {
         return Response.ok(response).build();
     }
 
+    /**
+     * DescribeJobExecution of IoT and of its Jobs data plane share this method and path: the signing name tells them
+     * apart. Only the Jobs data plane's execution carries the job's document, so a request signed for any other name,
+     * checked as the control plane's action, gets none; an unsigned one gets it.
+     */
     @GET
     @Path("/things/{thingName}/jobs/{jobId}")
-    public Response describeJobExecution(@Context HttpHeaders headers,
+    public Response describeJobExecution(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                          @PathParam("thingName") String thingName,
                                          @PathParam("jobId") String jobId) {
         String region = regionResolver.resolveRegion(headers);
         IotJobExecution execution = iotService.describeJobExecution(thingName, jobId, region);
-        return Response.ok(jobExecutionResponse(execution, iotService.describeJob(jobId, region), true)).build();
+        boolean jobsDataPlane = SignedServiceRoute.signingService(headers, uriInfo)
+                .map(IotCommandController.JOBS_DATA_SCOPE::equals)
+                .orElse(true);
+        return Response.ok(jobExecutionResponse(execution, iotService.describeJob(jobId, region), jobsDataPlane))
+                .build();
     }
 
     @PUT
@@ -762,40 +791,45 @@ public class IotController {
                                        String body) {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            Long expectedVersion = request.hasNonNull("expectedVersion") ? request.path("expectedVersion").asLong() : null;
+            Long expectedVersion = request.hasNonNull("expectedVersion") ? JsonNodes.asLong(request.path("expectedVersion"), 0L) : null;
             String region = regionResolver.resolveRegion(headers);
-            IotJobExecution execution = iotService.updateJobExecution(thingName, jobId, request.path("status").asText(null),
+            IotJobExecution execution = iotService.updateJobExecution(thingName, jobId, JsonNodes.asText(request.path("status"), null),
                     parseStatusDetails(request.path("statusDetails")), expectedVersion, region);
             ObjectNode response = objectMapper.createObjectNode();
-            if (request.path("includeJobExecutionState").asBoolean(false)) {
+            if (JsonNodes.asBoolean(request.path("includeJobExecutionState"), false)) {
                 ObjectNode state = response.putObject("executionState");
                 state.put("status", execution.getStatus());
                 state.put("versionNumber", execution.getVersionNumber());
                 state.set("statusDetails", objectMapper.valueToTree(execution.getStatusDetails()));
             }
-            if (request.path("includeJobDocument").asBoolean(false)) {
+            if (JsonNodes.asBoolean(request.path("includeJobDocument"), false)) {
                 response.put("jobDocument", iotService.describeJob(jobId, region).getDocument());
             }
             return Response.ok(response).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
 
+    /**
+     * A rule created by a PUT, which is not AWS's route for CreateTopicRule, so IAM checks no tags for it: it applies
+     * none, whatever its {@code x-amz-tagging} header holds.
+     */
     @PUT
     @Path("/rules/{ruleName}")
     public Response createTopicRule(@Context HttpHeaders headers,
                                     @PathParam("ruleName") String ruleName,
                                     String body) {
-        return createTopicRuleResponse(headers, ruleName, body);
+        return createTopicRuleResponse(headers, ruleName, body, Map.of());
     }
 
     @POST
     @Path("/rules/{ruleName}")
-    public Response createTopicRulePost(@Context HttpHeaders headers,
+    public Response createTopicRulePost(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                         @PathParam("ruleName") String ruleName,
                                         String body) {
-        return createTopicRuleResponse(headers, ruleName, body);
+        return createTopicRuleResponse(headers, ruleName, body, UrlEncodedTags.pairs(UrlEncodedTags.headerOrQuery(
+                headers.getHeaderString(TAGGING_HEADER), uriInfo.getQueryParameters(), TAGGING_HEADER)));
     }
 
     @PATCH
@@ -805,27 +839,33 @@ public class IotController {
                                      String body) {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            JsonNode payload = request.has("topicRulePayload") ? request.path("topicRulePayload") : request;
-            IotTopicRule rule = iotService.replaceTopicRule(ruleName, payload, regionResolver.resolveRegion(headers));
+            IotTopicRule rule = iotService.replaceTopicRule(ruleName, request, regionResolver.resolveRegion(headers));
             ObjectNode response = objectMapper.createObjectNode();
             response.put("ruleArn", rule.getRuleArn());
             response.put("ruleName", rule.getRuleName());
             return Response.ok(response).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
 
-    private Response createTopicRuleResponse(HttpHeaders headers, String ruleName, String body) {
+    /**
+     * A rule created with {@code tags}: for AWS's POST, the tags its {@code tags} member sends in the
+     * {@code x-amz-tagging} header, "For URI Request parameters use format: ...key1=value1&key2=value2...", read where
+     * IAM reads them ({@link UrlEncodedTags}): the header, else the query parameter of its name, so the tags a policy
+     * is checked against are the tags stored.
+     */
+    private Response createTopicRuleResponse(HttpHeaders headers, String ruleName, String body,
+                                             Map<String, String> tags) {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            JsonNode payload = request.has("topicRulePayload") ? request.path("topicRulePayload") : request;
-            IotTopicRule rule = iotService.createTopicRule(ruleName, payload, regionResolver.resolveRegion(headers));
+            IotTopicRule rule = iotService.createTopicRule(ruleName, request, tags,
+                    regionResolver.resolveRegion(headers));
             ObjectNode response = objectMapper.createObjectNode();
             response.put("ruleArn", rule.getRuleArn());
             response.put("ruleName", rule.getRuleName());
             return Response.ok(response).build();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -898,10 +938,10 @@ public class IotController {
             }
             Map<String, String> attributes = new HashMap<>();
             if (attributesNode != null && attributesNode.isObject()) {
-                attributesNode.fields().forEachRemaining(entry -> attributes.put(entry.getKey(), entry.getValue().asText()));
+                attributesNode.properties().iterator().forEachRemaining(entry -> attributes.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
             }
             return attributes;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -909,8 +949,8 @@ public class IotController {
     private String parseThingTypeName(String body) {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            return request.path("thingTypeName").asText(null);
-        } catch (JsonProcessingException e) {
+            return JsonNodes.asText(request.path("thingTypeName"), null);
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -919,7 +959,7 @@ public class IotController {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
             return request.path(field);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -927,8 +967,8 @@ public class IotController {
     private GroupMembershipRequest parseGroupMembershipRequest(String body) {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            return new GroupMembershipRequest(request.path("thingGroupName").asText(null), request.path("thingName").asText(null));
-        } catch (JsonProcessingException e) {
+            return new GroupMembershipRequest(JsonNodes.asText(request.path("thingGroupName"), null), JsonNodes.asText(request.path("thingName"), null));
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -936,7 +976,7 @@ public class IotController {
     private List<String> parseTagKeys(JsonNode tagKeysNode) {
         List<String> tagKeys = new ArrayList<>();
         if (tagKeysNode != null && tagKeysNode.isArray()) {
-            tagKeysNode.forEach(tagKey -> tagKeys.add(tagKey.asText()));
+            tagKeysNode.forEach(tagKey -> tagKeys.add(JsonNodes.asText(tagKey)));
         }
         return tagKeys;
     }
@@ -947,8 +987,8 @@ public class IotController {
         }
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            return request.path("target").asText(null);
-        } catch (JsonProcessingException e) {
+            return JsonNodes.asText(request.path("target"), null);
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -957,7 +997,7 @@ public class IotController {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
             return parseStatusDetails(request.path("statusDetails"));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidRequestException", e.getMessage(), 400);
         }
     }
@@ -965,22 +1005,9 @@ public class IotController {
     private Map<String, String> parseStatusDetails(JsonNode node) {
         Map<String, String> details = new HashMap<>();
         if (node != null && node.isObject()) {
-            node.fields().forEachRemaining(entry -> details.put(entry.getKey(), entry.getValue().asText()));
+            node.properties().iterator().forEachRemaining(entry -> details.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         }
         return details;
-    }
-
-    private ObjectNode buildThingResponse(Thing thing) {
-        ObjectNode response = objectMapper.createObjectNode();
-        response.put("thingName", thing.getThingName());
-        response.put("thingArn", thing.getThingArn());
-        response.put("thingId", thing.getThingId());
-        response.put("thingTypeName", thing.getThingTypeName());
-        response.set("attributes", objectMapper.valueToTree(thing.getAttributes()));
-        response.put("version", thing.getVersion());
-        putEpoch(response, "creationDate", thing.getCreationDate());
-        putEpoch(response, "lastModifiedDate", thing.getLastModifiedDate());
-        return response;
     }
 
     private ObjectNode buildThingPrincipalPage(IotService.Page<String> page, String arrayName, String itemField) {
@@ -1055,6 +1082,9 @@ public class IotController {
         ArrayNode targets = response.putArray("targets");
         job.getTargets().forEach(targets::add);
         response.put("description", job.getDescription());
+        if (job.getJobTemplateArn() != null) {
+            response.put("jobTemplateArn", job.getJobTemplateArn());
+        }
         putEpoch(response, "createdAt", job.getCreatedAt());
         putEpoch(response, "lastUpdatedAt", job.getLastUpdatedAt());
         return response;
@@ -1108,6 +1138,12 @@ public class IotController {
         response.put("version", group.getVersion());
         ObjectNode metadata = response.putObject("thingGroupMetadata");
         putEpoch(metadata, "creationDate", group.getCreationDate());
+        if (group.dynamic()) {
+            response.put("indexName", group.getIndexName());
+            response.put("queryString", group.getQueryString());
+            response.put("queryVersion", group.getQueryVersion());
+            response.put("status", "ACTIVE");
+        }
         return response;
     }
 
@@ -1188,7 +1224,7 @@ public class IotController {
         putEpoch(response, "createdAt", rule.getCreatedAt());
         try {
             response.set("actions", objectMapper.readTree(rule.getActionsJson()));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             response.putArray("actions");
         }
         if (rule.getAwsIotSqlVersion() != null) {
@@ -1197,7 +1233,7 @@ public class IotController {
         if (rule.getErrorActionJson() != null) {
             try {
                 response.set("errorAction", objectMapper.readTree(rule.getErrorActionJson()));
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.warnv(e, "Stored error action of topic rule {0} is not JSON", rule.getRuleName());
             }
         }

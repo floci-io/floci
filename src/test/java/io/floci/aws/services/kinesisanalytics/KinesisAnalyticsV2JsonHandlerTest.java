@@ -1,19 +1,20 @@
 package io.floci.aws.services.kinesisanalytics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kinesisanalytics.container.FlinkContainerManager;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
@@ -25,7 +26,7 @@ class KinesisAnalyticsV2JsonHandlerTest {
 
     private static final String REGION = "us-east-1";
     private static final String ROLE = "arn:aws:iam::000000000000:role/x";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private KinesisAnalyticsV2JsonHandler handler;
 
@@ -56,10 +57,10 @@ class KinesisAnalyticsV2JsonHandlerTest {
         Response resp = handler.handle("CreateApplication", req, REGION);
         assertThat(resp.getStatus(), is(200));
         ObjectNode detail = (ObjectNode) entity(resp).get("ApplicationDetail");
-        assertEquals("demo", detail.get("ApplicationName").asText());
-        assertEquals("READY", detail.get("ApplicationStatus").asText());
+        assertEquals("demo", detail.get("ApplicationName").asString());
+        assertEquals("READY", detail.get("ApplicationStatus").asString());
         assertEquals(1, detail.get("ApplicationVersionId").asLong());
-        assertThat(detail.get("ApplicationARN").asText().contains(":kinesisanalytics:"), is(true));
+        assertThat(detail.get("ApplicationARN").asString().contains(":kinesisanalytics:"), is(true));
     }
 
     @Test
@@ -71,7 +72,7 @@ class KinesisAnalyticsV2JsonHandlerTest {
         Response resp = handler.handle("DescribeApplication", req, REGION);
         assertThat(resp.getStatus(), is(200));
         ObjectNode detail = (ObjectNode) entity(resp).get("ApplicationDetail");
-        assertEquals("demo", detail.get("ApplicationName").asText());
+        assertEquals("demo", detail.get("ApplicationName").asString());
     }
 
     @Test
@@ -87,7 +88,7 @@ class KinesisAnalyticsV2JsonHandlerTest {
         ObjectNode detail = (ObjectNode) entity(handler.handle("DescribeApplication", describe, REGION))
                 .get("ApplicationDetail");
         // Mock mode: the application comes up RUNNING immediately.
-        assertEquals("RUNNING", detail.get("ApplicationStatus").asText());
+        assertEquals("RUNNING", detail.get("ApplicationStatus").asString());
     }
 
     @Test
@@ -111,15 +112,15 @@ class KinesisAnalyticsV2JsonHandlerTest {
         ObjectNode firstPage = entity(handler.handle("ListApplications", request, REGION));
 
         assertEquals(1, firstPage.get("ApplicationSummaries").size());
-        assertEquals(longName, firstPage.get("ApplicationSummaries").get(0).get("ApplicationName").asText());
+        assertEquals(longName, firstPage.get("ApplicationSummaries").get(0).get("ApplicationName").asString());
         assertThat(firstPage.hasNonNull("NextToken"), is(true));
-        String token = firstPage.get("NextToken").asText();
+        String token = firstPage.get("NextToken").asString();
         assertEquals(longName, token);
 
         createApplication("a0");
         ObjectNode secondRequest = MAPPER.createObjectNode().put("Limit", 1).put("NextToken", token);
         ObjectNode secondPage = entity(handler.handle("ListApplications", secondRequest, REGION));
-        assertEquals("demo-b", secondPage.get("ApplicationSummaries").get(0).get("ApplicationName").asText());
+        assertEquals("demo-b", secondPage.get("ApplicationSummaries").get(0).get("ApplicationName").asString());
         assertThat(secondPage.has("NextToken"), is(false));
     }
 
@@ -130,8 +131,8 @@ class KinesisAnalyticsV2JsonHandlerTest {
 
         ObjectNode firstPage = entity(handler.handle("ListApplications",
                 MAPPER.createObjectNode().put("Limit", 1), REGION));
-        String firstName = firstPage.get("ApplicationSummaries").get(0).get("ApplicationName").asText();
-        String token = firstPage.get("NextToken").asText();
+        String firstName = firstPage.get("ApplicationSummaries").get(0).get("ApplicationName").asString();
+        String token = firstPage.get("NextToken").asString();
         assertEquals(firstName, token);
 
         ObjectNode describe = MAPPER.createObjectNode().put("ApplicationName", firstName);
@@ -144,7 +145,7 @@ class KinesisAnalyticsV2JsonHandlerTest {
 
         ObjectNode secondPage = entity(handler.handle("ListApplications",
                 MAPPER.createObjectNode().put("Limit", 1).put("NextToken", token), REGION));
-        assertEquals("demo-b", secondPage.get("ApplicationSummaries").get(0).get("ApplicationName").asText());
+        assertEquals("demo-b", secondPage.get("ApplicationSummaries").get(0).get("ApplicationName").asString());
     }
 
     @Test
@@ -159,7 +160,7 @@ class KinesisAnalyticsV2JsonHandlerTest {
         assertThat(firstPage.hasNonNull("NextToken"), is(true));
 
         ObjectNode secondRequest = MAPPER.createObjectNode().put("NextToken",
-                firstPage.get("NextToken").asText());
+                firstPage.get("NextToken").asString());
         ObjectNode secondPage = entity(handler.handle("ListApplications", secondRequest, REGION));
 
         assertEquals(1, secondPage.get("ApplicationSummaries").size());
@@ -229,8 +230,8 @@ class KinesisAnalyticsV2JsonHandlerTest {
         JsonNode loc = detail.get("ApplicationConfigurationDescription")
                 .get("ApplicationCodeConfigurationDescription")
                 .get("CodeContentDescription").get("S3ApplicationCodeLocationDescription");
-        assertEquals("arn:aws:s3:::flink-code", loc.get("BucketARN").asText());
-        assertEquals("app.jar", loc.get("FileKey").asText());
+        assertEquals("arn:aws:s3:::flink-code", loc.get("BucketARN").asString());
+        assertEquals("app.jar", loc.get("FileKey").asString());
         assertEquals(3, detail.get("ApplicationConfigurationDescription")
                 .get("FlinkApplicationConfigurationDescription")
                 .get("ParallelismConfigurationDescription").get("Parallelism").asInt());
@@ -266,8 +267,8 @@ class KinesisAnalyticsV2JsonHandlerTest {
         JsonNode groups = detail.get("ApplicationConfigurationDescription")
                 .get("EnvironmentPropertyDescriptions").get("PropertyGroupDescriptions");
         assertEquals(1, groups.size());
-        assertEquals("ProducerConfigProperties", groups.get(0).get("PropertyGroupId").asText());
-        assertEquals("us-west-2", groups.get(0).get("PropertyMap").get("aws.region").asText());
+        assertEquals("ProducerConfigProperties", groups.get(0).get("PropertyGroupId").asString());
+        assertEquals("us-west-2", groups.get(0).get("PropertyMap").get("aws.region").asString());
     }
 
     @Test
@@ -359,8 +360,8 @@ class KinesisAnalyticsV2JsonHandlerTest {
         JsonNode loc = detail.get("ApplicationConfigurationDescription")
                 .get("ApplicationCodeConfigurationDescription")
                 .get("CodeContentDescription").get("S3ApplicationCodeLocationDescription");
-        assertEquals("arn:aws:s3:::flink-code-v2", loc.get("BucketARN").asText());
-        assertEquals("app-v2.jar", loc.get("FileKey").asText());
+        assertEquals("arn:aws:s3:::flink-code-v2", loc.get("BucketARN").asString());
+        assertEquals("app-v2.jar", loc.get("FileKey").asString());
     }
 
     @Test
@@ -382,15 +383,15 @@ class KinesisAnalyticsV2JsonHandlerTest {
         // Tags is a list of {Key, Value} objects on this API, never echoed on ApplicationDetail.
         assertThat(entity(created).get("ApplicationDetail").has("Tags"), is(false));
 
-        String arn = entity(created).get("ApplicationDetail").get("ApplicationARN").asText();
+        String arn = entity(created).get("ApplicationDetail").get("ApplicationARN").asString();
         ObjectNode listReq = MAPPER.createObjectNode();
         listReq.put("ResourceARN", arn);
         Response listed = handler.handle("ListTagsForResource", listReq, REGION);
         assertThat(listed.getStatus(), is(200));
         JsonNode tags = entity(listed).get("Tags");
         assertEquals(1, tags.size());
-        assertEquals("env", tags.get(0).get("Key").asText());
-        assertEquals("dev", tags.get(0).get("Value").asText());
+        assertEquals("env", tags.get(0).get("Key").asString());
+        assertEquals("dev", tags.get(0).get("Value").asString());
     }
 
     @Test
@@ -430,9 +431,9 @@ class KinesisAnalyticsV2JsonHandlerTest {
         Response described = handler.handle("DescribeApplicationSnapshot", describeSnap, REGION);
         assertThat(described.getStatus(), is(200));
         ObjectNode details = (ObjectNode) entity(described).get("SnapshotDetails");
-        assertEquals("before-upgrade", details.get("SnapshotName").asText());
+        assertEquals("before-upgrade", details.get("SnapshotName").asString());
         // Mock mode: the snapshot completes immediately, same as the application itself.
-        assertEquals("READY", details.get("SnapshotStatus").asText());
+        assertEquals("READY", details.get("SnapshotStatus").asString());
         double creationTimestamp = details.get("SnapshotCreationTimestamp").asDouble();
 
         Response listed = handler.handle("ListApplicationSnapshots",
@@ -440,7 +441,7 @@ class KinesisAnalyticsV2JsonHandlerTest {
         assertThat(listed.getStatus(), is(200));
         JsonNode summaries = entity(listed).get("SnapshotSummaries");
         assertEquals(1, summaries.size());
-        assertEquals("before-upgrade", summaries.get(0).get("SnapshotName").asText());
+        assertEquals("before-upgrade", summaries.get(0).get("SnapshotName").asString());
 
         ObjectNode deleteSnap = MAPPER.createObjectNode();
         deleteSnap.put("ApplicationName", "streaming");
@@ -463,15 +464,15 @@ class KinesisAnalyticsV2JsonHandlerTest {
                 MAPPER.createObjectNode().put("ApplicationName", "streaming").put("Limit", 1), REGION));
         JsonNode summaries = firstPage.get("SnapshotSummaries");
         assertEquals(1, summaries.size());
-        assertEquals("snap-a", summaries.get(0).get("SnapshotName").asText());
+        assertEquals("snap-a", summaries.get(0).get("SnapshotName").asString());
         assertThat(firstPage.hasNonNull("NextToken"), is(true));
-        assertEquals("snap-a", firstPage.get("NextToken").asText());
+        assertEquals("snap-a", firstPage.get("NextToken").asString());
 
         ObjectNode secondPage = entity(handler.handle("ListApplicationSnapshots",
                 MAPPER.createObjectNode().put("ApplicationName", "streaming")
                         .put("Limit", 1).put("NextToken", "snap-a"), REGION));
         assertEquals("snap-b",
-                secondPage.get("SnapshotSummaries").get(0).get("SnapshotName").asText());
+                secondPage.get("SnapshotSummaries").get(0).get("SnapshotName").asString());
         assertThat(secondPage.has("NextToken"), is(false));
     }
 
@@ -484,7 +485,7 @@ class KinesisAnalyticsV2JsonHandlerTest {
 
         ObjectNode firstPage = entity(handler.handle("ListApplicationSnapshots",
                 MAPPER.createObjectNode().put("ApplicationName", "streaming").put("Limit", 1), REGION));
-        String token = firstPage.get("NextToken").asText();
+        String token = firstPage.get("NextToken").asString();
         double creationTimestamp = firstPage.get("SnapshotSummaries").get(0)
                 .get("SnapshotCreationTimestamp").asDouble();
 
@@ -496,7 +497,7 @@ class KinesisAnalyticsV2JsonHandlerTest {
                 MAPPER.createObjectNode().put("ApplicationName", "streaming")
                         .put("Limit", 1).put("NextToken", token), REGION));
         assertEquals("snap-b",
-                secondPage.get("SnapshotSummaries").get(0).get("SnapshotName").asText());
+                secondPage.get("SnapshotSummaries").get(0).get("SnapshotName").asString());
 
         // The delete is what makes this a cursor-vs-offset proof, so confirm it really happened:
         // offset semantics would resume at snap-c once snap-a is gone.
@@ -515,11 +516,11 @@ class KinesisAnalyticsV2JsonHandlerTest {
         ObjectNode firstPage = entity(handler.handle("ListApplicationSnapshots",
                 MAPPER.createObjectNode().put("ApplicationName", "streaming"), REGION));
         assertEquals(50, firstPage.get("SnapshotSummaries").size());
-        assertEquals("snap-49", firstPage.get("NextToken").asText());
+        assertEquals("snap-49", firstPage.get("NextToken").asString());
 
         ObjectNode secondPage = entity(handler.handle("ListApplicationSnapshots",
                 MAPPER.createObjectNode().put("ApplicationName", "streaming")
-                        .put("NextToken", firstPage.get("NextToken").asText()), REGION));
+                        .put("NextToken", firstPage.get("NextToken").asString()), REGION));
         assertEquals(1, secondPage.get("SnapshotSummaries").size());
         assertThat(secondPage.has("NextToken"), is(false));
     }
@@ -535,7 +536,7 @@ class KinesisAnalyticsV2JsonHandlerTest {
         ObjectNode fromPunctuation = entity(handler.handle("ListApplicationSnapshots",
                 MAPPER.createObjectNode().put("ApplicationName", "streaming").put("NextToken", "!!!"), REGION));
         assertEquals("snap-a",
-                fromPunctuation.get("SnapshotSummaries").get(0).get("SnapshotName").asText());
+                fromPunctuation.get("SnapshotSummaries").get(0).get("SnapshotName").asString());
 
         ObjectNode pastTheEnd = entity(handler.handle("ListApplicationSnapshots",
                 MAPPER.createObjectNode().put("ApplicationName", "streaming")
@@ -603,7 +604,7 @@ class KinesisAnalyticsV2JsonHandlerTest {
         ObjectNode describe = MAPPER.createObjectNode();
         describe.put("ApplicationName", name);
         return entity(handler.handle("DescribeApplication", describe, REGION))
-                .get("ApplicationDetail").get("ApplicationARN").asText();
+                .get("ApplicationDetail").get("ApplicationARN").asString();
     }
 
     private KinesisAnalyticsV2Service mockModeService() {

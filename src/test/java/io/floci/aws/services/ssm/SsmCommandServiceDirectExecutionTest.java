@@ -1,18 +1,19 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ssm.model.Command;
 import io.floci.aws.services.ssm.model.CommandInvocation;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -27,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.ThreadStates.awaitBlockedIn;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -42,7 +44,7 @@ import static org.mockito.Mockito.when;
 
 class SsmCommandServiceDirectExecutionTest {
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final RegionResolver regionResolver = mock(RegionResolver.class);
 
     @BeforeEach
@@ -285,7 +287,7 @@ class SsmCommandServiceDirectExecutionTest {
             // InProgress) must go through immediately, or sendCommand itself would never return.
             if ("Success".equals(value.getStatus())) {
                 rollupHoldingLock.countDown();
-                assertTrue(releaseRollup.await(5, TimeUnit.SECONDS),
+                assertTrue(releaseRollup.await(10, TimeUnit.SECONDS),
                         "test did not release the rollup in time");
             }
             return invocation.callRealMethod();
@@ -314,13 +316,12 @@ class SsmCommandServiceDirectExecutionTest {
         });
         cancelThread.start();
 
-        // Give cancelCommand every chance to (wrongly) proceed if the lock weren't shared.
-        Thread.sleep(200);
-        assertFalse(cancelReturned.get(),
-                "cancelCommand must block while the rollup holds the command's lock, not race past it");
-
-        releaseRollup.countDown();
-        cancelThread.join(5000);
+        try {
+            awaitBlockedIn(cancelThread, SsmCommandService.class, "cancelCommand", Duration.ofSeconds(5));
+        } finally {
+            releaseRollup.countDown();
+            cancelThread.join(5000);
+        }
         assertTrue(cancelReturned.get(), "cancelCommand should complete once the rollup releases the lock");
 
         Command finalCommand = service.listCommands(command.getCommandId(), null, "us-west-2").getFirst();
@@ -359,7 +360,7 @@ class SsmCommandServiceDirectExecutionTest {
             Command value = invocation.getArgument(1);
             if ("Success".equals(value.getStatus())) {
                 rollupHoldingLock.countDown();
-                assertTrue(releaseRollup.await(5, TimeUnit.SECONDS),
+                assertTrue(releaseRollup.await(10, TimeUnit.SECONDS),
                         "test did not release the rollup in time");
             }
             return invocation.callRealMethod();
@@ -368,7 +369,7 @@ class SsmCommandServiceDirectExecutionTest {
         SsmCommandService commandService = new SsmCommandService(
                 new SingleCommandStoreFactory(commandStore), objectMapper, regionResolver, executor);
         SsmJsonHandler jsonHandler = new SsmJsonHandler(mock(SsmService.class), commandService, objectMapper,
-                null, mock(SsmSessionJsonHandler.class));
+                null, mock(SsmSessionJsonHandler.class), null, null, null);
 
         Command command = commandService.sendCommand(objectMapper.readTree("""
                 {
@@ -391,14 +392,12 @@ class SsmCommandServiceDirectExecutionTest {
         });
         listThread.start();
 
-        // Give ListCommands every chance to (wrongly) proceed if the read weren't guarded by the
-        // same lock.
-        Thread.sleep(200);
-        assertFalse(listReturned.get(),
-                "ListCommands must block while the rollup holds the command's lock, not observe a torn read");
-
-        releaseRollup.countDown();
-        listThread.join(5000);
+        try {
+            awaitBlockedIn(listThread, SsmJsonHandler.class, "commandToNode", Duration.ofSeconds(5));
+        } finally {
+            releaseRollup.countDown();
+            listThread.join(5000);
+        }
         assertTrue(listReturned.get(), "ListCommands should complete once the rollup releases the lock");
     }
 

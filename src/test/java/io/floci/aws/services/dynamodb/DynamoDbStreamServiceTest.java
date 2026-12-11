@@ -1,20 +1,23 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -39,7 +42,7 @@ class DynamoDbStreamServiceTest {
 
     @BeforeEach
     void setUp() {
-        mapper = new ObjectMapper();
+        mapper = JacksonConfig.jsonMapper();
         storage =  new InMemoryStorage<>();
         TableDefinition table = createTestTableWithStream();
         storage.put("us-east-1::" + table.getTableName(), table);
@@ -215,6 +218,15 @@ class DynamoDbStreamServiceTest {
     }
 
     @Test
+    void aRecordIsPastRetentionOnlyOnceItIsMoreThan24HoursOld() {
+        Instant now = Instant.ofEpochSecond(1_796_000_000L);
+        long dayAgo = now.getEpochSecond() - Duration.ofHours(24).toSeconds();
+
+        assertFalse(DynamoDbStreamService.pastRetention(dayAgo, now), "exactly 24 hours old, the record is kept");
+        assertTrue(DynamoDbStreamService.pastRetention(dayAgo - 1, now), "24 hours and a second old, it is past");
+    }
+
+    @Test
     void appliesInclusiveAndExclusiveSequencePositions() throws Exception {
         TableDefinition table = createTestTableWithStream();
         service.enableStream(table.getTableName(), table.getTableArn(), "NEW_IMAGE", "us-east-1");
@@ -343,7 +355,7 @@ class DynamoDbStreamServiceTest {
     private List<String> userIdsIn(String streamArn) {
         String iterator = service.getShardIterator(streamArn, DynamoDbStreamService.SHARD_ID, "TRIM_HORIZON", null);
         return service.getRecords(iterator, 100).records().stream()
-                .map(record -> record.getKeys().path("userId").path("S").asText())
+                .map(record -> record.getKeys().path("userId").path("S").asString())
                 .toList();
     }
 

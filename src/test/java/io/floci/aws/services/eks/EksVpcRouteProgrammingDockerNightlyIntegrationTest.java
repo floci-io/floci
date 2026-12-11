@@ -4,120 +4,105 @@ import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
-import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.net.VpcRoutes;
+import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
+/**
+ * {@link EksVpcRouteProgramming#script} run by {@link SecurityGroupFirewallManager#runInNamespace} in a container's
+ * network namespace, as a cluster's server container is programmed.
+ */
 @QuarkusTest
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 class EksVpcRouteProgrammingDockerNightlyIntegrationTest {
 
-    private static final Logger LOG = Logger.getLogger(EksVpcRouteProgrammingDockerNightlyIntegrationTest.class);
-    private static final String TEST_IMAGE = "alpine:3.21";
+    /** Where the namespace reaches "Floci" in this test: an address no route but the guarded one covers. */
+    private static final List<String> FLOCI = List.of("192.0.2.200");
 
-    @Inject
-    DockerClient dockerClient;
-
-    @Inject
-    ContainerBuilder containerBuilder;
-
-    @Inject
-    ContainerLifecycleManager lifecycleManager;
-
-    private String containerId;
+    @Inject SecurityGroupFirewallManager firewall;
+    @Inject ContainerLifecycleManager lifecycle;
+    @Inject ContainerBuilder builder;
+    @Inject DockerClient docker;
 
     @BeforeEach
-    void requireDocker() {
-        boolean dockerAvailable = isDockerAvailable();
-        if (!dockerAvailable) {
-            LOG.warn("Docker daemon is not available; skipping EksVpcRouteProgrammingDockerNightlyIntegrationTest");
-        }
-        Assumptions.assumeTrue(dockerAvailable, "Docker daemon must be available for VPC route programming integration test");
+    void requireLinuxDocker() {
+        DockerAvailability.assumeLinuxDocker(docker);
     }
 
-    @AfterEach
-    void tearDown() {
-        if (containerId != null) {
-            try {
-                lifecycleManager.stopAndRemove(containerId, null);
-            } catch (Exception e) {
-                LOG.warnv("Failed to clean up test container {0}: {1}", containerId, e.getMessage());
+    /**
+     * A route an earlier Floci set, with the kernel's protocol, listed in its record or to a destination due, is
+     * deleted; the cluster's routes are set with Floci's protocol, except one covering where the container reaches
+     * Floci; a later run without a route deletes it.
+     */
+    @Test
+    void theServerContainersRoutesAreProgrammedAndAnEarlierFlocisAreDeleted() {
+        String container = null;
+        try {
+            container = lifecycle.createAndStart(builder.newContainer(TestImages.BUSYBOX)
+                    .withName("floci-eks-routes-" + UUID.randomUUID().toString().substring(0, 8))
+                    .withEntrypoint(List.of("sleep"))
+                    .withCmd(List.of("600"))
+                    .build()).containerId();
+            String gateway = run(container, "ip -4 route show default | awk '{print $3}'").stdout().trim();
+            run(container, "ip route add 10.123.0.0/16 via " + gateway);
+            // One an earlier Floci set but didn't record, covering where the container reaches Floci.
+            run(container, "ip route add 192.0.2.0/24 via " + gateway);
+
+            List<EksVpcRouteProgramming.VpcRouteEntry> due = List.of(
+                    new EksVpcRouteProgramming.VpcRouteEntry("10.124.0.0/16", gateway),
+                    new EksVpcRouteProgramming.VpcRouteEntry("192.0.2.0/24", gateway));
+            ContainerExec.Result programmed = firewall.runInNamespace(container, EksVpcRouteProgramming.script(due,
+                    List.of("10.123.0.0/16", "10.124.0.0/16", "192.0.2.0/24"), FLOCI), 60);
+            assertEquals(0, programmed.exitCode(), programmed.summary());
+            // Its stdout and stderr lines, in either order.
+            assertEquals(Stream.of("left out the route to 192.0.2.0/24: it covers an address the namespace reaches Floci at",
+                    "set the route to 10.124.0.0/16").sorted().toList(),
+                programmed.stdout().trim().lines().sorted().toList());
+            // What Floci records the node holds: the route set, not the one left out.
+            assertEquals(List.of(EksVpcRouteProgramming.scriptEntries(due).get(0)),
+                    VpcRoutes.setBy(EksVpcRouteProgramming.scriptEntries(due), programmed.stdout()));
+            assertEquals("", run(container, "ip -4 route show 10.123.0.0/16").stdout().trim());
+            assertEquals("", run(container, "ip -4 route show 192.0.2.0/24").stdout().trim());
+            assertEquals("10.124.0.0/16 via " + gateway + " dev eth0", flociRoutes(container));
+
+            // A name guarded only when it resolves, which this one doesn't, leaves the routes as they are.
+            ContainerExec.Result unresolvable = firewall.runInNamespace(container, EksVpcRouteProgramming.script(List.of(
+                    new EksVpcRouteProgramming.VpcRouteEntry("10.124.0.0/16", gateway)),
+                    List.of(), FLOCI, List.of("nothing.invalid")), 60);
+            assertEquals(0, unresolvable.exitCode(), unresolvable.summary());
+            assertEquals("10.124.0.0/16 via " + gateway + " dev eth0", flociRoutes(container));
+
+            ContainerExec.Result cleared = firewall.runInNamespace(container,
+                    EksVpcRouteProgramming.script(List.of(), List.of(), FLOCI), 60);
+            assertEquals(0, cleared.exitCode(), cleared.summary());
+            assertEquals("", flociRoutes(container));
+        } finally {
+            if (container != null) {
+                lifecycle.removeIfExists(container);
             }
         }
     }
 
-    @Test
-    void routeProgrammingAppliesAndReconcilesRoutesInsideContainer() throws Exception {
-        ContainerSpec spec = containerBuilder.newContainer(TEST_IMAGE)
-                .withName("floci-eks-vpc-route-" + UUID.randomUUID().toString().substring(0, 8))
-                .withPrivileged(true)
-                .withCmd(List.of("sleep", "3600"))
-                .build();
-
-        containerId = lifecycleManager.createAndStart(spec).containerId();
-        assertNotNull(containerId, "Container ID must not be null");
-
-        // Ensure iproute2 is available in the test fixture
-        execInContainer(containerId, new String[]{"sh", "-c",
-                "command -v ip >/dev/null 2>&1 || apk add --no-cache iproute2"});
-
-        // 1. Apply a route
-        String destinationCidr = "10.123.0.0/16";
-        String gwOutput = execInContainer(containerId, new String[]{"sh", "-c",
-                "ip route show | awk '/default/ {print $3}' | head -n1"}).trim();
-        String gatewayIp = gwOutput.isBlank() ? "172.17.0.1" : gwOutput;
-        List<EksVpcRouteProgramming.VpcRouteEntry> entries = List.of(
-                new EksVpcRouteProgramming.VpcRouteEntry(destinationCidr, gatewayIp)
-        );
-
-        Optional<String[]> cmdOpt = EksVpcRouteProgramming.buildRoutingCommand(entries);
-        assertTrue(cmdOpt.isPresent(), "Routing command should be generated");
-
-        String execOutput = execInContainer(containerId, cmdOpt.get());
-        LOG.infov("Route programming script output: {0}", execOutput);
-
-        // Verify routing table inside container reflects the new route
-        String routesOutput = execInContainer(containerId, new String[]{"sh", "-c", "ip route show"});
-        assertTrue(routesOutput.contains(destinationCidr), "Route table must contain " + destinationCidr + ", got: " + routesOutput);
-        assertTrue(routesOutput.contains(gatewayIp), "Route table must contain gateway " + gatewayIp + ", got: " + routesOutput);
-
-        // 2. Reconcile / remove the stale route
-        Optional<String[]> delCmdOpt = EksVpcRouteProgramming.buildRoutingCommand(List.of(), Set.of(destinationCidr));
-        assertTrue(delCmdOpt.isPresent(), "Delete routing command should be generated");
-
-        String delOutput = execInContainer(containerId, delCmdOpt.get());
-        LOG.infov("Route deletion script output: {0}", delOutput);
-
-        // Verify route has been removed from the kernel routing table
-        String routesAfterDel = execInContainer(containerId, new String[]{"sh", "-c", "ip route show"});
-        assertFalse(routesAfterDel.contains(destinationCidr), "Route table should no longer contain " + destinationCidr + ", got: " + routesAfterDel);
+    private ContainerExec.Result run(String container, String script) {
+        ContainerExec.Result result = firewall.runInNamespace(container, script, 30);
+        assertEquals(0, result.exitCode(), result.summary());
+        return result;
     }
 
-    private boolean isDockerAvailable() {
-        try {
-            dockerClient.pingCmd().exec();
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    private String execInContainer(String containerId, String[] cmd) {
-        return ContainerExec.runMerged(dockerClient, containerId, cmd, 30).stdout();
+    private String flociRoutes(String container) {
+        return run(container, "ip -4 route show proto " + VpcRoutes.ROUTE_PROTOCOL).stdout().trim()
+                .replaceAll(" +\n", "\n").replaceAll(" +$", "");
     }
 }

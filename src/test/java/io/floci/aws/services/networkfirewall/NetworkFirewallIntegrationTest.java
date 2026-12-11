@@ -2,9 +2,12 @@ package io.floci.aws.services.networkfirewall;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.json.JsonPath;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.aMapWithSize;
@@ -20,11 +23,17 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class NetworkFirewallIntegrationTest {
 
     private static final String CONTENT_TYPE = "application/x-amz-json-1.0";
+    private static final String AWS_NOT_FOUND =
+        "No object with the provided name or resource identifier was found";
     private static final String TARGET_PREFIX = "NetworkFirewall_20201112.";
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=723679240095/20260101/us-east-1/network-firewall/aws4_request";
@@ -578,7 +587,7 @@ class NetworkFirewallIntegrationTest {
         call("DescribeRuleGroup", "{\"RuleGroupName\":\"no-such-rule-group\"}")
             .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"))
-            .body("message", equalTo("RuleGroup not found: no-such-rule-group"));
+            .body("message", equalTo(AWS_NOT_FOUND));
     }
 
     @Test
@@ -1113,8 +1122,340 @@ class NetworkFirewallIntegrationTest {
             .extract().path("UpdateToken");
     }
 
+    private static String createRuleGroupArn(String name) {
+        call("CreateRuleGroup", "{\"RuleGroupName\":\"" + name + "\",\"Type\":\"STATEFUL\","
+                + "\"Capacity\":100,\"RuleGroup\":{\"RulesSource\":{\"RulesString\":\"pass ip any any\"}}}")
+            .statusCode(200);
+        return "arn:aws:network-firewall:us-east-1:723679240095:stateful-rulegroup/" + name;
+    }
+
     private static String firewallArn(String name) {
         return "arn:aws:network-firewall:us-east-1:723679240095:firewall/" + name;
+    }
+
+    @Test
+    void tagResource_onRuleGroup_isVisibleToListAndDescribe_andUntagRemovesIt() {
+        String name = "tagged-rule-group";
+        String arn = "arn:aws:network-firewall:us-east-1:723679240095:stateful-rulegroup/" + name;
+        call("CreateRuleGroup", "{\"RuleGroupName\":\"" + name + "\",\"Type\":\"STATEFUL\","
+                + "\"Capacity\":100,\"Tags\":[{\"Key\":\"a\",\"Value\":\"1\"}],"
+                + "\"RuleGroup\":{\"RulesSource\":{\"RulesString\":\"pass ip any any\"}}}")
+            .statusCode(200);
+
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":["
+                + "{\"Key\":\"a\",\"Value\":\"2\"},{\"Key\":\"b\",\"Value\":\"3\"}]}")
+            .statusCode(200);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200)
+            .body("Tags.size()", equalTo(2))
+            .body("Tags.find { it.Key == 'a' }.Value", equalTo("2"))
+            .body("Tags.find { it.Key == 'b' }.Value", equalTo("3"));
+        call("DescribeRuleGroup", "{\"RuleGroupArn\":\"" + arn + "\"}")
+            .body("RuleGroupResponse.Tags.size()", equalTo(2));
+
+        call("UntagResource", "{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":[\"a\"]}")
+            .statusCode(200);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200)
+            .body("Tags.size()", equalTo(1))
+            .body("Tags[0].Key", equalTo("b"));
+    }
+
+    @Test
+    void listTagsResources_withMaxResults_pagesThenResumesOnTheToken() {
+        String arn = ruleGroupWithTags("paged-tags-rg", 5);
+        JsonPath first = tagPage(arn, 2, null);
+        JsonPath second = tagPage(arn, 2, first.getString("NextToken"));
+        JsonPath third = tagPage(arn, 2, second.getString("NextToken"));
+
+        assertAll(
+            () -> assertEquals(List.of("k0", "k1"), first.getList("Tags.Key", String.class)),
+            () -> assertEquals(List.of("k2", "k3"), second.getList("Tags.Key", String.class)),
+            () -> assertEquals(List.of("k4"), third.getList("Tags.Key", String.class)),
+            () -> assertTrue(first.getMap("$").containsKey("NextToken")),
+            () -> assertTrue(second.getMap("$").containsKey("NextToken")),
+            () -> assertFalse(third.getMap("$").containsKey("NextToken")));
+    }
+
+    @Test
+    void listTagsResources_withoutMaxResultsOrWithZeroAnswersEveryTagOnOnePage() {
+        String arn = ruleGroupWithTags("unpaged-tags-rg", 5);
+        JsonPath omitted = tagPage(arn, null, null);
+        JsonPath zero = tagPage(arn, 0, null);
+
+        assertAll(
+            () -> assertEquals(5, omitted.getList("Tags").size()),
+            () -> assertEquals(5, zero.getList("Tags").size()),
+            () -> assertFalse(omitted.getMap("$").containsKey("NextToken")),
+            () -> assertFalse(zero.getMap("$").containsKey("NextToken")));
+    }
+
+    @Test
+    void listTagsResources_withMaxResultsOutsideTheModeledRange_isAValidationError() {
+        String arn = ruleGroupWithTags("tag-page-size-rg", 5);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":101}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'maxResults' failed to "
+                    + "satisfy constraint: Member must have value less than or equal to 100"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":-1}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'maxResults' failed to "
+                    + "satisfy constraint: Member must have value greater than or equal to 0"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":100}")
+            .statusCode(200).body("Tags.size()", equalTo(5));
+    }
+
+    @Test
+    void listTagsResources_withMaxResultsOutsideTheModeledRangeOnAnUnknownArn_isStillAValidationError() {
+        // AWS validates the request before the operation runs, so the page size is refused even for an
+        // ARN whose tags the service could never find.
+        call("ListTagsForResource", "{\"ResourceArn\":\"arn:aws:network-firewall:us-east-1:"
+                + "723679240095:stateful-rulegroup/no-such-rg\",\"MaxResults\":101}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"arn:aws:network-firewall:us-east-1:"
+                + "723679240095:stateful-rulegroup/no-such-rg\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void listTagsResources_withAnotherListingsToken_isRefused() {
+        String arn = ruleGroupWithTags("tag-token-rg", 5);
+        String other = ruleGroupWithTags("tag-token-other-rg", 5);
+        String token = tagPage(arn, 2, null).getString("NextToken");
+
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + other + "\",\"MaxResults\":2,"
+                + "\"NextToken\":\"" + token + "\"}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        // AWS's PaginationToken alphabet excludes the '-' and '_' this listing's base64url cursors use,
+        // so the shape only carries its lengths and a well-sized junk token reaches the pager.
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"MaxResults\":2,"
+                + "\"NextToken\":\"not-a-token\"}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.size()", equalTo(5));
+    }
+
+    @Test
+    void listTagsResources_withARepeatedTagKey_pagesEveryEntry() {
+        String name = "repeated-key-tags-rg";
+        call("CreateRuleGroup", "{\"RuleGroupName\":\"" + name + "\",\"Type\":\"STATEFUL\","
+                + "\"Capacity\":100,\"RuleGroup\":{\"RulesSource\":{\"RulesString\":\"pass ip any any\"}},"
+                + "\"Tags\":[{\"Key\":\"k0\",\"Value\":\"first\"},{\"Key\":\"k0\",\"Value\":\"second\"},"
+                + "{\"Key\":\"k1\",\"Value\":\"third\"}]}")
+            .statusCode(200);
+        String arn = "arn:aws:network-firewall:us-east-1:723679240095:stateful-rulegroup/" + name;
+        JsonPath first = tagPage(arn, 1, null);
+        JsonPath second = tagPage(arn, 1, first.getString("NextToken"));
+        JsonPath third = tagPage(arn, 1, second.getString("NextToken"));
+
+        assertAll(
+            () -> assertEquals(List.of("k0", "k0", "k1"),
+                    List.of(first.getString("Tags[0].Key"), second.getString("Tags[0].Key"),
+                            third.getString("Tags[0].Key"))),
+            () -> assertEquals(List.of("first", "second", "third"),
+                    List.of(first.getString("Tags[0].Value"), second.getString("Tags[0].Value"),
+                            third.getString("Tags[0].Value"))),
+            () -> assertTrue(first.getMap("$").containsKey("NextToken")),
+            () -> assertTrue(second.getMap("$").containsKey("NextToken")),
+            () -> assertFalse(third.getMap("$").containsKey("NextToken")));
+    }
+
+    @Test
+    void listTagsResources_withAnEmptyOrOverlongToken_isAValidationError() {
+        String arn = ruleGroupWithTags("tag-token-length-rg", 5);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"NextToken\":\"\"}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'nextToken' failed to "
+                    + "satisfy constraint: Member must have length greater than or equal to 1"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"NextToken\":\""
+                + "t".repeat(4097) + "\"}")
+            .statusCode(400)
+            .body("__type", equalTo("com.amazon.coral.validate#ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'nextToken' failed to "
+                    + "satisfy constraint: Member must have length less than or equal to 4096"));
+        // A token inside the modeled lengths but not one this listing minted is the operation's own
+        // refusal, which is the code this action documents for an unsupported value.
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\",\"NextToken\":\""
+                + "t".repeat(4096) + "\"}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.size()", equalTo(5));
+    }
+
+    private static String ruleGroupWithTags(String name, int tagCount) {
+        String arn = createRuleGroupArn(name);
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":" + manyTags(tagCount) + "}")
+            .statusCode(200);
+        return arn;
+    }
+
+    private static JsonPath tagPage(String arn, Integer maxResults, String token) {
+        String body = "{\"ResourceArn\":\"" + arn + "\""
+                + (maxResults == null ? "" : ",\"MaxResults\":" + maxResults)
+                + (token == null ? "" : ",\"NextToken\":\"" + token + "\"") + "}";
+        return call("ListTagsForResource", body).statusCode(200).extract().jsonPath();
+    }
+
+    @Test
+    void tagResource_onPolicyAndFirewall_updatesWhatDescribeReturns() {
+        String policyArn = "arn:aws:network-firewall:us-east-1:723679240095:firewall-policy/tag-policy";
+        call("CreateFirewallPolicy", "{\"FirewallPolicyName\":\"tag-policy\","
+                + "\"FirewallPolicy\":{\"StatelessDefaultActions\":[\"aws:pass\"],"
+                + "\"StatelessFragmentDefaultActions\":[\"aws:pass\"]}}").statusCode(200);
+        call("TagResource", "{\"ResourceArn\":\"" + policyArn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .statusCode(200);
+        call("DescribeFirewallPolicy", "{\"FirewallPolicyArn\":\"" + policyArn + "\"}")
+            .body("FirewallPolicyResponse.Tags[0].Key", equalTo("k"));
+
+        String fwArn = "arn:aws:network-firewall:us-east-1:723679240095:firewall/tag-fw";
+        call("CreateFirewall", "{\"FirewallName\":\"tag-fw\",\"FirewallPolicyArn\":\"" + policyArn + "\","
+                + "\"VpcId\":\"vpc-0123456789abcdef0\","
+                + "\"SubnetMappings\":[{\"SubnetId\":\"subnet-def00000000000002\"}]}").statusCode(200);
+        call("TagResource", "{\"ResourceArn\":\"" + fwArn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .statusCode(200);
+        call("DescribeFirewall", "{\"FirewallArn\":\"" + fwArn + "\"}")
+            .body("Firewall.Tags[0].Value", equalTo("v"));
+        call("UntagResource", "{\"ResourceArn\":\"" + fwArn + "\",\"TagKeys\":[\"k\"]}").statusCode(200);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + fwArn + "\"}")
+            .body("Tags.size()", equalTo(0));
+    }
+
+    @Test
+    void tagOperations_onUnknownArn_returnResourceNotFound() {
+        String arn = "arn:aws:network-firewall:us-east-1:723679240095:firewall/nope";
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"))
+            .body("message", equalTo(AWS_NOT_FOUND));
+        call("UntagResource", "{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":[\"k\"]}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"))
+            .body("message", equalTo(AWS_NOT_FOUND));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"))
+            .body("message", equalTo(AWS_NOT_FOUND));
+    }
+
+    @Test
+    void createWithMalformedTags_isRefusedAndCreatesNothing() {
+        String bad = "\"Tags\":[{\"Key\":\"\",\"Value\":\"v\"}]";
+        String lineBreak = "\"Tags\":[{\"Key\":\"k\",\"Value\":\"a\\nb\"}]";
+        for (String tags : new String[] {bad, lineBreak}) {
+            call("CreateRuleGroup", "{\"RuleGroupName\":\"badtag-rg\",\"Type\":\"STATEFUL\",\"Capacity\":100," + tags
+                    + ",\"RuleGroup\":{\"RulesSource\":{\"RulesString\":\"pass ip any any\"}}}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+            call("CreateFirewallPolicy", "{\"FirewallPolicyName\":\"badtag-fp\"," + tags + ",\"FirewallPolicy\":{}}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+            call("CreateFirewall", "{\"FirewallName\":\"badtag-fw\"," + tags + "}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        }
+        call("DescribeRuleGroup", "{\"RuleGroupName\":\"badtag-rg\",\"Type\":\"STATEFUL\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+        call("DescribeFirewallPolicy", "{\"FirewallPolicyName\":\"badtag-fp\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+        call("DescribeFirewall", "{\"FirewallName\":\"badtag-fw\"}")
+            .statusCode(400).body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void createWithNullTags_isTreatedAsNoTags_andTagResourceRefusesALineBreak() {
+        String arn = call("CreateFirewallPolicy", "{\"FirewallPolicyName\":\"nulltags-fp\",\"Tags\":null,\"FirewallPolicy\":{}}")
+            .statusCode(200).extract().path("FirewallPolicyResponse.FirewallPolicyArn");
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"a\\nb\"}]}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .statusCode(200);
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.Key", hasItem("k"));
+        call("DeleteFirewallPolicy", "{\"FirewallPolicyName\":\"nulltags-fp\"}").statusCode(200);
+    }
+
+    @Test
+    void tagOperations_onArnOfUntaggableKind_areInvalidRequests() {
+        String arn = "arn:aws:network-firewall:us-east-1:723679240095:widget/nope";
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("UntagResource", "{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":[\"k\"]}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+    }
+
+    @Test
+    void describeAndDeleteFirewallPolicy_whenMissing_useTheAwsMessage() {
+        call("DescribeFirewallPolicy", "{\"FirewallPolicyName\":\"no-such-policy\"}")
+            .statusCode(400).body("message", equalTo(AWS_NOT_FOUND));
+        call("DeleteFirewall", "{\"FirewallName\":\"no-such-firewall\"}")
+            .statusCode(400).body("message", equalTo(AWS_NOT_FOUND));
+    }
+
+    @Test
+    void tagResource_pastFiftyTags_isRefusedAndLeavesTagsUnchanged() {
+        String arn = createRuleGroupArn("tag-limit-rg");
+        StringBuilder tags = new StringBuilder();
+        for (int i = 0; i < 51; i++) {
+            tags.append(i == 0 ? "" : ",").append("{\"Key\":\"k").append(i).append("\",\"Value\":\"v\"}");
+        }
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[" + tags + "]}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.size()", equalTo(0));
+    }
+
+    @Test
+    void create_withMoreThanFiftyTags_isRefusedAndFiftyIsAccepted() {
+        String[][] creates = {
+            {"CreateRuleGroup", "\"RuleGroupName\":\"create-limit-rg\",\"Type\":\"STATEFUL\",\"Capacity\":100,"
+                + "\"RuleGroup\":{\"RulesSource\":{\"RulesString\":\"pass ip any any\"}}"},
+            {"CreateFirewallPolicy", "\"FirewallPolicyName\":\"create-limit-policy\","
+                + "\"FirewallPolicy\":{\"StatelessDefaultActions\":[\"aws:pass\"],"
+                + "\"StatelessFragmentDefaultActions\":[\"aws:pass\"]}"}};
+        for (String[] create : creates) {
+            call(create[0], "{" + create[1] + ",\"Tags\":" + manyTags(51) + "}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+            call(create[0], "{" + create[1] + ",\"Tags\":" + manyTags(50) + "}").statusCode(200);
+        }
+    }
+
+    @Test
+    void tagOperations_withMalformedTagsOrKeys_areRefusedAndLeaveTagsUnchanged() {
+        String arn = createRuleGroupArn("tag-shape-rg");
+        String[] badTags = {
+            "[{\"Key\":\"k\",\"Value\":{}}]", "[{\"Key\":{},\"Value\":\"v\"}]",
+            "[{\"Key\":\"k\"}]", "[]", manyTags(201)};
+        for (String tags : badTags) {
+            call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":" + tags + "}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        }
+        call("TagResource", "{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"k\",\"Value\":\"\"}]}")
+            .statusCode(200);
+        String[] badKeys = {"[]", "[{}]", "[\"\"]", "[\"" + "x".repeat(129) + "\"]"};
+        for (String keys : badKeys) {
+            call("UntagResource", "{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":" + keys + "}")
+                .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        }
+        call("ListTagsForResource", "{\"ResourceArn\":\"" + arn + "\"}")
+            .statusCode(200).body("Tags.size()", equalTo(1)).body("Tags[0].Value", equalTo(""));
+    }
+
+    private static String manyTags(int n) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < n; i++) {
+            sb.append(i == 0 ? "" : ",").append("{\"Key\":\"k").append(i).append("\",\"Value\":\"v\"}");
+        }
+        return sb.append(']').toString();
+    }
+
+    @Test
+    void tagOperations_withoutResourceArn_areInvalidRequests() {
+        call("TagResource", "{\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}]}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("UntagResource", "{\"TagKeys\":[\"k\"]}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
+        call("ListTagsForResource", "{}")
+            .statusCode(400).body("__type", equalTo("InvalidRequestException"));
     }
 
     private static ValidatableResponse call(String action, String body) {

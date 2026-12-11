@@ -1,18 +1,19 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -25,7 +26,7 @@ class CloudWatchMetricsTagsTest {
     private CloudWatchMetricsService service;
     private CloudWatchMetricsQueryHandler queryHandler;
     private CloudWatchMetricsJsonHandler jsonHandler;
-    private ObjectMapper objectMapper = new ObjectMapper();
+    private ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void setUp() {
@@ -38,8 +39,8 @@ class CloudWatchMetricsTagsTest {
                 new InMemoryStorage<>(), new RegionResolver("us-east-1", "000000000000"));
         CloudWatchMetricStreamsService metricStreamsService = new CloudWatchMetricStreamsService(
                 new InMemoryStorage<>(), new RegionResolver("us-east-1", "000000000000"));
-        queryHandler = new CloudWatchMetricsQueryHandler(service, dashboardsService, metricStreamsService);
-        jsonHandler = new CloudWatchMetricsJsonHandler(service, dashboardsService, metricStreamsService, objectMapper);
+        queryHandler = new CloudWatchMetricsQueryHandler(service, dashboardsService, metricStreamsService, null, null);
+        jsonHandler = new CloudWatchMetricsJsonHandler(service, dashboardsService, metricStreamsService, objectMapper, null, null);
     }
 
     @Test
@@ -208,7 +209,7 @@ class CloudWatchMetricsTagsTest {
         JsonNode tags = entity.get("Tags");
         assertTrue(tags.isArray());
         assertEquals(1, tags.size());
-        assertEquals("env", tags.get(0).get("Key").asText());
-        assertEquals("prod", tags.get(0).get("Value").asText());
+        assertEquals("env", tags.get(0).get("Key").asString());
+        assertEquals("prod", tags.get(0).get("Value").asString());
     }
 }

@@ -1,6 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -11,6 +11,7 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -40,7 +41,7 @@ class ApiGatewayApiKeySourceIntegrationTest {
     @InjectMock
     LambdaService lambdaService;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private String apiId;
     private String keyId;
     private String planId;
@@ -153,7 +154,7 @@ class ApiGatewayApiKeySourceIntegrationTest {
         // The authorizer returns the bearer token as the key to meter the request with.
         when(lambdaService.invokeTarget(eq(REGION), eq(functionArn(AUTHORIZER)), any(byte[].class),
                 eq(InvocationType.RequestResponse))).thenAnswer(invocation -> {
-                    String token = mapper.readTree((byte[]) invocation.getArgument(2)).path("authorizationToken").asText();
+                    String token = mapper.readTree((byte[]) invocation.getArgument(2)).path("authorizationToken").asString();
                     Map<String, Object> output = new HashMap<>();
                     output.put("principalId", "tenant");
                     output.put("policyDocument", Map.of("Version", "2012-10-17", "Statement", List.of(
@@ -166,7 +167,7 @@ class ApiGatewayApiKeySourceIntegrationTest {
         when(lambdaService.invokeTarget(eq(REGION), eq(functionArn(BACKEND)), any(byte[].class),
                 eq(InvocationType.RequestResponse))).thenAnswer(invocation -> {
                     String apiKeyId = mapper.readTree((byte[]) invocation.getArgument(2))
-                            .path("requestContext").path("identity").path("apiKeyId").asText();
+                            .path("requestContext").path("identity").path("apiKeyId").asString();
                     return new InvokeResult(200, null, mapper.writeValueAsBytes(Map.of("statusCode", 200,
                             "body", mapper.writeValueAsString(Map.of("apiKeyId", apiKeyId)))), null, "backend-request");
                 });

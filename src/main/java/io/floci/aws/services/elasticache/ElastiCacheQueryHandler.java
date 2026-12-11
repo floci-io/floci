@@ -1467,20 +1467,8 @@ private Response handleCreateCacheParameterGroup(MultivaluedMap<String, String> 
                 // MinimumEngineVersion: the only value AWS documents; no valkey-specific one is published.
                 .elem("MinimumEngineVersion", "6.0")
                 .raw(memberListXml("UserGroupIds", service.userGroupIdsContaining(u.getUserId())))
-                .elem("ARN", userArn(u))
+                .elem("ARN", service.userArn(regionResolver.getAccountId(), u))
                 .build();
-    }
-
-    /**
-     * The ARN stored at CreateUser. Users persisted before it was stored keep the default-region ARN
-     * they were always reported with, so their identity stays stable.
-     */
-    private String userArn(ElastiCacheUser u) {
-        if (u.getArn() != null) {
-            return u.getArn();
-        }
-        return AwsArnUtils.Arn.of("elasticache", regionResolver.getDefaultRegion(),
-                regionResolver.getAccountId(), "user:" + u.getUserId()).toString();
     }
 
     private static UserAuthentication resolveUserAuthentication(MultivaluedMap<String, String> params) {

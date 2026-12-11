@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
@@ -21,6 +20,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -52,7 +53,7 @@ class ApiGatewayV2CfnProvisionerTest {
 
     private static final String REGION = "us-east-1";
     private static final String API_ID = "api-123";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private ApiGatewayV2Service apiGatewayV2Service;
     private CfnResourceDispatcher provisioner;
 
@@ -860,6 +861,17 @@ class ApiGatewayV2CfnProvisionerTest {
     }
 
     @Test
+    void rollbackOfADescriptionOnlyIntegrationUpdateReportsFailure() throws Exception {
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        StackResource integration = provisionIntegration("""
+                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                 "ConnectionType":"VPC_LINK","ConnectionId":"vl-2","Description":"new"}
+                """);
+
+        assertFalse(provisioner.rollbackUpdate(integration), "the Description change has no rollback");
+    }
+
+    @Test
     void failedIntegrationUpdateRestoresItsConnection() throws Exception {
         stubIntegrationUpdate(priorVpcLinkIntegration());
         when(apiGatewayV2Service.updateIntegration(eq(REGION), eq(API_ID), eq("int-1"), anyMap()))
@@ -1198,6 +1210,57 @@ class ApiGatewayV2CfnProvisionerTest {
                          "CredentialsArn":"arn:aws:iam::000000000000:role/old"}
                         """));
         verify(apiGatewayV2Service).replaceIntegrationCredentials(REGION, API_ID, "int-1", null);
+    }
+
+    private void stubApiProtocol(String protocol) {
+        Api api = new Api();
+        api.setProtocolType(protocol);
+        when(apiGatewayV2Service.getApi(REGION, API_ID)).thenReturn(api);
+    }
+
+    @Test
+    void removedWebSocketIntegrationMembersAreExplicitlyCleared() throws Exception {
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        stubApiProtocol("WEBSOCKET");
+        provisioner.provision("Integration", "AWS::ApiGatewayV2::Integration",
+                mapper.readTree("""
+                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend"}
+                        """), engine(), REGION, "000000000000", "test-stack", "int-1", Map.of(),
+                event -> { }, mapper.readTree("""
+                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                         "Description":"d","PassthroughBehavior":"NEVER","ContentHandlingStrategy":"CONVERT_TO_BINARY"}
+                        """));
+        verify(apiGatewayV2Service).clearIntegrationMembers(REGION, API_ID, "int-1", true, true, true);
+    }
+
+    @Test
+    void rollbackOfAnUpdateRemovingASavedMemberReportsFailure() throws Exception {
+        Integration prior = priorVpcLinkIntegration();
+        prior.setDescription("d");
+        stubIntegrationUpdate(prior);
+        StackResource integration = provisioner.provision("Integration", "AWS::ApiGatewayV2::Integration",
+                mapper.readTree("""
+                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                         "ConnectionType":"VPC_LINK","ConnectionId":"vl-1"}
+                        """), engine(), REGION, "000000000000", "test-stack", "int-1",
+                Map.of("IntegrationId", "int-1"), event -> { }, mapper.readTree("""
+                        {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                         "ConnectionType":"VPC_LINK","ConnectionId":"vl-1","Description":"d"}
+                        """));
+
+        assertFalse(provisioner.rollbackUpdate(integration), "the removed Description has no rollback");
+    }
+
+    @Test
+    void httpIntegrationIgnoredMembersDoNotBlockRollbackReporting() throws Exception {
+        stubIntegrationUpdate(priorVpcLinkIntegration());
+        stubApiProtocol("HTTP");
+        StackResource integration = provisionIntegration("""
+                {"ApiId":"api-123","IntegrationType":"HTTP_PROXY","IntegrationUri":"http://backend",
+                 "ConnectionType":"VPC_LINK","ConnectionId":"vl-2",
+                 "PassthroughBehavior":"NEVER","ContentHandlingStrategy":"CONVERT_TO_BINARY"}
+                """);
+        assertTrue(provisioner.rollbackUpdate(integration));
     }
 
     @Test

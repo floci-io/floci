@@ -4,19 +4,21 @@ import com.dashjoin.jsonata.Functions;
 import com.dashjoin.jsonata.JException;
 import com.dashjoin.jsonata.Jsonata;
 import com.dashjoin.jsonata.Utils;
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.MissingNode;
-import com.fasterxml.jackson.databind.node.NullNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.DoubleNode;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.NullNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -24,12 +26,15 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.text.ParseException;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
@@ -142,23 +147,34 @@ public class JsonataEvaluator {
     private static final String MEMORY_LIMIT_EXCEEDED =
             "Expression evaluation memory limit exceeded: Check for excessive memory usage";
 
+    /** How long an EventBridge expression may evaluate, which AWS documents as one second. */
+    static final long EVENTS_EVALUATION_TIMEOUT_MILLIS = 1_000;
+
+    private static final String EVENTS_DEPTH_LIMIT_EXCEEDED = "U1001: Stack overflow error: Check for "
+            + "non-terminating recursive function. Consider rewriting as tail-recursive";
+    private static final String EVENTS_MEMORY_LIMIT_EXCEEDED = "U1003: " + MEMORY_LIMIT_EXCEEDED;
+
     private final ObjectMapper objectMapper;
     private final ObjectReader strictJsonReader;
     private final Map<String, Jsonata.JFunction> stepFunctionsExtensions;
     private final long evaluationTimeoutMillis;
+    private final long eventsEvaluationTimeoutMillis;
     private final int maxEvaluationDepth;
 
     @Inject
     public JsonataEvaluator(ObjectMapper objectMapper) {
-        this(objectMapper, EVALUATION_TIMEOUT_MILLIS, MAX_EVALUATION_DEPTH);
+        this(objectMapper, EVALUATION_TIMEOUT_MILLIS, EVENTS_EVALUATION_TIMEOUT_MILLIS, MAX_EVALUATION_DEPTH);
     }
 
     /**
-     * Bounds evaluation at values other than the shipped ones, so a test can trip the time bound
-     * without waiting {@link #EVALUATION_TIMEOUT_MILLIS} for it.
+     * Bounds evaluation at values other than the shipped ones, so a test can trip a time bound
+     * without waiting {@link #EVALUATION_TIMEOUT_MILLIS} or {@link #EVENTS_EVALUATION_TIMEOUT_MILLIS}
+     * for it.
      */
-    JsonataEvaluator(ObjectMapper objectMapper, long evaluationTimeoutMillis, int maxEvaluationDepth) {
+    JsonataEvaluator(ObjectMapper objectMapper, long evaluationTimeoutMillis, long eventsEvaluationTimeoutMillis,
+                     int maxEvaluationDepth) {
         this.evaluationTimeoutMillis = evaluationTimeoutMillis;
+        this.eventsEvaluationTimeoutMillis = eventsEvaluationTimeoutMillis;
         this.maxEvaluationDepth = maxEvaluationDepth;
         this.objectMapper = objectMapper;
         // AWS rejects what a lenient parser accepts: a second document after the first, a repeated
@@ -166,7 +182,7 @@ public class JsonataEvaluator {
         // reader rather than the shared mapper, whose settings belong to the wire protocol.
         this.strictJsonReader = objectMapper.reader()
                 .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                .with(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+                .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION);
         this.stepFunctionsExtensions = buildStepFunctionsExtensions();
     }
 
@@ -206,30 +222,14 @@ public class JsonataEvaluator {
         ExpressionNesting nesting = new ExpressionNesting();
         try {
             Jsonata jsonataExpr = jsonata(expr);
-            // Off, the library keeps JSONata's null marker in the result instead of flattening it
-            // into a Java null. On, an expression that evaluated to JSON null and one that returned
-            // nothing both arrive here as a Java null, and AWS keeps the first while dropping the
-            // second.
-            jsonataExpr.setOutputConvertNulls(false);
-            Jsonata.Frame frame = jsonataExpr.createFrame();
-            // Without this the library evaluates unbounded: a recursive expression with no base
-            // case loops for ever and the execution never leaves RUNNING. The bounds raise a
-            // JSONata error, which the catch below turns into States.QueryEvaluationError.
-            frame.setRuntimeBounds(evaluationTimeoutMillis, maxEvaluationDepth);
-            nesting.trackOn(frame);
-            boundHeldMemory(frame);
-            JsonataConstructedArrayPaths.install(frame);
-            stepFunctionsExtensions.forEach(frame::bind);
-            // AWS disables $eval, and the library ships it. An unbound name called as a function is
-            // the library's own T1006, which is the code AWS answers. $parse is the replacement.
-            frame.bind("eval", (Object) null);
+            Jsonata.Frame frame = newFrame(jsonataExpr, nesting, evaluationTimeoutMillis);
             // Workflow variables (the Assign field) are referenced as top-level $name in AWS's
             // JSONata dialect, e.g. $CheckpointCount. They are bound alongside $states, never
             // inside it: AWS reserves $states for input/result/errorOutput/context only. $states is
             // bound last so that reservation holds even if a definition assigns a variable named
             // "states", which AWS rejects but Floci does not yet validate.
             if (variables != null && variables.isObject()) {
-                Iterator<Map.Entry<String, JsonNode>> fields = variables.fields();
+                Iterator<Map.Entry<String, JsonNode>> fields = variables.properties().iterator();
                 while (fields.hasNext()) {
                     Map.Entry<String, JsonNode> entry = fields.next();
                     frame.bind(entry.getKey(), toObject(entry.getValue()));
@@ -257,6 +257,98 @@ public class JsonataEvaluator {
             // colon-separated since this cause carries no JSONata code.
             throw new QueryEvaluationFailure(e.toString(), ": ");
         }
+    }
+
+    /** What the library says of an expression in {@code {% %}} that does not parse, or empty when it does. */
+    public static Optional<String> syntaxError(String expression) {
+        try {
+            jsonata(unwrap(expression));
+            return Optional.empty();
+        } catch (RuntimeException | StackOverflowError e) {
+            return Optional.of(e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
+    /** An EventBridge expression that failed, with the code and message AWS names for it. */
+    public static final class JsonataEvaluationException extends RuntimeException {
+
+        public JsonataEvaluationException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Evaluates an EventBridge expression in {@code {% %}}, which has only {@code $events} bound beside the functions
+     * of Step Functions, and {@code $now} and {@code $millis} fixed at {@code now}. Missing is undefined. An object or
+     * array of the event that the expression leaves alone comes back as it was written.
+     */
+    public JsonNode evaluateEvents(String expression, JsonNode events, Instant now) {
+        ExpressionNesting nesting = new ExpressionNesting();
+        IdentityHashMap<Object, JsonNode> originals = new IdentityHashMap<>();
+        try {
+            Jsonata jsonataExpr = jsonata(unwrap(expression));
+            Jsonata.Frame frame = newFrame(jsonataExpr, nesting, eventsEvaluationTimeoutMillis);
+            long millis = now.toEpochMilli();
+            frame.bind("millis", new Jsonata.JFunction((input, arguments) -> millis, "<:n>"));
+            frame.bind("now", new Jsonata.JFunction((input, arguments) -> Functions.dateTimeFromMillis(millis,
+                    (String) argument(arguments, 0), (String) argument(arguments, 1)), "<s?s?:s>"));
+            frame.bind("events", toJsonataValue(events, originals));
+            Object result = jsonataExpr.evaluate(null, frame);
+            if (result instanceof Double number) {
+                return DoubleNode.valueOf(number);
+            }
+            return result == null ? MissingNode.getInstance() : fromJsonataValue(result, originals);
+        } catch (Exception e) {
+            Number nonFinite = nesting.isTheWholeExpression() ? nonFiniteNumber(e) : null;
+            if (nonFinite != null) {
+                return DoubleNode.valueOf(nonFinite.doubleValue());
+            }
+            throw new JsonataEvaluationException(eventsFailureText(queryEvaluationFailure(e).cause));
+        } catch (StackOverflowError e) {
+            throw new JsonataEvaluationException(EVENTS_DEPTH_LIMIT_EXCEEDED);
+        } catch (OutOfMemoryError e) {
+            throw new JsonataEvaluationException(EVENTS_MEMORY_LIMIT_EXCEEDED);
+        }
+    }
+
+    /**
+     * The bounds carry a code on EventBridge. The time bound reads as the memory one, as AWS ends an endless tail
+     * recursion on its memory limit.
+     */
+    private static String eventsFailureText(String cause) {
+        if (cause == null) {
+            return "null";
+        }
+        if (cause.startsWith("Stack overflow error")) {
+            return EVENTS_DEPTH_LIMIT_EXCEEDED;
+        }
+        if (cause.startsWith("Expression evaluation memory limit exceeded")
+                || cause.startsWith("Expression evaluation timeout")) {
+            return EVENTS_MEMORY_LIMIT_EXCEEDED;
+        }
+        return cause;
+    }
+
+    /** The frame an expression evaluates in, with the bounds and the functions every evaluation here shares. */
+    private Jsonata.Frame newFrame(Jsonata jsonataExpr, ExpressionNesting nesting, long timeoutMillis) {
+        // Off, the library keeps JSONata's null marker in the result instead of flattening it
+        // into a Java null. On, an expression that evaluated to JSON null and one that returned
+        // nothing both arrive here as a Java null, and AWS keeps the first while dropping the
+        // second.
+        jsonataExpr.setOutputConvertNulls(false);
+        Jsonata.Frame frame = jsonataExpr.createFrame();
+        // Without this the library evaluates unbounded: a recursive expression with no base
+        // case loops for ever and the execution never leaves RUNNING. The bounds raise a
+        // JSONata error, which fails the evaluation.
+        frame.setRuntimeBounds(timeoutMillis, maxEvaluationDepth);
+        nesting.trackOn(frame);
+        boundHeldMemory(frame);
+        JsonataConstructedArrayPaths.install(frame);
+        stepFunctionsExtensions.forEach(frame::bind);
+        // AWS disables $eval, and the library ships it. An unbound name called as a function is
+        // the library's own T1006, which is the code AWS answers. $parse is the replacement.
+        frame.bind("eval", (Object) null);
+        return frame;
     }
 
     /**
@@ -296,11 +388,13 @@ public class JsonataEvaluator {
      * which is the conservative half of the divergence: a state that fails is one a Catch fires on.
      */
     private JsonNode nonFiniteRefusal(Exception e) {
-        if (e instanceof JException jsonataError && "D1001".equals(jsonataError.getError())
-                && jsonataError.getCurrent() instanceof Number value) {
-            return fromJsonataValue(value.doubleValue());
-        }
-        return null;
+        Number value = nonFiniteNumber(e);
+        return value == null ? null : fromJsonataValue(value.doubleValue());
+    }
+
+    private static Number nonFiniteNumber(Exception e) {
+        return e instanceof JException jsonataError && "D1001".equals(jsonataError.getError())
+                && jsonataError.getCurrent() instanceof Number value ? value : null;
     }
 
     /**
@@ -454,7 +548,7 @@ public class JsonataEvaluator {
     private String json(Object value) {
         try {
             return objectMapper.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return String.valueOf(value);
         }
     }
@@ -507,8 +601,8 @@ public class JsonataEvaluator {
         if (template == null || template.isMissingNode()) {
             return template;
         }
-        if (template.isTextual()) {
-            String text = template.asText();
+        if (template.isString()) {
+            String text = JsonNodes.asText(template);
             if (isExpression(text)) {
                 return evaluateField(text, field, statesVar, variables);
             }
@@ -516,7 +610,7 @@ public class JsonataEvaluator {
         }
         if (template.isObject()) {
             ObjectNode resolved = objectMapper.createObjectNode();
-            Iterator<Map.Entry<String, JsonNode>> fields = template.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = template.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 resolved.set(entry.getKey(),
@@ -558,24 +652,38 @@ public class JsonataEvaluator {
     }
 
     private JsonNode fromJsonataValue(Object value) {
+        return fromJsonataValue(value, null);
+    }
+
+    /**
+     * An object or array found in {@code originals} is answered with the node it was made from, which keeps the
+     * number forms the expression did not touch.
+     */
+    private JsonNode fromJsonataValue(Object value, IdentityHashMap<Object, JsonNode> originals) {
         if (value == null || value == Jsonata.NULL_VALUE) {
             return NullNode.getInstance();
         }
+        if (originals != null && (value instanceof Map || value instanceof List)) {
+            JsonNode original = originals.get(value);
+            if (original != null) {
+                return original;
+            }
+        }
         if (value instanceof Map<?, ?> map) {
             ObjectNode object = objectMapper.createObjectNode();
-            map.forEach((key, element) -> object.set(String.valueOf(key), fromJsonataValue(element)));
+            map.forEach((key, element) -> object.set(String.valueOf(key), fromJsonataValue(element, originals)));
             return object;
         }
         if (value instanceof List<?> list) {
             ArrayNode array = objectMapper.createArrayNode();
-            list.forEach(element -> array.add(fromJsonataValue(element)));
+            list.forEach(element -> array.add(fromJsonataValue(element, originals)));
             return array;
         }
         // JSON has no literal for a non-finite number, so AWS writes each one as the string
         // JavaScript names it by: 1/0 comes back as "Infinity" and $parseInteger("abc","0") as
         // "NaN".
         if (value instanceof Double number && !Double.isFinite(number)) {
-            return TextNode.valueOf(nonFiniteName(number));
+            return StringNode.valueOf(nonFiniteName(number));
         }
         return objectMapper.valueToTree(value);
     }
@@ -705,7 +813,7 @@ public class JsonataEvaluator {
         JsonNode parsed;
         try {
             parsed = strictJsonReader.readTree(jsonString);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new JException("D3137: Invalid JSON", -1);
         }
         // An empty or blank string parses to a missing node rather than raising. AWS calls it
@@ -722,26 +830,46 @@ public class JsonataEvaluator {
      * null so $exists() on a parsed null stays true, as it does on AWS.
      */
     private static Object toJsonataValue(JsonNode node) {
+        return toJsonataValue(node, null);
+    }
+
+    /**
+     * With {@code originals}, which EventBridge expressions pass, each object and array made is recorded with the node
+     * it came from, and an integer too large for a long stays exact where Step Functions makes it a double.
+     */
+    private static Object toJsonataValue(JsonNode node, IdentityHashMap<Object, JsonNode> originals) {
         if (node.isNull()) {
             return Jsonata.NULL_VALUE;
         }
         if (node.isObject()) {
             Map<String, Object> map = new LinkedHashMap<>();
-            node.fields().forEachRemaining(entry -> map.put(entry.getKey(), toJsonataValue(entry.getValue())));
+            node.properties().iterator().forEachRemaining(entry ->
+                    map.put(entry.getKey(), toJsonataValue(entry.getValue(), originals)));
+            recordOrigin(originals, map, node);
             return map;
         }
         if (node.isArray()) {
             List<Object> list = new ArrayList<>();
-            node.forEach(element -> list.add(toJsonataValue(element)));
+            node.forEach(element -> list.add(toJsonataValue(element, originals)));
+            recordOrigin(originals, list, node);
             return list;
         }
         if (node.isBoolean()) {
             return node.booleanValue();
         }
         if (node.isNumber()) {
+            if (originals != null && node.isIntegralNumber() && !JsonNodes.canConvertToLong(node)) {
+                return JsonNodes.decimalValue(node).toBigInteger();
+            }
             return toJsonataNumber(node);
         }
-        return node.asText();
+        return JsonNodes.asText(node);
+    }
+
+    private static void recordOrigin(IdentityHashMap<Object, JsonNode> originals, Object value, JsonNode node) {
+        if (originals != null) {
+            originals.put(value, node);
+        }
     }
 
     /**
@@ -753,10 +881,10 @@ public class JsonataEvaluator {
      * long come back negative.
      */
     private static Object toJsonataNumber(JsonNode node) {
-        if (node.isIntegralNumber() && node.canConvertToLong()) {
-            return node.longValue();
+        if (node.isIntegralNumber() && JsonNodes.canConvertToLong(node)) {
+            return JsonNodes.longValue(node);
         }
-        double value = node.doubleValue();
+        double value = JsonNodes.doubleValue(node);
         if (!Double.isFinite(value)) {
             throw new JException("D3137: Invalid JSON", -1);
         }

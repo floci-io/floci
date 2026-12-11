@@ -14,6 +14,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -46,6 +47,34 @@ class IamAuthorizedActionsTest {
         assertEquals("budgets:ViewBudget", IamAuthorizedActions.actionFor("budgets", "DescribeBudgets"));
         // A budget action is authorized by an action of its own.
         assertEquals("budgets:CreateBudgetAction", IamAuthorizedActions.actionFor("budgets", "CreateBudgetAction"));
+    }
+
+    /**
+     * CloudWatch's PromQL operations are authorized as the user guide's PromQL permissions say, a query also needing
+     * {@code cloudwatch:ListMetrics} on every request: "To execute PromQL queries, you need both
+     * cloudwatch:GetMetricData and cloudwatch:ListMetrics permissions".
+     */
+    @Test
+    void promQlOperationsAreAuthorizedAsTheUserGuidesPermissionsSay() {
+        assertEquals("cloudwatch:ListMetrics", IamAuthorizedActions.actionFor("cloudwatch", "GetSeries"));
+        assertEquals("cloudwatch:ListMetrics", IamAuthorizedActions.actionFor("cloudwatch", "GetLabels"));
+        assertEquals("cloudwatch:GetMetricData", IamAuthorizedActions.actionFor("cloudwatch", "QueryMetrics"));
+        assertEquals(List.of(new IamAuthorizedActions.Companion("cloudwatch:ListMetrics", null, null, null, null, null,
+                false, true, List.of())), IamAuthorizedActions.companions("cloudwatch:QueryMetrics"));
+        assertEquals(List.of(), IamAuthorizedActions.companions("cloudwatch:GetSeries"));
+    }
+
+    @Test
+    void aCompanionEveryRequestNeedsNamesNoSourceOfAValue() throws IOException {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        IamAuthorizedActions.Table parsed = IamAuthorizedActions.parse(json("{" + base + "\"companions\": "
+                + "{\"cloudwatch\": {\"QueryMetrics\": [{\"action\": \"cloudwatch:ListMetrics\", "
+                + "\"always\": true}]}}}"));
+        assertTrue(parsed.companions().get("cloudwatch:QueryMetrics").getFirst().always());
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base + "\"companions\": "
+                + "{\"cloudwatch\": {\"QueryMetrics\": [{\"action\": \"cloudwatch:ListMetrics\", \"always\": true, "
+                + "\"member\": \"Query\"}]}}}")));
     }
 
     @Test
@@ -84,6 +113,102 @@ class IamAuthorizedActionsTest {
         assertEquals(Map.of("s3:GetObject", new IamAuthorizedActions.Versioned("versionId", "s3:GetObject",
                 "s3:GetObjectVersion")), parsed.versioned());
         assertEquals(Map.of("memorydb:CreateACL", "memorydb:CreateAcl"), parsed.spellings());
+    }
+
+    /**
+     * The file reads a web identity token's claims as the IAM User Guide's Default mapping gives them, and its
+     * audience from {@code azp} before {@code aud}: "AWS STS will use the value in the azp claim as the aud claim".
+     */
+    @Test
+    void theFileGivesTheDefaultMappingOfAWebIdentityTokensClaims() {
+        IamAuthorizedActions.WebIdentityClaims claims = IamAuthorizedActions.webIdentityClaims();
+        assertEquals(List.of(new IamAuthorizedActions.ClaimKey("amr", "amr", null),
+                new IamAuthorizedActions.ClaimKey("aud", "azp", "aud"),
+                new IamAuthorizedActions.ClaimKey("email", "email", null),
+                new IamAuthorizedActions.ClaimKey("oaud", "aud", null),
+                new IamAuthorizedActions.ClaimKey("sub", "sub", null)), claims.keys());
+        assertEquals(List.of("azp", "aud"), claims.audience());
+    }
+
+    @Test
+    void aMalformedWebIdentityClaimMappingIsRefused() throws IOException {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        assertEquals(new IamAuthorizedActions.WebIdentityClaims(List.of(), List.of()),
+                IamAuthorizedActions.parse(json("{" + base.substring(0, base.length() - 2) + "}")).webIdentityClaims());
+        for (String claims : List.of("{\"default\": [], \"audience\": [\"azp\", \"aud\"]}",
+                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}], \"audience\": [\"aud\"]}",
+                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}], \"audience\": [\"aud\", \"aud\"]}",
+                "{\"default\": [{\"key\": \"sub\"}], \"audience\": [\"azp\", \"aud\"]}",
+                "{\"default\": [{\"key\": \"Sub\", \"claim\": \"sub\"}], \"audience\": [\"azp\", \"aud\"]}",
+                "{\"default\": [{\"key\": \"sub\", \"claim\": \"sub\"}, {\"key\": \"sub\", \"claim\": \"aud\"}], "
+                        + "\"audience\": [\"azp\", \"aud\"]}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                    + "\"webIdentityClaims\": " + claims + "}")), claims);
+        }
+        // One key reads the audience claims in their order: the one holding the audience the token was accepted for.
+        String reader = "{\"key\": \"aud\", \"claim\": \"azp\", \"otherwise\": \"aud\"}";
+        String sub = "{\"key\": \"sub\", \"claim\": \"sub\"}, ";
+        assertEquals(2, IamAuthorizedActions.parse(json("{" + base + "\"webIdentityClaims\": {\"default\": [" + sub
+                + reader + "], \"audience\": [\"azp\", \"aud\"]}}")).webIdentityClaims().keys().size());
+        for (String rows : List.of(sub + "{\"key\": \"aud\", \"claim\": \"aud\"}",
+                sub + "{\"key\": \"aud\", \"claim\": \"aud\", \"otherwise\": \"azp\"}",
+                reader + ", " + reader.replace("\"key\": \"aud\"", "\"key\": \"oaud\""))) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                    + "\"webIdentityClaims\": {\"default\": [" + rows + "], \"audience\": [\"azp\", \"aud\"]}}")), rows);
+        }
+    }
+
+    /**
+     * The file gives the claims the AWS STS API reference names, limits and authorizes a web identity session with,
+     * beside RoleSessionName, DurationSeconds and RoleArn, with the codes STS refuses a request with, and the key the
+     * roles claim sets with the values the IAM User Guide gives it.
+     */
+    @Test
+    void theFileGivesTheClaimsNamingLimitingAndAuthorizingAWebIdentitySession() {
+        IamAuthorizedActions.WebIdentitySession session = IamAuthorizedActions.webIdentitySession();
+        assertEquals(new IamAuthorizedActions.SessionNameClaim("https://aws.amazon.com/role_session_name",
+                "RoleSessionName", "ValidationError", "InvalidIdentityToken"), session.name());
+        assertEquals(new IamAuthorizedActions.SessionDurationClaim("https://aws.amazon.com/session_duration",
+                "DurationSeconds", 900, 43200, "InvalidIdentityToken"), session.duration());
+        assertEquals(new IamAuthorizedActions.SessionRoleClaim("https://aws.amazon.com/roles", "RoleArn",
+                "InvalidIdentityToken", "sts:RoleAuthorizedByIdp", "true", "false", ";"), session.role());
+    }
+
+    @Test
+    void aMalformedWebIdentitySessionIsRefused() throws IOException {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        String name = "\"name\": {\"claim\": \"https://aws.amazon.com/role_session_name\", \"member\": "
+                + "\"RoleSessionName\", \"refused\": \"ValidationError\", \"invalid\": \"InvalidIdentityToken\"}";
+        String duration = "\"duration\": {\"claim\": \"https://aws.amazon.com/session_duration\", \"member\": "
+                + "\"DurationSeconds\", \"least\": 900, \"most\": 43200, \"invalid\": \"InvalidIdentityToken\"}";
+        String role = "\"role\": {\"claim\": \"https://aws.amazon.com/roles\", \"member\": \"RoleArn\", "
+                + "\"invalid\": \"InvalidIdentityToken\", \"key\": \"sts:RoleAuthorizedByIdp\", \"authorized\": "
+                + "\"true\", \"unclaimed\": \"false\", \"delimiter\": \";\"}";
+        assertNull(IamAuthorizedActions.parse(json("{" + base.substring(0, base.length() - 2) + "}"))
+                .webIdentitySession());
+        assertNull(IamAuthorizedActions.parse(json("{" + base + "\"webIdentitySession\": {}}"))
+                .webIdentitySession());
+        IamAuthorizedActions.WebIdentitySession parsed = IamAuthorizedActions.parse(json("{" + base
+                + "\"webIdentitySession\": {" + name + ", " + duration + ", " + role + "}}")).webIdentitySession();
+        assertEquals(43200, parsed.duration().most());
+        assertEquals(";", parsed.role().delimiter());
+        for (String session : List.of("{" + name + ", " + duration + "}", "{" + duration + ", " + role + "}",
+                "{" + name.replace("https://aws.amazon.com/", "") + ", " + duration + ", " + role + "}",
+                "{" + name.replace("\"ValidationError\"", "\"\"") + ", " + duration + ", " + role + "}",
+                "{" + name + ", " + duration.replace("\"least\": 900", "\"least\": 43200") + ", " + role + "}",
+                "{" + name + ", " + duration.replace("\"least\": 900", "\"least\": \"900\"") + ", " + role + "}",
+                "{" + name + ", " + duration.replace("\"least\": 900", "\"least\": 0") + ", " + role + "}",
+                "{" + name + ", " + duration + ", "
+                        + role.replace("\"sts:RoleAuthorizedByIdp\"", "\"RoleAuthorizedByIdp\"") + "}",
+                "{" + name + ", " + duration + ", " + role.replace("\"false\"", "\"true\"") + "}",
+                "{" + name + ", " + duration + ", " + role.replace("\"false\"", "\"no\"") + "}",
+                "{" + name + ", " + duration + ", " + role.replace("\";\"", "\"x\"") + "}",
+                "{" + name + ", " + duration + ", " + role.replace("\";\"", "\";;\"") + "}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                    + "\"webIdentitySession\": " + session + "}")), session);
+        }
     }
 
     @Test
@@ -200,10 +325,201 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
-    void anActionOfAnotherNamespaceIsRefused() {
+    void anActionOfAnotherNameInAnotherNamespaceIsRefused() {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("""
-                {"authorizedActions": {"sqs": {"SendMessageBatch": "sns:Publish"}}}
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sns:Publish"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}}
                 """)));
+    }
+
+    /**
+     * The Service Reference lists the IoT Jobs data plane's StartCommandExecution under {@code iotjobsdata},
+     * authorized as {@code iot:StartCommandExecution}: the operation keeps its name, under another namespace.
+     */
+    @Test
+    void theOperationsOwnNameUnderAnotherNamespaceIsTheOperationAuthorizedThere() throws IOException {
+        IamAuthorizedActions.Table parsed = IamAuthorizedActions.parse(json("""
+                {"authorizedActions": {"iotjobsdata": {"StartCommandExecution": "iot:StartCommandExecution"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}}
+                """));
+        assertEquals(Map.of("iotjobsdata:StartCommandExecution", "iot:StartCommandExecution"), parsed.actions());
+        assertEquals("iot:StartCommandExecution", IamAuthorizedActions.actionFor("iotjobsdata", "StartCommandExecution"));
+        assertEquals("aws-catalog:GetCatalogDiscovery", IamAuthorizedActions.actionFor("glue", "GetCatalogDiscovery"));
+    }
+
+    @Test
+    void anOperationAuthorizedAsItsOwnNameUnderAnotherNamespaceIsAuthorizedUnderThatOne() {
+        assertEquals("iot", IamAuthorizedActions.authorizingNamespace("iotjobsdata", "StartCommandExecution",
+                "iot:StartCommandExecution"));
+        assertEquals("iotjobsdata", IamAuthorizedActions.authorizingNamespace("iotjobsdata", "DescribeJobExecution",
+                "iotjobsdata:DescribeJobExecution"));
+        // Another name is the action authorizing the operation, under the namespace serving it.
+        assertEquals("sqs", IamAuthorizedActions.authorizingNamespace("sqs", "SendMessageBatch", "sqs:SendMessage"));
+        assertEquals("sqs", IamAuthorizedActions.authorizingNamespace("sqs", "SendMessage", null));
+        // Without an action, the one the vendored file gives the operation.
+        assertEquals("iot", IamAuthorizedActions.authorizingNamespace("iotjobsdata", "StartCommandExecution"));
+        assertEquals("iotjobsdata", IamAuthorizedActions.authorizingNamespace("iotjobsdata", "DescribeJobExecution"));
+    }
+
+    /** An invocation of a function URL as the file gives it, for a fixture that has to carry one. */
+    private static final String URL_INVOCATION = """
+            "functionUrlInvocation": {"actions": [
+              {"action": "lambda:InvokeFunctionUrl", "keys": {"lambda:FunctionUrlAuthType": {"member": "AuthType"}}},
+              {"action": "lambda:InvokeFunction", "keys": {"lambda:InvokedViaFunctionUrl": {"value": "true"}}}]}""";
+
+    /** The action an IAM authentication token needs as the file gives it, for a fixture that has to carry one. */
+    private static final String AUTH_TOKENS = """
+            "authTokens": {"elasticache": {"action": "elasticache:Connect",
+                                           "contextKeys": {"replicationgroup": ["aws:SourceIp"]}}}""";
+
+    @Test
+    void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + AUTH_TOKENS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
+        assertEquals(Map.of("iotdata", "iot"), IamAuthorizedActions.vendored(
+                json(actions + ", \"scopeNamespaces\": {\"iotdata\": \"iot\"}}")).scopeNamespaces());
+    }
+
+    @Test
+    void theVendoredFileMustGiveWhatInvokingAFunctionUrlNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + AUTH_TOKENS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
+        assertEquals(List.of(
+                new IamAuthorizedActions.UrlInvocationAction("lambda:InvokeFunctionUrl",
+                        Map.of("lambda:FunctionUrlAuthType", new IamAuthorizedActions.UrlKey("AuthType", null))),
+                new IamAuthorizedActions.UrlInvocationAction("lambda:InvokeFunction",
+                        Map.of("lambda:InvokedViaFunctionUrl", new IamAuthorizedActions.UrlKey(null, "true")))),
+                IamAuthorizedActions.vendored(json(actions + "," + URL_INVOCATION + "}")).functionUrlInvocation());
+    }
+
+    @Test
+    void theVendoredFileMustGiveWhatAnAuthTokenNeeds() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
+        assertEquals(Map.of("elasticache", new IamAuthorizedActions.AuthToken("elasticache:Connect",
+                        Map.of("replicationgroup", List.of("aws:SourceIp")))),
+                IamAuthorizedActions.vendored(json(actions + "," + AUTH_TOKENS + "}")).authTokens());
+    }
+
+    @Test
+    void anAuthTokenNeedsAnActionOfItsOwnNamespace() {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "authTokens": {"memorydb": %s}}""";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "{\"action\": \"elasticache:Connect\"}"))));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "{\"action\": \"memorydb:\"}"))));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "\"memorydb:Connect\""))));
+    }
+
+    @Test
+    void anAuthTokensConditionKeysAreGlobalKeysListedByResourceType() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "authTokens": {"memorydb": {"action": "memorydb:Connect", "contextKeys": %s}}}""";
+        for (String malformed : List.of("[]", "{\"cluster\": []}", "{\"cluster\": \"aws:SourceIp\"}",
+                "{\"cluster\": [\"memorydb:Key\"]}", "{\"cluster\": [\"aws:\"]}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+        assertEquals(Map.of("cluster", List.of("aws:SourceIp")), IamAuthorizedActions.parse(json(actions.formatted(
+                "{\"cluster\": [\"aws:SourceIp\"]}"))).authTokens().get("memorydb").contextKeys());
+        assertEquals(Map.of(), IamAuthorizedActions.parse(json(actions.formatted("{}"))).authTokens()
+                .get("memorydb").contextKeys());
+    }
+
+    @Test
+    void theShippedFileGivesTheConnectActionAnElastiCacheAndMemoryDbTokenNeeds() {
+        assertEquals("elasticache:Connect", IamAuthorizedActions.authTokenAction("elasticache"));
+        assertEquals("memorydb:Connect", IamAuthorizedActions.authTokenAction("memorydb"));
+        assertNull(IamAuthorizedActions.authTokenAction("sqs"));
+        assertNull(IamAuthorizedActions.authTokenAction(null));
+    }
+
+    /**
+     * "When using IAM authentication with replication groups, aws:SourceIp and aws:ResourceTag/%s (from associated
+     * replication groups and users) are supported"; the serverless cache's sentence lists no aws:SourceIp, and the
+     * MemoryDB guide lists no keys.
+     */
+    @Test
+    void theShippedFileGivesTheConditionKeysEachGuideListsForATokenConnection() {
+        List<String> group = IamAuthorizedActions.authTokenContextKeys("elasticache", "replicationgroup");
+        List<String> serverless = IamAuthorizedActions.authTokenContextKeys("elasticache", "serverlesscache");
+        assertTrue(group.contains("aws:SourceIp"));
+        assertTrue(serverless.contains("aws:SourceVpc"));
+        assertFalse(serverless.contains("aws:SourceIp"));
+        assertEquals(List.of(), IamAuthorizedActions.authTokenContextKeys("elasticache", "user"));
+        assertEquals(List.of(), IamAuthorizedActions.authTokenContextKeys("memorydb", "cluster"));
+        assertEquals(List.of(), IamAuthorizedActions.authTokenContextKeys("sqs", "queue"));
+        assertEquals(List.of(), IamAuthorizedActions.authTokenContextKeys("elasticache", null));
+    }
+
+    @Test
+    void aFunctionUrlKeyTakesItsValueFromOneMemberOrIsOneValue() {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "functionUrlInvocation": {"actions": [{"action": "%s", "keys": {"lambda:FunctionUrlAuthType": %s}}]}}""";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "lambda:InvokeFunctionUrl", "{\"member\": \"AuthType\", \"value\": \"NONE\"}"))));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "lambda:InvokeFunctionUrl", "{}"))));
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(actions.formatted(
+                "iam:PassRole", "{\"member\": \"AuthType\"}"))));
+    }
+
+    @Test
+    void theShippedFileGivesBothActionsAFunctionUrlInvocationNeedsWithTheKeysItCarries() {
+        assertEquals(List.of("lambda:InvokeFunctionUrl", "lambda:InvokeFunction"),
+                IamAuthorizedActions.functionUrlInvocation().stream()
+                        .map(IamAuthorizedActions.UrlInvocationAction::action).toList());
+        assertEquals(Map.of("lambda:FunctionArn", new IamAuthorizedActions.UrlKey("FunctionArn", null),
+                        "lambda:FunctionUrlAuthType", new IamAuthorizedActions.UrlKey("AuthType", null)),
+                IamAuthorizedActions.functionUrlInvocation().getFirst().keys());
+        assertEquals(Map.of("lambda:InvokedViaFunctionUrl", new IamAuthorizedActions.UrlKey(null, "true")),
+                IamAuthorizedActions.functionUrlInvocation().get(1).keys());
+    }
+
+    @Test
+    void aSigningNameThatIsNoNamespaceIsReadUnderTheNamespaceTheFileGivesIt() throws IOException {
+        IamAuthorizedActions.Table parsed = IamAuthorizedActions.parse(json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot", "monitoring": "cloudwatch"}}
+                """));
+        assertEquals(Map.of("iotdata", "iot", "monitoring", "cloudwatch"), parsed.scopeNamespaces());
+        assertEquals("iot", IamAuthorizedActions.namespaceOf("iotdata"));
+        assertEquals("iotjobsdata", IamAuthorizedActions.namespaceOf("iot-jobs-data"));
+        assertEquals("s3express", IamAuthorizedActions.namespaceOf("s3express"));
+        assertNull(IamAuthorizedActions.namespaceOf(null));
+    }
+
+    @Test
+    void aMalformedScopeTableIsRefused() {
+        String base = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {}, "scopeNamespaces": """;
+        for (String scopes : List.of("[]", "{\"iotdata\": 1}", "{\"iotdata\": \"\"}", "{\"iot\": \"iot\"}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + scopes + "}")),
+                    scopes);
+        }
     }
 
     @Test

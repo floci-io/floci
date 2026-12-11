@@ -1,10 +1,8 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -18,6 +16,9 @@ import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -45,7 +46,7 @@ class AwsServiceEventSourcesTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final Instant NOW = Instant.parse("2026-11-27T12:00:00Z");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:dead";
     private static final String ROLE = "arn:aws:iam::000000000000:role/Delivery";
     private static final String PARTNER = "arn:aws:events:us-east-1:111111111111:event-source/aws.partner/"
@@ -118,7 +119,7 @@ class AwsServiceEventSourcesTest {
                 "{\"AwsService\":\"aws.ssm\",\"Pattern\":\"\"}"), REGION);
 
         assertEquals("", service.describeEventSource(arn(source.getArn()), REGION).getConfiguration()
-                .path("AwsServiceEventsConfiguration").path("Pattern").textValue());
+                .path("AwsServiceEventsConfiguration").path("Pattern").stringValue());
         assertEquals("{\"source\":[\"aws.ssm\"],\"account\":[\"000000000000\"],\"region\":[\"us-east-1\"]}",
                 lastPutRule().pattern());
     }
@@ -430,7 +431,7 @@ class AwsServiceEventSourcesTest {
         assertEquals("UPDATE_FAILED", stored.getState());
         assertEquals("new", stored.getDescription());
         assertEquals("aws.s3", stored.getConfiguration().path("AwsServiceEventsConfiguration").path("AwsService")
-                .textValue());
+                .stringValue());
         assertEquals(NOW.plus(Duration.ofMinutes(1)), stored.getLastModifiedTime());
         verify(eventBridge, times(1)).putManagedRule(any(), any(), any(), any(), any());
     }
@@ -612,14 +613,32 @@ class AwsServiceEventSourcesTest {
                 "aws:DetailType", "aws:EventId", "aws:SequenceNumber", "aws:DeliveryType"),
                 published.systemMetadata().propertyStream().map(Map.Entry::getKey).toList());
         assertEquals("11111111-2222-3333-4444-555555555555", published.systemMetadata().path("EventGroupId")
-                .textValue());
+                .stringValue());
         assertEquals("11111111-2222-3333-4444-555555555555", published.systemMetadata().path("DeduplicationId")
-                .textValue());
-        assertEquals("application/eventbridge+json", published.systemMetadata().path("ContentType").textValue());
-        assertEquals("aws.ssm", published.systemMetadata().path("aws:Source").textValue());
-        assertEquals("Parameter Store Change", published.systemMetadata().path("aws:DetailType").textValue());
-        assertEquals("LIVE", published.systemMetadata().path("aws:DeliveryType").textValue());
-        assertEquals("1", published.systemMetadata().path("aws:SequenceNumber").textValue());
+                .stringValue());
+        assertEquals("application/eventbridge+json", published.systemMetadata().path("ContentType").stringValue());
+        assertEquals("aws.ssm", published.systemMetadata().path("aws:Source").stringValue());
+        assertEquals("Parameter Store Change", published.systemMetadata().path("aws:DetailType").stringValue());
+        assertEquals("LIVE", published.systemMetadata().path("aws:DeliveryType").stringValue());
+        assertEquals("10000000000000003000",
+                published.systemMetadata().path("aws:SequenceNumber").stringValue());
+    }
+
+    @Test
+    void aServiceEventTakesABlockOfItsOwnAndAPutEventsFollows() {
+        EventSourceV2 source = service.createEventSource(create("svc", "{\"AwsService\":\"aws.ssm\"}"), REGION);
+        subscribe();
+
+        service.forwardServiceEvent(bus, ruleArn(source),
+                "{\"id\":\"e1\",\"source\":\"aws.ssm\",\"detail-type\":\"x\",\"detail\":{}}");
+        service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":["
+                + "{\"Source\":\"a\",\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
+
+        ArgumentCaptor<List<PublishedEvent>> delivered = ArgumentCaptor.captor();
+        verify(delivery, times(2)).deliver(any(), delivered.capture());
+        assertEquals(List.of("10000000000000003000", "10000000000000004000"), delivered.getAllValues().stream()
+                .flatMap(List::stream)
+                .map(event -> event.systemMetadata().path("aws:SequenceNumber").stringValue()).toList());
     }
 
     @Test

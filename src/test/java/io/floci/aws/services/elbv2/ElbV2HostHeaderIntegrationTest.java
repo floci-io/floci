@@ -1,5 +1,6 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.testing.AlbFixtures;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testutil.FreePorts;
@@ -11,6 +12,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -27,14 +29,12 @@ import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetDescri
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
@@ -93,11 +93,7 @@ class ElbV2HostHeaderIntegrationTest {
         cleanup.add(() -> elb.deleteListener(r -> r.listenerArn(listener)));
         elb.registerTargets(r -> r.targetGroupArn(group)
                 .targets(TargetDescription.builder().id("127.0.0.1").port(backend.actualPort()).build()));
-        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
-            try (Socket socket = new Socket("127.0.0.1", listenerPort)) {
-                assertTrue(socket.isConnected());
-            }
-        });
+        AlbFixtures.awaitListenerSocket(listenerPort);
     }
 
     @AfterEach
@@ -162,9 +158,9 @@ class ElbV2HostHeaderIntegrationTest {
     }
 
     private String webSocketHost() throws Exception {
-        HttpClient client = vertx.createHttpClient();
+        WebSocketClient client = vertx.createWebSocketClient();
         try {
-            WebSocket socket = client.webSocket(new WebSocketConnectOptions()
+            WebSocket socket = client.connect(new WebSocketConnectOptions()
                             .setHost("127.0.0.1").setPort(listenerPort).setURI("/ws")
                             .setHeaders(MultiMap.caseInsensitiveMultiMap().set("Host", "client.example.test")))
                     .toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);

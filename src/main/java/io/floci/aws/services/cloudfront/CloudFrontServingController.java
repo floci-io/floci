@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestHost;
+import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
@@ -15,6 +16,7 @@ import io.floci.aws.services.cloudfront.model.OriginAccessControl;
 import io.floci.aws.services.lambdaweb.LambdaWebIamAuth;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.s3.ByteRange;
+import io.floci.aws.services.s3.S3PresignRelay;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.quarkus.vertx.http.HttpServer;
@@ -22,6 +24,7 @@ import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpVersion;
 import io.vertx.core.net.SocketAddress;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.annotation.PreDestroy;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -63,6 +66,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Serves viewer requests routed to a CloudFront distribution (via {@link CloudFrontDistributionFilter})
@@ -87,8 +91,11 @@ import java.util.Set;
  * <p>Viewer-protocol-policy enforcement is intentionally out of scope for this layer: the emulator
  * is HTTP-first. Every CloudFront viewer method (GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE) is
  * served when the matched behavior's {@code AllowedMethods} includes it. POST, PUT, PATCH and DELETE
- * are forwarded to custom origins with the viewer request body and {@code Authorization} header; they
- * are not forwarded to in-process S3 origins.
+ * are forwarded to custom origins with the viewer request body and {@code Authorization} header. A
+ * read to an in-process S3 origin whose forwarded query carries a parameter S3 reads as a presign, or a
+ * write whose forwarded query carries a complete presign, goes to Floci's S3 under the origin's host,
+ * which answers it as the bucket's endpoint would; other POST, PUT, PATCH and DELETE requests to an S3
+ * origin are refused.
  */
 @Path("/_cloudfront/{distId}")
 public class CloudFrontServingController {
@@ -110,6 +117,13 @@ public class CloudFrontServingController {
             java.util.Set.of("Expires", "Signature", "Key-Pair-Id", "Policy", "Hash-Algorithm");
     /** Viewer methods that can carry a request body and that CloudFront never caches. */
     private static final Set<String> BODY_METHODS = Set.of("POST", "PUT", "PATCH", "DELETE");
+    /**
+     * Viewer headers Floci's own listener reads as the request's host or scheme. S3 on AWS routes on
+     * {@code Host} alone, so a presigned request relayed to Floci's S3 drops them, or a viewer could
+     * steer it to another bucket or host than the origin's.
+     */
+    private static final Set<String> ROUTING_HINT_HEADERS = Set.of(
+            "x-forwarded-host", "forwarded", "x-forwarded-port", "x-forwarded-proto");
     /** The 504 body CloudFront returns when the origin did not answer in time. */
     static final String ORIGIN_TIMEOUT_MESSAGE = "The origin didn't respond before the request expired.";
 
@@ -125,6 +139,7 @@ public class CloudFrontServingController {
     private final CurrentVertxRequest currentVertxRequest;
     private final HttpServer httpServer;
     private final TlsProxyServer tlsProxyServer;
+    private final S3PresignRelay presignRelay;
     private final CloudFrontOriginHttpClient httpClient;
     private final CloudFrontOriginHttpClient flociClient = CloudFrontOriginHttpClient.toFloci();
 
@@ -134,8 +149,10 @@ public class CloudFrontServingController {
                                        ApiGatewayService apiGatewayService, ApiGatewayV2Service apiGatewayV2Service,
                                        ApiGatewayExecuteApiHostFilter executeApiHostFilter,
                                        EmulatorConfig emulatorConfig, CurrentVertxRequest currentVertxRequest,
-                                       HttpServer httpServer, TlsProxyServer tlsProxyServer) {
+                                       HttpServer httpServer, TlsProxyServer tlsProxyServer,
+                                       S3PresignRelay presignRelay) {
         this.service = service;
+        this.presignRelay = presignRelay;
         this.s3Service = s3Service;
         this.lambdaWebService = lambdaWebService;
         this.apiGatewayService = apiGatewayService;
@@ -285,6 +302,17 @@ public class CloudFrontServingController {
         return new ViewerBody(peekable, -1);
     }
 
+    /**
+     * The distribution {@link CloudFrontDistributionFilter} resolved for this request, a tenant's copy for a tenant's
+     * domain, or a fresh lookup when the filter did not route it.
+     */
+    private Distribution resolvedDistribution(String viewerHost) {
+        RoutingContext routingContext = currentVertxRequest.getCurrent();
+        Object resolved = routingContext == null ? null
+                : routingContext.get(CloudFrontDistributionFilter.DISTRIBUTION_KEY);
+        return resolved instanceof Distribution dist ? dist : service.findByHost(viewerHost);
+    }
+
     private Response serve(String distId, String rawViewerPath, String decodedViewerPath,
                            String viewerScheme, String viewerHost,
                            String viewerAuthorization,
@@ -297,7 +325,7 @@ public class CloudFrontServingController {
         boolean preflightRequest = "OPTIONS".equals(method)
                 && viewerOrigin != null && !viewerOrigin.isBlank()
                 && accessControlRequestMethod != null && !accessControlRequestMethod.isBlank();
-        Distribution dist = service.findByHost(viewerHost);
+        Distribution dist = resolvedDistribution(viewerHost);
         if (dist == null || !distId.equals(dist.getId())) {
             return textError(404, "Distribution not found.");
         }
@@ -498,19 +526,49 @@ public class CloudFrontServingController {
                 return fetchS3Preflight(origin, viewerOrigin, accessControlRequestMethod,
                         accessControlRequestHeaders);
             }
+            HttpServerRequest viewer = currentVertxRequest.getCurrent().request();
+            if (presignParameters(viewer.query()).keySet().stream()
+                    .anyMatch(SigV4SignedRequest.PRESIGN_SIGNAL_PARAMETERS::contains)) {
+                CloudFrontOriginRequestBuilder.OriginRequest originRequest = CloudFrontOriginRequestBuilder.build(
+                        viewerRequest(viewer, method, viewerScheme), forwarding(config, normalized),
+                        distribution.getDomainName());
+                Map<String, String> forwarded = presignParameters(originRequest.rawQuery());
+                boolean signal = forwarded.keySet().stream()
+                        .anyMatch(SigV4SignedRequest.PRESIGN_SIGNAL_PARAMETERS::contains);
+                // A write is relayed only with a complete presign: one S3 would read as unsigned (a lone
+                // X-Amz-Date, a blank signature) stays an unsigned write, which is refused below.
+                boolean complete = SigV4SignedRequest.REQUIRED_PRESIGN_PARAMETERS.stream()
+                        .allMatch(name -> !forwarded.getOrDefault(name, "").isBlank());
+                if (signal && (!BODY_METHODS.contains(method) || complete)) {
+                    // S3 checks a forwarded presigned query itself, against the origin's own host, so the
+                    // request goes to Floci's S3 as it would reach the bucket's endpoint, reads included:
+                    // an expired URL, or a tampered one when S3 verifies signatures, is refused there
+                    // rather than served from here. The raw path is kept, repeated slashes included: it
+                    // names the key the signature covers.
+                    String forwardPath = CloudFrontRequestRouter.resolveForwardUri(
+                            origin.getOriginPath(), rawViewerPath, config.getDefaultRootObject());
+                    CloudFrontOriginRequestBuilder.OriginRequest toS3 = new CloudFrontOriginRequestBuilder.OriginRequest(
+                            originRequest.headers().stream()
+                                    .filter(header -> !ROUTING_HINT_HEADERS.contains(
+                                            header.name().toLowerCase(Locale.ROOT)))
+                                    .toList(),
+                            originRequest.rawQuery());
+                    return fetchFromOrigin(origin, toS3, method, viewerBody,
+                            local -> s3PresignedTarget(origin, forwardPath, toS3, local));
+                }
+            }
             if (BODY_METHODS.contains(method)) {
                 // AWS forwards these methods and S3 evaluates them against the bucket policy (OAC
-                // supports PUT and DELETE). The in-process origin authorizes reads only, so a write is
-                // answered as S3 answers a request that holds no write grant.
-                LOG.debugv("CloudFront does not forward {0} requests to in-process S3 origin {1}",
+                // supports PUT and DELETE). The in-process origin authorizes only presigned writes, so
+                // any other write is answered as S3 answers a request that holds no write grant.
+                LOG.debugv("CloudFront does not forward unsigned {0} requests to in-process S3 origin {1}",
                         method, origin.getId());
                 return OriginResponse.error(403, "Access Denied");
             }
             String key = CloudFrontRequestRouter.resolveOriginKey(
                     origin.getOriginPath(), decodedViewerPath, config.getDefaultRootObject());
-            HttpServerRequest request = currentVertxRequest.getCurrent().request();
             return fetchFromS3(distribution, origin, key, viewerAuthorization, !"HEAD".equals(method),
-                    new ViewerRange(request.getHeader("Range"), request.getHeader("If-Range")));
+                    new ViewerRange(viewer.getHeader("Range"), viewer.getHeader("If-Range")));
         }
         String forwardUri = CloudFrontRequestRouter.resolveForwardUri(
                 origin.getOriginPath(), rawViewerPath, config.getDefaultRootObject());
@@ -546,6 +604,7 @@ public class CloudFrontServingController {
             case HTTP_1_0 -> "1.0";
             case HTTP_1_1 -> "1.1";
             case HTTP_2 -> "2.0";
+            case HTTP_3 -> "3.0";
         };
     }
 
@@ -786,10 +845,20 @@ public class CloudFrontServingController {
     private OriginResponse fetchFromCustomOrigin(Distribution distribution, Origin origin, String forwardUri,
                                                  CloudFrontOriginRequestBuilder.OriginRequest originRequest,
                                                  String viewerScheme, String method, ViewerBody viewerBody) {
+        return fetchFromOrigin(origin, originRequest, method, viewerBody,
+                local -> customOriginTarget(distribution, origin, forwardUri, originRequest, viewerScheme, local));
+    }
+
+    /**
+     * Sends the origin request to the target {@code targets} picks for the address the viewer reached
+     * Floci at, and answers a failure to reach it as CloudFront does.
+     */
+    private OriginResponse fetchFromOrigin(Origin origin, CloudFrontOriginRequestBuilder.OriginRequest originRequest,
+                                           String method, ViewerBody viewerBody,
+                                           Function<SocketAddress, CustomOriginTarget> targets) {
         boolean includeBody = !"HEAD".equals(method);
         try {
-            CustomOriginTarget target = customOriginTarget(distribution, origin, forwardUri, originRequest,
-                    viewerScheme, currentVertxRequest.getCurrent().request().localAddress());
+            CustomOriginTarget target = targets.apply(currentVertxRequest.getCurrent().request().localAddress());
             if (target.refusal() != null) {
                 return target.refusal();
             }
@@ -870,20 +939,7 @@ public class CloudFrontServingController {
         URI target = inProcess
                 ? flociListenerUri(localAddress, originPath, originRequest.rawQuery())
                 : buildCustomOriginUri(origin, viewerScheme, forwardUri, originRequest.rawQuery());
-        // Origin custom headers: CloudFront adds these to every request it forwards to the origin
-        // (overriding any same-named viewer header), which is how a distribution restricts an origin
-        // to CloudFront-only traffic via a shared secret header.
-        Map<String, String> originHeaders = new LinkedHashMap<>();
-        List<Map<String, String>> customHeaders = origin.getCustomHeaders();
-        if (customHeaders != null) {
-            for (Map<String, String> header : customHeaders) {
-                String name = header.get("HeaderName");
-                String value = header.get("HeaderValue");
-                if (name != null && value != null) {
-                    originHeaders.put(name, value);
-                }
-            }
-        }
+        Map<String, String> originHeaders = originCustomHeaders(origin);
         if (executeApiHost != null) {
             originHeaders.put("Host", executeApiHost);
         }
@@ -897,6 +953,112 @@ public class CloudFrontServingController {
             }
         }
         return new CustomOriginTarget(target, inProcess ? flociClient : httpClient, originHeaders, null);
+    }
+
+    /**
+     * Origin custom headers: CloudFront adds these to every request it forwards to the origin
+     * (overriding any same-named viewer header), which is how a distribution restricts an origin
+     * to CloudFront-only traffic via a shared secret header.
+     */
+    private static Map<String, String> originCustomHeaders(Origin origin) {
+        Map<String, String> originHeaders = new LinkedHashMap<>();
+        List<Map<String, String>> customHeaders = origin.getCustomHeaders();
+        if (customHeaders != null) {
+            for (Map<String, String> header : customHeaders) {
+                String name = header.get("HeaderName");
+                String value = header.get("HeaderValue");
+                if (name != null && value != null) {
+                    originHeaders.put(name, value);
+                }
+            }
+        }
+        return originHeaders;
+    }
+
+    /**
+     * Where a presigned request to an S3 origin goes: Floci's own listener, under the origin's domain
+     * name as {@code Host}, which is the host S3 verifies the presigned signature against. A forwarded
+     * viewer {@code Host} would route the request back to the distribution, so it is refused.
+     */
+    private CustomOriginTarget s3PresignedTarget(Origin origin, String forwardPath,
+                                             CloudFrontOriginRequestBuilder.OriginRequest originRequest,
+                                             SocketAddress localAddress) {
+        if (originRequest.headers().stream().anyMatch(header -> "Host".equalsIgnoreCase(header.name()))) {
+            LOG.debugv("CloudFront forwards the viewer Host to S3 origin {0}", origin.getId());
+            return CustomOriginTarget.refused(OriginResponse.error(502, "Bad Gateway."));
+        }
+        String host = origin.getDomainName() == null ? "" : origin.getDomainName().trim();
+        if (!isS3RestEndpoint(host)) {
+            // Only an S3 REST endpoint names the bucket in its host; any other host would route the
+            // request somewhere other than the origin's bucket on Floci's listener.
+            LOG.debugv("S3 origin {0} has no S3 REST endpoint to send a presigned request to", origin.getId());
+            return CustomOriginTarget.refused(OriginResponse.error(502, "Bad Gateway."));
+        }
+        Map<String, String> originHeaders = originCustomHeaders(origin);
+        // The relay's own headers replace any of the same name, whatever its case, from the origin's custom
+        // headers; sent even when empty, they also replace a viewer's, since a forwarded header of a name the
+        // origin headers carry is dropped.
+        originHeaders.keySet().removeIf(name -> name.equalsIgnoreCase(S3PresignRelay.HEADER)
+                || name.equalsIgnoreCase(S3PresignRelay.VIEWER_PORT_HEADER));
+        originHeaders.put("Host", host);
+        originHeaders.put(S3PresignRelay.HEADER, presignRelay.token());
+        Integer viewerPort = viewerPort();
+        originHeaders.put(S3PresignRelay.VIEWER_PORT_HEADER, viewerPort == null ? "" : viewerPort.toString());
+        return new CustomOriginTarget(flociListenerUri(localAddress, forwardPath, originRequest.rawQuery()),
+                flociClient, originHeaders, null);
+    }
+
+    /**
+     * The port the viewer sent the request to, from its {@code Host}, or null when it names none. A client reaching
+     * Floci through a mapped port signs a presigned URL for Floci's host with that port, not the listener's.
+     */
+    private Integer viewerPort() {
+        if (currentVertxRequest == null || currentVertxRequest.getCurrent() == null) {
+            return null;
+        }
+        String host = RequestHost.of(currentVertxRequest.getCurrent().request());
+        int colon = host == null ? -1 : host.lastIndexOf(':');
+        if (colon < 0 || host.endsWith("]")) {
+            return null;
+        }
+        try {
+            int port = Integer.parseInt(host.substring(colon + 1));
+            return port > 0 && port <= 65535 ? port : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether {@code host} is a virtual-hosted S3 REST endpoint ({@code bucket.s3.region.amazonaws.com},
+     * {@code bucket.s3.amazonaws.com}): the host S3 reads the bucket from and verifies a presign against.
+     * A website endpoint, a bare bucket name and any other host are not.
+     */
+    private static boolean isS3RestEndpoint(String host) {
+        String bucket = CloudFrontRequestRouter.bucketFromS3Domain(host);
+        // Judge the endpoint after the bucket, not the whole host: a bucket's own name may contain
+        // ".s3-website" (assets.s3-website-images.s3.us-east-2.amazonaws.com is a REST endpoint).
+        return bucket != null && !bucket.isEmpty() && !bucket.equals(host)
+                && !host.substring(bucket.length() + 1).toLowerCase(Locale.ROOT).startsWith("s3-website");
+    }
+
+    /**
+     * The SigV4 presigned-URL parameters a raw query string carries, by decoded name, each with its raw
+     * value (blank when the parameter has none).
+     */
+    private static Map<String, String> presignParameters(String rawQuery) {
+        Map<String, String> found = new LinkedHashMap<>();
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return found;
+        }
+        for (String pair : rawQuery.split("&", -1)) {
+            int eq = pair.indexOf('=');
+            String name = decodeQueryName(eq >= 0 ? pair.substring(0, eq) : pair);
+            if (name != null && SigV4SignedRequest.PRESIGN_PARAMETERS.contains(name)) {
+                found.putIfAbsent(name, eq >= 0 ? pair.substring(eq + 1) : "");
+            }
+        }
+        return found;
     }
 
     /**

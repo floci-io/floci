@@ -29,6 +29,14 @@ public final class ExternalReferenceScanner {
             "limit", "offset", "union", "intersect", "except", "on", "set", "values", "returning", "window",
             "fetch", "qualify");
 
+    /** Words that may sit between CREATE and the kind of object it creates. */
+    private static final Set<String> CREATE_MODIFIERS = Set.of("or", "replace", "temp", "temporary", "local",
+            "unlogged", "materialized", "external", "recursive");
+
+    /** The kinds of object that live in a schema, so an unqualified name goes to the current schema. */
+    private static final Set<String> SCHEMA_OBJECT_KINDS = Set.of("table", "view", "function", "procedure",
+            "sequence", "type");
+
     public record Reference(String schema, String table) {
     }
 
@@ -177,6 +185,206 @@ public final class ExternalReferenceScanner {
                 if (schemaNames.contains(schema.value())) {
                     return Optional.of(new Reference(schema.value(), ""));
                 }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * The schema a statement puts an object in or changes, whatever the kind of object: {@code CREATE <kind>
+     * schema.name} for any kind ({@code SEQUENCE}, {@code FUNCTION}, {@code EXTERNAL FUNCTION},
+     * {@code MATERIALIZED VIEW}, ...) and any {@code ALTER SCHEMA schema ...}. The table a statement reads or
+     * writes is {@link #scan} and {@link #writeTarget}'s business.
+     */
+    public static Optional<Reference> schemaChangeTarget(String sql, Set<String> schemaNames) {
+        if (sql == null || schemaNames.isEmpty()) {
+            return Optional.empty();
+        }
+        List<Token> tokens = tokenize(sql);
+        for (int i = 0; i < tokens.size(); i++) {
+            if (keywordAt(tokens, i, "alter") && keywordAt(tokens, i + 1, "schema")) {
+                int name = keywordAt(tokens, i + 2, "if") && keywordAt(tokens, i + 3, "exists") ? i + 4 : i + 2;
+                if (name < tokens.size() && tokens.get(name).isChain()
+                        && schemaNames.contains(tokens.get(name).chain().getFirst().value())) {
+                    return Optional.of(new Reference(tokens.get(name).chain().getFirst().value(), ""));
+                }
+            }
+            if (keywordAt(tokens, i, "create")) {
+                Optional<Reference> created = createdObject(tokens, i + 1, schemaNames);
+                if (created.isPresent()) {
+                    return created;
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * The unqualified relation names a statement reads or writes, which the {@code search_path} resolves. Aliases,
+     * table functions and the names of the statement's own CTEs are left out, and so is the target of a
+     * {@code SELECT INTO}, which {@link #createsUnqualifiedObject} reports.
+     */
+    public static Set<String> unqualifiedTables(String sql) {
+        Set<String> result = new LinkedHashSet<>();
+        if (sql == null) {
+            return result;
+        }
+        List<Token> tokens = tokenize(sql);
+        Set<String> cteNames = cteNames(tokens);
+        Deque<Boolean> outerContexts = new ArrayDeque<>();
+        Deque<Boolean> expressionFromParens = new ArrayDeque<>();
+        boolean tableContext = false;
+        boolean expectName = false;
+        String previousKeyword = null;
+        for (int index = 0; index < tokens.size(); index++) {
+            Token token = tokens.get(index);
+            if (!token.isChain()) {
+                switch (token.symbol()) {
+                    case '(' -> {
+                        outerContexts.push(tableContext);
+                        expressionFromParens.push(previousKeyword != null
+                                && EXPRESSION_FROM_FUNCTIONS.contains(previousKeyword));
+                        tableContext = false;
+                    }
+                    case ')' -> {
+                        tableContext = !outerContexts.isEmpty() && outerContexts.pop();
+                        if (!expressionFromParens.isEmpty()) {
+                            expressionFromParens.pop();
+                        }
+                    }
+                    case ';' -> {
+                        tableContext = false;
+                        outerContexts.clear();
+                        expressionFromParens.clear();
+                    }
+                    default -> {
+                        // a comma starts the next item of a FROM list
+                    }
+                }
+                expectName = tableContext && token.symbol() == ',';
+                previousKeyword = null;
+                continue;
+            }
+            String keyword = token.keyword();
+            boolean expressionFrom = "from".equals(keyword)
+                    && ("distinct".equals(previousKeyword) || !expressionFromParens.isEmpty() && expressionFromParens.peek());
+            if (expressionFrom) {
+                previousKeyword = keyword;
+                continue;
+            }
+            if ("into".equals(keyword) && !"insert".equals(previousKeyword) && !"merge".equals(previousKeyword)) {
+                tableContext = false;
+                expectName = false;
+            } else if (keyword != null && TABLE_INTRODUCERS.contains(keyword)) {
+                tableContext = true;
+                expectName = true;
+            } else if (keyword != null && CLAUSE_ENDERS.contains(keyword)) {
+                tableContext = false;
+                expectName = false;
+            } else if (tableContext && expectName && !"only".equals(keyword) && !"lateral".equals(keyword)) {
+                boolean function = index + 1 < tokens.size() && !tokens.get(index + 1).isChain()
+                        && tokens.get(index + 1).symbol() == '(';
+                String name = token.chain().getFirst().value();
+                if (token.chain().size() == 1 && !function && !cteNames.contains(name)) {
+                    result.add(name);
+                }
+                expectName = false;
+            }
+            previousKeyword = keyword;
+        }
+        return result;
+    }
+
+    /**
+     * True when a statement creates a relation, view, function or other schema object under an unqualified name,
+     * which goes to the session's current schema: {@code CREATE <kind> name} or {@code SELECT ... INTO name}.
+     * Temporary objects go to the session's own temporary schema and are left out.
+     */
+    public static boolean createsUnqualifiedObject(String sql) {
+        if (sql == null) {
+            return false;
+        }
+        List<Token> tokens = tokenize(sql);
+        for (int i = 0; i < tokens.size(); i++) {
+            if (keywordAt(tokens, i, "create") && unqualifiedCreation(tokens, i + 1)) {
+                return true;
+            }
+            if (keywordAt(tokens, i, "into") && i > 0 && !keywordAt(tokens, i - 1, "insert")
+                    && !keywordAt(tokens, i - 1, "merge")) {
+                int name = i + 1;
+                if (keywordAt(tokens, name, "temp") || keywordAt(tokens, name, "temporary")) {
+                    continue;
+                }
+                while (keywordAt(tokens, name, "unlogged") || keywordAt(tokens, name, "table")) {
+                    name++;
+                }
+                if (name < tokens.size() && tokens.get(name).isChain() && tokens.get(name).chain().size() == 1) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean unqualifiedCreation(List<Token> tokens, int from) {
+        int index = from;
+        while (index < tokens.size() && tokens.get(index).keyword() != null
+                && CREATE_MODIFIERS.contains(tokens.get(index).keyword())) {
+            if (keywordAt(tokens, index, "temp") || keywordAt(tokens, index, "temporary")) {
+                return false;
+            }
+            index++;
+        }
+        if (index >= tokens.size() || tokens.get(index).keyword() == null
+                || !SCHEMA_OBJECT_KINDS.contains(tokens.get(index).keyword())) {
+            return false;
+        }
+        index++;
+        if (keywordAt(tokens, index, "if") && keywordAt(tokens, index + 1, "not") && keywordAt(tokens, index + 2, "exists")) {
+            index += 3;
+        }
+        return index < tokens.size() && tokens.get(index).isChain() && tokens.get(index).chain().size() == 1;
+    }
+
+    /** The names a {@code WITH} clause defines: {@code name AS (} and {@code name (columns) AS (}. */
+    private static Set<String> cteNames(List<Token> tokens) {
+        Set<String> names = new LinkedHashSet<>();
+        for (int i = 0; i + 1 < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (!token.isChain() || token.chain().size() != 1) {
+                continue;
+            }
+            int next = i + 1;
+            if (!tokens.get(next).isChain() && tokens.get(next).symbol() == '(') {
+                int depth = 0;
+                while (next < tokens.size()) {
+                    Token inner = tokens.get(next);
+                    if (!inner.isChain() && inner.symbol() == '(') {
+                        depth++;
+                    } else if (!inner.isChain() && inner.symbol() == ')' && --depth == 0) {
+                        break;
+                    }
+                    next++;
+                }
+                next++;
+            }
+            if (keywordAt(tokens, next, "as") && next + 1 < tokens.size() && !tokens.get(next + 1).isChain()
+                    && tokens.get(next + 1).symbol() == '(') {
+                names.add(token.chain().getFirst().value());
+            }
+        }
+        return names;
+    }
+
+    /** The first qualified name after {@code CREATE}, before the definition starts with {@code (}, AS or ON. */
+    private static Optional<Reference> createdObject(List<Token> tokens, int from, Set<String> schemaNames) {
+        for (int index = from; index < tokens.size(); index++) {
+            Token token = tokens.get(index);
+            if (!token.isChain() || token.isKeyword("as") || token.isKeyword("on")) {
+                return Optional.empty();
+            }
+            if (token.chain().size() >= 2) {
+                return Optional.ofNullable(reference(token.chain(), schemaNames));
             }
         }
         return Optional.empty();

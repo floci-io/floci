@@ -1,16 +1,17 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 
@@ -266,7 +267,7 @@ class PaymentCryptographyKekValidationTest {
      */
     private static JsonNode request(String keyIdentifier, String incoming, String length,
                                     String mask, String algorithm) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode body = mapper.createObjectNode();
         body.put("KeyIdentifier", keyIdentifier);
         body.put("RandomKeySendVariantMask", mask);
@@ -289,7 +290,7 @@ class PaymentCryptographyKekValidationTest {
      * A request whose validation type names no variant at all.
      */
     private static JsonNode requestWithoutAVariant(String keyIdentifier) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode body = mapper.createObjectNode();
         body.put("KeyIdentifier", keyIdentifier);
         body.put("RandomKeySendVariantMask", "VARIANT_MASK_82");

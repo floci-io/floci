@@ -1,14 +1,10 @@
 package io.floci.aws.services.emr;
 
-import java.net.URI;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
 /**
  * Trino on a {@code docker} cluster whose {@code Applications} name it, with
@@ -30,12 +26,12 @@ import java.util.stream.Collectors;
  * Trino's CLI, which this class writes for the image they run in, and clients outside the cluster reach it through
  * Floci on a host of the cluster's own ({@link EmrTrinoRoutes}).
  */
-final class EmrTrino {
+final class EmrTrino implements EmrQueryEngine {
 
+    /** Trino, the one engine of this class. */
+    static final EmrTrino ENGINE = new EmrTrino();
     /** The application's name, as the Release Guide's list of applications spells it. */
     static final String APPLICATION = "Trino";
-    /** The port Trino listens on, on the primary node, unless the cluster's {@code trino-config} names another. */
-    static final int PORT = 8889;
     /** The prefix of the classifications that each change a catalog, the rest of whose name names it. */
     static final String CONNECTOR_PREFIX = "trino-connector-";
     /** The classification that changes Trino's {@code config.properties}. */
@@ -58,11 +54,6 @@ final class EmrTrino {
             "ldap.ssl.truststore.path", "ldap.ssl-trust-certificate");
     /** The catalog every Trino cluster has. */
     static final String HIVE = "hive";
-    /**
-     * A catalog's name as Floci takes it: Trino's own, letters, digits and underscores, which the entrypoint passes as
-     * the name of a shell variable.
-     */
-    static final Pattern CATALOG_NAME = Pattern.compile("[a-z][a-z0-9_]*");
     /** The component label of a cluster's Trino container, which goes with its primary node's. */
     static final String COMPONENT = "emr-trino";
     /**
@@ -76,8 +67,7 @@ final class EmrTrino {
     static final String IMAGE_CLI = "/usr/bin/trino";
     /** Where the cluster's image keeps that jar. */
     static final String CLI = "/usr/lib/trino/trino-cli";
-    /** The folder of EMR's {@code trino-cli} command, and its name. */
-    static final String COMMAND_FOLDER = "/usr/bin";
+    /** The name of EMR's {@code trino-cli} command, in {@link #COMMAND_FOLDER}. */
     static final String COMMAND_NAME = "trino-cli";
     /**
      * EMR's {@code trino-cli}: the CLI on the image's Java 17, which a release whose default is Java 8 has besides, to
@@ -94,19 +84,12 @@ final class EmrTrino {
             done
             exec "$java" -jar %1$s --server "${%2$s:-localhost:%3$d}" "$@"
             """.formatted(CLI, SERVER_VARIABLE, PORT);
-    /** The variables the Trino container's entrypoint writes its configuration, node and log properties from. */
-    static final String CONFIG_VARIABLE = "FLOCI_TRINO_CONFIG";
-    static final String NODE_VARIABLE = "FLOCI_TRINO_NODE";
-    static final String LOG_VARIABLE = "FLOCI_TRINO_LOG";
-    static final String EXCHANGE_VARIABLE = "FLOCI_TRINO_EXCHANGE";
-    static final String PASSWORD_AUTHENTICATOR_VARIABLE = "FLOCI_TRINO_PASSWORD_AUTHENTICATOR";
     /**
      * The Hadoop configuration Trino's {@code hdfs} exchange manager reads, as EMR's {@code hdfs.config.resources}
      * names "the paths to core-site.xml, hdfs-site.xml files", which the entrypoint writes from the variable after
      * ({@link #exchangeSite}).
      */
     static final String EXCHANGE_HDFS_CONFIG = "/etc/trino/exchange-core-site.xml";
-    static final String EXCHANGE_SITE_VARIABLE = "FLOCI_TRINO_EXCHANGE_SITE";
     /**
      * The property of Trino's {@code config.properties} that holds the secret its nodes sign their requests to each
      * other with, which Trino needs with authentication on and every node shares.
@@ -114,8 +97,6 @@ final class EmrTrino {
     static final String SHARED_SECRET = "internal-communication.shared-secret";
     /** The property of Trino's {@code node.properties} that names a node, which must be every node's own. */
     static final String NODE_ID = "node.id";
-    /** The prefix of the variables it writes its catalogs from, one each, the rest of whose name names it. */
-    static final String CATALOG_PREFIX = "FLOCI_TRINO_CATALOG_";
     /**
      * A Trino container's entrypoint, the coordinator's or a worker's: its configuration, as Floci gives it, the
      * cluster's shared secret in it ({@link #config}); the cluster's node and log properties after those of its image's
@@ -159,51 +140,64 @@ final class EmrTrino {
     private EmrTrino() {
     }
 
-    /**
-     * The image Trino runs from for a release: {@code template} with the release's Trino version for {@code %s}, as
-     * its page in the Release Guide gives it without AWS's build suffix, or {@code template} itself when it has no
-     * {@code %s}. Null for a release whose version Floci does not know, which then runs no Trino.
-     */
-    static String image(String template, String releaseLabel) {
-        if (template == null || template.isBlank()) {
-            return null;
-        }
-        if (!template.contains("%s")) {
-            return template;
-        }
-        return EmrReleaseCatalog.release(releaseLabel)
-                .flatMap(release -> release.applications().stream()
-                        .filter(application -> APPLICATION.equals(application.name())).findFirst())
-                .map(application -> template.formatted(application.version()))
-                .orElse(null);
+    @Override
+    public String application() {
+        return APPLICATION;
     }
 
-    /** The port Trino listens on: the {@code http-server.http.port} of the cluster's {@code trino-config}, or EMR's. */
-    static int port(Map<String, String> config) {
-        String port = config.get("http-server.http.port");
-        if (port != null) {
-            try {
-                return Integer.parseInt(port.trim());
-            } catch (NumberFormatException ignored) {
-                // Trino refuses it as it starts, and says so in its log.
-            }
-        }
-        return PORT;
+    @Override
+    public String prefix() {
+        return "trino";
     }
 
-    /** The address a step's {@code trino-cli} reaches the coordinator at, on the primary node named {@code host}. */
-    static String server(String host, int port) {
-        return "http://" + host + ":" + port;
+    @Override
+    public String component() {
+        return COMPONENT;
     }
 
-    /**
-     * The address clients outside the cluster reach its Trino at, through Floci at {@code baseUrl}: a host of the
-     * cluster's own under {@link #HOST_LABEL}, as EMR's clients reach the primary node's.
-     */
-    static String address(String baseUrl, String clusterId) {
-        URI base = URI.create(baseUrl);
-        return base.getScheme() + "://" + clusterId.toLowerCase(Locale.ROOT) + "." + HOST_LABEL + "."
-                + base.getRawAuthority();
+    @Override
+    public String hostLabel() {
+        return HOST_LABEL;
+    }
+
+    @Override
+    public boolean exchanges() {
+        return true;
+    }
+
+    @Override
+    public String serverVariable() {
+        return SERVER_VARIABLE;
+    }
+
+    @Override
+    public String entrypoint() {
+        return ENTRYPOINT;
+    }
+
+    @Override
+    public List<String> readyCheck() {
+        return READY_CHECK;
+    }
+
+    @Override
+    public String imageCli() {
+        return IMAGE_CLI;
+    }
+
+    @Override
+    public String cli() {
+        return CLI;
+    }
+
+    @Override
+    public String commandName() {
+        return COMMAND_NAME;
+    }
+
+    @Override
+    public String command() {
+        return COMMAND;
     }
 
     /**
@@ -222,12 +216,13 @@ final class EmrTrino {
      * classification's properties after these, each in its place, as "you can override the configuration with your own
      * secret key".
      */
-    static Map<String, String> config(Map<String, String> classification, boolean withWorkers, String secret) {
+    @Override
+    public Map<String, String> config(Map<String, String> classification, boolean withWorkers, String secret) {
         Map<String, String> config = new LinkedHashMap<>();
         config.put("coordinator", "true");
         config.put("node-scheduler.include-coordinator", String.valueOf(!withWorkers));
         config.put("http-server.http.port", String.valueOf(PORT));
-        config.put("discovery.uri", "http://localhost:" + port(classification));
+        config.put("discovery.uri", "http://localhost:" + EmrQueryEngine.port(classification));
         config.put("http-server.process-forwarded", "true");
         config.put(SHARED_SECRET, secret);
         config.putAll(classification);
@@ -240,11 +235,12 @@ final class EmrTrino {
      * {@code trino-config} after these, as "configuration properties must be set on the coordinator and all worker
      * nodes" unless Trino says otherwise of one.
      */
-    static Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, String secret) {
+    @Override
+    public Map<String, String> workerConfig(Map<String, String> classification, String primaryHost, String secret) {
         Map<String, String> config = new LinkedHashMap<>();
         config.put("coordinator", "false");
         config.put("http-server.http.port", String.valueOf(PORT));
-        config.put("discovery.uri", server(primaryHost, port(classification)));
+        config.put("discovery.uri", EmrQueryEngine.server(primaryHost, EmrQueryEngine.port(classification)));
         config.put(SHARED_SECRET, secret);
         config.putAll(classification);
         return config;
@@ -257,7 +253,8 @@ final class EmrTrino {
      * needs "unique for every node": that one is the coordinator's, and the entrypoint names a worker after its
      * node's host, as it does a node given no id.
      */
-    static Map<String, String> workerNode(Map<String, String> classification, String host) {
+    @Override
+    public Map<String, String> workerNode(Map<String, String> classification, String host) {
         Map<String, String> node = new LinkedHashMap<>();
         node.put("node.internal-address", host);
         node.putAll(classification);
@@ -327,7 +324,8 @@ final class EmrTrino {
      * Trino's catalogs, by name: {@code hive}, then each that {@code connectors}, the cluster's
      * {@code trino-connector-<catalog>} classifications' properties by catalog, name (see {@link #catalog}).
      */
-    static Map<String, Map<String, String>> catalogs(Map<String, Map<String, String>> connectors,
+    @Override
+    public Map<String, Map<String, String>> catalogs(Map<String, Map<String, String>> connectors,
                                                      String metastoreHost, String endpoint, String region) {
         Map<String, Map<String, String>> catalogs = new LinkedHashMap<>();
         catalogs.put(HIVE, catalog(HIVE, connectors.getOrDefault(HIVE, Map.of()), metastoreHost, endpoint, region));
@@ -380,14 +378,9 @@ final class EmrTrino {
      * once, in their order: those whose path is absolute, as Trino's container has no folder of the cluster's own a
      * relative one would be in.
      */
-    static List<String> authenticatorFiles(Map<String, String> passwordAuthenticator) {
+    @Override
+    public List<String> authenticatorFiles(Map<String, String> passwordAuthenticator) {
         return AUTHENTICATOR_FILES.stream().map(passwordAuthenticator::get)
                 .filter(path -> path != null && path.trim().startsWith("/")).map(String::trim).distinct().toList();
-    }
-
-    /** {@code properties} as the lines of a Java properties file, in their order. */
-    static String properties(Map<String, String> properties) {
-        return properties.entrySet().stream().map(entry -> entry.getKey() + "=" + entry.getValue())
-                .collect(Collectors.joining("\n"));
     }
 }

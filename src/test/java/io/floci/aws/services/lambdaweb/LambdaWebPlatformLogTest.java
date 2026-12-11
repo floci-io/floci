@@ -6,6 +6,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -87,6 +89,29 @@ class LambdaWebPlatformLogTest {
         assertEquals(3, event.getInt("record.metrics.concurrentRequests"));
         assertEquals(142, event.getInt("record.metrics.maxMemoryUsageMb"));
         assertTrue(firstMessage().contains("\"totalCpuTimeMs\":0.000,"), firstMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"nodejs24.x, nodejs.web24.v30", "nodejs26.x, nodejs.web26.v8"})
+    void initStartNamesTheRuntimeVersionOfTheEnvironmentsRuntime(String runtime, String runtimeVersion) {
+        LambdaWebPlatformLog platform = new LambdaWebPlatformLog(
+                logs.open("111122223333", "eu-west-1", "eu-west-1", GROUP, STREAM, "INFO"), "eu-west-1", "web",
+                "rev-abcde", runtime, "INFO", this::datapoint);
+
+        platform.initStart();
+
+        JsonPath event = JsonPath.from(firstMessage());
+        assertEquals("platform.initStart", event.getString("type"));
+        assertEquals(runtime + ":" + runtimeVersion, event.getString("record.runtimeVersion"));
+        assertEquals("arn:aws:lambda:eu-west-1::runtime/" + runtime + "/version/" + runtimeVersion,
+                event.getString("record.runtimeVersionArn"));
+    }
+
+    @Test
+    void everySupportedRuntimeHasARuntimeVersion() {
+        for (String runtime : LambdaWebService.SUPPORTED_RUNTIMES) {
+            assertTrue(LambdaWebPlatformLog.runtimeVersion(runtime).startsWith("nodejs.web"), runtime);
+        }
     }
 
     @Test

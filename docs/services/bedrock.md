@@ -124,10 +124,24 @@ generated tables like other services' requests: `GetGuardrail` on the guardrail 
 names, and `TagResource`, `UntagResource` and `ListTagsForResource` on the guardrail or
 application inference profile ARN they carry. A `CreateGuardrail` or `CreateInferenceProfile`
 carrying tags also needs `bedrock:TagResource`, with `aws:RequestTag` and `aws:TagKeys` taken
-from those tags. The tables do not read the model an `InvokeModel` or
-`InvokeModelWithResponseStream` request names, so those two are checked on the account's
-`marketplace/model-endpoint/all-access` resource, the one type of their actions that names no
-model.
+from those tags. `Converse` and `StartAsyncInvoke` are checked as `bedrock:InvokeModel` and
+`ConverseStream` as `bedrock:InvokeModelWithResponseStream`, the actions their API reference
+pages say they require: none of them is an IAM action of its own, so a policy naming
+`bedrock:Converse` or `bedrock:StartAsyncInvoke` grants nothing. A `Converse`,
+`ConverseStream`, `InvokeModel` or `InvokeModelWithResponseStream` is also checked on the
+project it names, `Converse`'s in its `projectIdentifier` and `InvokeModel`'s in its
+`X-Amzn-Bedrock-ProjectIdentifier` header, and one leaving it out on the account's default
+project, `project/default`, as their pages say. The guardrail
+an `InvokeModel`, `InvokeModelWithResponseStream`, `Converse` or `ConverseStream` applies is its
+`bedrock:GuardrailIdentifier` condition key, its ARN followed by `:` and a numeric version or its
+ARN alone for `DRAFT`, so a policy can require a guardrail (see [IAM](iam.md)). Floci checks the
+key against the guardrail the request names; the runtime does not apply a guardrail to the prompt
+or the reply (see [Bedrock Runtime](bedrock-runtime.md#out-of-scope)). Each of them,
+and `StartAsyncInvoke`, is checked on the foundation model or inference profile its `modelId`
+names, as their pages' notes say, and an inference profile on the foundation model of each
+Region it routes to as well, as the Bedrock guide says. They are not checked on the account's
+`marketplace/model-endpoint/all-access`, which a request naming a model or a profile does not
+use, so a grant of the model and the project covers them.
 
 Guardrails are listed by the Resource Groups Tagging API (resource type `bedrock:guardrail`)
 and Resource Explorer with their own tags, and `TagResources` / `UntagResources` there change
@@ -139,10 +153,11 @@ those tags, as `TagResource` and `UntagResource` do.
 `bedrock/model-catalog.yaml`. System-defined inference profiles come from the same seed,
 while application inference profiles are created and stored by the Bedrock control plane.
 The catalog is a seed rather than a mirror of AWS: a few real models (Amazon Nova Micro,
-Nova Lite and Nova Pro, Titan Text Embeddings V2, Llama 3.1 8B Instruct and Claude Sonnet 4.5)
+Nova Lite and Nova Pro, Titan Text Embeddings V2, Llama 3.1 8B Instruct, Claude Sonnet 4.5 and Claude Sonnet 4.6)
 with the modalities, streaming support, lifecycle status and Regional availability their
 [model cards](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.html) publish,
-and selected US and EU system-defined inference profiles. Nova Pro is seeded for its
+and selected system-defined inference profiles (US and EU, plus AU, JP and global for
+Claude Sonnet 4.6). Nova Pro is seeded for its
 direct In-Region availability; its system-defined inference profiles are not seeded.
 
 The answers depend on the calling Region, as on AWS:

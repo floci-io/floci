@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.storage.StorageCatalog;
 import io.floci.aws.services.accessanalyzer.AccessAnalyzerController;
 import io.floci.aws.services.account.AccountController;
 import io.floci.aws.services.amazonmq.AmazonMqController;
@@ -11,6 +12,7 @@ import io.floci.aws.services.appintegrations.AppIntegrationsController;
 import io.floci.aws.services.appsync.AppSyncController;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
 import io.floci.aws.services.aps.ApsController;
+import io.floci.aws.services.athena.AthenaRestController;
 import io.floci.aws.services.backup.BackupController;
 import io.floci.aws.services.batch.BatchController;
 import io.floci.aws.services.bedrock.BedrockController;
@@ -29,12 +31,14 @@ import io.floci.aws.services.cloudfront.CloudFrontController;
 import io.floci.aws.services.cloudfront.CloudFrontKeyValueStoreController;
 import io.floci.aws.services.cloudfront.CloudFrontServingController;
 import io.floci.aws.services.cloudwatch.metrics.OtlpMetricsController;
+import io.floci.aws.services.cloudwatch.metrics.PromQlController;
 import io.floci.aws.services.codeartifact.CodeArtifactController;
 import io.floci.aws.services.codeartifact.CodeArtifactMavenController;
 import io.floci.aws.services.codeartifact.CodeArtifactPypiController;
 import io.floci.aws.services.codegurureviewer.CodeGuruReviewerController;
 import io.floci.aws.services.cognito.CognitoOAuthController;
 import io.floci.aws.services.cognito.CognitoWellKnownController;
+import io.floci.aws.services.cognitoidentity.CognitoIdentityWellKnownController;
 import io.floci.aws.services.connect.ConnectController;
 import io.floci.aws.services.controlcatalog.ControlCatalogController;
 import io.floci.aws.services.controltower.ControlTowerControlController;
@@ -48,14 +52,20 @@ import io.floci.aws.services.emrcontainers.EmrContainersController;
 import io.floci.aws.services.emrserverless.EmrServerlessController;
 import io.floci.aws.services.fis.FisController;
 import io.floci.aws.services.glue.iceberg.GlueIcebergController;
+import io.floci.aws.services.glue.iceberg.S3TablesIcebergController;
 import io.floci.aws.services.guardduty.GuardDutyController;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.inspector2.Inspector2Controller;
 import io.floci.aws.services.iot.IotAuthorizerController;
+import io.floci.aws.services.iot.IotCommandController;
 import io.floci.aws.services.iot.IotController;
 import io.floci.aws.services.iot.IotDataController;
 import io.floci.aws.services.iot.IotDomainConfigurationController;
+import io.floci.aws.services.iot.IotDynamicThingGroupController;
 import io.floci.aws.services.iot.IotFleetIndexingController;
+import io.floci.aws.services.iot.IotJobTemplateController;
 import io.floci.aws.services.iot.IotLoggingController;
+import io.floci.aws.services.iot.IotPackageController;
 import io.floci.aws.services.kinesisvideo.KinesisVideoController;
 import io.floci.aws.services.lakeformation.LakeFormationController;
 import io.floci.aws.services.lambda.LambdaController;
@@ -71,6 +81,7 @@ import io.floci.aws.services.marketplace.MarketplaceReportingController;
 import io.floci.aws.services.msk.MskController;
 import io.floci.aws.services.mwaa.MwaaController;
 import io.floci.aws.services.oam.OamController;
+import io.floci.aws.services.observabilityadmin.ObservabilityAdminController;
 import io.floci.aws.services.opensearch.ElasticsearchController;
 import io.floci.aws.services.opensearch.OpenSearchController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyCardController;
@@ -121,32 +132,11 @@ import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
 @ApplicationScoped
-public class ResolvedServiceCatalog {
-
-    /**
-     * Signing scopes that share another service's IAM namespace. S3 Express One Zone clients sign
-     * directory-bucket requests as {@code s3express} while the actions, ARNs and condition keys
-     * remain {@code s3}; the IoT Jobs Data Plane signs as {@code iot-jobs-data} while its actions
-     * are {@code iot:} ({@code iot:DescribeJobExecution} and peers in the Service Authorization
-     * Reference); the Payment Cryptography data plane's model signs as
-     * {@code payment-cryptography}, the service the control plane signs for as well, while a
-     * client that signs under the data plane's own name {@code payment-cryptography-data} is
-     * served as that same namespace, whose actions are {@code payment-cryptography:}. Keep
-     * this minimal: every entry suppresses a distinct IAM namespace.
-     */
-    private static final Map<String, String> CREDENTIAL_SCOPE_ALIASES =
-            Map.of(
-                    "s3express", "s3",
-                    "iot-jobs-data", "iot",
-                    "monitoring", "cloudwatch",
-                    "awsssoportal", "sso",
-                    "eventsv2", "events",
-                    "payment-cryptography-data", "payment-cryptography");
+public class ResolvedServiceCatalog implements StorageCatalog {
 
     private final ServiceCatalog catalog;
 
@@ -315,7 +305,8 @@ public class ResolvedServiceCatalog {
                         config.storage().services().cloudwatchmetrics().flushIntervalMs(), AwsNamespaces.CW, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY, ServiceProtocol.JSON, ServiceProtocol.CBOR),
                         Set.of("GraniteServiceVersion20100801."), Set.of("monitoring"),
-                        Set.of("GraniteServiceVersion20100801"), Set.of(OtlpMetricsController.class), "CloudWatchVersion20130116."),
+                        Set.of("GraniteServiceVersion20100801"),
+                        Set.of(OtlpMetricsController.class, PromQlController.class), "CloudWatchVersion20130116."),
                 descriptor("paymentcryptography", "paymentcryptography",
                         config.services().paymentcryptography().enabled(), true,
                         "paymentcryptography",
@@ -390,8 +381,8 @@ public class ResolvedServiceCatalog {
                         Set.of("CertificateManager."), Set.of("acm"), Set.of(), Set.of()),
                 descriptor("athena", "athena", config.services().athena().enabled(), true,
                         "athena", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
-                        Set.of("AmazonAthena."), Set.of("athena"), Set.of(), Set.of()),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.REST_JSON),
+                        Set.of("AmazonAthena."), Set.of("athena"), Set.of(), Set.of(AthenaRestController.class)),
                 descriptor("glue", "glue", config.services().glue().enabled(), true,
                         "glue", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
@@ -599,6 +590,11 @@ public class ResolvedServiceCatalog {
                         "kinesisvideo", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("kinesisvideo"), Set.of(),
                         Set.of(KinesisVideoController.class)),
+                descriptor("observabilityadmin", "observabilityadmin",
+                        config.services().observabilityadmin().enabled(), true, "observabilityadmin",
+                        config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("observabilityadmin"), Set.of(),
+                        Set.of(ObservabilityAdminController.class)),
                 descriptor("account", "account", config.services().account().enabled(), true,
                         "account", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("account"), Set.of(), Set.of(AccountController.class)),
@@ -757,17 +753,21 @@ public class ResolvedServiceCatalog {
                         "s3tables", storageMode(config.storage().services().s3tables().mode(), config.storage().mode()),
                         config.storage().services().s3tables().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("s3tables"), Set.of(), Set.of(S3TablesController.class)),
+                        Set.of(), Set.of("s3tables"), Set.of(),
+                        Set.of(S3TablesController.class, S3TablesIcebergController.class)),
                 descriptor("iot", "iot", config.services().iot().enabled(), true,
                         "iot", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         // iot-jobs-data: the IoT Jobs Data Plane (GetPendingJobExecutions,
                         // DescribeJobExecution, StartNextPendingJobExecution, UpdateJobExecution)
-                        // signs under its own name while IotController serves its /things/*/jobs routes
+                        // signs under its own name while IotController serves its /things/*/jobs routes,
+                        // authorized under its own namespace, iotjobsdata
                         Set.of(), Set.of("iot", "execute-api", "iot-jobs-data"), Set.of(),
                         Set.of(IotController.class, IotDomainConfigurationController.class,
                                 IotAuthorizerController.class, IotFleetIndexingController.class,
-                                IotLoggingController.class)),
+                                IotLoggingController.class, IotPackageController.class,
+                                IotDynamicThingGroupController.class, IotJobTemplateController.class,
+                                IotCommandController.class)),
                 descriptor("iotdata", "iotdata", config.services().iotdata().enabled(), true,
                         "iot", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
@@ -822,7 +822,8 @@ public class ResolvedServiceCatalog {
                         config.services().cognitoidentity().enabled(), true,
                         "cognitoidentity", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
-                        Set.of("AWSCognitoIdentityService."), Set.of("cognito-identity"), Set.of(), Set.of()),
+                        Set.of("AWSCognitoIdentityService."), Set.of("cognito-identity"), Set.of(),
+                        Set.of(CognitoIdentityWellKnownController.class)),
                 descriptor("globalaccelerator", "globalaccelerator",
                         config.services().globalaccelerator().enabled(), true,
                         "globalaccelerator", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
@@ -930,20 +931,17 @@ public class ResolvedServiceCatalog {
     }
 
     /**
-     * Canonical IAM namespace for a credential scope. A service may answer requests signed
-     * under more than one scope (S3 also accepts {@code s3express}), but IAM action rules,
-     * resource ARNs and condition keys are all keyed by the canonical one — an alias left
-     * unnormalised resolves to no action, which the enforcement filter treats as ALLOW.
-     *
-     * <p>Deliberately an explicit table rather than something derived from the descriptor:
-     * a descriptor's external key is a routing key, not an IAM namespace. SES routes under
-     * {@code email} and Bedrock Runtime under {@code bedrock-runtime}, while their IAM
-     * namespaces are {@code ses:} and {@code bedrock:} — deriving from the external key would
-     * rewrite valid scopes onto prefixes AWS never issues, and silently skip enforcement for
-     * those services. Add an entry here only when two scopes genuinely share one namespace.
+     * The IAM namespace a request signed or routed under {@code credentialScope} is authorized under. IAM action
+     * rules, resource ARNs and condition keys are all keyed by the namespace, and a scope that is none resolves to no
+     * action, which the enforcement filter treats as ALLOW. The IoT data plane signs {@code iotdata} and is authorized
+     * under {@code iot}, CloudWatch signs {@code monitoring}, and EventBridge V2's endpoint prefix, its catalog key, is
+     * {@code eventsv2}: each name a client signs or is routed under that is no namespace is moved to the one the
+     * Service Reference lists the client's operations under ({@link IamAuthorizedActions#namespaceOf}). A namespace is
+     * never moved, so S3's {@code s3express} stays a namespace of its own, and S3 checks a request signed for it as
+     * the route that serves it maps it.
      */
     public String canonicalCredentialScope(String credentialScope) {
-        return CREDENTIAL_SCOPE_ALIASES.getOrDefault(credentialScope, credentialScope);
+        return IamAuthorizedActions.namespaceOf(credentialScope);
     }
 
     public Optional<ServiceDescriptor> byResourceClass(Class<?> resourceClass) {
@@ -960,6 +958,14 @@ public class ResolvedServiceCatalog {
 
     public List<ServiceDescriptor> allStatusDescriptors() {
         return catalog.allStatusDescriptors();
+    }
+
+    @Override
+    public List<StoredService> storedServices() {
+        return all().stream()
+                .filter(d -> d.enabled() && d.supportsStorage())
+                .map(d -> new StoredService(d.storageKey(), d.storageMode()))
+                .toList();
     }
 
     private static ServiceDescriptor descriptor(

@@ -194,6 +194,11 @@ Docker daemon (explicitly mount `/var/run/docker.sock` when running Floci in a c
 start, runs fall back to the simulation above; if Docker fails mid-run or Floci restarts while a run is executing or waiting,
 the run is `FAILED`.
 
+When a `glueetl` job reads from or writes to a Floci Redshift cluster or Serverless workgroup through a Glue `JDBC` connection,
+Floci validates any `Connections` declared on the job before starting its container and rewrites the connection's Redshift
+`JDBC_CONNECTION_URL` to the container-reachable Redshift proxy address on `GetConnection` calls made by that job's session.
+Temporary S3 staging (`UNLOAD ... FORMAT PARQUET` and `COPY ... FORMAT AS PARQUET MANIFEST`) uses the job role's credentials.
+
 #### Crawlers
 
 | Action | Description |
@@ -313,6 +318,27 @@ Blueprints are not emulated.
 | UpdateClassifier | Partially updates a classifier without changing its type. |
 | DeleteClassifier | Deletes a classifier by name. |
 
+#### Custom sensitive-data patterns
+
+| Action | Description |
+|--------|-------------|
+| CreateCustomEntityType | Saves a named regular expression with optional context words and tags. |
+| GetCustomEntityType | Returns the name, regular expression and any context words. |
+| BatchGetCustomEntityTypes | Reads 1 to 50 named definitions. `CustomEntityTypesNotFound` lists any requested names that were missing. |
+| ListCustomEntityTypes | Lists definitions that match all supplied tags. Use `MaxResults` and `NextToken` to page through them. |
+| DeleteCustomEntityType | Deletes a definition and makes its name available again. |
+
+Definitions belong to the calling account and Region. `floci.storage.mode` controls whether they
+survive a restart. Their tags use the shared tagging store, which inherits that setting unless you
+override `floci.storage.services.tagging.mode`. With persistent definitions and in-memory tagging,
+a restart keeps the definitions and clears their tags.
+
+Floci stores the pattern for these configuration calls. With IAM enforcement enabled, each call needs its
+corresponding Glue action on `*`. Creating a definition with tags also needs `glue:TagResource`.
+Use `GetTags`, `TagResource` and `UntagResource` with the definition's `customEntityType/<name>` ARN.
+Tag changes apply to list filters and to `aws:ResourceTag` conditions on the tagging calls. Deleting
+and recreating a definition starts it with the tags from the new request.
+
 #### Data quality rulesets
 
 | Action | Description |
@@ -396,7 +422,7 @@ The operations are the twelve AWS lists: `GetConfig`, `ListNamespaces`, `CreateN
 
 A table bucket federated from Amazon S3 Tables (see [Catalogs and Amazon S3 Tables](#catalogs-and-amazon-s3-tables)) is a catalog of this endpoint too: the warehouse `<account>:s3tablescatalog/<bucket>` configures the prefix `catalogs/<account>:s3tablescatalog:<bucket>` (levels joined by `:`, as AWS's route table writes nested catalogs; `s3tablescatalog:<bucket>` names the caller's own). Its namespaces and tables are the bucket's: S3 Tables decides where a table lives, so a create names no location (a staged create already creates the table, empty, at its warehouse location), namespaces take no properties (Spark's `owner` is let go), no commit moves a table out of its warehouse, each commit moves the table's metadata location with S3 Tables' version token (a stale one answering `CommitFailedException`), a table a staged create holds is listed only once committed, and dropping a table deletes its warehouse, data and all, as S3 Tables' `DeleteTable` does.
 
-Under IAM enforcement, each route is checked as the Glue operation AWS's [Glue Developer Guide](https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html) documents it as, its IAM action and CloudTrail event: `GetConfig` as `glue:GetCatalog`, `ListNamespaces` and `LoadNamespaceMetadata` as `glue:GetDatabase`, `CreateNamespace` as `glue:CreateDatabase`, `UpdateNamespaceProperties` as `glue:UpdateDatabase`, `DeleteNamespace` as `glue:DeleteDatabase`, `ListTables` as `glue:GetTables`, `CreateTable` as `glue:CreateTable`, `LoadTable` and `TableExists` as `glue:GetTable`, `UpdateTable` as `glue:UpdateTable`, and `DeleteTable` as `glue:DeleteTable`. Each is checked on the account's Data Catalog, `arn:aws:glue:<region>:<account>:catalog`, whichever catalog the prefix names: nothing AWS publishes says which Glue member an Iceberg path's prefix, namespace or table fills, so a grant or a deny scoped to a federated catalog, a database or a table does not apply on this endpoint. A Glue member a caller adds to an Iceberg request's body, such as `DatabaseInput` or `Tags`, is not read either: it names no resource and gives no condition key a value. Lake Formation permissions are not checked. The token Floci's own query engine attaches with is not checked again, Athena having checked its caller.
+Under IAM enforcement, each route is checked as the Glue operation AWS's [Glue Developer Guide](https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html) documents it as, its IAM action and CloudTrail event: `GetConfig` as `glue:GetCatalog`, `ListNamespaces` and `LoadNamespaceMetadata` as `glue:GetDatabase`, `CreateNamespace` as `glue:CreateDatabase`, `UpdateNamespaceProperties` as `glue:UpdateDatabase`, `DeleteNamespace` as `glue:DeleteDatabase`, `ListTables` as `glue:GetTables`, `CreateTable` as `glue:CreateTable`, `LoadTable` and `TableExists` as `glue:GetTable`, `UpdateTable` as `glue:UpdateTable`, and `DeleteTable` as `glue:DeleteTable`. Each is checked on the account's Data Catalog, `arn:aws:glue:<region>:<account>:catalog`, and on the database and the table the request names, where Apache Iceberg's Glue catalog (the `catalog-impl` the Glue guide configures for Iceberg tables) puts them in that Glue operation's request: the namespace in the path, or a `CreateNamespace` body's `namespace`, is the database (`database/<namespace>`), and the table in the path, or a `CreateTable` body's `name`, is a table of it (`table/<namespace>/<table>`). `ListNamespaces` names no database. The prefix names no catalog to Floci, so a grant or a deny scoped to a federated catalog does not apply on this endpoint, as on Glue's own API. A Glue member a caller adds to an Iceberg request's body, such as `DatabaseInput` or `Tags`, is not read either: it names no resource and gives no condition key a value. A request its policies refuse is answered in the Iceberg REST error model, as AWS answers it, so an Iceberg client reads it as a forbidden error: HTTP 403 with `{"error":{"message":"User: <caller ARN> is not authorized to perform: glue:GetDatabase on resource: <catalog ARN> because no identity-based policy allows the glue:GetDatabase action","type":"AccessDeniedException","code":403}}`, and to a `HEAD` the status alone. A request refused for its credentials or signature (an unknown or inactive access key, an expired session, an incomplete signature) keeps the AWS JSON error. Lake Formation permissions are not checked. The token Floci's own query engine attaches with is not checked again, Athena having checked its caller.
 
 Not yet: Other accounts' catalogs are not served. DuckDB signs SigV4 catalog requests only over HTTPS, so DuckDB attaches this endpoint with SigV4 only when Floci serves TLS (`floci.tls.enabled`).
 
@@ -408,7 +434,9 @@ Not yet: Other accounts' catalogs are not served. DuckDB signs SigV4 catalog req
 aws glue create-catalog --cli-input-json '{"Name":"s3tablescatalog","CatalogInput":{"FederatedCatalog":{"Identifier":"arn:aws:s3tables:us-east-1:000000000000:bucket/*","ConnectionName":"aws:s3tables"},"AllowFullTableExternalDataAccess":"True"}}'
 ```
 
-Each table bucket of the account is then a child catalog, `s3tablescatalog/<bucket>` (or `<account>:s3tablescatalog/<bucket>`), listed by `GetCatalogs` with `ParentCatalogId` `s3tablescatalog`, whose `FederatedCatalog.Identifier` is the bucket's ARN. With that `CatalogId`, `GetDatabases` and `GetDatabase` answer the bucket's namespaces, and `GetTables` and `GetTable` its tables, read from S3 Tables: Iceberg tables whose `metadata_location` and columns come from the table's current metadata file. A table without metadata yet has neither. Catalog ids answer as `<account>:<catalog>[/<child>]`. Writing through a federated catalog with Glue's own API (`CreateDatabase`, `CreateTable` with its `CatalogId`) and a federated catalog's IAM resources are not served yet; the [Iceberg REST endpoint](#iceberg-rest-endpoint) writes to its tables.
+Each table bucket of the account is then a child catalog, `s3tablescatalog/<bucket>` (or `<account>:s3tablescatalog/<bucket>`), listed by `GetCatalogs` with `ParentCatalogId` `s3tablescatalog`, whose `FederatedCatalog.Identifier` is the bucket's ARN. With that `CatalogId`, `GetDatabases` and `GetDatabase` answer the bucket's namespaces, and `GetTables`, `GetTable` and `SearchTables` read its tables from S3 Tables: Iceberg tables whose `metadata_location` and columns come from the table's current metadata file. A table without metadata yet has neither. Catalog ids answer as `<account>:<catalog>[/<child>]`. Writing through a federated catalog with Glue's own API (`CreateDatabase`, `CreateTable` with its `CatalogId`) and a federated catalog's IAM resources are not served yet; the [Iceberg REST endpoint](#iceberg-rest-endpoint) writes to its tables.
+
+Catalog-scoped database, table, partition, version, column-statistics and user-defined-function operations without a federated implementation reject a non-default `CatalogId` before accessing the account's default catalog. This includes the seven connection actions and `GetDataCatalogEncryptionSettings` and `PutDataCatalogEncryptionSettings`. `BatchDeleteConnection` reports each name in `Errors` without deleting it; `DeleteConnection` reports `EntityNotFoundException`. Catalog management and the federated read operations described above remain available. Omitting `CatalogId` or using the account ID continues to select the default catalog.
 
 ## Configuration
 

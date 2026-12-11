@@ -1,18 +1,19 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ssm.model.Parameter;
 import io.floci.aws.services.ssm.model.ParameterHistory;
 import io.floci.aws.testing.PartitionMatrix.PartitionCase;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -99,7 +100,7 @@ class SsmRetainedParameterArnTest {
         assertEquals("Advanced", current.getTier());
         assertEquals("text", current.getDataType());
         assertEquals(Map.of("env", "test"), service.listTagsForResource(name, region));
-        assertEquals("Expiration", current.getPolicies().getFirst().get("Type").asText());
+        assertEquals("Expiration", current.getPolicies().getFirst().get("Type").asString());
         assertEquals(canonicalArn, service.getParameter(canonicalArn, region).getArn());
         assertEquals(canonicalArn, service.getParameters(List.of(name), true, region).getFirst().getArn());
         assertEquals(canonicalArn, service.describeParameters(region).getFirst().getArn());
@@ -120,8 +121,8 @@ class SsmRetainedParameterArnTest {
         assertEquals(originalHistory, Files.readString(historyFile));
 
         parameters.flush();
-        ObjectMapper mapper = new ObjectMapper();
-        assertEquals(canonicalArn, mapper.readTree(parameterFile.toFile()).get(key).get("ARN").asText());
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        assertEquals(canonicalArn, mapper.readTree(parameterFile.toFile()).get(key).get("ARN").asString());
         parameters.load();
         assertEquals(canonicalArn, service.getParameter(name, region).getArn());
         assertEquals(2, service.getParameter(name, region).getVersion());

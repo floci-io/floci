@@ -1,11 +1,11 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCredential;
@@ -17,6 +17,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
@@ -62,8 +63,8 @@ class Ec2CredentialRetirementStorageTest {
             Instance instance = instance("i-retiring");
             instance.setIamInstanceProfileArn(profile);
             credentials.register(instance);
-            issued.add(credentials.get(instance, "worker", NOW).orElseThrow());
-            issued.add(credentials.get(instance, "worker", NOW.plusSeconds(3300)).orElseThrow());
+            issued.add(credentials.get(instance, "worker", RoleDelivery.IMDS_V2, NOW).orElseThrow());
+            issued.add(credentials.get(instance, "worker", RoleDelivery.IMDS_V2, NOW.plusSeconds(3300)).orElseThrow());
             issued.add(credentials.identity(instance, ACCOUNT, NOW).orElseThrow());
             issued.add(credentials.identity(instance, ACCOUNT, NOW.plusSeconds(3300)).orElseThrow());
             Ec2InstanceCredentials unrelated = clear ? new Ec2InstanceCredentials(iam) : credentials;
@@ -85,15 +86,15 @@ class Ec2CredentialRetirementStorageTest {
             assertTrue(iam.findSecretKey(issued.get(failedDeletion - 1).getAccessKeyId(),
                     issued.get(failedDeletion - 1).getSessionToken()).isEmpty());
             assertAll(
-                    () -> assertTrue(credentials.get(instance, "worker", NOW).isEmpty()),
+                    () -> assertTrue(credentials.get(instance, "worker", RoleDelivery.IMDS_V2, NOW).isEmpty()),
                     () -> assertTrue(credentials.identity(instance, ACCOUNT, NOW).isEmpty()),
                     () -> assertTrue(credentials.role(instance).isEmpty()),
                     () -> assertTrue(credentials.profile(instance).isEmpty()),
                     () -> {
                         Files.delete(obstruction);
                         factory.flushAll();
-                        List<String> persisted = new ObjectMapper().readTree(Files.readAllBytes(snapshot))
-                                .findValuesAsText("accessKeyId");
+                        List<String> persisted = JacksonConfig.jsonMapper().readTree(Files.readAllBytes(snapshot))
+                                .findValuesAsString("accessKeyId");
                         for (SessionCredential session : issued) {
                             assertFalse(persisted.contains(session.getAccessKeyId()));
                             assertTrue(iam.findSecretKey(session.getAccessKeyId(), session.getSessionToken()).isEmpty());

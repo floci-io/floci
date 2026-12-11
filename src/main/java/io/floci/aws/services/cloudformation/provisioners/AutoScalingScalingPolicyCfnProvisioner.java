@@ -1,12 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Set;
 
@@ -22,6 +22,7 @@ import java.util.Set;
  * StepAdjustments, MinAdjustmentMagnitude, MetricAggregationType, PredictiveScalingConfiguration
  * and the customized-metric and DisableScaleIn parts of TargetTrackingConfiguration have no
  * counterpart in {@link ScalingPolicy} and are accepted without effect.
+ * A failed stack update rolls the policy back by rewriting the previous template's properties.
  */
 @ApplicationScoped
 public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvisioner {
@@ -43,6 +44,11 @@ public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvis
     @Override
     public Set<String> resourceTypes() {
         return Set.of(TYPE);
+    }
+
+    @Override
+    public boolean rollsBackByPreviousProperties(String resourceType) {
+        return TYPE.equals(resourceType);
     }
 
     @Override

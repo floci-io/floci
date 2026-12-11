@@ -1,9 +1,8 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -18,10 +17,11 @@ import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.testing.ManualClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -48,7 +48,7 @@ import static org.mockito.Mockito.when;
 class EventBridgeV2WebhooksTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROLE = "arn:aws:iam::000000000000:role/Hook";
     private static final String QUEUE = "arn:aws:sqs:us-east-1:000000000000:orders";
     private static final String TOKEN_AUTH = "{\"StaticTokenAuthConfiguration\":{\"TokenHttpHeader\":\"X-Tok\","
@@ -208,11 +208,11 @@ class EventBridgeV2WebhooksTest {
         assertEquals(List.of("EventGroupId", "DeduplicationId", "ContentType", "aws:IngestionTime", "aws:EventId",
                 "aws:SequenceNumber", "aws:DeliveryType"), system.properties().stream().map(Map.Entry::getKey).toList());
         assertEquals(system.get("EventGroupId"), system.get("DeduplicationId"));
-        assertTrue(system.get("EventGroupId").asText().matches("[0-9a-f-]{36}"));
-        assertEquals("application/json", system.get("ContentType").asText());
-        assertEquals("2026-11-25T06:00:00.123Z", system.get("aws:IngestionTime").asText());
-        assertEquals("1", system.get("aws:SequenceNumber").asText());
-        assertEquals("LIVE", system.get("aws:DeliveryType").asText());
+        assertTrue(system.get("EventGroupId").asString().matches("[0-9a-f-]{36}"));
+        assertEquals("application/json", system.get("ContentType").asString());
+        assertEquals("2026-11-25T06:00:00.123Z", system.get("aws:IngestionTime").asString());
+        assertEquals("10000000000000003000", system.get("aws:SequenceNumber").asString());
+        assertEquals("LIVE", system.get("aws:DeliveryType").asString());
         assertEquals(body, bodyOf("raw"));
     }
 
@@ -220,15 +220,16 @@ class EventBridgeV2WebhooksTest {
     void eachEventTakesTheBusNextSequenceNumberInOrderWithPutEvents() {
         Target target = source("hook", TOKEN_AUTH, "");
         service.putEvents(json("{\"EventBusArn\":\"" + bus + "\",\"Entries\":[{\"Source\":\"a\","
-                + "\"DetailType\":\"t\"}]}"), REGION);
+                + "\"DetailType\":\"t\",\"Detail\":\"{}\"}]}"), REGION);
         deliveredBodies.clear();
         delivered.clear();
 
         answer("POST", target, target.path(), Map.of("x-tok", "s3cret"), "{\"n\":1}");
         answer("POST", target, target.path(), Map.of("x-tok", "s3cret"), "{\"n\":2}");
 
-        assertEquals(List.of("2", "2", "3", "3"), delivered.stream()
-                .map(event -> event.systemMetadata().get("aws:SequenceNumber").asText()).toList());
+        assertEquals(List.of("10000000000000004000", "10000000000000004000", "10000000000000005000",
+                "10000000000000005000"), delivered.stream()
+                .map(event -> event.systemMetadata().get("aws:SequenceNumber").asString()).toList());
     }
 
     @Test
@@ -378,7 +379,7 @@ class EventBridgeV2WebhooksTest {
         assertEquals(EventBridgeV2Webhooks.OK, answer("POST", target, target.path(), headers, "{\"dd\":1}"));
         assertEquals(2, delivered.size());
         JsonNode system = delivered.getFirst().systemMetadata();
-        assertTrue(system.get("EventGroupId").asText().matches("[0-9a-f]{64}"));
+        assertTrue(system.get("EventGroupId").asString().matches("[0-9a-f]{64}"));
         assertEquals(system.get("EventGroupId"), system.get("DeduplicationId"));
     }
 
@@ -452,8 +453,9 @@ class EventBridgeV2WebhooksTest {
         answer("POST", target, target.path(), headers, "{\"dd\":1}");
         answer("POST", target, target.path(), headers, "{\"dd\":2}");
 
-        assertEquals(List.of("1", "1", "2", "2"), delivered.stream()
-                .map(event -> event.systemMetadata().get("aws:SequenceNumber").asText()).toList());
+        assertEquals(List.of("10000000000000003000", "10000000000000003000", "10000000000000004000",
+                "10000000000000004000"), delivered.stream()
+                .map(event -> event.systemMetadata().get("aws:SequenceNumber").asString()).toList());
     }
 
     @Test

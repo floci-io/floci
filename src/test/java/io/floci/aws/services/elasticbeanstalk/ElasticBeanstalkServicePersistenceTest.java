@@ -1,15 +1,15 @@
 package io.floci.aws.services.elasticbeanstalk;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplication;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplicationVersion;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironment;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.HashMap;
 import java.util.List;
@@ -103,17 +103,17 @@ class ElasticBeanstalkServicePersistenceTest {
         assertTrue(apps.getFirst().getVersions().isEmpty());
     }
 
-    private static ElasticBeanstalkService serviceWithStorage(StorageFactory storage) {
+    static ElasticBeanstalkService serviceWithStorage(StorageFactory storage) {
         ElasticBeanstalkService service = new ElasticBeanstalkService(
                 new RegionResolver("us-east-1", "000000000000"), storage);
         service.initializeStorage();
         return service;
     }
 
-    private static final class SharedStorageFactory extends StorageFactory {
+    static final class SharedStorageFactory extends StorageFactory {
         private final Map<String, StorageBackend<String, ?>> stores = new HashMap<>();
 
-        private SharedStorageFactory() {
+        SharedStorageFactory() {
             super(null, null);
         }
 

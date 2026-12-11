@@ -1,6 +1,5 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
@@ -16,6 +15,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Optional;
 
@@ -132,6 +132,7 @@ public class IamCloudTrailEvents {
                 iam.map(AwsPartition.GlobalEndpoint::signingRegion).orElse(region), accessKeyId,
                 params == null ? null : shapes.requestParameters(action, params), result,
                 IamActionResources.isReadOnly(action), sourceIp, userAgent, answer.requestId(),
-                shapes.recordedErrorCode(answer.errorCode()), answer.errorMessage(), iam.isPresent(), caller);
+                shapes.recordedErrorCode(answer.errorCode()), answer.errorMessage(), iam.isPresent(), caller,
+                null, null);
     }
 }

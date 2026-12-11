@@ -159,7 +159,8 @@ class CodeBuildRunnerSourceFailureTest {
                 .when(lifecycle).stopAndRemoveStrict(eq("container"), nullable(Closeable.class), eq(5), eq(false));
 
         ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
-        when(logStreamer.attach(eq("container"), anyString(), anyString(), anyString(), anyString()))
+        when(logStreamer.attachForAccount(anyString(), eq("container"), anyString(), anyString(), anyString(),
+                anyString()))
                 .thenReturn(mock(Closeable.class));
 
         S3Service s3 = mock(S3Service.class);
@@ -181,7 +182,7 @@ class CodeBuildRunnerSourceFailureTest {
                 s3, null, null, config, mock(ContainerDetector.class), regionResolver, endpoint, ec2,
                 roleCredentials));
         doReturn(CodeBuildRunner.PhaseResult.ofSuccess()).when(runner)
-                .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class));
+                .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class), any());
 
         Build build = new Build();
         build.setId("project:build");

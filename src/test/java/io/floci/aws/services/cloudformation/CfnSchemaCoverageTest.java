@@ -53,7 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * applied. It is a ratchet on what the sources mention, not proof that a value takes effect.
  *
  * <p>The same scan pins {@code drop-policy.tsv}: one row for each writable property that an arm
- * calling {@code droppedProperties} reads, saying what an update that drops it does. Only the
+ * deciding drops (see {@link #DROP_CALLS}) reads, saying what an update that drops it does. Only the
  * presence of a row and the {@code create-only} rows are checked here; the AppSync values
  * are checked against {@code AppSyncCfnProvisioner.dropPolicy} in {@code AppSyncCfnProvisionerTest},
  * and the EC2 values are not checked against the code.
@@ -65,7 +65,7 @@ class CfnSchemaCoverageTest {
     private static final Path GAPS =
             Path.of("src/test/resources/cloudformation/getatt-attribute-gaps.tsv");
     private static final Path PROPERTY_GAPS =
-            Path.of("src/test/resources/cloudformation/writable-property-gaps.tsv");
+            Path.of("src/main/resources/cloudformation/writable-property-gaps.tsv");
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");
     private static final Path SCHEMA_SURFACE =
@@ -149,8 +149,11 @@ class CfnSchemaCoverageTest {
             "requestBody(props, ctx)",
             "request(props, ctx)");
     private static final String ALL_PROPERTIES = "*";
-    /** A call that makes an arm decide what a dropped property means, see {@code drop-policy.tsv}. */
-    private static final String DROPPED_PROPERTIES_CALL = "droppedProperties(";
+    /**
+     * The call that makes an arm decide what a dropped property means, see {@code drop-policy.tsv}:
+     * the engine's statement, {@code ctx.changes(type, props).dropped()}. An arm reaching it counts.
+     */
+    private static final List<String> DROP_CALLS = List.of(".dropped()");
     /** A call on the context, so {@code Ec2CfnMetadataOptions.changes(} does not count. */
     private static final String ENGINE_CHANGES_CALL = "ctx.changes(";
 
@@ -266,17 +269,17 @@ class CfnSchemaCoverageTest {
     }
 
     /**
-     * The drop-policy rows are the writable properties that the arms calling {@code droppedProperties}
+     * The drop-policy rows are the writable properties that the arms that decide drops (see {@link #DROP_CALLS})
      * read, one row each, no more and no fewer. Same scan as the property gaps, so a provisioner that
      * starts reading a property in such an arm, or a new arm that calls it, needs a row.
      */
     @Test
-    void dropPolicyRowsMatchTheArmsThatCallDroppedProperties() {
+    void dropPolicyRowsMatchTheArmsThatDecideDrops() {
         assertSameLines(render(recordedDropPolicyKeys()), render(actualDropPolicyKeys()),
                 "The set of properties with a recorded drop policy changed.",
-                "(an arm that calls droppedProperties reads a property, or a new such arm arrived): "
+                "(an arm that decides drops reads a property, or a new such arm arrived): "
                         + "add a row with its policy to " + CfnDropPolicyTable.FILE,
-                "(no longer read in an arm that calls droppedProperties): delete their rows from "
+                "(no longer read in an arm that decides drops): delete their rows from "
                         + CfnDropPolicyTable.FILE);
     }
 
@@ -289,8 +292,8 @@ class CfnSchemaCoverageTest {
                 .toList();
 
         if (!stale.isEmpty()) {
-            throw new AssertionError("These properties are no longer read by an arm that calls "
-                    + "droppedProperties, so their rows in " + CfnDropPolicyTable.FILE
+            throw new AssertionError("These properties are no longer read by an arm that "
+                    + "decides drops, so their rows in " + CfnDropPolicyTable.FILE
                     + " are stale and should be deleted: " + stale);
         }
     }
@@ -382,9 +385,10 @@ class CfnSchemaCoverageTest {
     /**
      * Every supported type reads the engine's property changes from its arm, or has a row in
      * {@code change-exempt.tsv} (type, tab, reason), no more and no fewer. A type reads them when its
-     * arm calls {@code ctx.changes(}; {@code droppedProperties(} does not count, it derives drops from
-     * the context's own prior properties. The file only shrinks: moving a type onto the changes deletes
-     * its row. Like the other scans it matches the call in the arm's reachable source text (a class
+     * arm calls {@code ctx.changes(}; {@code ctx.changes(...).dropped()} counts because it returns the
+     * engine's statement when the engine made one.
+     * The file only shrinks: moving a type onto the changes deletes its row. Like the other scans it
+     * matches the call in the arm's reachable source text (a class
      * without a type switch is scanned whole). A call that names another type by constant or literal
      * counts for that type, not for this one.
      */
@@ -518,7 +522,7 @@ class CfnSchemaCoverageTest {
     }
 
     /**
-     * The writable properties read by the arms whose reachable code calls {@code droppedProperties},
+     * The writable properties read by the arms whose reachable code reaches a drop call (see {@link #DROP_CALLS}),
      * keyed as in {@link CfnDropPolicyTable}.
      */
     private static Map<String, String> actualDropPolicyKeys() {
@@ -527,7 +531,7 @@ class CfnSchemaCoverageTest {
         for (Map.Entry<String, String> entry : inventory().entrySet()) {
             String type = entry.getKey();
             ProvisionerScan scan = scans.get(entry.getValue());
-            if (scan == null || !scan.reaches(type, DROPPED_PROPERTIES_CALL)) {
+            if (scan == null || !DROP_CALLS.stream().anyMatch(call -> scan.reaches(type, call))) {
                 continue;
             }
             Set<String> read = scan.propertiesReadBy(type);

@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudmap;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudmap.model.Namespace;
@@ -26,6 +25,7 @@ import software.amazon.awssdk.services.servicediscovery.model.ListOperationsResp
 import software.amazon.awssdk.services.servicediscovery.model.ListServicesResponse;
 import software.amazon.awssdk.services.servicediscovery.model.OperationFilter;
 import software.amazon.awssdk.services.servicediscovery.model.ServiceFilter;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;

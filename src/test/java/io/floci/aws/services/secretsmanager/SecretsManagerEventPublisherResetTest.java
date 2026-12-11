@@ -1,31 +1,34 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Resettable;
-import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.lifecycle.EmulatorInfoController;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -34,7 +37,7 @@ class SecretsManagerEventPublisherResetTest {
     private static final String ACCOUNT = "661100000003";
     private static final String REGION = "us-east-1";
     private static final String ARN = "arn:aws:secretsmanager:us-east-1:661100000003:secret:example";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CloudTrailService trails = mock(CloudTrailService.class);
     private final EventBridgeService events = mock(EventBridgeService.class);
     private final StorageFactory storage = mock(StorageFactory.class);
@@ -47,7 +50,7 @@ class SecretsManagerEventPublisherResetTest {
         when(trails.emitManagementEvent(any())).thenAnswer(call -> {
             CloudTrailService.ManagementEventInput input = call.getArgument(0);
             return Optional.of(mapper.createObjectNode().put("recipientAccountId", ACCOUNT).put("awsRegion", REGION)
-                    .put("eventID", input.requestParameters().path("clientRequestToken").asText()));
+                    .put("eventID", input.requestParameters().path("clientRequestToken").asString()));
         });
     }
 
@@ -73,16 +76,18 @@ class SecretsManagerEventPublisherResetTest {
 
     @Test
     void resetDrainsActiveDeliveriesBeforeWipeDiscardsQueuedEventsAndReusesWorkers() throws Exception {
-        publisher = new SecretsManagerEventPublisher(trails, events, new AccountResolver(ACCOUNT), mapper);
+        ArrayBlockingQueue<Runnable> pending = new ArrayBlockingQueue<>(1);
+        ThreadPoolExecutor deliveries = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS, pending);
+        publisher = new SecretsManagerEventPublisher(trails, events, new AccountResolver(ACCOUNT), mapper, deliveries);
         CountDownLatch active = new CountDownLatch(2);
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch fresh = new CountDownLatch(1);
         List<String> stored = new CopyOnWriteArrayList<>();
         doAnswer(call -> {
-            String id = mapper.readTree((String) call.getArgument(2)).path("eventID").asText();
+            String id = mapper.readTree((String) call.getArgument(2)).path("eventID").asString();
             if (id.startsWith("active-")) {
                 active.countDown();
-                assertTrue(release.await(5, TimeUnit.SECONDS), "blocked targets must be released by the test");
+                assertTrue(release.await(15, TimeUnit.SECONDS), "blocked targets must be released by the test");
             }
             stored.add(id);
             if ("after-reset".equals(id)) {
@@ -90,17 +95,22 @@ class SecretsManagerEventPublisherResetTest {
             }
             return null;
         }).when(events).publishServiceEvent(anyString(), anyString(), anyString(), anyString(), anyString());
-        doAnswer(call -> { stored.clear(); return null; }).when(storage).clearAll();
+        doAnswer(call -> {
+            assertEquals(List.of("active-first", "active-second"), stored.stream().sorted().toList(),
+                    "both active deliveries must finish before storage is cleared");
+            stored.clear();
+            return null;
+        }).when(storage).clearAll();
         ExecutorService resets = Executors.newSingleThreadExecutor();
         try {
             write("active-first");
             write("active-second");
             assertTrue(active.await(5, TimeUnit.SECONDS));
             write("queued-before-reset");
+            assertEquals(1, pending.size());
 
             Future<?> reset = resets.submit(() -> controller().reset());
-            assertThrows(TimeoutException.class, () -> reset.get(200, TimeUnit.MILLISECONDS),
-                    "reset must wait for active target deliveries before wiping storage");
+            await("reset to discard the queued delivery").atMost(5, TimeUnit.SECONDS).until(pending::isEmpty);
             verify(storage, never()).clearAll();
             release.countDown();
             reset.get(5, TimeUnit.SECONDS);

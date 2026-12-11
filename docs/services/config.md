@@ -79,6 +79,14 @@ An omitted or empty list selects all recorders; one unknown name returns
 | `DescribeAggregationAuthorizations` | List aggregation authorizations, paginated via `Limit`/`NextToken` |
 | `DeleteAggregationAuthorization` | Revoke an aggregation authorization |
 
+### Configuration Aggregators
+
+| Action | Description |
+|---|---|
+| `PutConfigurationAggregator` | Create or update (same ARN, `LastUpdatedTime` moves) an aggregator from exactly one of `AccountAggregationSources` or `OrganizationAggregationSource`, each source setting either `AllAwsRegions: true` without `AwsRegions`, or a nonempty `AwsRegions` list with `AllAwsRegions` absent or `false`; `AggregatorFilters` is stored and echoed (only checked for `ResourceType` or `ServicePrincipal`, not applied); creation `Tags` are visible through the tagging actions |
+| `DescribeConfigurationAggregators` | List aggregators, optionally by name (unknown name fails with `NoSuchConfigurationAggregatorException`), paginated via `Limit`/`NextToken` (default page 100) |
+| `DeleteConfigurationAggregator` | Delete an aggregator and its tags |
+
 ### Tagging
 
 | Action | Description |
@@ -223,14 +231,14 @@ aws configservice delete-config-rule --config-rule-name s3-bucket-versioning
     - Conformance pack status is always `CREATE_SUCCESSFUL`; pack templates are stored,
       not evaluated.
     - `PutAggregationAuthorization` records the authorization and returns its ARN, but no
-      data is aggregated: configuration aggregators are not emulated.
+      data is aggregated: configuration aggregators are stored and described, never collected.
       `DeleteAggregationAuthorization` on an authorization that does not exist succeeds,
       because the Config API models no "not found" error for that operation.
     - `TagResource`, `UntagResource` and `ListTagsForResource` answer
       `ResourceNotFoundException` for a config rule, conformance pack, aggregation
-      authorization or configuration recorder ARN that does not name an existing resource in the
-      caller's account and region. ARNs of resource kinds Floci does not model (configuration
-      aggregators, stored queries, organization rules and packs) are accepted without an existence check.
+      authorization, configuration aggregator or configuration recorder ARN that does not name an
+      existing resource in the caller's account and region. ARNs of resource kinds Floci does not
+      model (stored queries, organization rules and packs) are accepted without an existence check.
     - `PutConfigRule` updates the rule its `ConfigRuleArn` names, else the one its `ConfigRuleId`
       names, else the one its `ConfigRuleName` names, as the PutConfigRule reference lets an update
       name its rule by any of the three; a rule named by its ARN or id keeps its name. An ARN or id
@@ -238,7 +246,8 @@ aws configservice delete-config-rule --config-rule-name s3-bucket-versioning
     - `PutConfigRule` applies its `Tags` only when it creates the rule; a later
       `PutConfigRule` for the same rule leaves its tags unchanged, as AWS documents. Use
       `TagResource` and `UntagResource` to change them. `DeleteConfigRule` drops the rule's tags.
-      `PutConfigurationRecorder` and `DeleteConfigurationRecorder` do the same for the recorder.
+      `PutConfigurationRecorder` and `DeleteConfigurationRecorder` do the same for the recorder,
+      and `PutConformancePack` and `DeleteConformancePack` for the pack.
     - Every request is checked by `RequestConstraintCheck` against the types, required
       members, bounds, patterns and enums generated from botocore's AWS Config service model.
       `tools/aws/regen_config_shapes.py` vendors every operation's input constraints;
@@ -247,8 +256,8 @@ aws configservice delete-config-rule --config-rule-name s3-bucket-versioning
       range where the operation models that error, in Floci's own wording. CloudFormation
       checks an `AWS::Config::ConfigRule` against `PutConfigRule`'s constraints the same way,
       so a property outside them fails the resource with that message.
-    - `PutConfigRule`, `PutAggregationAuthorization` and `PutConfigurationRecorder` reject more
-      than 50 `Tags`, a `Key` outside 1-128 characters or a `Value` over 256 characters with
-      `ValidationException`, and a tag without a `Key` with the operation's modelled error
-      (`InvalidParameterValueException` for the first two). They store nothing. A tag with no
-      `Value` is stored with an empty value.
+    - `PutConfigRule`, `PutAggregationAuthorization`, `PutConformancePack` and
+      `PutConfigurationRecorder` reject more than 50 `Tags`, a `Key` outside 1-128 characters or a
+      `Value` over 256 characters with `ValidationException`, and a tag without a `Key` with the
+      operation's modelled error (`InvalidParameterValueException` for the first three). They
+      store nothing. A tag with no `Value` is stored with an empty value.

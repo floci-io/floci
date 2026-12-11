@@ -1,8 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.Cond;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PVal;
 import io.floci.aws.services.dynamodb.DynamoDbPartiQLParser.PartiQLType;
@@ -13,6 +12,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.util.Arrays;
@@ -33,7 +34,7 @@ class DynamoDbPartiQLParserTest {
 
     private static final String SELECT = "SELECT pk FROM \"t\" WHERE val ";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private JsonNode json(String raw) {
         try {
@@ -1369,6 +1370,892 @@ class DynamoDbPartiQLParserTest {
             """)
     void refusesAStatementThatIsOneTermByItsKind(String statement, String message) {
         assertEquals(message.replace("NWF ", "Statement wasn't well formed, can't be processed: "), refusal(statement));
+    }
+
+    private static final String ITEM_HEAD =
+            "INSERT INTO \"pl1t0000000000000\" VALUE {'pk': 'p', 'sk': '000000', ";
+
+    private static String tupleKeyMessage(String message) {
+        return message
+                .replace("KEY ", "Tuple keys must be of type String. Actual type: ")
+                .replace("DUP ", "Duplicate keys in tuple. Key: ")
+                .replace("EMPTY", "Path component cannot be an empty string")
+                .replace("OVERFLOW", "Number overflow. Attempting to store a number with magnitude larger than "
+                        + "supported range")
+                .replace("NWF ", "Statement wasn't well formed, can't be processed: ");
+    }
+
+    private static String valueMessage(String message) {
+        return tupleKeyMessage(message
+                .replace("UDT ", "Unsupported data type: ")
+                .replace("BAG", "Unsupported data type in Bag. DynamoDB only supports either numbers or strings in bags"));
+    }
+
+    private static String tupleKeyRefusal(String statement) {
+        JsonNode parameter = JacksonConfig.jsonMapper().readTree("{\"S\":\"k\"}");
+        List<JsonNode> values = statement.chars().filter(c -> c == '?').mapToObj(c -> parameter).toList();
+        return assertThrows(AwsException.class, () -> DynamoDbPartiQLParser.parse(statement, values)).getMessage();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            foo: 1                     | KEY Id under root at 1:67:3
+            Foo: 1                     | KEY Id under root at 1:67:3
+            begins_with: 1             | KEY Id under root at 1:67:11
+            pk: 1                      | KEY Id under root at 1:67:2
+            "value": 1                 | KEY Id under root at 1:67:7
+            "": 1                      | KEY Id under root at 1:67:2
+            $a: 1                      | KEY Id under root at 1:67:2
+            _a: 1                      | KEY Id under root at 1:67:2
+            null: 1                    | KEY NULL under root at 1:67:4
+            NULL: 1                    | KEY NULL under root at 1:67:4
+            true: 1                    | KEY BOOL under root at 1:67:4
+            TRUE: 1                    | KEY BOOL under root at 1:67:4
+            false: 1                   | KEY BOOL under root at 1:67:5
+            missing: 1                 | KEY Missing under root at 1:67:7
+            MISSING: 1                 | KEY Missing under root at 1:67:7
+            1: 1                       | KEY INT under root at 1:67:1
+            -1: 1                      | KEY INT under root at 1:68:1
+            +1: 1                      | KEY INT under root at 1:68:1
+            - 1: 1                     | KEY INT under root at 1:69:1
+            1.5: 1                     | KEY DECIMAL under root at 1:67:3
+            -1.5: 1                    | KEY DECIMAL under root at 1:68:3
+            1e2: 1                     | KEY DECIMAL under root at 1:67:3
+            1e200: 1                   | KEY DECIMAL under root at 1:67:5
+            ?: 1                       | KEY Parameter under root at 1:67:1
+            [1]: 1                     | KEY List under root at 1:67:1
+            [foo]: 1                   | KEY List under root at 1:67:1
+            <<1>>: 1                   | KEY Bag under root at 1:67:2
+            <<>>: 1                    | KEY Bag under root at 1:67:2
+            {'a': 1}: 1                | KEY Struct under root at 1:67:1
+            {foo: 1}: 1                | KEY Struct under root at 1:67:1
+            foo.bar: 1                 | KEY Path under root at 1:67:3
+            foo[0]: 1                  | KEY Path under root at 1:67:3
+            foo.bar.baz: 1             | KEY Path under root at 1:67:3
+            "a"."b": 1                 | KEY Path under root at 1:67:3
+            'a'.b: 1                   | KEY Path under root at 1:67:3
+            'a'[0]: 1                  | KEY Path under root at 1:67:3
+            'it''s'.b: 1               | KEY Path under root at 1:67:7
+            foo(1): 1                  | KEY Call under root at 1:67:3
+            size(a): 1                 | KEY Call under root at 1:67:4
+            count(*): 1                | KEY CallAgg under root at 1:67:5
+            SELECT a FROM "pl1t0000000000000": 1 | KEY Select under root at 1:67:6
+            'm': {foo: 1}              | KEY Id under root at 1:73:3
+            'm': {1: 1}                | KEY INT under root at 1:73:1
+            'm': {"foo": 1}            | KEY Id under root at 1:73:5
+            'l': [{foo: 1}]            | KEY Id under root[0] at 1:74:3
+            'm': {'a': {foo: 1}}       | KEY Id under root.a at 1:79:3
+            - - 1: 1                   | KEY INT under root at 1:71:1
+            +-1: 1                     | KEY INT under root at 1:69:1
+            -+1: 1                     | KEY INT under root at 1:69:1
+            + + 1: 1                   | KEY INT under root at 1:71:1
+            - -1: 1                    | KEY INT under root at 1:70:1
+            - + - 1: 1                 | KEY INT under root at 1:73:1
+            - 1.5: 1                   | KEY DECIMAL under root at 1:69:3
+            -1e200: 1                  | KEY DECIMAL under root at 1:68:5
+            1e400: 1                   | KEY DECIMAL under root at 1:67:5
+            """)
+    void refusesATupleKeyThatIsNotAString(String member, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            foo: bar                   | KEY Id under root at 1:67:3
+            foo: {'a': bar}            | KEY Id under root at 1:67:3
+            foo: 1, 'a': 1e200         | KEY Id under root at 1:67:3
+            'a': 1e200, foo: 1         | OVERFLOW under root
+            foo: 1, 'a': nope(1)       | KEY Id under root at 1:67:3
+            's': <<>>, foo: 1          | Empty bags are not supported
+            foo: 1, foo: 2             | KEY Id under root at 1:67:3
+            'foo': 1, foo: 2           | KEY Id under root at 1:77:3
+            '1': 1, 1: 2               | KEY INT under root at 1:75:1
+            null: 1, null: 2           | KEY NULL under root at 1:67:4
+            foo: 1, 'foo': 2, 'foo': 3 | KEY Id under root at 1:67:3
+            '': 1                      | EMPTY
+            'm': {'': 1}               | EMPTY
+            'l': [{'': 1}]             | EMPTY
+            '': bar                    | EMPTY
+            '': 1, foo: 1              | EMPTY
+            foo: 1, '': 1              | KEY Id under root at 1:67:3
+            '': 1, 'a': 1e200          | EMPTY
+            'a': 1e200, '': 1          | OVERFLOW under root
+            '': 1, '': 2               | EMPTY
+            '': 1, 'a': 1, 'a': 2      | EMPTY
+            - 1: 1, - 1: 2             | KEY INT under root at 1:69:1
+            +1: 1, +1: 2               | KEY INT under root at 1:68:1
+            -1: 1, -1: 2               | KEY INT under root at 1:68:1
+            'm': {- 1: 1, - 1: 2}      | KEY INT under root at 1:75:1
+            ?: 1, ?: 2                 | KEY Parameter under root at 1:67:1
+            [1]: 1, [1]: 2             | KEY List under root at 1:67:1
+            'm': {foo: 1, foo: 2}      | KEY Id under root at 1:73:3
+            1: 1, 'a': 1, 'a': 2       | KEY INT under root at 1:67:1
+            """)
+    void refusesTupleKeysInStatementOrder(String member, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            'a': 1, 'a': 2                        | DUP a under root at 1:75:3
+            'pk': 'q'                             | DUP pk under root at 1:67:4
+            'a': 1, 'a': 2, 'a': 3                | DUP a under root at 1:75:3
+            'a': 1, 'b': 2, 'b': 3, 'a': 4        | DUP b under root at 1:83:3
+            'it''s': 1, 'it''s': 2                | DUP it's under root at 1:79:7
+            'a b': 1, 'a b': 2                    | DUP a b under root at 1:77:5
+            'a': 1, 'a': 2, foo: 1                | DUP a under root at 1:75:3
+            foo: 1, 'a': 1, 'a': 2                | KEY Id under root at 1:67:3
+            'a': 1, 'a': 2, '': 1                 | DUP a under root at 1:75:3
+            'a': 1, 'b': 1e200, 'a': 2            | OVERFLOW under root
+            'a': 1, 'a': 1e200                    | OVERFLOW under root
+            'a': 1, 'a': 2, 'b': 1e200            | DUP a under root at 1:75:3
+            'm': {'a': 1, 'a': 2}                 | DUP a under root at 1:72:1
+            'l': [{'a': 1, 'a': 2}]               | DUP a under root[0] at 1:73:1
+            'm': {'x': {'a': 1, 'a': 2}}          | DUP a under root.x at 1:78:1
+            'm': {'a': 1, 'a': 2, 'a': 3}         | DUP a under root at 1:72:1
+            'm': {'a': 1, 'b': 2, 'b': 3, 'a': 4} | DUP b under root at 1:72:1
+            'm': {'a': 1, 'a': 2}, foo: 1         | DUP a under root at 1:72:1
+            'm': {'a': 1, 'a': 2, foo: 1}         | DUP a under root at 1:72:1
+            'm': {'a': 1, 'a': 1e200}             | OVERFLOW under root.a
+            'm': {'a': 1, 'a': 2, 'b': 1e200}     | DUP a under root at 1:72:1
+            'm': {'b': 1e200, 'a': 1, 'a': 2}     | OVERFLOW under root.b
+            'a': 1, 'a': {'b': 1, 'b': 2}         | DUP b under root at 1:80:1
+            'a': {'b': 1, 'b': 2}, 'a': 1         | DUP b under root at 1:72:1
+            """)
+    void refusesARepeatedTupleKey(String member, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            select: 1                  | NWF Unexpected term
+            update: 1                  | NWF Expected identifier for simple path
+            *: 1                       | NWF Unexpected term
+            """)
+    void keepsTheErrorsOfANestedStatementUsedAsAKey(String member, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            'a' 'b': 1 | NWF Expected COLON
+            a b: 1 | NWF Expected COLON
+            'a'(1): 1 | NWF Expected COLON
+            foo 'a': 1 | NWF Expected COLON
+            1 foo: 1 | NWF Expected COLON
+            true foo: 1 | NWF Expected COLON
+            ? foo: 1 | NWF Expected COLON
+            [1] foo: 1 | NWF Expected COLON
+            foo | NWF Expected COLON
+            'a' 1 | NWF Expected COLON
+            """)
+    void requiresAColonAfterATupleKey(String member, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            INSERT INTO "pl1t0000000000000" VALUE {pk: 'p', 'sk': 'x'}                            | KEY Id under root at 1:40:2
+            UPDATE "pl1t0000000000000" SET m = {foo: 1} WHERE pk = 'p' AND sk = 'u'               | KEY Id under root at 1:37:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND m = {foo: 1}                     | KEY Id under root at 1:59:3
+            UPDATE "pl1t0000000000000" SET m = {'a': 1, 'a': 2} WHERE pk = 'p' AND sk = 'u'       | DUP a under root at 1:36:1
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND m = {'a': 1, 'a': 2}             | DUP a under root at 1:58:1
+            UPDATE "pl1t0000000000000" SET m = {'': 1} WHERE pk = 'p' AND sk = 'u'                | EMPTY
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND m = {'': 1}                      | EMPTY
+            """)
+    void refusesTupleKeysInAnyStatement(String statement, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(statement));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            UPDATE "pl1t0000000000000" SET m = {foo: 1} WHERE pk = 1e200                                             | OVERFLOW under root
+            UPDATE "pl1t0000000000000" SET m = {foo: 1} WHERE pk = 'p' AND sk = 'u' AND a = {bar: 1}                 | KEY Id under root at 1:82:3
+            UPDATE "pl1t0000000000000" SET m = {'a': 1, 'a': 2} WHERE pk = 'p' AND sk = 'u' AND a = {'b': 1, 'b': 2} | DUP b under root at 1:89:1
+            UPDATE "pl1t0000000000000" SET m = 1e200 WHERE pk = 'p' AND sk = 'u' AND a = {bar: 1}                    | KEY Id under root at 1:79:3
+            UPDATE "pl1t0000000000000" SET m = {foo: 1}, n = 1e200 WHERE pk = 'p' AND sk = 'u'                       | KEY Id under root at 1:37:3
+            UPDATE "pl1t0000000000000" SET n = 1e200, m = {foo: 1} WHERE pk = 'p' AND sk = 'u'                       | OVERFLOW under root
+            FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND a = {bar: 1} SET m = {foo: 1}                   | KEY Id under root at 1:63:3
+            """)
+    void refusesTheWhereClauseBeforeTupleKeysInSet(String statement, String message) {
+        assertEquals(tupleKeyMessage(message), tupleKeyRefusal(statement));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        'v': yes       | UDT yes under key root at 1:72:3
+        'v': Yes       | UDT Yes under key root at 1:72:3
+        'v': "foo"     | UDT foo under key root at 1:72:5
+        'v': $a        | UDT $a under key root at 1:72:2
+        'v': a1        | UDT a1 under key root at 1:72:2
+        'v': a_b       | UDT a_b under key root at 1:72:3
+        'v': "select"  | UDT select under key root at 1:72:8
+        'v': foo.bar   | UDT PATH under key root at 1:72:3
+        'v': foo[0]    | UDT PATH under key root at 1:72:3
+        'v': foo[0][1] | UDT PATH under key root at 1:72:3
+        'v': a.b.c     | UDT PATH under key root at 1:72:1
+        'v': a[0].b    | UDT PATH under key root at 1:72:1
+        'v': "a"."b"   | UDT PATH under key root at 1:72:3
+        'v': "foo"[0]  | UDT PATH under key root at 1:72:5
+        'v': foo."bar" | UDT PATH under key root at 1:72:3
+        'v': missing   | UDT MISSING under key root at 1:72:7
+        'v': MISSING   | UDT MISSING under key root at 1:72:7
+            """)
+    void refusesAnItemValueThatIsNotALiteral(String member, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        'm': {'a': foo}          | UDT Id under key root.a at 1:78:3
+        'm': {'a': 1, 'b': foo}  | UDT Id under key root.b at 1:86:3
+        'm': {'a': {'b': foo}}   | UDT Id under key root.a.b at 1:84:3
+        'l': [foo]               | UDT Id under key root[0] at 1:73:3
+        'l': [1, foo]            | UDT Id under key root[1] at 1:76:3
+        'l': [[foo]]             | UDT Id under key root[0][0] at 1:74:3
+        'm': {'a': [foo]}        | UDT Id under key root.a[0] at 1:79:3
+        'l': [{'a': foo}]        | UDT Id under key root[0].a at 1:79:3
+        'l': [[foo], [bar]]      | UDT Id under key root[0][0] at 1:74:3
+        'm': {'a': [{'b': foo}]} | UDT Id under key root.a[0].b at 1:85:3
+        'm': {'a': "foo"}        | UDT Id under key root.a at 1:78:5
+        'l': ["foo"]             | UDT Id under key root[0] at 1:73:5
+        'l': [$a]                | UDT Id under key root[0] at 1:73:2
+        'm': {'a': FOO}          | UDT Id under key root.a at 1:78:3
+        'm': {'a': _x}           | UDT Id under key root.a at 1:78:2
+        'm': {'a': "select"}     | UDT Id under key root.a at 1:78:8
+        'm': {'a': foo.bar}      | UDT Path under key root.a at 1:78:3
+        'm': {'a': foo[0]}       | UDT Path under key root.a at 1:78:3
+        'm': {'a': foo[0].b}     | UDT Path under key root.a at 1:78:3
+        'l': [foo.bar]           | UDT Path under key root[0] at 1:73:3
+        'l': [foo.bar[0]]        | UDT Path under key root[0] at 1:73:3
+        'm': {'a': "a"."b"}      | UDT Path under key root.a at 1:78:3
+        'l': ["a"."b"]           | UDT Path under key root[0] at 1:73:3
+        'm': {'a': missing}      | UDT Missing under key root.a at 1:78:7
+        'm': {'a': MISSING}      | UDT Missing under key root.a at 1:78:7
+        'l': [missing]           | UDT Missing under key root[0] at 1:73:7
+            """)
+    void refusesAMemberThatIsNotALiteral(String member, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        's': <<foo>>                | BAG at 1:74:3
+        's': <<foo, 'a'>>           | BAG at 1:74:3
+        's': <<"foo">>              | BAG at 1:74:5
+        's': <<"foo", 'a'>>         | BAG at 1:74:5
+        's': <<foo.bar>>            | BAG at 1:74:3
+        's': <<foo.bar, 1>>         | BAG at 1:74:3
+        's': <<foo[0]>>             | BAG at 1:74:3
+        's': <<missing>>            | BAG at 1:74:7
+        's': <<missing, 'a'>>       | BAG at 1:74:7
+        's': <<true>>               | BAG at 1:74:4
+        's': <<null>>               | BAG at 1:74:4
+        's': <<null, 'a'>>          | BAG at 1:74:4
+        's': <<[1]>>                | BAG at 1:74:1
+        's': <<{'a': 1}>>           | BAG at 1:74:1
+        's': <<<<1>>>>              | BAG at 1:74:2
+        's': <<<<>>>>               | BAG at 1:74:2
+        's': <<[foo]>>              | BAG at 1:74:1
+        's': <<[1e200]>>            | BAG at 1:74:1
+        's': <<foo, bar>>           | BAG at 1:74:3
+        's': <<true, foo>>          | BAG at 1:74:4
+        's': <<foo, true>>          | BAG at 1:74:3
+        'm': {'a': <<foo>>}         | BAG at 1:80:3
+        'l': [<<true>>]             | BAG at 1:75:4
+        'm': {'a': {'b': <<true>>}} | BAG at 1:86:4
+            """)
+    void reportsTheFirstSetMemberWithItsPosition(String member, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        's': <<'a', foo>>           | UDT Id under key root at 1:79:3
+        's': <<1, foo>>             | UDT Id under key root at 1:77:3
+        's': <<'a', "foo">>         | UDT Id under key root at 1:79:5
+        's': <<1, "foo">>           | UDT Id under key root at 1:77:5
+        's': <<'a', foo.bar>>       | UDT Path under key root at 1:79:3
+        's': <<1, foo.bar>>         | UDT Path under key root at 1:77:3
+        's': <<1, foo[0]>>          | UDT Path under key root at 1:77:3
+        's': <<'a', missing>>       | UDT Missing under key root at 1:79:7
+        's': <<1, missing>>         | UDT Missing under key root at 1:77:7
+        's': <<'a', foo, true>>     | UDT Id under key root at 1:79:3
+        's': <<1, foo, 'a'>>        | UDT Id under key root at 1:77:3
+        's': <<'a', foo, null>>     | UDT Id under key root at 1:79:3
+        's': <<'a', missing, null>> | UDT Missing under key root at 1:79:7
+        's': <<1, missing, null>>   | UDT Missing under key root at 1:77:7
+        's': <<1, foo, 1e200>>      | UDT Id under key root at 1:77:3
+        's': <<'a', 'a', foo>>      | UDT Id under key root at 1:84:3
+        's': <<1, 1, foo>>          | UDT Id under key root at 1:80:3
+        'm': {'a': <<'a', foo>>}    | UDT Id under key root.a at 1:85:3
+        'l': [<<'a', foo>>]         | UDT Id under key root[0] at 1:80:3
+        's': <<1, 'a', foo>>        | BAG
+            """)
+    void refusesALaterSetMemberThatIsNotALiteral(String member, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        'a': 1e200, 'b': bar             | OVERFLOW under root
+        'a': bar, 'b': 1e200             | UDT bar under key root at 1:72:3
+        'm': {'x': foo}, 'b': bar        | UDT Id under key root.x at 1:78:3
+        'a': bar, 'm': {'x': foo}        | UDT bar under key root at 1:72:3
+        'm': {foo: 1}, 'b': bar          | KEY Id under root at 1:73:3
+        'a': bar, foo: 1                 | UDT bar under key root at 1:72:3
+        'a': bar, 'm': {foo: 1}          | UDT bar under key root at 1:72:3
+        's': <<>>, 'b': bar              | Empty bags are not supported
+        'a': bar, 's': <<>>              | UDT bar under key root at 1:72:3
+        'a': foo(1), 'b': bar            | UDT foo under key root at 1:72:3
+        'a': bar, 'b': foo(1)            | UDT bar under key root at 1:72:3
+        'a': missing, 'b': 1e200         | UDT MISSING under key root at 1:72:7
+        'a': 1e200, 'b': missing         | OVERFLOW under root
+        'a': foo.bar, 'b': bar           | UDT PATH under key root at 1:72:3
+        'l': [foo, 1e200]                | UDT Id under key root[0] at 1:73:3
+        'l': [1e200, foo]                | OVERFLOW under root[0]
+        'l': [missing, foo]              | UDT Missing under key root[0] at 1:73:7
+        'm': {'a': 1e200, 'b': foo}      | OVERFLOW under root.a
+        's': <<true>>, 'b': bar          | BAG at 1:74:4
+        'a': bar, 's': <<true>>          | UDT bar under key root at 1:72:3
+        's': <<true>>, 'n': 1e200        | BAG at 1:74:4
+        'n': 1e200, 's': <<true>>        | OVERFLOW under root
+        's': <<'a', foo>>, 'm': {bar: 1} | UDT Id under key root at 1:79:3
+        's': <<foo>>, 'm': {bar: 1}      | BAG at 1:74:3
+        'a': 1, 'a': bar                 | UDT bar under key root at 1:80:3
+        'a': bar, 'a': 1                 | UDT bar under key root at 1:72:3
+        'a': 1, 'b': bar, 'a': 2         | UDT bar under key root at 1:80:3
+        'v': missing, 'v': 1             | UDT MISSING under key root at 1:72:7
+        'm': {'a': 1, 'a': foo}          | UDT Id under key root.a at 1:86:3
+        'm': {'a': foo, 'a': 1}          | UDT Id under key root.a at 1:78:3
+        'm': {'a': missing, 'a': 1}      | UDT Missing under key root.a at 1:78:7
+        'l': [bar, {'a': 1, 'a': 2}]     | UDT Id under key root[0] at 1:73:3
+        'a': bar, '': 1                  | UDT bar under key root at 1:72:3
+        'm': {'a': foo, '': 1}           | UDT Id under key root.a at 1:78:3
+        'm': {'': 1, 'a': foo}           | EMPTY
+            """)
+    void refusesValuesThatAreNotLiteralsInStatementOrder(String member, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(ITEM_HEAD + member + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        INSERT INTO "pl1t0000000000000" VALUE {'pk': foo, 'sk': 's'}                                     | UDT foo under key root at 1:46:3
+        INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': missing}                                 | UDT MISSING under key root at 1:57:7
+        UPDATE "pl1t0000000000000" SET m = {'a': foo} WHERE pk = 'p' AND sk = 'u'                        | UDT Id under key root.a at 1:42:3
+        UPDATE "pl1t0000000000000" SET l = [foo] WHERE pk = 'p' AND sk = 'u'                             | UDT Id under key root[0] at 1:37:3
+        UPDATE "pl1t0000000000000" SET l = [missing] WHERE pk = 'p' AND sk = 'u'                         | UDT Missing under key root[0] at 1:37:7
+        UPDATE "pl1t0000000000000" SET m = {'a': missing} WHERE pk = 'p' AND sk = 'u'                    | UDT Missing under key root.a at 1:42:7
+        UPDATE "pl1t0000000000000" SET m = {'a': foo.bar} WHERE pk = 'p' AND sk = 'u'                    | UDT Path under key root.a at 1:42:3
+        UPDATE "pl1t0000000000000" SET s = <<foo>> WHERE pk = 'p' AND sk = 'u'                           | BAG at 1:38:3
+        UPDATE "pl1t0000000000000" SET s = <<'a', foo>> WHERE pk = 'p' AND sk = 'u'                      | UDT Id under key root at 1:43:3
+        UPDATE "pl1t0000000000000" SET l = list_append(l, [foo]) WHERE pk = 'p' AND sk = 'u'             | UDT Id under key root[0] at 1:52:3
+        UPDATE "pl1t0000000000000" SET s = set_add(s, <<foo>>) WHERE pk = 'p' AND sk = 'u'               | BAG at 1:49:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND m = {'a': foo}                              | UDT Id under key root.a at 1:64:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = <<foo>>                                 | BAG at 1:60:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = <<true>>                                | BAG at 1:60:4
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = <<'a', foo>>                            | UDT Id under key root at 1:65:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = [foo]                                   | UDT Id under key root[0] at 1:59:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = [missing]                               | UDT Missing under key root[0] at 1:59:7
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = [foo, missing]             | UDT Id under key root[0] at 1:72:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = {'a': missing}             | UDT Missing under key root.a at 1:77:7
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v IN [[missing]]               | UDT Missing under key root[0] at 1:74:7
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v IN [[foo]]                   | UDT Id under key root[0] at 1:74:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v IN [{'a': foo.bar}]          | UDT Path under key root.a at 1:79:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v IN [<<foo>>]                 | BAG at 1:75:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v BETWEEN [foo] AND [1]        | UDT Id under key root[0] at 1:78:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND contains(v, [foo])             | UDT Id under key root[0] at 1:80:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND begins_with(v, {'a': missing}) | UDT Missing under key root.a at 1:88:7
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND contains(v, <<foo>>)           | BAG at 1:81:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND size([foo]) = 1                | UDT Id under key root[0] at 1:73:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND NOT v = [foo]                  | UDT Id under key root[0] at 1:76:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND (v = [foo] OR v = 1)           | UDT Id under key root[0] at 1:73:3
+        DELETE FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = [foo]                        | UDT Id under key root[0] at 1:70:3
+            """)
+    void refusesMembersThatAreNotLiteralsInAnyStatement(String statement, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(statement));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = [foo] AND a = 1e200    | UDT Id under key root[0] at 1:72:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND a = 1e200 AND v = [foo]    | OVERFLOW under root
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = [foo] AND w = <<true>> | UDT Id under key root[0] at 1:72:3
+        SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND w = <<true>> AND v = [foo] | BAG at 1:73:4
+        UPDATE "pl1t0000000000000" SET l = [foo] WHERE pk = 'p' AND sk = 'u' AND v = [bar]           | UDT Id under key root[0] at 1:79:3
+        UPDATE "pl1t0000000000000" SET l = [foo] WHERE pk = 'p' AND sk = 'u' AND v = <<true>>        | BAG at 1:80:4
+        UPDATE "pl1t0000000000000" SET s = <<true>> WHERE pk = 'p' AND sk = 'u' AND a = 1e200        | OVERFLOW under root
+            """)
+    void refusesMembersThatAreNotLiteralsInClauseOrder(String statement, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(statement));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            SELECT * FROM "pl1t0000000000000" WHERE pk = foo AND v = [bar]                                         | UDT Id under key root[0] at 1:59:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = foo AND w = [bar]                | UDT Id under key root[0] at 1:84:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND w = [bar] AND v = foo                | UDT Id under key root[0] at 1:72:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = foo.bar AND w = {'a': bar}       | UDT Id under key root.a at 1:93:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v IN [foo] AND w = <<bar>>           | BAG at 1:88:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = foo AND w = <<'a', bar>>         | UDT Id under key root at 1:90:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND attribute_exists(a, c) AND v = [bar] | UDT Id under key root[0] at 1:99:3
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = [bar] AND attribute_exists(a, c) | UDT Id under key root[0] at 1:72:3
+            DELETE FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = foo AND w = [bar]                  | UDT Id under key root[0] at 1:82:3
+            UPDATE "pl1t0000000000000" SET x = 1 WHERE pk = 'p' AND sk = 'u' AND v = foo AND w = [bar]             | UDT Id under key root[0] at 1:87:3
+            UPDATE "pl1t0000000000000" SET x = foo WHERE pk = 'p' AND sk = 'u' AND w = [bar]                       | UDT Id under key root[0] at 1:77:3
+            """)
+    void refusesAMemberBeforeAnEarlierNameOperand(String statement, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(statement));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "absolute", "action", "add", "all", "allocate", "alter", "any", "are", "assertion", "authorization",
+            "avg", "bag", "begin", "bigint", "bit", "bit_length", "blob", "bool", "boolean", "cascade", "cascaded",
+            "catalog", "char", "char_length", "character", "character_length", "check", "clob", "close", "collate",
+            "collation", "column", "commit", "conflict", "connect", "connection", "constraint", "constraints",
+            "continue", "convert", "corresponding", "count", "cross", "current", "current_date", "current_time",
+            "current_timestamp", "current_user", "cursor", "deallocate", "dec", "decimal", "declare", "default",
+            "deferrable", "deferred", "describe", "descriptor", "diagnostics", "disconnect", "distinct", "do",
+            "domain", "double", "else", "end", "escape", "exception", "execute", "exists", "external", "fetch",
+            "float", "foreign", "found", "full", "get", "global", "go", "goto", "grant", "group", "having",
+            "identity", "immediate", "index", "indicator", "initially", "inner", "input", "insensitive", "insert",
+            "int", "int2", "int4", "int8", "integer", "integer2", "integer4", "integer8", "interval", "into",
+            "isolation", "join", "key", "language", "left", "let", "level", "limit", "list", "local", "lower",
+            "match", "max", "min", "modified", "module", "names", "national", "natural", "nchar", "new", "next",
+            "no", "nothing", "numeric", "octet_length", "of", "offset", "old", "on", "only", "open", "option",
+            "order", "outer", "output", "overlaps", "pad", "partial", "position", "precision", "prepare", "preserve",
+            "primary", "prior", "privileges", "procedure", "public", "read", "real", "references", "relative",
+            "restrict", "returning", "revoke", "right", "rollback", "rows", "schema", "scroll", "section", "session",
+            "session_user", "sexp", "size", "smallint", "some", "space", "sql", "sqlcode", "sqlerror", "sqlstate",
+            "string", "struct", "sum", "symbol", "system_user", "table", "temporary", "then", "timestamp", "to",
+            "transaction", "translate", "translation", "tuple", "unique", "unknown", "unpivot", "upper", "usage",
+            "user", "using", "value", "varchar", "varying", "view", "when", "whenever", "where", "with", "work",
+            "write", "zone"
+    })
+    void refusesAKeywordAsAKeyOrAValue(String word) {
+        String message = "Statement wasn't well formed, can't be processed: Unexpected keyword";
+
+        assertEquals(message, refusal(ITEM_HEAD + word + ": 1}"));
+        assertEquals(message, refusal(ITEM_HEAD + "'v': " + word + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            and               | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            as                | NWF Unexpected term                                                                        | NWF Unexpected term
+            asc               | NWF Unexpected term                                                                        | NWF Unexpected term
+            at                | NWF Unexpected term                                                                        | NWF Unexpected term
+            between           | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            by                | NWF Unexpected term                                                                        | NWF Unexpected term
+            can_cast          | NWF Missing left parenthesis after can_cast                                                | NWF Missing left parenthesis after can_cast
+            can_lossless_cast | NWF Missing left parenthesis after can_lossless_cast                                       | NWF Missing left parenthesis after can_lossless_cast
+            case              | NWF Unexpected term                                                                        | NWF Unexpected term
+            cast              | NWF Missing left parenthesis after cast                                                    | NWF Missing left parenthesis after cast
+            coalesce          | NWF Missing left parenthesis after coalesce                                                | NWF Missing left parenthesis after coalesce
+            create            | NWF Unexpected token following CREATE                                                      | NWF Unexpected token following CREATE
+            date              | NWF Expected date string followed by the keyword DATE, found SYMBOL                        | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            date_add          | NWF Expected LEFT_PAREN                                                                    | NWF Expected LEFT_PAREN
+            date_diff         | NWF Expected LEFT_PAREN                                                                    | NWF Expected LEFT_PAREN
+            delete            | NWF Expected FROM after DELETE                                                             | NWF Expected FROM after DELETE
+            desc              | NWF Unexpected term                                                                        | NWF Unexpected term
+            drop              | NWF Unexpected token following DROP                                                        | NWF Unexpected token following DROP
+            except            | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            extract           | NWF Expected LEFT_PAREN                                                                    | NWF Expected LEFT_PAREN
+            first             | NWF Unexpected term                                                                        | NWF Unexpected term
+            for               | NWF Unexpected term                                                                        | NWF Unexpected term
+            from              | NWF Unexpected term                                                                        | NWF Unexpected term
+            in                | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            intersect         | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            is                | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            last              | NWF Unexpected term                                                                        | NWF Unexpected term
+            like              | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            not               | NWF Unexpected term                                                                        | NWF Unexpected term
+            nullif            | NWF Missing left parenthesis after nullif                                                  | NWF Missing left parenthesis after nullif
+            or                | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            pivot             | NWF Unexpected term                                                                        | NWF Unexpected term
+            remove            | NWF Expected identifier for simple path                                                    | NWF Expected identifier for simple path
+            select            | NWF Unexpected term                                                                        | NWF Unexpected term
+            set               | NWF Expected identifier for simple path                                                    | NWF Expected identifier for simple path
+            substring         | NWF Expected LEFT_PAREN                                                                    | NWF Expected LEFT_PAREN
+            time              | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            trim              | NWF Expected LEFT_PAREN                                                                    | NWF Expected LEFT_PAREN
+            union             | NWF Unexpected operator                                                                    | NWF Unexpected operator
+            update            | NWF Expected identifier for simple path                                                    | NWF Expected identifier for simple path
+            values            | NWF Expected LEFT_PAREN for row value constructor                                          | NWF Expected LEFT_PAREN for row value constructor
+            """)
+    void refusesASpecialKeywordAsAKeyOrAValue(String word, String keyAnswer, String valueAnswer) {
+        assertEquals(valueMessage(keyAnswer), refusal(ITEM_HEAD + word + ": 1}"));
+        assertEquals(valueMessage(valueAnswer), refusal(ITEM_HEAD + "'v': " + word + "}"));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', CAST: 1}                        | NWF Missing left parenthesis after cast
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', DATE: 1}                        | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', VALUES: 1}                      | NWF Expected LEFT_PAREN for row value constructor
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date 1}                    | NWF Expected date string followed by the keyword DATE, found INT
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date true}                 | NWF Expected date string followed by the keyword DATE, found BOOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date foo}                  | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time 1}                    | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found INT
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date null}                 | NWF Expected date string followed by the keyword DATE, found NULL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date 1.5}                  | NWF Expected date string followed by the keyword DATE, found DECIMAL
+            SELECT size FROM "pl1t0000000000000" WHERE pk = 'p'                                               | NWF Unexpected keyword
+            SELECT table FROM "pl1t0000000000000" WHERE pk = 'p'                                              | NWF Unexpected keyword
+            SELECT union FROM "pl1t0000000000000" WHERE pk = 'p'                                              | NWF Unexpected operator
+            SELECT substring FROM "pl1t0000000000000" WHERE pk = 'p'                                          | NWF Expected LEFT_PAREN
+            SELECT first FROM "pl1t0000000000000" WHERE pk = 'p'                                              | NWF Unexpected term
+            SELECT count FROM "pl1t0000000000000" WHERE pk = 'p'                                              | NWF Unexpected keyword
+            SELECT user FROM "pl1t0000000000000" WHERE pk = 'p'                                               | NWF Unexpected keyword
+            SELECT key FROM "pl1t0000000000000" WHERE pk = 'p'                                                | NWF Unexpected keyword
+            SELECT timestamp FROM "pl1t0000000000000" WHERE pk = 'p'                                          | NWF Unexpected keyword
+            DELETE "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u'                                            | NWF Expected FROM after DELETE
+            DELETE                                                                                            | NWF Expected FROM after DELETE
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'a': 1, 'a': 2, size: 1}        | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', '': 1, size: 1}                 | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'm': {size: 1}}                 | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'm': {'a': size}}               | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'l': [size]}                    | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 's': <<size>>}                  | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 's': <<'a', size>>}             | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET m = {size: 1} WHERE pk = 'p' AND sk = 'u'                          | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND m = {'a': size}                              | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET v = values WHERE pk = 'p' AND sk = 'u'                             | NWF Expected LEFT_PAREN for row value constructor
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = values                                   | NWF Expected LEFT_PAREN for row value constructor
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND values = 1                                   | NWF Expected LEFT_PAREN for row value constructor
+            SELECT values FROM "pl1t0000000000000" WHERE pk = 'p'                                             | NWF Expected LEFT_PAREN for row value constructor
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' ORDER BY values                                  | NWF Expected LEFT_PAREN for row value constructor
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v IN [values]                                | NWF Expected LEFT_PAREN for row value constructor
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v BETWEEN values AND 1                       | NWF Expected LEFT_PAREN for row value constructor
+            UPDATE "pl1t0000000000000" SET v = cast WHERE pk = 'p' AND sk = 'u'                               | NWF Missing left parenthesis after cast
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = cast                                     | NWF Missing left parenthesis after cast
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND cast = 1                                     | NWF Missing left parenthesis after cast
+            SELECT cast FROM "pl1t0000000000000" WHERE pk = 'p'                                               | NWF Missing left parenthesis after cast
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' ORDER BY cast                                    | NWF Missing left parenthesis after cast
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v IN [cast]                                  | NWF Missing left parenthesis after cast
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v BETWEEN cast AND 1                         | NWF Missing left parenthesis after cast
+            UPDATE "pl1t0000000000000" SET v = date WHERE pk = 'p' AND sk = 'u'                               | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = date                                     | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND date = 1                                     | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            SELECT date FROM "pl1t0000000000000" WHERE pk = 'p'                                               | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' ORDER BY date                                    | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v IN [date]                                  | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v BETWEEN date AND 1                         | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            UPDATE "pl1t0000000000000" SET v = time WHERE pk = 'p' AND sk = 'u'                               | NWF Expected WITH keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = time                                     | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND time = 1                                     | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            SELECT time FROM "pl1t0000000000000" WHERE pk = 'p'                                               | NWF Expected WITH keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' ORDER BY time                                    | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v IN [time]                                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v BETWEEN time AND 1                         | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            UPDATE "pl1t0000000000000" SET v = create WHERE pk = 'p' AND sk = 'u'                             | NWF Unexpected token following CREATE
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = create                                   | NWF Unexpected token following CREATE
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND create = 1                                   | NWF Unexpected token following CREATE
+            SELECT create FROM "pl1t0000000000000" WHERE pk = 'p'                                             | NWF Unexpected token following CREATE
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' ORDER BY create                                  | NWF Unexpected token following CREATE
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v IN [create]                                | NWF Unexpected token following CREATE
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v BETWEEN create AND 1                       | NWF Unexpected token following CREATE
+            UPDATE "pl1t0000000000000" SET values = 1 WHERE pk = 'p' AND sk = 'u'                             | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE values WHERE pk = 'p' AND sk = 'u'                              | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET cast = 1 WHERE pk = 'p' AND sk = 'u'                               | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE cast WHERE pk = 'p' AND sk = 'u'                                | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET date = 1 WHERE pk = 'p' AND sk = 'u'                               | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE date WHERE pk = 'p' AND sk = 'u'                                | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET time = 1 WHERE pk = 'p' AND sk = 'u'                               | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE time WHERE pk = 'p' AND sk = 'u'                                | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET case = 1 WHERE pk = 'p' AND sk = 'u'                               | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE case WHERE pk = 'p' AND sk = 'u'                                | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET create = 1 WHERE pk = 'p' AND sk = 'u'                             | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE create WHERE pk = 'p' AND sk = 'u'                              | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET exec = 1 WHERE pk = 'p' AND sk = 'u'                               | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" REMOVE exec WHERE pk = 'p' AND sk = 'u'                                | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET v = case WHERE pk = 'p' AND sk = 'u'                               | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = case                                     | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND case = 1                                     | NWF Unexpected operator
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' ORDER BY case                                    | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v IN [case]                                  | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v BETWEEN case AND 1                         | NWF Unexpected operator
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case when}                 | NWF Unexpected term
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time foo}                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time null}                 | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found NULL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time zone}                 | NWF Expected WITH keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with}                 | NWF Expected TIME keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND v = case when                                | NWF Unexpected term
+            SELECT a, size FROM "pl1t0000000000000" WHERE pk = 'p'                                            | NWF Unexpected keyword
+            create                                                                                            | NWF Unexpected token following CREATE
+            time                                                                                              | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            date                                                                                              | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            substring                                                                                         | NWF Expected LEFT_PAREN
+            cast                                                                                              | NWF Missing left parenthesis after cast
+            values                                                                                            | NWF Expected LEFT_PAREN for row value constructor
+            pivot                                                                                             | NWF Unexpected term
+            case                                                                                              | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND begins_with(size, 'a')                       | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND attribute_exists(size)                       | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND contains(v, size)                            | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND NOT size                                     | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND (size) = 1                                   | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND size IS NULL                                 | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND SIZE = 1                                     | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE size                                                      | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET a = a + size WHERE pk = 'p' AND sk = 'u'                           | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET a = size + 1 WHERE pk = 'p' AND sk = 'u'                           | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET a = list_append(size, [1]) WHERE pk = 'p' AND sk = 'u'             | NWF Unexpected keyword
+            SELECT * FROM size WHERE pk = 'p'                                                                 | NWF Unexpected keyword
+            UPDATE size SET a = 1 WHERE pk = 'p'                                                              | NWF Expected identifier for simple path
+            DELETE FROM size WHERE pk = 'p'                                                                   | NWF Expected identifier for simple path
+            INSERT INTO size VALUE {'pk': 'p'}                                                                | NWF Expected identifier for simple path
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date missing}              | NWF Expected date string followed by the keyword DATE, found NULL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date 1e5}                  | NWF Expected date string followed by the keyword DATE, found DECIMAL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date "foo"}                | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date -1}                   | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date [1]}                  | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date <<1>>}                | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date {'a': 1}}             | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date *}                    | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date size}                 | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': DATE 1}                    | NWF Expected date string followed by the keyword DATE, found INT
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time missing}              | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found NULL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time 1e5}                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found DECIMAL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time "foo"}                | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time first}                | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time for}                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time last}                 | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time as}                   | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time asc}                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time union}                | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time and}                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time is}                   | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time not}                  | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time size}                 | NWF Expected WITH keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time select}               | NWF Expected WITH keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time value}                | NWF Expected WITH keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time returning}            | NWF Expected WITH keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time insert}               | NWF Expected WITH keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time true}                 | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found BOOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with time}            | NWF Expected ZONE keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with time zone}       | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with time zone 1}     | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found INT
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with zone}            | NWF Expected TIME keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with time '10:00:00'} | NWF Expected ZONE keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with time foo}        | NWF Expected ZONE keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time with time zone foo}   | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': TIME WITH TIME ZONE 1}     | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found INT
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case size}                 | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case when size}            | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case first}                | NWF Unexpected term
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case values}               | NWF Expected LEFT_PAREN for row value constructor
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case when first}           | NWF Unexpected term
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case case}                 | NWF Unexpected term
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': case when when}            | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': pivot size}                | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': pivot values}              | NWF Expected LEFT_PAREN for row value constructor
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': from size}                 | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': from values}               | NWF Expected LEFT_PAREN for row value constructor
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': from}                      | NWF Unexpected term
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': create foo}                | NWF Unexpected token following CREATE
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': create index}              | NWF Expected ON
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': create table size}         | NWF Expected identifier!
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': drop table}                | NWF Expected identifier!
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': drop foo}                  | NWF Unexpected token following DROP
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': CREATE}                    | NWF Unexpected token following CREATE
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': drop table size}           | NWF Expected identifier!
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': set size}                  | NWF Expected identifier for simple path
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': remove size}               | NWF Expected identifier for simple path
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': set 1}                     | NWF Expected identifier for simple path
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': remove first}              | NWF Expected identifier for simple path
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': size.x}                    | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': size[0]}                   | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': values.x}                  | NWF Expected LEFT_PAREN for row value constructor
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': key(1)}                    | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date(1)}                   | NWF Expected date string followed by the keyword DATE, found SYMBOL
+            INSERT "pl1t0000000000000" VALUE {'pk': 'p', 'sk': 'u'}                                           | NWF Unexpected keyword
+            INSERT                                                                                            | NWF Unexpected keyword
+            INSERT foo INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': 'u'}                                  | NWF Unexpected keyword
+            delete                                                                                            | NWF Expected FROM after DELETE
+            DELETE size                                                                                       | NWF Expected FROM after DELETE
+            INSERT INTO "pl1t0000000000000" VALUE size                                                        | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUES {'pk': 'p', 'sk': 'u'}                                     | NWF Expected LEFT_PAREN for row value constructor
+            INSERT INTO "pl1t0000000000000" size                                                              | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' ORDER BY size                       | NWF Unexpected keyword
+            SELECT first FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u'                                 | NWF Unexpected term
+            SELECT * FROM key WHERE pk = 'p' AND sk = 'u'                                                     | NWF Unexpected keyword
+            size                                                                                              | NWF Unexpected keyword
+            key.x                                                                                             | NWF Unexpected keyword
+            trim                                                                                              | NWF Expected LEFT_PAREN
+            first                                                                                             | NWF Unexpected term
+            union                                                                                             | NWF Unexpected operator
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = first                       | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = union                       | NWF Unexpected operator
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v IN size                       | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v BETWEEN 1 AND size            | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = trim                        | NWF Expected LEFT_PAREN
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = coalesce                    | NWF Missing left parenthesis after coalesce
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = key                         | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND key = 1                         | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND size(key) = 1                   | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = insert                      | NWF Unexpected keyword
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = delete                      | NWF Expected FROM after DELETE
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = set                         | NWF Expected identifier for simple path
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = remove                      | NWF Expected identifier for simple path
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = from                        | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = pivot                       | NWF Unexpected term
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = drop                        | NWF Unexpected token following DROP
+            SELECT * FROM "pl1t0000000000000" WHERE pk = 'p' AND sk = 'u' AND v = [1, key]                    | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET count = 1 WHERE pk = 'p' AND sk = 'u'                              | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET first = 1 WHERE pk = 'p' AND sk = 'u'                              | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET union = 1 WHERE pk = 'p' AND sk = 'u'                              | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET key.a = 1 WHERE pk = 'p' AND sk = 'u'                              | NWF Expected identifier for simple path
+            UPDATE "pl1t0000000000000" SET v = key WHERE pk = 'p' AND sk = 'u'                                | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" SET v = first WHERE pk = 'p' AND sk = 'u'                              | NWF Unexpected term
+            UPDATE "pl1t0000000000000" SET v = 1 + key WHERE pk = 'p' AND sk = 'u'                            | NWF Unexpected keyword
+            UPDATE "pl1t0000000000000" REMOVE key WHERE pk = 'p' AND sk = 'u'                                 | NWF Expected identifier for simple path
+            UPDATE key SET a = 1 WHERE pk = 'p' AND sk = 'u'                                                  | NWF Expected identifier for simple path
+            DELETE FROM first WHERE pk = 'p' AND sk = 'u'                                                     | NWF Expected identifier for simple path
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': tuple(1)}                  | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': struct(1)}                 | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': char(1)}                   | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': int(1)}                    | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': user(1)}                   | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': position(1)}               | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time(1)}                   | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found SYMBOL
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': first(1)}                  | NWF Unexpected term
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': union(1)}                  | NWF Unexpected operator
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': current_date(1)}           | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': KEY(1)}                    | NWF Unexpected keyword
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': key (1)}                   | NWF Unexpected keyword
+            """)
+    void refusesAKeywordWhereATermStarts(String statement, String message) {
+        assertEquals(valueMessage(message), refusal(statement));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': date ?} | NWF Expected date string followed by the keyword DATE, found INT
+            INSERT INTO "pl1t0000000000000" VALUE {'pk': 'p', 'sk': '000000', 'v': time ?} | NWF Expected time string followed by the keyword TIME OR TIME WITH TIME ZONE, found INT
+            """)
+    void namesAParameterAfterDateOrTimeAsAnInteger(String statement, String message) {
+        assertEquals(valueMessage(message), tupleKeyRefusal(statement));
+    }
+
+    private static String selectList(String list) {
+        return "SELECT " + list + " FROM \"tbl\" WHERE pk = 'p'";
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            x, x             | x
+            x, a, x          | x
+            pk, pk           | pk
+            a, "a"           | a
+            "a", a           | a
+            "a b", "a b"     | a b
+            a.b, a.b         | b
+            a.b, c.b         | b
+            a.b, b           | b
+            b, a.b           | b
+            a."b", c.b       | b
+            a, c.a           | a
+            a.b, c.b.b       | b
+            l[0], l[0]       | l[0]
+            l[00], l[0]      | l[0]
+            l[0], "l[0]"     | l[0]
+            a.l[0], l[0]     | l[0]
+            l[0].a[1], a[1]  | a[1]
+            l[3][1], l[3][1] | l[3][1]
+            l[2].x, m[1].x   | x
+            l[2].x, x        | x
+            x, b, x, b       | x
+            x, b, b, x       | b
+            a, a.b, x, x     | x
+            a.b, a, a.b      | b
+            a, a.b, a        | a
+            l[0], l.x, x     | x
+            """)
+    void refusesASelectListThatRepeatsAName(String list, String name) {
+        assertEquals("Duplicate identifiers in select clause: " + name, refusal(selectList(list)));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            a, a.b            | overlap  | [a, b]        | [a]
+            a.b, a            | overlap  | [a]           | [a, b]
+            "a", a.b          | overlap  | [a, b]        | [a]
+            a.b, a.b.c        | overlap  | [a, b, c]     | [a, b]
+            a.b.c, a          | overlap  | [a]           | [a, b, c]
+            l, l[0]           | overlap  | [l, [0]]      | [l]
+            l[0], l           | overlap  | [l]           | [l, [0]]
+            l[2], l[2].x      | overlap  | [l, [2], x]   | [l, [2]]
+            l[3][0], l[3]     | overlap  | [l, [3]]      | [l, [3], [0]]
+            a, a.b, a.c       | overlap  | [a, b]        | [a]
+            a.b, a.b.c, a     | overlap  | [a, b, c]     | [a, b]
+            a.b.c, x, a.b     | overlap  | [a, b]        | [a, b, c]
+            a, a.b, l[0], l.x | overlap  | [a, b]        | [a]
+            l[0], l.x         | conflict | [l, x]        | [l, [0]]
+            l.x, l[0]         | conflict | [l, [0]]      | [l, x]
+            l.x.y, l[0].z     | conflict | [l, [0], z]   | [l, x, y]
+            a.l[0], a.l.x     | conflict | [a, l, x]     | [a, l, [0]]
+            l[0], b, l.x      | conflict | [l, x]        | [l, [0]]
+            l[0], l.x, a, a.b | conflict | [l, x]        | [l, [0]]
+            """)
+    void refusesASelectListWithClashingPaths(String list, String clash, String pathOne, String pathTwo) {
+        assertEquals("Two document paths " + clash + " with each other; must remove or rewrite one of these paths; "
+                + "path one: " + pathOne + ", path two: " + pathTwo, refusal(selectList(list)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "l[0], m[0]", "l[0], l[1]", "x, X", "a.b, a.c", "l[3][1], m[2][1]", "l[3][0], l[3][1]", "a.b, \"a.b\""
+    })
+    void readsASelectListOfDifferentNames(String list) {
+        Stmt.Select select = assertInstanceOf(Stmt.Select.class,
+                DynamoDbPartiQLParser.parse(selectList(list), List.of()));
+
+        assertEquals(2, select.columns().size());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            SELECT x, x, l[-1] FROM "tbl" WHERE pk = 'p'                 | List index is not within the allowable range; index: [-1] at 1:17:1
+            SELECT a, a.b, size(x) FROM "tbl" WHERE pk = 'p'             | Unexpected path component at 1:16:4
+            SELECT x, x FROM "tbl" a WHERE pk = 'p'                      | Aliasing is not supported
+            SELECT x, x FROM "tbl" WHERE pk =                            | Statement wasn't well formed, can't be processed: Missing right-hand side expression of infix operator
+            SELECT x, x FROM "tbl" WHERE pk = 'p' AND sk = 1e200         | Duplicate identifiers in select clause: x
+            SELECT x, x FROM "tbl" WHERE pk = 'p' AND nope(sk)           | Duplicate identifiers in select clause: x
+            SELECT x, x FROM "tbl" WHERE pk = 'p' AND begins_with(sk, 1) | Duplicate identifiers in select clause: x
+            SELECT x, x FROM "tbl" WHERE pk = ? AND sk = ?               | Duplicate identifiers in select clause: x
+            SELECT x FROM "tbl" WHERE pk = 'p' AND sk = (SELECT x, x FROM "tbl") | Unsupported token in expression: SELECT at 1:46:6
+            """)
+    void reportsASelectListErrorInOrder(String statement, String message) {
+        assertEquals(message, refusal(statement));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"x, x", "a, a.b", "l[0], l.x", "l[-1]", "size(x)", "nope(x)", "size(1e200)"})
+    void skipsTheSelectListOfExists(String list) {
+        assertInstanceOf(Stmt.Exists.class, DynamoDbPartiQLParser.parse(existsStatement(list, "x = 1"), List.of(), true));
+    }
+
+    @Test
+    void refusesAWhereErrorInExistsAfterARepeatedName() {
+        AwsException ex = assertThrows(AwsException.class, () ->
+                DynamoDbPartiQLParser.parse(existsStatement("x, x", "x = 1e200"), List.of(), true));
+
+        assertEquals("Number overflow. Attempting to store a number with magnitude larger than supported range "
+                + "under root", ex.getMessage());
+    }
+
+    private static String existsStatement(String list, String condition) {
+        return "EXISTS(SELECT " + list + " FROM \"tbl\" WHERE pk = 'p' AND sk = 's' AND " + condition + ")";
+    }
+
+    @Test
+    void keepsTupleKeysThatDifferOnlyInCase() {
+        Stmt.Insert insert = assertInstanceOf(Stmt.Insert.class,
+                DynamoDbPartiQLParser.parse(ITEM_HEAD + "'a': 1, 'A': 2}", List.of()));
+
+        assertTrue(insert.item().containsKey("a"));
+        assertTrue(insert.item().containsKey("A"));
     }
 
     private static String refusal(String statement) {

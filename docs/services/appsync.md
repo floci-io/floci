@@ -39,7 +39,7 @@ targets and HTTP URLs that use a literal private or loopback address.
 |---|---|
 | `StartSchemaCreation` | Start schema creation: validates and parses SDL via the GraphQL sidecar (invalid SDL returns 400) |
 | `GetSchemaCreationStatus` | Get schema creation status |
-| `GetIntrospectionSchema` | Get the introspection schema |
+| `GetIntrospectionSchema` | Get the schema; `format=SDL` returns the SDL as the raw response body (the `JSON` format is not emulated) |
 
 ### Data Sources
 
@@ -154,7 +154,7 @@ Cedar sidecar pattern already used for Verified Permissions, avoids paying that 
 build regardless of whether AppSync is ever used. The sidecar is `floci/floci-sidecar-graphql`,
 published from [floci-io/floci-sidecars](https://github.com/floci-io/floci-sidecars) and pinned to
 an exact version (a cached `latest` is never re-pulled): pull it ahead of time on an air-gapped
-host with `docker pull floci/floci-sidecar-graphql:0.2.0`. `GraphqlSidecarManager` lazily starts
+host with `docker pull floci/floci-sidecar-graphql:0.2.1`. `GraphqlSidecarManager` lazily starts
 the sidecar container on first use and checks the contract version it reports on `/health`; a
 sidecar speaking another contract major is refused immediately with an `InternalServerException`
 naming the image and the variable to change. `floci.services.appsync.graphql-url` points at an
@@ -582,6 +582,11 @@ Floci provisions these AppSync resource types:
 configure an [EventBridge AppSync target](eventbridge.md#appsync-targets); the API's `Arn`
 continues to identify `apis/<apiId>` for IAM permissions.
 
+`Ref` on a `GraphQLApi` or an `ApiKey` returns its ARN, as on AWS: `apis/<apiId>` or
+`apis/<apiId>/apikeys/<keyId>`. The child resources take the bare id from `Fn::GetAtt ApiId`, and
+`Fn::GetAtt ApiKey` is the `da2-` value a client sends. Stacks created before Floci returned the ARN
+move to it on their next update.
+
 One template with all six types (an API with `API_KEY` plus `AWS_IAM` auth, `LogConfig`,
 `XrayEnabled`, an inline schema, an `AWS_LAMBDA` data source, a direct Lambda resolver, an
 `APPSYNC_JS` resolver, a function and an API key) was deployed to AWS and to Floci, and so was a
@@ -590,11 +595,6 @@ reached `CREATE_COMPLETE` on both, and the auth, `LogConfig` and `XrayEnabled` s
 `GetGraphqlApi` returns afterwards are the same. `Ref` and `Fn::GetAtt` agree except for these
 differences:
 
-- `Ref` on a `GraphQLApi` returns the API id. AWS returns the API ARN, the value of
-  `Fn::GetAtt Arn`. Use `Fn::GetAtt ApiId` or `Fn::GetAtt Arn` to get the same value on both.
-- `Ref` on an `ApiKey` returns the key id. AWS returns the key ARN,
-  `arn:<partition>:appsync:<region>:<account>:apis/<apiId>/apikeys/<keyId>`, the value of
-  `Fn::GetAtt Arn`. `ApiKey` and `ApiKeyId` are the same `da2-` string on both.
 - `GraphQLUrl` and `RealtimeUrl` point at Floci: `<base-url>/v1/apis/<apiId>/graphql` and the
   matching WebSocket URL ending in `/graphql/realtime`. `GraphQLDns` and `RealtimeDns` are the
   host of `base-url`. AWS returns `https://<id>.appsync-api.<region>.amazonaws.com/graphql` and

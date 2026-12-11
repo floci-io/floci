@@ -177,11 +177,11 @@ class GlueViewDdlBuilderTest {
     }
 
     /**
-     * Reading a Parquet timestamp converts in the session's time zone, so a batch holding such a view pins Athena's,
-     * UTC, whether the table is read whole, through its registered partitions, or is empty; others leave it alone.
+     * A Parquet timestamp is read as Athena's whether the table is read whole, through its registered partitions, or
+     * is empty. The session's zone is not the views' to set: Athena's queries pin it with their function macros.
      */
     @Test
-    void viewsReadingParquetTimestampsRunInAUtcSession() {
+    void viewsReadParquetTimestampsHoweverTheTableIsRead() {
         Table plain = projectingParquetTable("s3://b/data/", Map.of());
         plain.setPartitionKeys(List.of());
         plain.getStorageDescriptor().setColumns(List.of(column("id"), column("created_at", "timestamp")));
@@ -198,11 +198,9 @@ class GlueViewDdlBuilderTest {
         for (Table table : List.of(plain, registered, empty)) {
             String ddl = ddlFor(table);
             assertTrue(ddl.contains(paths.get(table)), ddl);
-            assertTrue(ddl.startsWith("SET TimeZone = 'UTC';\nCREATE SCHEMA"), ddl);
-            assertEquals(1, ddl.split("TimeZone", -1).length - 1, ddl);
+            assertFalse(ddl.contains("TimeZone"), ddl);
         }
         assertTrue(ddlFor(plain).contains("ELSE CAST(\"created_at\" AS TIMESTAMP) END) AS \"created_at\""));
-        assertFalse(ddlFor(projectingParquetTable("s3://b/data/", Map.of())).contains("TimeZone"));
     }
 
     /**
@@ -536,6 +534,13 @@ class GlueViewDdlBuilderTest {
         assertEquals(List.of(List.of("select"), List.of("lake", "a\"b")),
                 GlueViewDdlBuilder.references("SELECT * FROM \"lake\" . \"A\"\"B\"").stream()
                         .filter(name -> !name.getFirst().equals("from")).toList());
+    }
+
+    @Test
+    void aReferenceSpansACommentAroundItsDotsAndEndsAtOneBetweenTwoNames() {
+        assertEquals(List.of(List.of("lake", "orders"), List.of("lake", "items"), List.of("lake", "users"),
+                        List.of("a"), List.of("b")),
+                GlueViewDdlBuilder.references("lake./* c */orders lake /* c */ . items lake -- c\n.users a /* c */ b"));
     }
 
     @Test

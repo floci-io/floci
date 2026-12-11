@@ -1,10 +1,7 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.glue.GlueCatalogService;
 import io.floci.aws.services.glue.GlueService;
@@ -14,6 +11,11 @@ import io.floci.aws.services.s3tables.S3TablesService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -37,7 +39,8 @@ import java.util.regex.Pattern;
  * metadata file to it, refused when the table changed since the commit's base was read; so Spark's {@code GlueCatalog},
  * Athena and S3 Tables readers see each commit.
  *
- * <p>The operations are the twelve AWS lists for the endpoint; Glue supports single-level namespaces only.
+ * <p>The operations are the twelve AWS lists for the endpoint; Glue supports single-level namespaces only. Amazon S3
+ * Tables' own endpoint ({@link S3TablesIcebergCatalog}) serves a table bucket through the overloads taking a store.
  */
 @ApplicationScoped
 public class GlueIcebergCatalog {
@@ -45,6 +48,7 @@ public class GlueIcebergCatalog {
     private static final Logger LOG = Logger.getLogger(GlueIcebergCatalog.class);
 
     static final String DEFAULT_CATALOG = ":";
+    private static final String SINGLE_LEVEL_NAMESPACES = "AWS Glue supports single-level namespaces only";
     private static final Pattern METADATA_VERSION = Pattern.compile("^(\\d+)-.*\\.metadata\\.json$");
     private static final Pattern ACCOUNT_QUALIFIER = Pattern.compile("^(\\d{12}):(.+)$");
     /** The REST routes the endpoint answers, as {@code GetConfig}'s {@code endpoints} names them. */
@@ -112,13 +116,20 @@ public class GlueIcebergCatalog {
 
     // ─── Namespaces ───────────────────────────────────────────────────────────────
 
-    ObjectNode listNamespaces(String catalog, String parent) {
-        IcebergCatalogStore store = store(catalog);
+    public ObjectNode listNamespaces(String catalog, String parent) {
+        return listNamespaces(store(catalog), SINGLE_LEVEL_NAMESPACES, parent);
+    }
+
+    /**
+     * Lists the namespaces of {@code store}; {@code singleLevelOnly} is how the endpoint refuses a namespace of more
+     * than one level, as each overload taking a store names it.
+     */
+    ObjectNode listNamespaces(IcebergCatalogStore store, String singleLevelOnly, String parent) {
         ObjectNode result = mapper.createObjectNode();
         ArrayNode namespaces = result.putArray("namespaces");
         if (parent != null && !parent.isBlank()) {
-            // Glue namespaces have one level, so nothing sits beneath one.
-            store.namespaceProperties(namespace(parent));
+            // Namespaces have one level, so nothing sits beneath one.
+            store.namespaceProperties(namespace(parent, singleLevelOnly));
             return result;
         }
         for (String namespace : store.namespaces()) {
@@ -128,12 +139,16 @@ public class GlueIcebergCatalog {
     }
 
     public ObjectNode createNamespace(String catalog, JsonNode request) {
-        IcebergCatalogStore store = store(catalog);
+        return createNamespace(store(catalog), SINGLE_LEVEL_NAMESPACES, request);
+    }
+
+    ObjectNode createNamespace(IcebergCatalogStore store, String singleLevelOnly, JsonNode request) {
+        requireBody(request);
         JsonNode levels = request.path("namespace");
         if (!levels.isArray() || levels.size() != 1) {
-            throw IcebergRestException.badRequest("AWS Glue supports single-level namespaces only");
+            throw IcebergRestException.badRequest(singleLevelOnly);
         }
-        String namespace = levels.get(0).asText();
+        String namespace = JsonNodes.asText(levels.get(0));
         store.createNamespace(namespace, strings(request.path("properties")));
         ObjectNode result = mapper.createObjectNode();
         result.putArray("namespace").add(namespace);
@@ -142,8 +157,11 @@ public class GlueIcebergCatalog {
     }
 
     public ObjectNode loadNamespace(String catalog, String namespace) {
-        IcebergCatalogStore store = store(catalog);
-        String name = namespace(namespace);
+        return loadNamespace(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace);
+    }
+
+    ObjectNode loadNamespace(IcebergCatalogStore store, String singleLevelOnly, String namespace) {
+        String name = namespace(namespace, singleLevelOnly);
         Map<String, String> properties = store.namespaceProperties(name);
         ObjectNode result = mapper.createObjectNode();
         result.putArray("namespace").add(name);
@@ -152,11 +170,12 @@ public class GlueIcebergCatalog {
     }
 
     ObjectNode updateNamespaceProperties(String catalog, String namespace, JsonNode request) {
+        requireBody(request);
         IcebergCatalogStore store = store(catalog);
         List<String> removals = new ArrayList<>();
-        request.path("removals").forEach(key -> removals.add(key.asText()));
-        IcebergCatalogStore.PropertyChanges changes = store.updateNamespaceProperties(namespace(namespace), removals,
-                strings(request.path("updates")));
+        request.path("removals").forEach(key -> removals.add(JsonNodes.asText(key)));
+        IcebergCatalogStore.PropertyChanges changes = store.updateNamespaceProperties(
+                namespace(namespace, SINGLE_LEVEL_NAMESPACES), removals, strings(request.path("updates")));
         ObjectNode result = mapper.createObjectNode();
         result.set("removed", mapper.valueToTree(changes.removed()));
         result.set("missing", mapper.valueToTree(changes.missing()));
@@ -165,14 +184,21 @@ public class GlueIcebergCatalog {
     }
 
     void dropNamespace(String catalog, String namespace) {
-        store(catalog).dropNamespace(namespace(namespace));
+        dropNamespace(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace);
+    }
+
+    void dropNamespace(IcebergCatalogStore store, String singleLevelOnly, String namespace) {
+        store.dropNamespace(namespace(namespace, singleLevelOnly));
     }
 
     // ─── Tables ───────────────────────────────────────────────────────────────────
 
-    ObjectNode listTables(String catalog, String namespace) {
-        IcebergCatalogStore store = store(catalog);
-        String name = namespace(namespace);
+    public ObjectNode listTables(String catalog, String namespace) {
+        return listTables(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace);
+    }
+
+    ObjectNode listTables(IcebergCatalogStore store, String singleLevelOnly, String namespace) {
+        String name = namespace(namespace, singleLevelOnly);
         ObjectNode result = mapper.createObjectNode();
         ArrayNode identifiers = result.putArray("identifiers");
         for (String table : store.tables(name)) {
@@ -189,14 +215,18 @@ public class GlueIcebergCatalog {
      * store that decides where tables live (S3 Tables) holds the table, empty, from here on.
      */
     public ObjectNode createTable(String catalog, String namespace, JsonNode request) {
-        IcebergCatalogStore store = store(catalog);
-        String ns = namespace(namespace);
+        return createTable(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace, request);
+    }
+
+    ObjectNode createTable(IcebergCatalogStore store, String singleLevelOnly, String namespace, JsonNode request) {
+        requireBody(request);
+        String ns = namespace(namespace, singleLevelOnly);
         store.namespaceProperties(ns);
-        String name = request.path("name").asText();
+        String name = JsonNodes.asText(request.path("name"));
         if (name.isBlank()) {
             throw IcebergRestException.badRequest("Table name is required");
         }
-        String requested = request.hasNonNull("location") ? request.get("location").asText() : null;
+        String requested = request.hasNonNull("location") ? JsonNodes.asText(request.get("location")) : null;
         Optional<IcebergCatalogStore.StoredTable> existing = store.table(ns, name);
         boolean reserved = existing.isPresent() && store.managesLocations()
                 && existing.get().metadataLocation() == null;
@@ -213,7 +243,7 @@ public class GlueIcebergCatalog {
         String location = reserved ? existing.get().location() : store.locationForNewTable(ns, name, requested);
         metadata.put("location", location);
         ObjectNode result = mapper.createObjectNode();
-        if (request.path("stage-create").asBoolean(false)) {
+        if (JsonNodes.asBoolean(request.path("stage-create"), false)) {
             result.set("metadata", metadata);
             result.putObject("config");
             return result;
@@ -238,8 +268,12 @@ public class GlueIcebergCatalog {
     }
 
     public ObjectNode loadTable(String catalog, String namespace, String name, String snapshots) {
-        IcebergCatalogStore store = store(catalog);
-        String ns = namespace(namespace);
+        return loadTable(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace, name, snapshots);
+    }
+
+    ObjectNode loadTable(IcebergCatalogStore store, String singleLevelOnly, String namespace, String name,
+                         String snapshots) {
+        String ns = namespace(namespace, singleLevelOnly);
         String metadataLocation = requireIcebergTable(store, ns, name).metadataLocation();
         ObjectNode metadata = readMetadata(metadataLocation);
         if ("refs".equals(snapshots)) {
@@ -253,8 +287,11 @@ public class GlueIcebergCatalog {
     }
 
     void tableExists(String catalog, String namespace, String name) {
-        IcebergCatalogStore store = store(catalog);
-        requireIcebergTable(store, namespace(namespace), name);
+        tableExists(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace, name);
+    }
+
+    void tableExists(IcebergCatalogStore store, String singleLevelOnly, String namespace, String name) {
+        requireIcebergTable(store, namespace(namespace, singleLevelOnly), name);
     }
 
     /**
@@ -264,13 +301,25 @@ public class GlueIcebergCatalog {
      * the table.
      */
     public ObjectNode commitTable(String catalog, String namespace, String name, JsonNode request) {
-        IcebergCatalogStore store = store(catalog);
-        String ns = namespace(namespace);
+        return commitTable(store(catalog), SINGLE_LEVEL_NAMESPACES, null, namespace, name, request);
+    }
+
+    /**
+     * Commits to a table of {@code store}; {@code createRefused}, when not null, is how the endpoint refuses a commit
+     * that would create a table the store does not hold, so only a create makes one there.
+     */
+    ObjectNode commitTable(IcebergCatalogStore store, String singleLevelOnly, String createRefused, String namespace,
+                           String name, JsonNode request) {
+        requireBody(request);
+        String ns = namespace(namespace, singleLevelOnly);
         store.namespaceProperties(ns);
         Optional<IcebergCatalogStore.StoredTable> existing = store.table(ns, name);
         boolean creating = false;
         for (JsonNode requirement : request.path("requirements")) {
-            creating |= "assert-create".equals(requirement.path("type").asText());
+            creating |= "assert-create".equals(JsonNodes.asText(requirement.path("type")));
+        }
+        if (creating && existing.isEmpty() && createRefused != null) {
+            throw IcebergRestException.badRequest(createRefused);
         }
         if (existing.isPresent() && !existing.get().iceberg()) {
             throw IcebergRestException.badRequest("Table " + ns + "." + name + " is not an Iceberg table");
@@ -295,7 +344,7 @@ public class GlueIcebergCatalog {
         }
         if (base != null) {
             metadata.withArray("metadata-log").addObject()
-                    .put("timestamp-ms", base.path("last-updated-ms").asLong())
+                    .put("timestamp-ms", JsonNodes.asLong(base.path("last-updated-ms"), 0L))
                     .put("metadata-file", current.metadataLocation());
         }
         String metadataLocation = null;
@@ -334,8 +383,11 @@ public class GlueIcebergCatalog {
      * metadata, goes with it, as S3 Tables' DeleteTable deletes it.
      */
     public void dropTable(String catalog, String namespace, String name) {
-        IcebergCatalogStore store = store(catalog);
-        String ns = namespace(namespace);
+        dropTable(store(catalog), SINGLE_LEVEL_NAMESPACES, namespace, name);
+    }
+
+    void dropTable(IcebergCatalogStore store, String singleLevelOnly, String namespace, String name) {
+        String ns = namespace(namespace, singleLevelOnly);
         store.namespaceProperties(ns);
         IcebergCatalogStore.StoredTable table = store.table(ns, name)
                 .orElseThrow(() -> IcebergRestException.noSuchTable(ns, name));
@@ -354,7 +406,7 @@ public class GlueIcebergCatalog {
         }
         return federatedBucket(catalog)
                 .<IcebergCatalogStore>map(bucket -> new S3TablesIcebergStore(s3Tables, bucket.bucketArn(),
-                        regionResolver.getRegion()))
+                        regionResolver.getRegion(), false))
                 .orElseThrow(() -> unsupported(catalog));
     }
 
@@ -420,7 +472,7 @@ public class GlueIcebergCatalog {
     /** Refuses metadata whose location is not the one S3 Tables gave the table. */
     private static void requireManagedLocation(ObjectNode metadata, String location, String ns, String name) {
         if (metadata.hasNonNull("location")
-                && !IcebergGlueTables.stripTrailingSlash(metadata.get("location").asText()).equals(location)) {
+                && !IcebergGlueTables.stripTrailingSlash(JsonNodes.asText(metadata.get("location"))).equals(location)) {
             throw IcebergRestException.badRequest("S3 Tables decides where a table lives: " + ns + "." + name
                     + " lives at " + location);
         }
@@ -440,10 +492,20 @@ public class GlueIcebergCatalog {
         }
     }
 
-    /** The namespace a path segment names, refused when it has more than one level (a {@code 0x1F} separator). */
-    private static String namespace(String segment) {
+    /** Refuses a request that has no body, which binds as null. */
+    static void requireBody(JsonNode request) {
+        if (request == null) {
+            throw IcebergRestException.badRequest("A request body is required");
+        }
+    }
+
+    /**
+     * The namespace a path segment names, refused with {@code singleLevelOnly} when it has more than one level (a
+     * {@code 0x1F} separator).
+     */
+    private static String namespace(String segment, String singleLevelOnly) {
         if (segment.indexOf('\u001f') >= 0) {
-            throw IcebergRestException.badRequest("AWS Glue supports single-level namespaces only: " + segment);
+            throw IcebergRestException.badRequest(singleLevelOnly + ": " + segment);
         }
         return segment;
     }
@@ -458,7 +520,7 @@ public class GlueIcebergCatalog {
 
     private static Map<String, String> strings(JsonNode object) {
         Map<String, String> values = new LinkedHashMap<>();
-        object.fields().forEachRemaining(entry -> values.put(entry.getKey(), entry.getValue().asText()));
+        object.properties().iterator().forEachRemaining(entry -> values.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return values;
     }
 
@@ -470,7 +532,7 @@ public class GlueIcebergCatalog {
         } catch (AwsException e) {
             throw IcebergRestException.badRequest("Cannot read table metadata " + metadataLocation + ": "
                     + e.getMessage());
-        } catch (IOException | ClassCastException e) {
+        } catch (IOException | ClassCastException | JacksonException e) {
             throw IcebergRestException.badRequest("Cannot read table metadata " + metadataLocation + ": "
                     + e.getMessage());
         }
@@ -479,7 +541,7 @@ public class GlueIcebergCatalog {
     /** Writes the metadata as the table's {@code version}-th metadata file and answers its location. */
     private String writeMetadata(ObjectNode metadata, int version) {
         String fileName = String.format("%05d-%s.metadata.json", version, UUID.randomUUID());
-        String metadataLocation = metadata.path("location").asText() + "/metadata/" + fileName;
+        String metadataLocation = JsonNodes.asText(metadata.path("location")) + "/metadata/" + fileName;
         IcebergGlueTables.S3Location location = s3Location(metadataLocation);
         try {
             s3.putObject(location.bucket(), location.key(),
@@ -487,7 +549,7 @@ public class GlueIcebergCatalog {
         } catch (AwsException e) {
             throw IcebergRestException.badRequest("Cannot write table metadata " + metadataLocation + ": "
                     + e.getMessage());
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IcebergRestException(500, "ServiceFailureException", "Cannot serialize table metadata: "
                     + e.getMessage());
         }
@@ -513,10 +575,10 @@ public class GlueIcebergCatalog {
 
     private ArrayNode referencedSnapshots(ObjectNode metadata) {
         List<Long> referenced = new ArrayList<>();
-        metadata.path("refs").forEach(ref -> referenced.add(ref.path("snapshot-id").asLong()));
+        metadata.path("refs").forEach(ref -> referenced.add(JsonNodes.asLong(ref.path("snapshot-id"), 0L)));
         ArrayNode kept = mapper.createArrayNode();
         for (JsonNode snapshot : metadata.path("snapshots")) {
-            if (referenced.contains(snapshot.path("snapshot-id").asLong())) {
+            if (referenced.contains(JsonNodes.asLong(snapshot.path("snapshot-id"), 0L))) {
                 kept.add(snapshot);
             }
         }

@@ -50,6 +50,8 @@ AWS::CDK::Metadata	CdkMetadataCfnProvisioner
 AWS::CertificateManager::Certificate	AcmCfnProvisioner
 AWS::CloudFormation::CustomResource	CustomResourceCfnProvisioner
 AWS::CloudFormation::StackSet	StackSetCfnProvisioner
+AWS::CloudFormation::WaitCondition	WaitConditionCfnProvisioner
+AWS::CloudFormation::WaitConditionHandle	WaitConditionCfnProvisioner
 AWS::CloudFront::CachePolicy	CloudFrontCfnProvisioner
 AWS::CloudFront::ConnectionGroup	CloudFrontCfnProvisioner
 AWS::CloudFront::Distribution	CloudFrontCfnProvisioner
@@ -64,8 +66,11 @@ AWS::CloudTrail::Trail	CloudTrailCfnProvisioner
 AWS::CloudWatch::Alarm	CloudWatchCfnProvisioner
 AWS::CloudWatch::CompositeAlarm	CloudWatchCompositeAlarmCfnProvisioner
 AWS::CloudWatch::Dashboard	CloudWatchDashboardCfnProvisioner
+AWS::CloudWatch::OTelEnrichment	CloudWatchOTelEnrichmentCfnProvisioner
+AWS::CloudWatch::ResourceMetricsConfiguration	CloudWatchResourceMetricsConfigurationCfnProvisioner
 AWS::CodeBuild::Project	CodeBuildCfnProvisioner
 AWS::CodeDeploy::Application	CodeDeployCfnProvisioner
+AWS::CodeDeploy::DeploymentConfig	CodeDeployCfnProvisioner
 AWS::CodePipeline::CustomActionType	CodePipelineCfnProvisioner
 AWS::CodePipeline::Pipeline	CodePipelineCfnProvisioner
 AWS::CodePipeline::Webhook	CodePipelineCfnProvisioner
@@ -174,6 +179,7 @@ AWS::Lambda::WebFunctionRevision	LambdaWebCfnProvisioner
 AWS::Logs::LogGroup	LogsCfnProvisioner
 AWS::Logs::LogStream	LogsLogStreamCfnProvisioner
 AWS::Logs::MetricFilter	LogsMetricFilterCfnProvisioner
+AWS::ObservabilityAdmin::TelemetryEnrichment	ObservabilityAdminTelemetryEnrichmentCfnProvisioner
 AWS::Organizations::Account	OrganizationsCfnProvisioner
 AWS::Organizations::Organization	OrganizationsCfnProvisioner
 AWS::Organizations::OrganizationalUnit	OrganizationsCfnProvisioner

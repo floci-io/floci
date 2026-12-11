@@ -1,7 +1,5 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.vtl.VtlUtilFunctions;
 import io.quarkus.runtime.annotations.RegisterForReflection;
@@ -30,6 +28,8 @@ import org.apache.velocity.runtime.resource.util.StringResourceRepositoryImpl;
 import org.apache.velocity.util.introspection.SecureUberspector;
 import org.apache.velocity.util.introspection.TypeConversionHandlerImpl;
 import org.apache.velocity.util.introspection.UberspectImpl;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.StringWriter;
 import java.time.Duration;
@@ -154,9 +154,8 @@ public class VtlTemplateEngine {
             map.put("authorizer", ctx.authorizer());
         }
 
-        if (ctx.gatewayResponseContext() != null) {
-            // A gateway response sees the full request context plus $context.error.
-            map.putAll(ctx.gatewayResponseContext());
+        if (ctx.requestContext() != null) {
+            map.putAll(ctx.requestContext());
         }
 
         map.put("responseOverride", responseOverride);
@@ -197,10 +196,11 @@ public class VtlTemplateEngine {
     // ────────── Context variable classes ──────────
 
     /**
-     * Request context for VTL evaluation. {@code gatewayResponseContext} is only set while a
-     * gateway response template renders: its entries are merged into {@code $context}, which is
-     * how {@code $context.error} ({@code message}, {@code messageString}, {@code responseType},
-     * {@code validationErrorString}), {@code $context.path} and the other request fields reach it.
+     * Request context for VTL evaluation. The entries of {@code requestContext} are
+     * merged into {@code $context}. A gateway response template gets {@code $context.error}
+     * ({@code message}, {@code messageString}, {@code responseType}, {@code validationErrorString}),
+     * {@code $context.path} and the other request fields that way, and a WebSocket mapping template
+     * {@code $context.connectionId} and the rest of its route's request context.
      */
     public record VtlContext(
             String body,
@@ -214,7 +214,7 @@ public class VtlTemplateEngine {
             String accountId,
             Map<String, String> stageVariables,
             Map<String, Object> authorizer,
-            Map<String, Object> gatewayResponseContext
+            Map<String, Object> requestContext
     ) {
         public VtlContext(String body,
                           Map<String, String> headers,

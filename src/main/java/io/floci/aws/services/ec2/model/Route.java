@@ -18,6 +18,7 @@ public class Route {
     private String networkInterfaceId;
     private String egressOnlyInternetGatewayId;
     private String vpcPeeringConnectionId;
+    private String transitGatewayId;
     private String state = "active";
     private String origin;
 
@@ -27,6 +28,24 @@ public class Route {
         setDestinationCidrBlock(destinationCidrBlock);
         this.gatewayId = gatewayId;
         this.origin = origin;
+    }
+
+    public Route withState(String newState) {
+        Route copy = new Route();
+        copy.destinationCidrBlock = destinationCidrBlock;
+        copy.destinationIpv6CidrBlock = destinationIpv6CidrBlock;
+        copy.destinationPrefixListId = destinationPrefixListId;
+        copy.gatewayId = gatewayId;
+        copy.instanceId = instanceId;
+        copy.instanceOwnerId = instanceOwnerId;
+        copy.natGatewayId = natGatewayId;
+        copy.networkInterfaceId = networkInterfaceId;
+        copy.egressOnlyInternetGatewayId = egressOnlyInternetGatewayId;
+        copy.vpcPeeringConnectionId = vpcPeeringConnectionId;
+        copy.transitGatewayId = transitGatewayId;
+        copy.origin = origin;
+        copy.state = newState;
+        return copy;
     }
 
     public String getDestinationCidrBlock() { return destinationCidrBlock; }
@@ -81,6 +100,9 @@ public class Route {
 
     public String getVpcPeeringConnectionId() { return vpcPeeringConnectionId; }
     public void setVpcPeeringConnectionId(String vpcPeeringConnectionId) { this.vpcPeeringConnectionId = vpcPeeringConnectionId; }
+
+    public String getTransitGatewayId() { return transitGatewayId; }
+    public void setTransitGatewayId(String transitGatewayId) { this.transitGatewayId = transitGatewayId; }
 
     public String getState() { return state; }
     public void setState(String state) { this.state = state; }

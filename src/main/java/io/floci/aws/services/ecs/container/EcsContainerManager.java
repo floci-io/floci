@@ -1,12 +1,10 @@
 package io.floci.aws.services.ecs.container;
 
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.command.ListVolumesResponse;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
-import com.github.dockerjava.api.command.StatsCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.ContainerNetwork;
@@ -29,8 +27,11 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.core.common.docker.DockerStatsNetworks;
+import io.floci.aws.core.common.docker.DockerStatsSamples;
+import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.SecurityGroupNftCompiler;
@@ -62,13 +63,13 @@ import io.floci.aws.services.efs.EfsService;
 import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.CreationInfo;
 import io.floci.aws.services.efs.model.PosixUser;
-import io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.Parameter;
+import io.floci.core.docker.LabelAliases;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -79,7 +80,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -92,10 +92,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
 import java.util.stream.Stream;
 
 /**
@@ -108,6 +105,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private static final Logger LOG = Logger.getLogger(EcsContainerManager.class);
 
     private static final String ATTACHMENT_DELETED = "DELETED";
+    private static final String PRIVILEGED_SWITCH = " floci.services.ecs.allow-privileged-containers"
+            + " (FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS) to be enabled.";
     /** The label naming the Floci process that created a container, set by {@link #ownerLabels()}. */
     public static final String RUN_LABEL = ContainerStorageHelper.ECS_RUN_LABEL;
 
@@ -263,16 +262,34 @@ public class EcsContainerManager implements DnsClientVpcSource {
         return startTask(task, taskDef, containerOverrides, region, firelensBackoffMillis, null);
     }
 
+    /**
+     * Refuses a task definition whose containers run privileged or add a capability beyond the
+     * unprivileged set, unless the operator has set {@code floci.services.ecs.allow-privileged-containers}.
+     * RunTask and StartTask call it before any task exists, so the caller gets the error; the launch
+     * calls it again before it starts a container.
+     */
+    public void refusePrivilegedUnlessAllowed(TaskDefinition taskDef) {
+        if (config.services().ecs().allowPrivilegedContainers() || taskDef.getContainerDefinitions() == null) {
+            return;
+        }
+        for (ContainerDefinition def : taskDef.getContainerDefinitions()) {
+            if (Boolean.TRUE.equals(def.getPrivileged())) {
+                throw new AwsException("ClientException", "Privileged containers require" + PRIVILEGED_SWITCH, 400);
+            }
+        }
+        for (ContainerDefinition def : taskDef.getContainerDefinitions()) {
+            List<String> capabilities = EcsLinuxParameters.privilegedCapabilities(def);
+            if (!capabilities.isEmpty()) {
+                throw new AwsException("ClientException", "Adding the Linux capabilities " + capabilities
+                        + " to container " + def.getName() + " requires" + PRIVILEGED_SWITCH, 400);
+            }
+        }
+    }
+
     private EcsTaskHandle startTask(EcsTask task, TaskDefinition taskDef,
                                    List<ContainerOverride> containerOverrides, String region, long firelensBackoffMillis,
                                    ClientVpc hostVpc) {
-        if (!config.services().ecs().allowPrivilegedContainers()
-                && taskDef.getContainerDefinitions().stream()
-                        .anyMatch(def -> Boolean.TRUE.equals(def.getPrivileged()))) {
-            throw new AwsException("ClientException",
-                    "Privileged containers require floci.services.ecs.allow-privileged-containers"
-                            + " (FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS) to be enabled.", 400);
-        }
+        refusePrivilegedUnlessAllowed(taskDef);
         String taskId = extractTaskId(task.getTaskArn());
 
         Map<String, String> containerIds = new LinkedHashMap<>();
@@ -290,6 +307,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
         List<ContainerDefinition> launchOrder = orderForDependencies(
                 launchOrder(taskDef.getContainerDefinitions(), firelensRouter), firelensRouter);
+        refuseBridgeAppBeforeRouter(taskDef, launchOrder, firelensRouter);
         String platform = taskDef.getRuntimePlatform() != null
                 ? taskDef.getRuntimePlatform().dockerPlatform()
                 : null;
@@ -422,6 +440,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 registerDnsAddress(namespaceOwner, dnsVpc, namespace.transportIpv6Address());
                 registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, namespace.helperId());
             }
+            if (firelensRouter != null && namespace != null) {
+                // Known before the router starts, so a container started ahead of it gets it too.
+                fluentHost = FLUENT_AWSVPC_HOST;
+            }
             for (ContainerDefinition def : launchOrder) {
                 awaitDependencies(def, containerIds);
                 String containerName = ContainerStorageHelper.dockerName(config, "ecs-" + taskId + "-" + def.getName());
@@ -508,6 +530,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 if (def.getWorkingDirectory() != null) {
                     specBuilder.withWorkingDir(def.getWorkingDirectory());
                 }
+                specBuilder.withHealthCheck(EcsHealthCheck.toDocker(def.getHealthCheck()));
                 if (Boolean.TRUE.equals(def.getReadonlyRootFilesystem())) {
                     specBuilder.withReadonlyRootfs();
                 }
@@ -905,13 +928,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     /**
-     * Reads several containers' stats in one pass, keyed by Docker id. A container the daemon has
-     * nothing to say about is absent from the map rather than present with an empty sample.
-     *
-     * <p>Every stream is opened before any of them is waited on, and the waits share one deadline.
-     * Docker's stats stream is asynchronous, so the containers tick alongside each other and the
-     * call costs about the single collection tick one container costs, however many containers the
-     * task has. That matters on {@code /task/stats}, which is the path a sidecar polls: sampling
+     * Reads several containers' stats in one pass, keyed by Docker id, the containers ticking alongside each other
+     * ({@link DockerStatsSamples}). A container the daemon has nothing to say about is absent from the map rather than
+     * present with an empty sample. That matters on {@code /task/stats}, which is the path a sidecar polls: sampling
      * the containers one after another would cost a tick each.
      */
     public Map<String, ContainerStats> sampleContainerStats(List<String> dockerIds) {
@@ -919,70 +938,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
         if (dockerIds == null || dockerIds.isEmpty()) {
             return sampled;
         }
-        Map<String, OpenStatsStream> streams = openStatsStreams(dockerIds);
-        try {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(STATS_SAMPLE_SECONDS);
-            for (Map.Entry<String, OpenStatsStream> stream : streams.entrySet()) {
-                awaitPair(stream.getKey(), stream.getValue().samples(), deadline);
-                containerStats(stream.getValue().samples().collected())
-                        .ifPresent(stats -> sampled.put(stream.getKey(), stats));
-            }
-        } finally {
-            for (OpenStatsStream stream : streams.values()) {
-                closeQuietly(stream.samples());
-                closeQuietly(stream.command());
-            }
-        }
+        DockerStatsSamples.consecutive(lifecycleManager.getDockerClient(), dockerIds, STATS_SAMPLE_SECONDS)
+                .forEach((dockerId, samples) -> containerStats(samples)
+                        .ifPresent(stats -> sampled.put(dockerId, stats)));
         return sampled;
-    }
-
-    /** A stats stream the daemon is already filling, and the command that has to be closed with it. */
-    private record OpenStatsStream(StatsCmd command, ConsecutiveStatsSamples samples) {}
-
-    /** Starts every container's stats stream, skipping the ones the daemon will not open. */
-    private Map<String, OpenStatsStream> openStatsStreams(List<String> dockerIds) {
-        Map<String, OpenStatsStream> streams = new LinkedHashMap<>();
-        for (String dockerId : dockerIds) {
-            if (dockerId == null || dockerId.isBlank() || streams.containsKey(dockerId)) {
-                continue;
-            }
-            StatsCmd command = null;
-            try {
-                command = lifecycleManager.getDockerClient().statsCmd(dockerId);
-                ConsecutiveStatsSamples samples = new ConsecutiveStatsSamples();
-                command.exec(samples);
-                streams.put(dockerId, new OpenStatsStream(command, samples));
-            } catch (RuntimeException e) {
-                closeQuietly(command);
-                LOG.debugv("Could not sample stats for container {0}: {1}", dockerId, e.getMessage());
-            }
-        }
-        return streams;
-    }
-
-    /** Waits for one stream's pair of samples, never past the deadline the whole pass shares. */
-    private static void awaitPair(String dockerId, ConsecutiveStatsSamples samples, long deadlineNanos) {
-        long remaining = deadlineNanos - System.nanoTime();
-        try {
-            if (remaining <= 0 || !samples.awaitPair(remaining, TimeUnit.NANOSECONDS)) {
-                LOG.debugv("Docker sent fewer than two stats samples for container {0} within {1}s",
-                        dockerId, STATS_SAMPLE_SECONDS);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            LOG.debugv("Interrupted while sampling stats for container {0}", dockerId);
-        }
-    }
-
-    private static void closeQuietly(Closeable closeable) {
-        if (closeable == null) {
-            return;
-        }
-        try {
-            closeable.close();
-        } catch (IOException | RuntimeException e) {
-            LOG.debugv("Could not close a Docker stats stream: {0}", e.getMessage());
-        }
     }
 
     /** The latest sample, with rates when two samples a measurable interval apart arrived. */
@@ -995,95 +954,13 @@ public class EcsContainerManager implements DnsClientVpcSource {
             return Optional.of(new ContainerStats(latest, null, null));
         }
         Statistics earlier = samples.getFirst();
-        double seconds = secondsBetween(earlier.getRead(), latest.getRead());
-        Long rxDelta = byteDelta(earlier, latest, StatisticNetworksConfig::getRxBytes);
-        Long txDelta = byteDelta(earlier, latest, StatisticNetworksConfig::getTxBytes);
+        double seconds = DockerStatsNetworks.secondsBetween(earlier.getRead(), latest.getRead());
+        Long rxDelta = DockerStatsNetworks.delta(earlier, latest, StatisticNetworksConfig::getRxBytes);
+        Long txDelta = DockerStatsNetworks.delta(earlier, latest, StatisticNetworksConfig::getTxBytes);
         if (seconds <= 0 || rxDelta == null || txDelta == null) {
             return Optional.of(new ContainerStats(latest, null, null));
         }
         return Optional.of(new ContainerStats(latest, rxDelta / seconds, txDelta / seconds));
-    }
-
-    /** The counter's movement across the two samples, or null when neither reports an interface. */
-    private static Long byteDelta(Statistics earlier, Statistics latest,
-                                  Function<StatisticNetworksConfig, Long> counter) {
-        Long earlierBytes = totalBytes(earlier, counter);
-        Long latestBytes = totalBytes(latest, counter);
-        if (earlierBytes == null || latestBytes == null) {
-            return null;
-        }
-        return Math.max(0, latestBytes - earlierBytes);
-    }
-
-    private static Long totalBytes(Statistics statistics,
-                                   Function<StatisticNetworksConfig, Long> counter) {
-        Map<String, StatisticNetworksConfig> networks = statistics.getNetworks();
-        if (networks == null || networks.isEmpty()) {
-            return null;
-        }
-        long total = 0;
-        for (StatisticNetworksConfig network : networks.values()) {
-            Long bytes = counter.apply(network);
-            total += bytes != null ? bytes : 0;
-        }
-        return total;
-    }
-
-    /** The interval between two Docker read timestamps, or 0 when either cannot be read. */
-    private static double secondsBetween(String earlier, String latest) {
-        if (earlier == null || latest == null) {
-            return 0;
-        }
-        try {
-            return Duration.between(Instant.parse(earlier), Instant.parse(latest)).toNanos() / 1_000_000_000.0;
-        } catch (DateTimeParseException e) {
-            LOG.debugv("Docker stats carried an unreadable read timestamp: {0}", e.getMessage());
-            return 0;
-        }
-    }
-
-    /** Docker's stats stream never ends on its own; this takes the first two samples and stops. */
-    private static final class ConsecutiveStatsSamples extends ResultCallback.Adapter<Statistics> {
-
-        private static final int WANTED = 2;
-
-        private final CountDownLatch enough = new CountDownLatch(WANTED);
-        private final List<Statistics> collected = new CopyOnWriteArrayList<>();
-
-        @Override
-        public void onNext(Statistics statistics) {
-            if (collected.size() < WANTED) {
-                collected.add(statistics);
-                enough.countDown();
-            }
-        }
-
-        @Override
-        public void onError(Throwable throwable) {
-            releaseWaiter();
-            super.onError(throwable);
-        }
-
-        @Override
-        public void onComplete() {
-            releaseWaiter();
-            super.onComplete();
-        }
-
-        /** A stream that ends or fails early must not hold the caller until the timeout. */
-        private void releaseWaiter() {
-            while (enough.getCount() > 0) {
-                enough.countDown();
-            }
-        }
-
-        boolean awaitPair(long timeout, TimeUnit unit) throws InterruptedException {
-            return enough.await(timeout, unit);
-        }
-
-        List<Statistics> collected() {
-            return List.copyOf(collected);
-        }
     }
 
     private List<ContainerDefinition> orderForDependencies(List<ContainerDefinition> definitions,
@@ -1115,7 +992,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             throw new IllegalArgumentException("ECS container dependencies contain a cycle at container "
                     + definition.getName());
         }
-        if (isAwsFirelens(definition)) {
+        if (waitsForRouter(definition, firelensRouter)) {
             addAfterDependencies(firelensRouter, definitionsByName, firelensRouter, visiting, visited, ordered);
         }
         if (definition.getVolumesFrom() != null) {
@@ -1141,6 +1018,39 @@ public class EcsContainerManager implements DnsClientVpcSource {
         visiting.remove(definition);
         visited.add(definition);
         ordered.add(definition);
+    }
+
+    /**
+     * In bridge mode the ECS agent gives an {@code awsfirelens} container the router's bridge address as
+     * {@code FLUENT_HOST} when it creates it, so one ordered ahead of the router fails the task.
+     */
+    private static void refuseBridgeAppBeforeRouter(TaskDefinition taskDef, List<ContainerDefinition> launchOrder,
+                                                    ContainerDefinition firelensRouter) {
+        NetworkMode mode = taskDef.getNetworkMode() != null ? taskDef.getNetworkMode() : NetworkMode.bridge;
+        if (firelensRouter == null || mode != NetworkMode.bridge) {
+            return;
+        }
+        for (ContainerDefinition definition : launchOrder) {
+            if (definition == firelensRouter) {
+                return;
+            }
+            if (isAwsFirelens(definition)) {
+                throw new AwsException("ClientException", "Container '" + definition.getName()
+                        + "' uses the awsfirelens log driver and starts before the FireLens container: "
+                        + "unable to get BridgeIP for task in bridge mode", 400);
+            }
+        }
+    }
+
+    /**
+     * Whether an {@code awsfirelens} container starts after the log router, as the ECS agent orders them: only while
+     * the router declares no {@code dependsOn} of its own, which could otherwise close a cycle, and never the router
+     * itself when it logs through {@code awsfirelens} too. Its log driver connects asynchronously, so a container
+     * started first reaches the router once it is up; what one that exits before then logged is lost, as on AWS.
+     */
+    private static boolean waitsForRouter(ContainerDefinition definition, ContainerDefinition firelensRouter) {
+        return definition != firelensRouter && isAwsFirelens(definition)
+                && (firelensRouter.getDependsOn() == null || firelensRouter.getDependsOn().isEmpty());
     }
 
     /**
@@ -1410,7 +1320,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     /** {@link #removeLeftoverTaskVolumes()} keeping volumes of {@code currentRunId}. */
     public boolean removeLeftoverTaskVolumes(String currentRunId) {
         String owner = ContainerStorageHelper.ownerIdentity(config);
-        ContainerStorageHelper.LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+        LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
         try {
             List<InspectVolumeResponse> volumes = aliases.listByLabels(
                     Map.of(ContainerStorageHelper.SERVICE_LABEL, "ecs", ContainerStorageHelper.OWNER_LABEL, owner),

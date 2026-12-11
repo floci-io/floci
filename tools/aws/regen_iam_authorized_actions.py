@@ -14,18 +14,20 @@ AWS publishes the mapping per service, in the `Operations` list of each Service 
     https://servicereference.us-east-1.amazonaws.com/v1/<svc>/<svc>.json
 
 Each operation names the actions it is authorized by. Only one shape is vendored: an operation
-authorized by exactly one action of its own namespace under another name, where no action of the
-operation's own name exists. Everything else stays authorized as the operation's own name, and
-each exclusion is deliberate:
+authorized by exactly one action, of its own namespace under another name or of another namespace under
+its own name, where no action of the operation's own name exists in its namespace. Everything else stays
+authorized as the operation's own name, and each exclusion is deliberate:
 
 - **Several actions.** `CreateAutoScalingGroup` lists `autoscaling:CreateOrUpdateTags` and
   `iam:PassRole` beside its own action, but AWS checks those only when tags or a role are passed,
   which the reference does not say. Requiring them all would deny calls AWS allows.
 - **No action.** Elastic Beanstalk lists almost every operation with none, which is missing data,
   not operations that need no permission.
-- **Another namespace.** A lone `iam:PassRole` is the side permission with the operation's own
-  action missing from the data, and a namespace alias such as `opensearch` to `es` is a question
-  of which namespace a service is authorized under, not of the action's name.
+- **Another namespace, under another name.** A lone `iam:PassRole` is the side permission with the
+  operation's own action missing from the data. One of the operation's own name under another namespace
+  is vendored: the operation is authorized under that namespace. The IoT Jobs data plane's
+  `StartCommandExecution`, which the reference lists under `iotjobsdata`, is `iot:StartCommandExecution`,
+  and OpenSearch Service's `opensearch` operations are `es` actions of their names.
 - **An action of the operation's own name exists.** Glue lists `CreatePartitionIndex` as
   authorized by `glue:UpdateTable` while also publishing `glue:CreatePartitionIndex`, and no source
   says which one AWS checks. A name differing only in case falls here too: IAM matches action
@@ -66,6 +68,20 @@ is the namesake client's (`namesake_by_model`: S3's GetBucketLifecycleConfigurat
 `MEASURED_VERSIONED` give what the Service Authorization Reference's actions table does, quoted
 with its link.
 
+Where the reference lists several actions for an operation of the Bedrock Runtime and none of its own name, the
+operation's page in the Amazon Bedrock API reference says which one it is checked as, copied unchanged into
+tools/aws/sources/bedrock-runtime-required-actions.json by tools/aws/fetch_bedrock_runtime_required_actions.py
+(`required_actions`): Converse "requires permission for the bedrock:InvokeModel action on both the inference target
+and the project", ConverseStream for `bedrock:InvokeModelWithResponseStream`, StartAsyncInvoke for
+`bedrock:InvokeModel`. The others the reference lists beside it (`bedrock:ApplyGuardrail`, `bedrock:InvokeTool`,
+`bedrock:CallWithBearerToken`) stay unchecked: neither source says when a request needs them. Where the reference
+lists a Verified Permissions operation with no authorized action and no action of its own name, the operation's page
+in the Verified Permissions API reference says which one authorizes it, copied unchanged into
+tools/aws/sources/verifiedpermissions-required-actions.json by
+tools/aws/fetch_verifiedpermissions_required_actions.py (`required_actions` too): "The BatchIsAuthorized operation
+doesn't have its own IAM permission. To authorize this operation for AWS principals, include the permission
+verifiedpermissions:IsAuthorized in their IAM policies."
+
 Where the reference lists, among an operation's actions, one the operation needs only when its request sets a value,
 the IAM user guide's page on source identity says when, copied unchanged into tools/aws/sources/sts-source-identity.json
 by tools/aws/fetch_sts_source_identity.py (`companions`). AssumeRole lists `sts:SetSourceIdentity`, which "to specify a
@@ -84,6 +100,54 @@ same two operations `sts:TagSession` of a trust policy, "trust policies for all 
 provider (IdP) passing tags must have the sts:TagSession permission", for the tags the assertion's
 `https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}` attributes or the token's `https://aws.amazon.com/tags`
 claim pass, where the reference's action of the operation's name takes `aws:RequestTag/${TagKey}`.
+
+A web identity token's claims are read as the condition keys of the role's trust policy, under the issuer's host and
+path (`token.actions.githubusercontent.com:sub`), as the IAM user guide's page on condition keys maps them in its
+Default tab, which it says to "use ... if your IdP is not listed in the tab options": each key, the claim it is read
+from and, where the row's own sentence names one, the claim it is read from when that claim has no value ("If no value
+is set for azp, the aud condition key maps to the aud claim"). The guide's page on creating an OIDC identity provider
+names the claim the token's audience, which the provider's client IDs are checked against, is read from: "AWS STS will
+use the value in the azp claim as the aud claim". Both are copied unchanged into
+tools/aws/sources/sts-oidc-claim-keys.json by tools/aws/fetch_sts_oidc_claim_keys.py (`webIdentityClaims`).
+
+The AWS STS API reference names the claims a web identity token names and limits its session with, beside the
+RoleSessionName and DurationSeconds parameters: "When the token carries that claim, its value names the session;
+otherwise the RoleSessionName parameter names it", the two having to agree, and "AWS STS uses the lower of the claim
+and the duration the request asks for", with the codes STS answers a request naming no session or two, and a claim
+outside what it takes, with. Beside RoleArn it names the claim listing the roles a token may assume, "the claim's list
+of role ARNs must include the value of this parameter", and the key that claim sets, sts:RoleAuthorizedByIdp, whose
+entry in the IAM User Guide gives the claim's array and delimited formats and the key's value with the claim and
+without it. tools/aws/fetch_sts_web_identity_session_claims.py copies those sentences unchanged into
+tools/aws/sources/sts-web-identity-session-claims.json (`webIdentitySession`).
+
+CloudWatch's Prometheus-compatible PromQL endpoints are operations neither botocore nor the reference model. The
+CloudWatch user guide's "IAM permissions for PromQL" table gives each endpoint path's required actions, and each
+operation's page the paths its "Valid URIs" give, both copied unchanged into
+tools/aws/sources/cloudwatch-promql-permissions.json by tools/aws/fetch_cloudwatch_promql_permissions.py
+(`endpoint_operations`). Each operation is authorized as the first action its paths require, where the reference lists
+the action and no operation or action of the operation's own name: GetSeries and GetLabels as `cloudwatch:ListMetrics`,
+QueryMetrics as `cloudwatch:GetMetricData`. A further action its paths require is a companion every request needs
+(`always`): "To execute PromQL queries, you need both cloudwatch:GetMetricData and cloudwatch:ListMetrics permissions".
+
+A Lambda function URL is no operation of botocore's either, and the reference lists its action as a permission only.
+The Lambda developer guide's "Control access to Lambda function URLs" names, for each auth type a URL takes, the actions
+an invocation needs ("users who need to invoke your Lambda function URL must have the lambda:InvokeFunctionUrl and
+lambda:InvokeFunction permissions"), with an example policy granting them under the condition keys an invocation
+carries, both copied unchanged into tools/aws/sources/lambda-function-url-permissions.json by
+tools/aws/fetch_lambda_function_url_permissions.py (`functionUrlInvocation`). Each key's value is read from the stored
+URL botocore's GetFunctionUrlConfig answers with, the one the page says the key describes, or is the one value every
+example gives it.
+
+An ElastiCache or MemoryDB user whose authentication mode is IAM signs in with an IAM authentication token, a presigned
+request its client hands over as the password, and the connection is no operation of botocore's either. Each guide's
+"Authenticating with IAM" page names the action the connection needs and what it is granted on ("The IAM identity needs
+an associated policy to grant the elasticache:Connect action to the ElastiCache cache and ElastiCache user"), with an
+example policy granting it on both by ARN, copied unchanged into tools/aws/sources/iam-auth-token-permissions.json by
+tools/aws/fetch_iam_auth_token_permissions.py (`authTokens`). The action is kept as the reference spells it, where every
+resource the example grants it on fits the ARN format of a resource type the reference lists for it. The page's
+sentences listing the global condition keys a connection carries ("When using IAM authentication with replication
+groups, aws:SourceIp and aws:ResourceTag/%s (from associated replication groups and users) are supported") give those
+keys to the one resource type of the action whose name the sentence's resources spell, their words run together.
 
 The file also lists, for each credential scope whose REST routes `rest-routes.json` reads, the actions
 of that namespace the reference gives no resource type, from its `Actions`. A REST request
@@ -111,16 +175,31 @@ method, and the one-action shape above does not already name its action. An oper
 own name exists keeps it, as everywhere in this file: `CreatePortal` lists `apigateway:CreatePortal` beside
 `apigateway:POST`.
 
+It gives too, `scopeNamespaces`, the namespace a request is authorized under when the name it is signed or routed under
+is no namespace. A client signs with the name its botocore model gives and reaches the endpoint its prefix names, and
+neither is always the namespace the reference lists its operations under: the IoT data plane's client signs `iotdata`
+and is listed under `iot`, the Jobs data plane's signs `iot-jobs-data` and is listed under `iotjobsdata`, Cloud
+Control's signs `cloudcontrolapi` and is listed under `cloudformation`, and the Resource Groups Tagging API's signs
+`tagging` and is listed under `tag`. A name that is a namespace keeps it: S3 signs a directory bucket's requests
+`s3express`, a namespace of its own. The routes `rest-routes.json` reads are read under these namespaces too.
+
 The endpoint is live rather than a pinned dependency, so a fresh generation is not byte-identical.
 As with `regen_iam_action_resources.py`, what must hold is that nothing here is invented:
 
 - `--check` is offline and structural: sorted, every name usable, every action in its own
-  namespace and differing from the operation, and the anchor cases still present; the actions
+  namespace and differing from the operation or of its name under another namespace, and the anchor
+  cases still present; the actions
   without resource types are listed for exactly the scopes `rest-routes.json` reads routes for; and
-  an operation authorized by method is one a route of its scope serves, named nowhere else here.
+  an operation authorized by method is one a route of its scope serves, named nowhere else here;
+  every name `scopeNamespaces` moves is a usable name moved to another namespace; and
+  `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and `authTokens` gives
+  each namespace one action of its own and global condition keys by resource type.
 - `--verify` is the real gate and needs the network. Every vendored entry must still be what AWS
   publishes for that operation, every action listed without resource types must still have none,
-  and every operation authorized by method must still list its routes' methods. An entry AWS has
+  every operation authorized by method must still list its routes' methods, `scopeNamespaces` must still be
+  what the reference's clients and botocore's models give, `functionUrlInvocation` what the Lambda developer
+  guide, the reference and botocore's function URL give, and `authTokens` what the ElastiCache and MemoryDB guides and
+  the reference give. An entry AWS has
   added is reported without failing: being behind leaves that operation authorized as its own name,
   or that route unchecked, which is where it was before this existed.
 
@@ -141,7 +220,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
-from regen_partitions import resolve_botocore_data
+from regen_partitions import latest_version, resolve_botocore_data
 from regen_query_services import latest_model_dir, load_model
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -153,12 +232,43 @@ S3_REQUIRED = REPO_ROOT / "tools/aws/sources/s3-required-actions.json"
 SOURCE_IDENTITY = REPO_ROOT / "tools/aws/sources/sts-source-identity.json"
 # The IAM user guide's page on session tags, as tools/aws/fetch_sts_session_tags.py copies it.
 SESSION_TAGS = REPO_ROOT / "tools/aws/sources/sts-session-tags.json"
+# The IAM user guide's Default mapping of OIDC claims to condition keys, and its sentence naming the claim a token's
+# audience is read from, as tools/aws/fetch_sts_oidc_claim_keys.py copies them.
+WEB_IDENTITY_CLAIMS = REPO_ROOT / "tools/aws/sources/sts-oidc-claim-keys.json"
+# The AWS STS API reference's sentences on the token claims naming, limiting and authorizing an AssumeRoleWithWebIdentity
+# session, and the IAM User Guide's on the key the roles claim sets, as tools/aws/fetch_sts_web_identity_session_claims.py
+# copies them.
+WEB_IDENTITY_SESSION = REPO_ROOT / "tools/aws/sources/sts-web-identity-session-claims.json"
+CLAIM_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+SESSION_CLAIM_RE = re.compile(r"^https://aws\.amazon\.com/[a-z][a-z0-9_]*$")
 # The AWS Secrets Manager API reference's required permissions of each operation the Service Reference lists as
 # authorized by another of its actions, as tools/aws/fetch_secretsmanager_required_permissions.py copies them.
 REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json"
 # The response elements the AWS Lambda API reference says an operation returns only with a permission, as
 # tools/aws/fetch_lambda_response_permissions.py copies them.
 RESPONSE_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-response-permissions.json"
+ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissions.json"
+# The AWS Lambda developer guide's actions a function URL invocation needs under each auth type, with its example
+# policies' statements, as tools/aws/fetch_lambda_function_url_permissions.py copies them.
+FUNCTION_URL_PERMISSIONS = REPO_ROOT / "tools/aws/sources/lambda-function-url-permissions.json"
+# The operation botocore answers with a stored function URL, whose members an invocation's keys are read from.
+FUNCTION_URL_OPERATION = ("lambda", "GetFunctionUrlConfig")
+# The ElastiCache and MemoryDB guides' action an IAM authentication token needs to connect, with their example policies'
+# statements, as tools/aws/fetch_iam_auth_token_permissions.py copies them.
+AUTH_TOKEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iam-auth-token-permissions.json"
+# The Amazon Bedrock API reference's action each Bedrock Runtime operation requires, for those the Service Reference
+# lists as authorized by several actions, none of their own name, as tools/aws/fetch_bedrock_runtime_required_actions.py
+# copies them.
+REQUIRED_ACTIONS = REPO_ROOT / "tools/aws/sources/bedrock-runtime-required-actions.json"
+# The Verified Permissions API reference's action authorizing each operation the Service Reference lists with no
+# authorized action and no action of its own name, as tools/aws/fetch_verifiedpermissions_required_actions.py copies
+# them.
+VERIFIEDPERMISSIONS_REQUIRED_ACTIONS = REPO_ROOT / "tools/aws/sources/verifiedpermissions-required-actions.json"
+# Each vendored API reference's required actions, and the script that vendors it.
+REQUIRED_ACTION_SOURCES: dict[Path, str] = {
+    REQUIRED_ACTIONS: "fetch_bedrock_runtime_required_actions",
+    VERIFIEDPERMISSIONS_REQUIRED_ACTIONS: "fetch_verifiedpermissions_required_actions",
+}
 CARRIED_KEY_RE = re.compile(r"^aws:[A-Za-z]+(?:/\$\{TagKey\})?$")
 LEVEL_RE = re.compile(r"^([A-Z][A-Za-z0-9]+)(?: \((Bucket|Account)-level\))?$")
 SPECIFYING_RE = re.compile(r"\bspecifying (\w+) in the request")
@@ -171,6 +281,9 @@ FETCH_WORKERS = 8
 NAMESPACE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 # An operation or action name.
 NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,127}$")
+# A name a client signs or is routed under: its own, its signing name or its endpoint prefix, which may hold dots
+# (`runtime.sagemaker`) or capitals (`IoTSecuredTunneling`).
+SCOPE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,63}$")
 # The tagging actions AWS lists as a side permission of a create-with-tags operation.
 TAGGING_ACTION_RE = re.compile(r"^(CreateTags|DeleteTags|TagResource|UntagResource|CreateOrUpdateTags"
                                r"|AddTags\w*|RemoveTags\w*)$")
@@ -250,7 +363,8 @@ def fetch_references(source_dir: Path | None) -> tuple[list[dict], str]:
 
 
 def authorized_actions_from(documents: list[dict]) -> dict[str, dict[str, str]]:
-    """Each namespace's operations authorized by one action of another name, sorted.
+    """Each namespace's operations authorized by one action of another name, or of their own name under another
+    namespace, sorted.
 
     An operation whose own name is no action and that several authorize is the one its name starts
     with as a word, when one does. An operation keeps its own name when the reference gives it no single answer: when it is listed
@@ -287,6 +401,11 @@ def authorized_actions_from(documents: list[dict]) -> dict[str, dict[str, str]]:
                 if (service == namespace and NAME_RE.match(action) and action != name
                         and name.lower() not in own_actions and not TAGGING_ACTION_RE.match(action)):
                     mapped = f"{namespace}:{action}"
+                elif (service != namespace and NAMESPACE_RE.match(service) and action == name
+                      and name.lower() not in own_actions):
+                    # Its own name under another namespace: the operation is authorized under that one (the Jobs
+                    # data plane's StartCommandExecution is iot:StartCommandExecution).
+                    mapped = f"{service}:{action}"
             answers.setdefault(namespace, {}).setdefault(name, set()).add(mapped)
     found = {namespace: {name: next(iter(mapped)) for name, mapped in sorted(operations.items())
                          if len(mapped) == 1 and None not in mapped}
@@ -294,14 +413,61 @@ def authorized_actions_from(documents: list[dict]) -> dict[str, dict[str, str]]:
     return {namespace: operations for namespace, operations in found.items() if operations}
 
 
+def required_actions(documents: list[dict], source: dict | None) -> dict[str, dict[str, str]]:
+    """The action an API reference page says its operation requires (`source`, `load_required_actions`), for an
+    operation the reference lists as authorized by several actions, none of its own name: "This operation requires
+    permission for the bedrock:InvokeModel action on both the inference target and the project" (Converse); or by
+    none, none of its own name either: "The BatchIsAuthorized operation doesn't have its own IAM permission. To
+    authorize this operation for AWS principals, include the permission verifiedpermissions:IsAuthorized in their IAM
+    policies." An operation of a namespace none of `documents` is, or one the reference does not list, is left alone;
+    one the reference lists with an action of its own name, without the page's action among the authorized actions it
+    lists, or with none listed and the page's action not one the namespace publishes, fails the generation: the page
+    and the reference no longer say one thing."""
+    if not source:
+        return {}
+    documents_by_name = {document.get("Name"): document for document in documents}
+    found: dict[str, dict[str, str]] = {}
+    for entry in source["required"]:
+        namespace, _, action = entry["action"].partition(":")
+        document = documents_by_name.get(namespace)
+        operation = next((each for each in (document or {}).get("Operations") or []
+                          if each.get("Name") == entry["operation"]), None)
+        if operation is None:
+            continue
+        own = {each.get("Name", "").lower() for each in document.get("Actions") or []}
+        listed = {(each.get("Service"), each.get("Name")) for each in operation.get("AuthorizedActions") or []}
+        if (listed and (namespace, action) not in listed or not listed and action.lower() not in own
+                or entry["operation"].lower() in own):
+            raise ValueError(f"{namespace}:{entry['operation']}: the API reference requires {entry['action']}, which "
+                             f"the reference does not list as its one action of another name")
+        found.setdefault(namespace, {})[entry["operation"]] = entry["action"]
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
+def load_required_actions(sources: tuple[Path, ...] = tuple(REQUIRED_ACTION_SOURCES)) -> dict | None:
+    """The vendored API references' required action of each operation, none when every file is missing."""
+    found = [json.loads(source.read_text(encoding="utf-8")) for source in sources if source.exists()]
+    return {"required": [entry for each in found for entry in each["required"]]} if found else None
+
+
 def authorized_actions(documents: list[dict], page: dict | None = None, models: dict | None = None,
-                       query: dict[str, list[str]] | None = None) -> dict[str, dict[str, str]]:
+                       query: dict[str, list[str]] | None = None,
+                       required: dict | None = None) -> dict[str, dict[str, str]]:
     """`authorized_actions_from`, an S3 operation the reference gives no one answer taking the one the S3 user guide
-    requires (`s3_required`). Where both answer and disagree, the generation fails: which AWS checks is not known."""
+    requires (`s3_required`), and an operation several actions authorize, none of its own name, the one its API
+    reference page requires (`required_actions`; `required` the vendored copy, `load_required_actions` unless given).
+    Where two answer and disagree, the generation fails: which AWS checks is not known."""
     found = {namespace: dict(operations) for namespace, operations in authorized_actions_from(documents).items()}
+    conflicts = []
+    for namespace, operations in required_actions(
+            documents, load_required_actions() if required is None else required).items():
+        for operation, action in operations.items():
+            listed = found.get(namespace, {}).get(operation)
+            if listed is not None and listed != action:
+                conflicts.append(f"{namespace}:{operation}: the reference gives {listed}, the API reference {action}")
+            found.setdefault(namespace, {})[operation] = action
     actions = {action["Name"].lower(): action["Name"] for document in documents if document.get("Name") == "s3"
                for action in document.get("Actions", [])}
-    conflicts = []
     for operation, action in s3_sections(documents, page, models, query)[0].items():
         listed = found.get("s3", {}).get(operation)
         if listed is not None:
@@ -515,9 +681,44 @@ def _sdk_clients(namespace: str, operation: dict) -> set[str]:
     return {sdk["Name"] for sdk in sdks}
 
 
-def routed_namespaces(routes: dict) -> list[str]:
-    """The credential scopes whose REST routes the vendored routes read: every model's."""
-    return sorted({model["credentialScope"] for model in (routes.get("models") or {}).values()})
+def routed_namespaces(routes: dict, scopes: dict[str, str] | None = None) -> list[str]:
+    """The namespaces whose REST routes the vendored routes read: every model's credential scope, or the namespace
+    `scopes` (`scope_namespaces`) gives it, as the IoT data plane's `iotdata` is read as `iot`'s."""
+    return sorted({(scopes or {}).get(model["credentialScope"], model["credentialScope"])
+                   for model in (routes.get("models") or {}).values()})
+
+
+def scope_namespaces(documents: list[dict], metadata: dict[str, dict] | None = None) -> dict[str, str]:
+    """The namespace a request signed or routed under a name that is no namespace is authorized under, sorted by name.
+
+    Each Boto3 client the reference lists operations of goes by its own name, the name botocore's model signs its
+    requests with (`signingName`, its endpoint prefix when it gives none) and its endpoint prefix; `metadata` gives each
+    client's botocore `metadata`, read from botocore unless given, and a client botocore does not model goes by its own
+    name alone. Each of those names no document is a namespace of is authorized under the namespace the reference lists
+    the client's operations under: the IoT data plane's client, `iot-data`, signs `iotdata` and is listed under `iot`;
+    the Jobs data plane's, `iot-jobs-data`, under `iotjobsdata`; CloudWatch's signs `monitoring`. A name is left out
+    when the reference gives it no one namespace: its client is listed under several, or two clients going by it are
+    listed under different ones. A name that is a namespace is never moved: S3 signs a directory bucket's requests
+    `s3express`, a namespace of its own."""
+    namespaces = {document.get("Name") for document in documents}
+    listed: dict[str, set[str]] = {}
+    for document in documents:
+        namespace = document.get("Name")
+        for operation in document.get("Operations") or []:
+            for client in _sdk_clients(namespace, operation):
+                listed.setdefault(client, set()).add(namespace)
+    if metadata is None and listed:
+        data, _ = resolve_botocore_data(None)
+        metadata = {client: load_model(latest_model_dir(data, client))["metadata"] for client in listed
+                    if (data / client).is_dir() and latest_version(data / client) is not None}
+    found: dict[str, set[str]] = {}
+    for client, under in listed.items():
+        model = (metadata or {}).get(client) or {}
+        prefix = model.get("endpointPrefix")
+        for name in {client, model.get("signingName") or prefix, prefix} - {None}:
+            if name not in namespaces:
+                found.setdefault(name, set()).update(under)
+    return {name: next(iter(under)) for name, under in sorted(found.items()) if len(under) == 1}
 
 
 def actions_without_resource_types(documents: list[dict], namespaces: list[str]) -> dict[str, list[str]]:
@@ -536,12 +737,12 @@ def actions_without_resource_types(documents: list[dict], namespaces: list[str])
     return found
 
 
-def route_methods(routes: dict) -> dict[str, dict[str, list[str]]]:
-    """Each routed scope's operations, with the HTTP methods of every route the vendored routes give them, an
-    alternative's own method included."""
+def route_methods(routes: dict, scopes: dict[str, str] | None = None) -> dict[str, dict[str, list[str]]]:
+    """Each routed namespace's operations (`routed_namespaces`), with the HTTP methods of every route the vendored
+    routes give them, an alternative's own method included."""
     methods: dict[str, dict[str, set[str]]] = {}
     for model in (routes.get("models") or {}).values():
-        scope = model["credentialScope"]
+        scope = (scopes or {}).get(model["credentialScope"], model["credentialScope"])
         for operation, route in (model.get("operations") or {}).items():
             found = methods.setdefault(scope, {}).setdefault(operation, set())
             found.add(route["method"])
@@ -591,6 +792,46 @@ def load_session_tags(source: Path = SESSION_TAGS) -> dict | None:
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
 
 
+def load_web_identity_claims(source: Path = WEB_IDENTITY_CLAIMS) -> dict | None:
+    """The vendored IAM user guide's mapping of OIDC claims to condition keys, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def web_identity_claims(source: dict | None) -> dict:
+    """The `webIdentityClaims` section, from the IAM user guide's pages (`source`, `load_web_identity_claims`): under
+    `default`, each condition key a token's claims are read as when the guide gives its issuer no tab of its own, the
+    claim it is read from, and the claim the row's sentence reads it from when that claim has no value (`otherwise`);
+    under `audience`, the claims a token's audience is read from, the one AWS STS uses in place of the other first."""
+    if not source:
+        return {}
+    keys = [{"key": row["key"], "claim": row["claim"],
+             **({"otherwise": row["otherwise"]} if "otherwise" in row else {})} for row in source["default"]["keys"]]
+    return {"default": keys, "audience": [source["audience"]["preferred"], source["audience"]["claim"]]}
+
+
+def load_web_identity_session(source: Path = WEB_IDENTITY_SESSION) -> dict:
+    """The vendored claims naming, limiting and authorizing a web identity session. The file is required: without it
+    a request naming no session would go unrefused, since the model no longer requires RoleSessionName."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def web_identity_session(source: dict) -> dict:
+    """The `webIdentitySession` section, from the AWS STS API reference and the IAM User Guide (`source`,
+    `load_web_identity_session`): under `name`, the claim a token names its session in, the request member it wins over
+    and must agree with, and the codes STS refuses a request naming no session or two with (`refused`) and a claim
+    outside the member's constraints with (`invalid`); under `duration`, the claim a token limits its session with, the
+    member whose duration the lower of the two is taken with, the least and most seconds the claim takes, and the code
+    STS refuses a claim outside them with; under `role`, the claim listing the roles a token may assume, the member
+    holding the role, the code STS refuses a role the claim does not list with, the condition key the claim sets and
+    its value with the role listed (`authorized`) and without the claim (`unclaimed`), and the delimiter of the claim's
+    string format."""
+    name, duration, role = source["sessionName"], source["sessionDuration"], source["sessionRole"]
+    return {"name": {key: name[key] for key in ("claim", "member", "refused", "invalid")},
+            "duration": {key: duration[key] for key in ("claim", "member", "least", "most", "invalid")},
+            "role": {key: role[key] for key in ("claim", "member", "invalid", "key", "authorized", "unclaimed",
+                                                "delimiter")}}
+
+
 def load_required_permissions(source: Path = REQUIRED_PERMISSIONS) -> dict | None:
     """The vendored API reference's required permissions, none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
@@ -600,6 +841,222 @@ def load_response_permissions(source: Path = RESPONSE_PERMISSIONS) -> dict | Non
     """The vendored API reference's response elements returned only with a permission, none when the file is
     missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def load_endpoint_permissions(source: Path = ENDPOINT_PERMISSIONS) -> dict | None:
+    """The vendored user guide's endpoint permissions, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def endpoint_operations(documents: list[dict], source: dict | None
+                        ) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, list[dict]]]]:
+    """The operations a user guide's endpoint permissions give (`source`, `load_endpoint_permissions`), which neither
+    botocore nor the reference model: for each operation the guide's pages name with the paths of its valid URIs, the
+    actions the permissions table requires on those paths, all of one namespace the reference lists them in. The
+    operation is authorized as the first, and needs each further one on every request (`always`). An operation the
+    reference lists, or one an action of whose name it lists, is the reference's and left alone, as is one of a
+    namespace none of `documents` is. A path the table does not give, paths of one operation requiring different
+    actions, actions of several namespaces, or an action the reference does not list fails the generation: the pages
+    no longer say one thing."""
+    if not source:
+        return {}, {}
+    required = {row["path"]: row["actions"] for row in source["permissions"]}
+    documents_by_name = {document.get("Name"): document for document in documents}
+    authorized: dict[str, dict[str, str]] = {}
+    always: dict[str, dict[str, list[dict]]] = {}
+    for entry in source["operations"]:
+        missing = [uri for uri in entry["uris"] if uri not in required]
+        if missing or not entry["uris"]:
+            raise ValueError(f"the PromQL permissions table gives no actions for {missing or entry['uris']}, which "
+                             f"{entry['operation']}'s page gives as its valid URIs")
+        actions = required[entry["uris"][0]]
+        if any(required[uri] != actions for uri in entry["uris"]):
+            raise ValueError(f"the PromQL permissions table requires different actions on the paths of "
+                             f"{entry['operation']}")
+        namespace = actions[0].split(":", 1)[0]
+        if any(action.split(":", 1)[0] != namespace for action in actions):
+            raise ValueError(f"{entry['operation']} requires {actions}, not actions of one namespace")
+        document = documents_by_name.get(namespace)
+        if document is None:
+            continue
+        listed = {action.get("Name") for action in document.get("Actions") or []}
+        unknown = [action for action in actions if action.split(":", 1)[1] not in listed]
+        if unknown:
+            raise ValueError(f"{entry['operation']} requires {unknown}, which the reference does not list")
+        operations = {operation.get("Name") for operation in document.get("Operations") or []}
+        if entry["operation"] in operations or entry["operation"] in listed:
+            continue
+        authorized.setdefault(namespace, {})[entry["operation"]] = actions[0]
+        if len(actions) > 1:
+            always.setdefault(namespace, {})[entry["operation"]] = [
+                {"action": action, "always": True, "callerPolicyWhenChained": False} for action in actions[1:]]
+    return authorized, always
+
+
+def with_endpoint_operations(renamed: dict[str, dict[str, str]], documents: list[dict],
+                             source: dict | None) -> dict[str, dict[str, str]]:
+    """`renamed` with the operations the endpoint permissions give (`endpoint_operations`), sorted as the file is."""
+    merged = {namespace: dict(operations) for namespace, operations in renamed.items()}
+    for namespace, operations in endpoint_operations(documents, source)[0].items():
+        merged.setdefault(namespace, {}).update(operations)
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(merged.items())}
+
+
+def load_function_url_permissions(source: Path = FUNCTION_URL_PERMISSIONS) -> dict | None:
+    """The vendored Lambda developer guide's function URL permissions, none when the file is missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def function_url_members() -> dict[str, str]:
+    """Each member of the function URL botocore's `FUNCTION_URL_OPERATION` answers with, and its shape."""
+    namespace, operation = FUNCTION_URL_OPERATION
+    data, _ = resolve_botocore_data(None)
+    model = load_model(latest_model_dir(data, namespace))
+    shape = model["shapes"][model["operations"][operation]["output"]["shape"]]
+    return {name: member["shape"] for name, member in shape.get("members", {}).items()}
+
+
+def function_url_invocation(documents: list[dict], source: dict | None,
+                            members: dict[str, str] | None = None) -> dict:
+    """The actions invoking a function URL needs, from the Lambda developer guide (`source`,
+    `load_function_url_permissions`): the ones its paragraph on each auth type names, which must be the same for every
+    auth type, each listed by the reference and granted by a statement of that auth type's example policy. Each action
+    comes with the condition keys an invocation carries for it, and where each value comes from. A key its examples
+    give the value of is read from the stored URL's member the page's governance section says the key describes, where
+    each example gives the auth type it is about ("The lambda:FunctionUrlAuthType condition key value is NONE. This
+    means that the policy statement allows access only when your function URL's auth type is also NONE";
+    "lambda:FunctionUrlAuthType – Defines an enum value describing the auth type that your function URL uses", which
+    "lambda:CreateFunctionUrlConfig – Create a function URL and set its AuthType" names), and is that value where every
+    example gives the same one ("The lambda:InvokedViaFunctionUrl condition ensures that the function can only be invoked
+    through the function URL"). Another key the reference lists for the action is read from the stored URL's member of
+    its name, where there is one. The stored URL is what botocore's `FUNCTION_URL_OPERATION` answers with (`members` by
+    name with their shapes, `function_url_members` unless given). An action the reference does not list, a key of the
+    examples the reference does not list for its action, or one whose value follows neither rule fails the generation:
+    the page no longer says one thing."""
+    namespace = FUNCTION_URL_OPERATION[0]
+    document = next((document for document in documents if document.get("Name") == namespace), None)
+    if not source or document is None:
+        return {}
+    listed = {action.get("Name"): action for action in document.get("Actions") or []}
+    auth_types = [entry["authType"] for entry in source["authTypes"]]
+    actions: list[str] | None = None
+    for entry in source["authTypes"]:
+        named = entry["required"]["actions"]
+        if actions is not None and named != actions:
+            raise ValueError(f"the function URL page names {named} for {entry['authType']} but {actions} for another "
+                             f"auth type")
+        actions = named
+        granted = {statement["Action"] for statement in entry["example"]}
+        if set(named) != granted:
+            raise ValueError(f"the function URL page's {entry['authType']} example grants {sorted(granted)}, but its "
+                             f"paragraph names {sorted(set(named))}")
+    unknown = [action for action in actions or [] if action.split(":", 1)[1] not in listed]
+    if unknown:
+        raise ValueError(f"the function URL page names {unknown}, which the reference does not list")
+    if members is None:
+        members = function_url_members()
+    described = {entry["key"]: entry["member"] for entry in source.get("keys") or []}
+    invocation = []
+    for action in actions or []:
+        reference_keys = set(listed[action.split(":", 1)[1]].get("ActionConditionKeys") or [])
+        given: dict[str, list[tuple[str, str]]] = {}
+        for entry in source["authTypes"]:
+            for statement in entry["example"]:
+                if statement["Action"] != action:
+                    continue
+                for conditions in (statement.get("Condition") or {}).values():
+                    for key, value in conditions.items():
+                        given.setdefault(key, []).append((entry["authType"], value))
+        keys: dict[str, dict[str, str]] = {}
+        for key, values in given.items():
+            if key not in reference_keys:
+                raise ValueError(f"the function URL page's examples give {key} for {action}, which the reference "
+                                 f"does not list for it")
+            if [auth for auth, _ in values] == auth_types and all(value == auth for auth, value in values) \
+                    and described.get(key) in members:
+                keys[key] = {"member": described[key]}
+            elif [auth for auth, _ in values] == auth_types and len({value for _, value in values}) == 1:
+                keys[key] = {"value": values[0][1]}
+            else:
+                raise ValueError(f"the function URL page's examples give {key} for {action} as {values}, neither each "
+                                 f"auth type's own nor one value for all")
+        for key in sorted(reference_keys - set(given)):
+            name = key.split(":", 1)[1]
+            if name in members:
+                keys[key] = {"member": name}
+        invocation.append({"action": action, "keys": dict(sorted(keys.items()))})
+    return {"actions": invocation}
+
+
+def load_auth_token_permissions(source: Path = AUTH_TOKEN_PERMISSIONS) -> dict | None:
+    """The vendored ElastiCache and MemoryDB guides' IAM authentication token permissions, none when the file is
+    missing."""
+    return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def _fits(arn: str, arn_format: str) -> bool:
+    """Whether `arn` is one the reference's `arn_format` describes, each of its variables standing for a nonempty
+    value."""
+    pattern = "".join(".+" if part.startswith("${") else re.escape(part)
+                      for part in re.split(r"(\$\{[^}]+\})", arn_format))
+    return re.fullmatch(pattern, arn) is not None
+
+
+def _named_type(resources: str, types: set[str]) -> str | None:
+    """The one resource type whose name `resources`, a guide's words for a kind of resource, spells with its words run
+    together ("replication groups" spells replicationgroup, "serverless caches with a VPC endpoint" serverlesscache);
+    none when it spells none or several."""
+    joined = re.sub(r"\s+", "", resources).lower()
+    named = [name for name in types if joined.startswith(name.lower())]
+    return named[0] if len(named) == 1 else None
+
+
+def auth_tokens(documents: list[dict], source: dict | None) -> dict[str, dict]:
+    """The action an IAM authentication token needs to connect to a cache or cluster of each namespace, from the
+    ElastiCache and MemoryDB guides (`source`, `load_auth_token_permissions`): the action each page's sentence names,
+    as the Service Reference spells it ("The IAM identity needs an associated policy to grant the elasticache:Connect
+    action to the ElastiCache cache and ElastiCache user"). The reference has to list the action for the page's
+    namespace, and every resource the page's example grants it on has to fit the ARN format of a resource type the
+    reference lists for it; anything else fails the generation, as the page no longer says one thing. The global
+    condition keys each of the page's sentences lists ("When using IAM authentication with replication groups,
+    aws:SourceIp and aws:ResourceTag/%s (from associated replication groups and users) are supported") go to the one
+    resource type of the action the sentence's resources spell, `_named_type`; a sentence spelling none, several or
+    one already given fails it too."""
+    if not source:
+        return {}
+    documents_by_name = {document.get("Name"): document for document in documents}
+    tokens: dict[str, dict] = {}
+    for entry in source["namespaces"]:
+        namespace = entry["namespace"]
+        document = documents_by_name.get(namespace)
+        if document is None:
+            raise ValueError(f"the IAM authentication token page of {namespace} names {entry['action']}, but the "
+                             f"reference gives no document for {namespace}")
+        named = entry["action"].split(":", 1)[1]
+        listed = [action for action in document.get("Actions") or [] if action.get("Name", "").lower() == named.lower()]
+        if len(listed) != 1:
+            raise ValueError(f"the IAM authentication token page of {namespace} names {entry['action']}, which the "
+                             f"reference does not list")
+        types = {resource.get("Name") for resource in listed[0].get("Resources") or []}
+        formats = [arn_format for resource in document.get("Resources") or [] if resource.get("Name") in types
+                   for arn_format in resource.get("ARNFormats") or []]
+        granted = [arn for statement in entry["example"] for arn in statement["Resource"]]
+        unfit = [arn for arn in granted if not any(_fits(arn, arn_format) for arn_format in formats)]
+        if not granted or unfit:
+            raise ValueError(f"the IAM authentication token page of {namespace} grants {entry['action']} on {unfit}, "
+                             f"which fit no resource type the reference lists for it")
+        if namespace in tokens:
+            raise ValueError(f"the IAM authentication token pages name an action for {namespace} twice")
+        context: dict[str, list[str]] = {}
+        for sentence in entry.get("contextKeys") or []:
+            named_type = _named_type(sentence["resources"], types)
+            if named_type is None or named_type in context or not sentence["keys"]:
+                raise ValueError(f"the IAM authentication token page of {namespace} lists condition keys for "
+                                 f"{sentence['resources']!r}, which spells no one resource type the reference lists "
+                                 f"for {entry['action']} that no other sentence gives keys")
+            context[named_type] = list(sentence["keys"])
+        tokens[namespace] = {"action": f"{namespace}:{listed[0]['Name']}", "contextKeys": dict(sorted(context.items()))}
+    return dict(sorted(tokens.items()))
 
 
 def response_members(namespace: str) -> dict[str, set[str]]:
@@ -651,7 +1108,8 @@ def request_members(namespace: str) -> dict[str, set[str]]:
 
 def companions(documents: list[dict], page: dict | None,
                requests: dict[str, dict[str, set[str]]] | None = None,
-               session_tags: dict | None = None, required: dict | None = None) -> dict[str, dict[str, list[dict]]]:
+               session_tags: dict | None = None, required: dict | None = None,
+               endpoints: dict | None = None) -> dict[str, dict[str, list[dict]]]:
     """The actions an operation needs beside its own only when it sets a value, from the IAM user guide's page on source
     identity (`page`, `load_source_identity`): for each operation the page names the request member passing the value
     in, the action the page says setting one needs, where the reference lists it among the operation's actions, with
@@ -664,8 +1122,13 @@ def companions(documents: list[dict], page: dict | None,
     provider is connected to needs of its trust policy, with the reference's spelling of the key the tags are present
     in the request as and the key the session's requests carry them as. And from an API reference's required
     permissions (`required`, `load_required_permissions`), the actions its clauses say a request needs when it does
-    something (`_required_permission_companions`)."""
+    something (`_required_permission_companions`). And from a user guide's endpoint permissions (`endpoints`,
+    `load_endpoint_permissions`), the actions every request of an operation needs beside its own
+    (`endpoint_operations`)."""
     found = _session_tag_companions(documents, session_tags)
+    for namespace, operations in endpoint_operations(documents, endpoints)[1].items():
+        for operation, needed in operations.items():
+            found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
     for namespace, operations in _required_permission_companions(documents, required, requests).items():
         for operation, needed in operations.items():
             found.setdefault(namespace, {}).setdefault(operation, []).extend(needed)
@@ -832,14 +1295,16 @@ def build(documents: list[dict], provenance: str, routed: list[str],
           methods: dict[str, dict[str, list[str]]] | None = None, page: dict | None = None,
           models: dict | None = None, query: dict[str, list[str]] | None = None,
           source_identity: dict | None = None, requests: dict[str, dict[str, set[str]]] | None = None,
-          session_tags: dict | None = None) -> dict:
+          session_tags: dict | None = None, scopes: dict[str, str] | None = None) -> dict:
     """The vendored document; `page` is the S3 user guide's operations (`load_s3_required`), `models` the vendored
     routes' models, `query` botocore's S3 query parameters (`s3_query_parameters`, unless given), `source_identity`
     the IAM user guide's page on source identity (`load_source_identity`), `requests` botocore's request members
-    (`request_members`, unless given) and `session_tags` its page on session tags (`load_session_tags`)."""
+    (`request_members`, unless given), `session_tags` its page on session tags (`load_session_tags`) and `scopes` the
+    namespace of each name that is none (`scope_namespaces`, unless given)."""
     if query is None and any(document.get("Name") == "s3" for document in documents):
         query = s3_query_parameters()
-    renamed = authorized_actions(documents, page, models, query)
+    renamed = with_endpoint_operations(authorized_actions(documents, page, models, query), documents,
+                                       load_endpoint_permissions())
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_authorized_actions.py",
@@ -851,9 +1316,15 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "actionsWithoutResourceTypes": actions_without_resource_types(documents, routed),
         "authorizedByMethod": authorized_by_method(documents, methods or {}, renamed),
         **vendored_sections(documents, page, models, query, renamed),
-        "companions": companions(documents, source_identity, requests, session_tags, load_required_permissions()),
+        "companions": companions(documents, source_identity, requests, session_tags, load_required_permissions(),
+                                 load_endpoint_permissions()),
         "perEntry": per_entry_actions(documents, load_required_permissions()),
         "returnedOnlyIf": returned_only_if(documents, load_response_permissions()),
+        "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
+        "webIdentitySession": web_identity_session(load_web_identity_session()),
+        "functionUrlInvocation": function_url_invocation(documents, load_function_url_permissions()),
+        "authTokens": auth_tokens(documents, load_auth_token_permissions()),
+        "scopeNamespaces": scope_namespaces(documents) if scopes is None else scopes,
     }
 
 
@@ -883,10 +1354,11 @@ def validate(document: dict, routed: list[str], methods: dict[str, dict[str, lis
             if not NAME_RE.match(operation):
                 problems.append(f"{namespace}: {operation!r} is not usable as an operation name")
             prefix, _, name = action.partition(":") if isinstance(action, str) else ("", "", "")
-            if prefix != namespace or not NAME_RE.match(name):
-                problems.append(f"{namespace}:{operation} maps to {action!r}, "
-                                f"which is not an action of {namespace}")
-            elif name.lower() == operation.lower():
+            moved = prefix != namespace and bool(NAMESPACE_RE.match(prefix)) and name == operation
+            if not moved and (prefix != namespace or not NAME_RE.match(name)):
+                problems.append(f"{namespace}:{operation} maps to {action!r}, which is not an action of "
+                                f"{namespace}, nor its own name under another namespace")
+            elif not moved and name.lower() == operation.lower():
                 problems.append(f"{namespace}:{operation} maps to its own name")
     problems += _section_problems(document)
     for (namespace, operation), expected in ANCHORS.items():
@@ -925,7 +1397,8 @@ def _section_problems(document: dict) -> list[str]:
             for companion in (needed if isinstance(needed, list) else [None]):
                 # A companion a request member sets may carry no key into the session; one an identity provider
                 # sets always does.
-                carries = isinstance(companion, dict) and ("carried" in companion or "member" not in companion)
+                carries = isinstance(companion, dict) and ("carried" in companion
+                                                           or "member" not in companion and "always" not in companion)
                 if not isinstance(companion, dict) or not _companion_source_holds(namespace, companion) \
                         or not action_of(namespace, companion.get("action")) \
                         or (carries and not CARRIED_KEY_RE.match(str(companion.get("carried")))) \
@@ -946,13 +1419,114 @@ def _section_problems(document: dict) -> list[str]:
                         or not action_of(namespace, gate.get("action")) or not NAME_RE.match(str(gate.get("member"))):
                     problems.append(f"returnedOnlyIf {namespace}:{operation} is not a response member and an "
                                     f"action of {namespace}")
+    claims = document.get("webIdentityClaims")
+    if claims is not None and not _web_identity_claims_hold(claims):
+        problems.append("webIdentityClaims is not each key with the claim it is read from, and the claims a token's "
+                        "audience is read from, which one key reads")
+    scopes = document.get("scopeNamespaces")
+    if not isinstance(scopes, dict) or list(scopes) != sorted(scopes) or not all(
+            isinstance(name, str) and SCOPE_NAME_RE.match(name) and isinstance(namespace, str)
+            and NAMESPACE_RE.match(namespace) and namespace != name for name, namespace in scopes.items()):
+        problems.append("scopeNamespaces is not a sorted map from each name a client signs or is routed under to "
+                        "another namespace")
+    if not _web_identity_session_holds(document.get("webIdentitySession")):
+        problems.append("webIdentitySession is not the claims naming, limiting and authorizing a session, each with its "
+                        "member and error codes, the seconds the limiting one takes and the key the authorizing one "
+                        "sets")
+    if not _function_url_invocation_holds(document.get("functionUrlInvocation")):
+        problems.append("functionUrlInvocation is not the lambda: actions invoking a function URL needs, each named "
+                        "once with its keys, each read from a member of the stored URL or given one value")
+    if not _auth_tokens_hold(document.get("authTokens")):
+        problems.append("authTokens is not a sorted map from each namespace to the one action of its own an IAM "
+                        "authentication token needs to connect and the global condition keys it carries by type")
     return problems
+
+
+def _auth_tokens_hold(tokens: object) -> bool:
+    """Whether the IAM authentication token section maps each namespace, sorted, to one action of that namespace and
+    the global condition keys, by sorted resource type, a connection to it carries."""
+    return isinstance(tokens, dict) and bool(tokens) and list(tokens) == sorted(tokens) and all(
+        isinstance(namespace, str) and NAMESPACE_RE.match(namespace) and isinstance(entry, dict)
+        and set(entry) == {"action", "contextKeys"}
+        and re.match(rf"^{re.escape(namespace)}:[A-Za-z]+$", str(entry["action"]))
+        and _auth_token_context_holds(entry["contextKeys"])
+        for namespace, entry in tokens.items())
+
+
+def _auth_token_context_holds(context: object) -> bool:
+    """Whether a namespace's token condition keys map each resource type, sorted, to global condition keys."""
+    return isinstance(context, dict) and list(context) == sorted(context) and all(
+        isinstance(resource_type, str) and resource_type and isinstance(keys, list) and keys
+        and all(isinstance(key, str) and re.match(r"^aws:[A-Za-z]+(/.+)?$", key) for key in keys)
+        for resource_type, keys in context.items())
+
+
+def _function_url_invocation_holds(invocation: object) -> bool:
+    """Whether the function URL section is lambda: actions, each named once, with sorted keys each taking its value
+    from one member of the stored URL or one value."""
+    if not isinstance(invocation, dict) or set(invocation) != {"actions"} or not isinstance(invocation["actions"], list) \
+            or not invocation["actions"]:
+        return False
+    named = []
+    for entry in invocation["actions"]:
+        if not isinstance(entry, dict) or set(entry) != {"action", "keys"} \
+                or not re.match(r"^lambda:[A-Za-z]+$", str(entry["action"])) or not isinstance(entry["keys"], dict) \
+                or list(entry["keys"]) != sorted(entry["keys"]):
+            return False
+        named.append(entry["action"])
+        for key, source in entry["keys"].items():
+            if not re.match(r"^[a-z0-9-]+:[A-Za-z/]+$", key) or not isinstance(source, dict) or len(source) != 1 \
+                    or not (NAME_RE.match(str(source.get("member", ""))) or isinstance(source.get("value"), str)):
+                return False
+    return len(named) == len(set(named))
+
+
+def _web_identity_session_holds(session: object) -> bool:
+    """Whether the web identity session section is a naming, a limiting and an authorizing claim, each a claim URL with
+    the request member it stands beside and its error codes, the limiting one with its least and most seconds, and the
+    authorizing one with the key it sets, the key's two values and a one-character delimiter."""
+    if not isinstance(session, dict) or set(session) != {"name", "duration", "role"}:
+        return False
+    name, duration, role = session["name"], session["duration"], session["role"]
+    if not isinstance(name, dict) or set(name) != {"claim", "member", "refused", "invalid"} \
+            or not isinstance(duration, dict) or set(duration) != {"claim", "member", "least", "most", "invalid"} \
+            or not isinstance(role, dict) \
+            or set(role) != {"claim", "member", "invalid", "key", "authorized", "unclaimed", "delimiter"}:
+        return False
+    texts = [name[key] for key in name] + [duration[key] for key in ("claim", "member", "invalid")] \
+        + [role[key] for key in role]
+    return all(isinstance(text, str) and text for text in texts) \
+        and all(SESSION_CLAIM_RE.match(claim) for claim in (name["claim"], duration["claim"], role["claim"])) \
+        and all(isinstance(duration[key], int) and not isinstance(duration[key], bool) for key in ("least", "most")) \
+        and 0 < duration["least"] < duration["most"] \
+        and re.match(r"^sts:[A-Za-z]+$", role["key"]) is not None \
+        and {role["authorized"], role["unclaimed"]} == {"true", "false"} \
+        and len(role["delimiter"]) == 1 and not role["delimiter"].isalnum()
+
+
+def _web_identity_claims_hold(claims: object) -> bool:
+    """Whether the web identity claims are keys named once, each with the claim it is read from and the one it falls
+    back to, and the two claims a token's audience is read from, which exactly one key reads in their order."""
+    if not isinstance(claims, dict) or set(claims) != {"default", "audience"}:
+        return False
+    rows, audience = claims["default"], claims["audience"]
+    if not isinstance(rows, list) or not rows or not isinstance(audience, list) or len(audience) != 2 \
+            or not all(isinstance(claim, str) and CLAIM_RE.match(claim) for claim in audience) \
+            or audience[0] == audience[1]:
+        return False
+    if not all(isinstance(row, dict) and set(row) <= {"key", "claim", "otherwise"} and {"key", "claim"} <= set(row)
+               and all(isinstance(value, str) and CLAIM_RE.match(value) for value in row.values()) for row in rows):
+        return False
+    keys = [row["key"] for row in rows]
+    return len(set(keys)) == len(keys) and [[row["claim"], row.get("otherwise")] for row in rows].count(audience) == 1
 
 
 def _companion_source_holds(namespace: str, companion: dict) -> bool:
     """Whether a companion names where its value comes from: a request member, or a SAML attribute or a token claim
     with the namespace's key the value is present in the request as."""
     fields = set(companion) - {"action", "carried", "callerPolicyWhenChained"}
+    if fields == {"always"}:
+        return companion["always"] is True and "carried" not in companion
     if fields == {"member"}:
         return bool(NAME_RE.match(str(companion["member"])))
     source = fields - {"key"}
@@ -1106,7 +1680,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         document = json.loads(args.output.read_text(encoding="utf-8"))
         routes = _routes(args.routes)
-        problems = validate(document, routed_namespaces(routes), route_methods(routes))
+        scopes = document.get("scopeNamespaces") or {}
+        problems = validate(document, routed_namespaces(routes, scopes), route_methods(routes, scopes))
         for problem in problems:
             print(f"error: {problem}", file=sys.stderr)
         if problems:
@@ -1148,6 +1723,22 @@ def main(argv: list[str] | None = None) -> int:
                           f"{fetch_sts_session_tags.PAGE} does (run tools/aws/fetch_sts_session_tags.py)",
                           file=sys.stderr)
                     return 1
+            claim_keys = load_web_identity_claims()
+            if args.source_dir is None and claim_keys is not None:
+                import fetch_sts_oidc_claim_keys
+                if fetch_sts_oidc_claim_keys.stale(claim_keys, *fetch_sts_oidc_claim_keys.fetch_all()):
+                    print(f"error: {WEB_IDENTITY_CLAIMS.relative_to(REPO_ROOT)} no longer says what the IAM user "
+                          f"guide does (run tools/aws/fetch_sts_oidc_claim_keys.py)", file=sys.stderr)
+                    return 1
+            web_session = load_web_identity_session()
+            if args.source_dir is None:
+                import fetch_sts_web_identity_session_claims
+                if fetch_sts_web_identity_session_claims.stale(web_session,
+                                                               *fetch_sts_web_identity_session_claims.fetch_all()):
+                    print(f"error: {WEB_IDENTITY_SESSION.relative_to(REPO_ROOT)} no longer says what the AWS STS API "
+                          f"reference and the IAM User Guide do (run tools/aws/fetch_sts_web_identity_session_claims.py)",
+                          file=sys.stderr)
+                    return 1
             response_permissions = load_response_permissions()
             if args.source_dir is None and response_permissions is not None:
                 import fetch_lambda_response_permissions
@@ -1156,6 +1747,19 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {RESPONSE_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the AWS Lambda "
                           f"API reference does (run tools/aws/fetch_lambda_response_permissions.py)", file=sys.stderr)
                     return 1
+            if args.source_dir is None:
+                import fetch_bedrock_runtime_required_actions
+                import fetch_verifiedpermissions_required_actions
+                fetchers = {"fetch_bedrock_runtime_required_actions": fetch_bedrock_runtime_required_actions,
+                            "fetch_verifiedpermissions_required_actions": fetch_verifiedpermissions_required_actions}
+                for source, name in REQUIRED_ACTION_SOURCES.items():
+                    if not source.exists():
+                        continue
+                    fetcher = fetchers[name]
+                    if fetcher.stale(json.loads(source.read_text(encoding="utf-8")), *fetcher.fetch_all()):
+                        print(f"error: {source.relative_to(REPO_ROOT)} no longer says what its API reference does "
+                              f"(run tools/aws/{name}.py)", file=sys.stderr)
+                        return 1
             if args.source_dir is None and source_identity is not None:
                 import fetch_sts_source_identity
                 if fetch_sts_source_identity.stale(source_identity, fetch_sts_source_identity.fetch_url(
@@ -1164,11 +1768,39 @@ def main(argv: list[str] | None = None) -> int:
                           f"{fetch_sts_source_identity.PAGE} does (run tools/aws/fetch_sts_source_identity.py)",
                           file=sys.stderr)
                     return 1
+            endpoint_permissions = load_endpoint_permissions()
+            if args.source_dir is None and endpoint_permissions is not None:
+                import fetch_cloudwatch_promql_permissions
+                if fetch_cloudwatch_promql_permissions.stale(endpoint_permissions,
+                                                             *fetch_cloudwatch_promql_permissions.fetch_all()):
+                    print(f"error: {ENDPOINT_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon "
+                          f"CloudWatch user guide does (run tools/aws/fetch_cloudwatch_promql_permissions.py)",
+                          file=sys.stderr)
+                    return 1
+            function_url_permissions = load_function_url_permissions()
+            if args.source_dir is None and function_url_permissions is not None:
+                import fetch_lambda_function_url_permissions
+                if fetch_lambda_function_url_permissions.stale(function_url_permissions,
+                                                               *fetch_lambda_function_url_permissions.fetch_all()):
+                    print(f"error: {FUNCTION_URL_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the AWS "
+                          f"Lambda developer guide does (run tools/aws/fetch_lambda_function_url_permissions.py)",
+                          file=sys.stderr)
+                    return 1
+            auth_token_permissions = load_auth_token_permissions()
+            if args.source_dir is None and auth_token_permissions is not None:
+                import fetch_iam_auth_token_permissions
+                if fetch_iam_auth_token_permissions.stale(auth_token_permissions):
+                    print(f"error: {AUTH_TOKEN_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the ElastiCache "
+                          f"and MemoryDB guides do (run tools/aws/fetch_iam_auth_token_permissions.py)",
+                          file=sys.stderr)
+                    return 1
             models = _routes(args.routes)["models"]
             query = s3_query_parameters()
-            upstream = authorized_actions(documents, page, models, query)
+            upstream = with_endpoint_operations(authorized_actions(documents, page, models, query), documents,
+                                                endpoint_permissions)
             upstream_unscoped = actions_without_resource_types(documents, list(unscoped))
-            methods = route_methods(_routes(args.routes)) if by_method else {}
+            scopes = scope_namespaces(documents)
+            methods = route_methods(_routes(args.routes), scopes) if by_method else {}
             upstream_by_method = authorized_by_method(
                 documents, {scope: methods.get(scope, {}) for scope in by_method}, upstream)
         except (OSError, ValueError) as e:
@@ -1179,9 +1811,14 @@ def main(argv: list[str] | None = None) -> int:
         untrue, added = verify_against(vendored, upstream)
         sections = {**vendored_sections(documents, page, models, query, upstream),
                     "companions": companions(documents, source_identity, None, session_tags,
-                                             load_required_permissions()),
+                                             load_required_permissions(), endpoint_permissions),
                     "perEntry": per_entry_actions(documents, load_required_permissions()),
-                    "returnedOnlyIf": returned_only_if(documents, load_response_permissions())}
+                    "returnedOnlyIf": returned_only_if(documents, load_response_permissions()),
+                    "webIdentityClaims": web_identity_claims(claim_keys),
+                    "webIdentitySession": web_identity_session(web_session),
+                    "functionUrlInvocation": function_url_invocation(documents, function_url_permissions),
+                    "authTokens": auth_tokens(documents, auth_token_permissions),
+                    "scopeNamespaces": scopes}
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:
                 untrue.append(f"{section} differs from what AWS gives: expected {json.dumps(value)}")
@@ -1209,10 +1846,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         documents, provenance = fetch_references(args.source_dir)
         routes = _routes(args.routes)
-        routed = routed_namespaces(routes)
-        methods = route_methods(routes)
+        scopes = scope_namespaces(documents)
+        routed = routed_namespaces(routes, scopes)
+        methods = route_methods(routes, scopes)
         document = build(documents, provenance, routed, methods, load_s3_required(), routes["models"],
-                         source_identity=load_source_identity(), session_tags=load_session_tags())
+                         source_identity=load_source_identity(), session_tags=load_session_tags(), scopes=scopes)
     except (OSError, ValueError) as e:
         print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
         return 2

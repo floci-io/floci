@@ -1,13 +1,14 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashSet;
 import java.util.List;
@@ -26,7 +27,7 @@ import static org.mockito.Mockito.when;
 
 class DynamoDbAttributeOrderTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String TABLE = "attribute-order";
     private static final String REGION = "us-east-1";
 
@@ -129,7 +130,8 @@ class DynamoDbAttributeOrderTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().dynamodb().randomizeAttributeOrder()).thenReturn(randomize);
         NativeDynamoDbJsonHandler handler = new NativeDynamoDbJsonHandler(service,
-                new NativeDynamoDbTableService(service, null, null), MAPPER, config);
+                new NativeDynamoDbTableService(service, null, null), MAPPER, config,
+                mock(DynamoDbBulkOperationService.class));
         JsonNode put = json("{\"TableName\":\"" + TABLE + "\",\"Item\":" + ITEM
                 + ",\"ReturnValues\":\"ALL_OLD\"}");
         JsonNode transactGet = json("{\"TransactItems\":[{\"Get\":{\"TableName\":\"" + TABLE

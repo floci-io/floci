@@ -33,9 +33,19 @@ class ServiceQuotasStartupValidatorTest {
         assertDoesNotThrow(() -> validator.onStart(new StartupEvent()));
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, Integer.MIN_VALUE})
+    void nonpositiveSecurityGroupRuleQuotaIsRejected(int value) {
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> ServiceQuotasStartupValidator.validateRulesPerSecurityGroup(value));
+        assertEquals("floci.services.servicequotas.rules-per-security-group must be positive",
+                error.getMessage());
+    }
+
     private static ServiceQuotasStartupValidator validator(int value) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().servicequotas().standardOnDemandVcpus()).thenReturn(value);
+        when(config.services().servicequotas().rulesPerSecurityGroup()).thenReturn(60);
         return new ServiceQuotasStartupValidator(config);
     }
 }

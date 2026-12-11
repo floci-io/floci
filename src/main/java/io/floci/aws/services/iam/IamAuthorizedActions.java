@@ -1,13 +1,16 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,6 +18,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * The IAM action AWS checks for an operation whose action is not the operation's own name, read once
@@ -48,7 +52,8 @@ import java.util.Set;
  * {@code apigateway:GET}, {@code apigateway:POST} and so on, and {@code TagResource} is a PUT in v1 and a POST in v2.
  * And it lists the actions an operation needs beside its own only when it sets a value ({@link #companions}): an
  * AssumeRole passing a {@code SourceIdentity}, or made by a session carrying one, needs {@code sts:SetSourceIdentity},
- * as the IAM user guide's page on source identity says.
+ * as the IAM user guide's page on source identity says, and those it needs on every request: a CloudWatch PromQL query
+ * needs {@code cloudwatch:ListMetrics} beside {@code cloudwatch:GetMetricData}.
  *
  * <p>A missing or malformed resource is a build defect, not a runtime condition, so loading fails
  * with {@link IllegalStateException} rather than degrading to an empty map, which would silently put
@@ -70,7 +75,10 @@ public final class IamAuthorizedActions {
      */
     private static final Set<String> KEPT_FOR_ITEM_CHECKS = Set.of("dynamodb:TransactGetItems");
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
+    private static final Pattern CLAIM = Pattern.compile("[a-z][a-z0-9_]*");
+    private static final Pattern SESSION_CLAIM = Pattern.compile("https://aws\\.amazon\\.com/[a-z][a-z0-9_]*");
 
     /**
      * The file: the action of each operation it names, keyed by {@code <namespace>:<Operation>}, the actions of
@@ -79,12 +87,102 @@ public final class IamAuthorizedActions {
      * {@code <namespace>:<Operation>@<model>}, the operations whose action a request parameter chooses, and the
      * reference's spelling of an action named as its operation in another case, the actions each operation needs
      * beside its own when it sets a value, and those it needs on each entry it reads, keyed by
-     * {@code <namespace>:<Operation>}.
+     * {@code <namespace>:<Operation>}, the condition keys a web identity token's claims are read as, the claims it
+     * names, limits and authorizes its session with, null where the file gives none, the namespace each name a
+     * client signs or is routed under that is no namespace is authorized under, the actions invoking a function URL
+     * needs, and what an IAM authentication token needs and carries to connect, keyed by its namespace.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
-                 Map<String, List<ReturnedOnlyIf>> returnedOnlyIf) {
+                 Map<String, List<ReturnedOnlyIf>> returnedOnlyIf, WebIdentityClaims webIdentityClaims,
+                 WebIdentitySession webIdentitySession, Map<String, String> scopeNamespaces,
+                 List<UrlInvocationAction> functionUrlInvocation, Map<String, AuthToken> authTokens) {
+    }
+
+    /**
+     * What an IAM authentication token connecting to a cache or cluster of a namespace needs and carries, as its guide
+     * says: the action it needs, and the global condition keys a connection to each resource type carries ("When using
+     * IAM authentication with replication groups, aws:SourceIp and aws:ResourceTag/%s (from associated replication
+     * groups and users) are supported"), keyed by the type; no keys for a type the guide lists none for.
+     */
+    public record AuthToken(String action, Map<String, List<String>> contextKeys) {
+    }
+
+    /**
+     * An action invoking a Lambda function URL needs, as the Lambda developer guide names it for every auth type ("users
+     * who need to invoke your Lambda function URL must have the lambda:InvokeFunctionUrl and lambda:InvokeFunction
+     * permissions"), with the condition keys the invocation carries for it.
+     */
+    public record UrlInvocationAction(String action, Map<String, UrlKey> keys) {
+    }
+
+    /**
+     * Where an invocation's condition key takes its value from: the stored function URL's {@code member}, named as
+     * botocore's GetFunctionUrlConfig answers with it, or else the one {@code value} every invocation gives it.
+     */
+    public record UrlKey(String member, String value) {
+    }
+
+    /**
+     * The claims a web identity token names, limits and authorizes its session with, as the AWS STS API reference gives
+     * them beside AssumeRoleWithWebIdentity's RoleSessionName, DurationSeconds and RoleArn parameters.
+     */
+    public record WebIdentitySession(SessionNameClaim name, SessionDurationClaim duration, SessionRoleClaim role) {
+    }
+
+    /**
+     * The claim naming the session in place of {@code member}: "When the token carries that claim, its value names the
+     * session; otherwise the RoleSessionName parameter names it", the two having to match exactly where both are
+     * given. A request naming no session, or two, is refused with {@code refused}, and a claim outside the member's
+     * constraints with {@code invalid}.
+     */
+    public record SessionNameClaim(String claim, String member, String refused, String invalid) {
+    }
+
+    /**
+     * The claim limiting the session the request's {@code member} asks for: "AWS STS uses the lower of the claim and
+     * the duration the request asks for". It takes a whole number of seconds from {@code least} to {@code most},
+     * "either as a JSON number or as a numeric string", and is refused with {@code invalid} otherwise.
+     */
+    public record SessionDurationClaim(String claim, String member, int least, int most, String invalid) {
+    }
+
+    /**
+     * The claim listing the roles a token may assume: "When the token carries that claim, the claim's list of role
+     * ARNs must include the value of this parameter. Otherwise, AWS STS returns InvalidIdentityToken"
+     * ({@code invalid}).
+     * It is a JSON array or a string of ARNs separated by {@code delimiter}, and sets {@code key} to
+     * {@code authorized} when it lists the role, and to {@code unclaimed} when the token does not carry it, as the IAM
+     * User Guide gives the key.
+     */
+    public record SessionRoleClaim(String claim, String member, String invalid, String key, String authorized,
+                                   String unclaimed, String delimiter) {
+    }
+
+    /**
+     * How a web identity token's claims are read as the condition keys of a role's trust policy, as the IAM User
+     * Guide's Default mapping gives them for an identity provider it gives no mapping of its own: each key
+     * ({@code keys}), and the claims the token's audience is read from, the one AWS STS uses in place of the other
+     * first ({@code audience}): "AWS STS will use the value in the azp claim as the aud claim".
+     */
+    public record WebIdentityClaims(List<ClaimKey> keys, List<String> audience) {
+    }
+
+    /**
+     * A condition key a web identity token's {@code claim} is read as, under the issuer's host and path, and the claim
+     * it is read from when that claim has no value, or null where the guide names none: "If no value is set for azp,
+     * the aud condition key maps to the aud claim".
+     */
+    public record ClaimKey(String key, String claim, String otherwise) {
+
+        /**
+         * Whether the key reads the claims a token's audience is read from, in their order, as the guide's {@code aud}
+         * reads {@code azp} and then {@code aud}: the key that holds the one audience the token was accepted for.
+         */
+        public boolean readsAudience(List<String> audience) {
+            return otherwise != null && audience.equals(List.of(claim, otherwise));
+        }
     }
 
     /**
@@ -121,9 +219,28 @@ public final class IamAuthorizedActions {
      * {@code carried} where the value goes into no key of the session: a Secrets Manager batch read using
      * {@code Filters} needs {@code secretsmanager:ListSecrets}, as the API reference's required permissions say ("If
      * you use filters, you must also have secretsmanager:ListSecrets").
+     *
+     * <p>With {@code always}, every request of the operation needs the action, whatever it sets, and the companion
+     * names no source: a CloudWatch PromQL query needs {@code cloudwatch:ListMetrics} beside
+     * {@code cloudwatch:GetMetricData}, as the user guide's PromQL permissions say ("To execute PromQL queries, you
+     * need both cloudwatch:GetMetricData and cloudwatch:ListMetrics permissions").
+     *
+     * <p>A companion with {@code types}, the resource types the Service Reference gives its action, is checked on the
+     * resources of those types the operation acts on, or else on the ones of them it creates
+     * ({@code RequestResources#ofTypes}): S3 Tables' Iceberg createTable needs
+     * {@code s3tables:PutTableData}, which acts on a table, on the table it creates, not on the table bucket its
+     * {@code s3tables:CreateTable} acts on. One without is checked where the operation is.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
-                            String carried, boolean callerPolicyWhenChained) {
+                            String carried, boolean callerPolicyWhenChained, boolean always, List<String> types) {
+
+        /**
+         * A companion every request of an operation needs, whatever it sets, of no one's carried value, on resources of
+         * {@code types}.
+         */
+        public static Companion onEveryRequest(String action, List<String> types) {
+            return new Companion(action, null, null, null, null, null, false, true, List.copyOf(types));
+        }
 
         /**
          * Whether the companion's key names each tag its value carries, under the Service Reference's
@@ -153,7 +270,27 @@ public final class IamAuthorizedActions {
 
     private static final class Holder {
         static final Table TABLE = VendoredResources.read(RESOURCE_NAME, "IAM authorized action map",
-                IamAuthorizedActions::parse);
+                IamAuthorizedActions::vendored);
+    }
+
+    /**
+     * The vendored file's entries, which must give the names clients sign under that are no namespace: without them a
+     * request signed {@code iotdata} would be checked under a namespace no action is listed under, and let through.
+     * They must also give the actions invoking a function URL needs, without which every invocation would be, and the
+     * action an IAM authentication token needs, without which every token connection would be.
+     */
+    static Table vendored(InputStream in) throws IOException {
+        Table table = parse(in);
+        if (table.scopeNamespaces().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no scopeNamespaces");
+        }
+        if (table.functionUrlInvocation().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no functionUrlInvocation");
+        }
+        if (table.authTokens().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no authTokens");
+        }
+        return table;
     }
 
     private IamAuthorizedActions() {
@@ -213,8 +350,8 @@ public final class IamAuthorizedActions {
     }
 
     /**
-     * The actions {@code operation}, as {@code <namespace>:<Operation>}, needs beside its own when it sets a value;
-     * none for an operation the file gives none.
+     * The actions {@code operation}, as {@code <namespace>:<Operation>}, needs beside its own when it sets a value,
+     * or on every request ({@link Companion#always}); none for an operation the file gives none.
      */
     public static List<Companion> companions(String operation) {
         return Holder.TABLE.companions().getOrDefault(operation, List.of());
@@ -247,6 +384,85 @@ public final class IamAuthorizedActions {
                 .findFirst();
     }
 
+    /** The actions invoking a function URL needs, each with the keys it carries; none where the file gives none. */
+    public static List<UrlInvocationAction> functionUrlInvocation() {
+        return Holder.TABLE.functionUrlInvocation();
+    }
+
+    /**
+     * The action an IAM authentication token needs to connect to a cache or cluster of {@code namespace}, as its guide
+     * names it ("The IAM identity needs an associated policy to grant the elasticache:Connect action to the
+     * ElastiCache cache and ElastiCache user"); null where the file gives none.
+     */
+    public static String authTokenAction(String namespace) {
+        AuthToken token = namespace == null ? null : Holder.TABLE.authTokens().get(namespace);
+        return token == null ? null : token.action();
+    }
+
+    /**
+     * The global condition keys an IAM authentication token connection to a {@code resourceType} of {@code namespace}
+     * carries, as its guide lists them ("When using IAM authentication with replication groups, aws:SourceIp and
+     * aws:ResourceTag/%s (from associated replication groups and users) are supported"); none where it lists none.
+     */
+    public static List<String> authTokenContextKeys(String namespace, String resourceType) {
+        AuthToken token = namespace == null ? null : Holder.TABLE.authTokens().get(namespace);
+        return token == null || resourceType == null
+                ? List.of() : token.contextKeys().getOrDefault(resourceType, List.of());
+    }
+
+    /** How a web identity token's claims are read as condition keys; no keys where the file gives none. */
+    public static WebIdentityClaims webIdentityClaims() {
+        return Holder.TABLE.webIdentityClaims();
+    }
+
+    /**
+     * The claims a web identity token names, limits and authorizes its session with. The file has to give them: the
+     * model no longer requires RoleSessionName, so without the claims a request naming no session would go unrefused.
+     */
+    public static WebIdentitySession webIdentitySession() {
+        WebIdentitySession session = Holder.TABLE.webIdentitySession();
+        if (session == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no webIdentitySession");
+        }
+        return session;
+    }
+
+    /**
+     * The namespace a request signed or routed under {@code scope} is authorized under: the one the file gives a name
+     * a client signs or is routed under that is no namespace, as the IoT data plane signs {@code iotdata} and its
+     * requests are authorized under {@code iot}, and {@code scope} itself otherwise. A name that is a namespace keeps
+     * it: S3 signs a directory bucket's requests {@code s3express}, a namespace of its own.
+     */
+    public static String namespaceOf(String scope) {
+        return scope == null ? null : Holder.TABLE.scopeNamespaces().getOrDefault(scope, scope);
+    }
+
+    /**
+     * The namespace a request of {@code operation}, served under {@code namespace} and checked as {@code action}, is
+     * authorized under: the action's, when the action is the operation's own name under another namespace (the Jobs
+     * data plane's StartCommandExecution, served under {@code iotjobsdata}, is {@code iot:StartCommandExecution}, on
+     * iot's commands and things), and {@code namespace} otherwise.
+     */
+    public static String authorizingNamespace(String namespace, String operation, String action) {
+        String other = otherNamespace(namespace, operation, action);
+        return other == null ? namespace : other;
+    }
+
+    /** {@link #authorizingNamespace(String, String, String)} for the action the file gives the operation. */
+    public static String authorizingNamespace(String namespace, String operation) {
+        return authorizingNamespace(namespace, operation, actionFor(namespace, operation));
+    }
+
+    /**
+     * The namespace {@code action} names when it is {@code operation}'s own name under a namespace other than
+     * {@code namespace}, and null otherwise.
+     */
+    private static String otherNamespace(String namespace, String operation, String action) {
+        int colon = action == null ? -1 : action.indexOf(':');
+        return colon > 0 && !action.startsWith(namespace + ":") && action.substring(colon + 1).equals(operation)
+                ? action.substring(0, colon) : null;
+    }
+
     /** The file's entries. */
     static Table parse(InputStream in) throws IOException {
         JsonNode document = MAPPER.readTree(in);
@@ -261,12 +477,16 @@ public final class IamAuthorizedActions {
                         + namespace.getKey() + " as something other than a map");
             }
             namespace.getValue().properties().forEach(operation -> {
-                String action = operation.getValue().asText("");
-                if (!action.startsWith(namespace.getKey() + ":")
-                        || action.length() == namespace.getKey().length() + 1) {
+                String action = JsonNodes.asText(operation.getValue(), "");
+                // Its own name under another namespace is the operation authorized under that one: the Jobs data
+                // plane's StartCommandExecution is iot:StartCommandExecution.
+                boolean moved = otherNamespace(namespace.getKey(), operation.getKey(), action) != null;
+                if (!moved && (!action.startsWith(namespace.getKey() + ":")
+                        || action.length() == namespace.getKey().length() + 1)) {
                     throw new IllegalStateException(RESOURCE_NAME + " maps " + namespace.getKey() + ":"
                             + operation.getKey() + " to " + operation.getValue()
-                            + ", which is not an action of " + namespace.getKey());
+                            + ", which is not an action of " + namespace.getKey()
+                            + ", nor its own name under another namespace");
                 }
                 actions.put(namespace.getKey() + ":" + operation.getKey(), action);
             });
@@ -275,7 +495,178 @@ public final class IamAuthorizedActions {
                 byMethod(document.path("authorizedByMethod")), byModel(document.path("authorizedByModel")),
                 versioned(document.path("versioned")), spellings(document.path("spellings")),
                 companions(document.path("companions")), perEntry(document.path("perEntry")),
-                returnedOnlyIf(document.path("returnedOnlyIf")));
+                returnedOnlyIf(document.path("returnedOnlyIf")), webIdentityClaims(document.path("webIdentityClaims")),
+                webIdentitySession(document.path("webIdentitySession")),
+                scopeNamespaces(document.path("scopeNamespaces")),
+                functionUrlInvocation(document.path("functionUrlInvocation")), authTokens(document.path("authTokens")));
+    }
+
+    /** What an IAM authentication token needs and carries to connect, keyed by its namespace. */
+    private static Map<String, AuthToken> authTokens(JsonNode tokens) {
+        if (tokens.isMissingNode()) {
+            return Map.of();
+        }
+        if (!tokens.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has authTokens as something other than a map");
+        }
+        Map<String, AuthToken> found = new LinkedHashMap<>();
+        tokens.properties().forEach(token -> {
+            String action = JsonNodes.asText(token.getValue().path("action"), "");
+            if (!action.startsWith(token.getKey() + ":") || action.length() == token.getKey().length() + 1) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives authTokens." + token.getKey() + " "
+                        + token.getValue() + ", which names no action of " + token.getKey());
+            }
+            found.put(token.getKey(), new AuthToken(action,
+                    authTokenContextKeys(token.getKey(), token.getValue().path("contextKeys"))));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The global condition keys a token connection to each resource type of {@code namespace} carries, by type. */
+    private static Map<String, List<String>> authTokenContextKeys(String namespace, JsonNode types) {
+        if (types.isMissingNode()) {
+            return Map.of();
+        }
+        if (!types.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has authTokens." + namespace
+                    + ".contextKeys as something other than a map");
+        }
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        types.properties().forEach(type -> {
+            List<String> keys = new ArrayList<>();
+            for (JsonNode key : type.getValue()) {
+                keys.add(JsonNodes.asText(key, ""));
+            }
+            if (!type.getValue().isArray() || keys.isEmpty()
+                    || keys.stream().anyMatch(key -> !key.startsWith("aws:") || key.length() == "aws:".length())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives authTokens." + namespace + ".contextKeys."
+                        + type.getKey() + " " + type.getValue() + ", which is no list of global condition keys");
+            }
+            found.put(type.getKey(), List.copyOf(keys));
+        });
+        return Map.copyOf(found);
+    }
+
+    /** The actions invoking a function URL needs, each with the keys it carries and where each value comes from. */
+    private static List<UrlInvocationAction> functionUrlInvocation(JsonNode invocation) {
+        if (invocation.isMissingNode() || invocation.isObject() && invocation.isEmpty()) {
+            return List.of();
+        }
+        JsonNode actions = invocation.path("actions");
+        if (!actions.isArray() || actions.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has functionUrlInvocation without its actions");
+        }
+        List<UrlInvocationAction> found = new ArrayList<>();
+        for (JsonNode entry : actions) {
+            String action = JsonNodes.asText(entry.path("action"), "");
+            if (!action.startsWith("lambda:") || !entry.path("keys").isObject()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives functionUrlInvocation the action " + entry
+                        + ", which is no lambda: action with its keys");
+            }
+            Map<String, UrlKey> keys = new LinkedHashMap<>();
+            entry.path("keys").properties().forEach(key -> {
+                String member = key.getValue().path("member").isString()
+                        ? JsonNodes.asText(key.getValue().path("member"), null) : null;
+                String value = key.getValue().path("value").isString()
+                        ? JsonNodes.asText(key.getValue().path("value"), null) : null;
+                if ((member == null) == (value == null)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + action + "'s key " + key.getKey()
+                            + " " + key.getValue() + ", not one member or one value");
+                }
+                keys.put(key.getKey(), new UrlKey(member, value));
+            });
+            found.add(new UrlInvocationAction(action, Collections.unmodifiableMap(keys)));
+        }
+        return List.copyOf(found);
+    }
+
+    /** Each name a client signs or is routed under that is no namespace, with the namespace it is authorized under. */
+    private static Map<String, String> scopeNamespaces(JsonNode scopes) {
+        if (scopes.isMissingNode()) {
+            return Map.of();
+        }
+        if (!scopes.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has scopeNamespaces as something other than a map");
+        }
+        Map<String, String> found = new LinkedHashMap<>();
+        scopes.properties().forEach(scope -> {
+            String namespace = JsonNodes.asText(scope.getValue(), "");
+            if (!scope.getValue().isString() || namespace.isEmpty() || namespace.equals(scope.getKey())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + scope.getKey() + " the namespace "
+                        + scope.getValue() + ", which is not another one");
+            }
+            found.put(scope.getKey(), namespace);
+        });
+        return Map.copyOf(found);
+    }
+
+    /**
+     * The claims a web identity token names, limits and authorizes its session with; null where the file gives none.
+     */
+    private static WebIdentitySession webIdentitySession(JsonNode session) {
+        if (session.isMissingNode() || session.isObject() && session.isEmpty()) {
+            return null;
+        }
+        JsonNode name = session.path("name");
+        JsonNode duration = session.path("duration");
+        JsonNode role = session.path("role");
+        SessionNameClaim naming = new SessionNameClaim(JsonNodes.asText(name.path("claim"), ""),
+                JsonNodes.asText(name.path("member"), ""), JsonNodes.asText(name.path("refused"), ""),
+                JsonNodes.asText(name.path("invalid"), ""));
+        SessionDurationClaim limiting = new SessionDurationClaim(JsonNodes.asText(duration.path("claim"), ""),
+                JsonNodes.asText(duration.path("member"), ""), duration.path("least").asInt(0),
+                duration.path("most").asInt(0), JsonNodes.asText(duration.path("invalid"), ""));
+        if (!SESSION_CLAIM.matcher(naming.claim()).matches() || !SESSION_CLAIM.matcher(limiting.claim()).matches()
+                || naming.member().isEmpty() || naming.refused().isEmpty() || naming.invalid().isEmpty()
+                || limiting.member().isEmpty() || limiting.invalid().isEmpty()
+                || !duration.path("least").isInt() || !duration.path("most").isInt()
+                || limiting.least() <= 0 || limiting.least() >= limiting.most()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives webIdentitySession " + session
+                    + ", which is not a claim naming the session and one limiting it, each with its member and codes");
+        }
+        SessionRoleClaim authorizing = new SessionRoleClaim(JsonNodes.asText(role.path("claim"), ""),
+                JsonNodes.asText(role.path("member"), ""), JsonNodes.asText(role.path("invalid"), ""),
+                JsonNodes.asText(role.path("key"), ""), JsonNodes.asText(role.path("authorized"), ""),
+                JsonNodes.asText(role.path("unclaimed"), ""), JsonNodes.asText(role.path("delimiter"), ""));
+        if (!SESSION_CLAIM.matcher(authorizing.claim()).matches() || authorizing.member().isEmpty()
+                || authorizing.invalid().isEmpty() || !authorizing.key().startsWith("sts:")
+                || authorizing.authorized().equals(authorizing.unclaimed())
+                || !Set.of("true", "false").containsAll(List.of(authorizing.authorized(), authorizing.unclaimed()))
+                || authorizing.delimiter().length() != 1
+                || Character.isLetterOrDigit(authorizing.delimiter().charAt(0))) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives webIdentitySession " + session
+                    + ", which is not a claim authorizing the role with its member, code, key, values and delimiter");
+        }
+        return new WebIdentitySession(naming, limiting, authorizing);
+    }
+
+    /** The condition keys a web identity token's claims are read as, and the claims its audience is read from. */
+    private static WebIdentityClaims webIdentityClaims(JsonNode claims) {
+        if (claims.isMissingNode()) {
+            return new WebIdentityClaims(List.of(), List.of());
+        }
+        List<ClaimKey> keys = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (JsonNode row : claims.path("default")) {
+            String key = JsonNodes.asText(row.path("key"), "");
+            String claim = JsonNodes.asText(row.path("claim"), "");
+            String otherwise = JsonNodes.asText(row.path("otherwise"), null);
+            if (!CLAIM.matcher(key).matches() || !CLAIM.matcher(claim).matches()
+                    || otherwise != null && !CLAIM.matcher(otherwise).matches() || !seen.add(key)) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives webIdentityClaims the key " + row
+                        + ", which is not a key named once with the claim it is read from");
+            }
+            keys.add(new ClaimKey(key, claim, otherwise));
+        }
+        List<String> audience = claims.path("audience").valueStream().map(claim -> JsonNodes.asText(claim, ""))
+                .toList();
+        if (keys.isEmpty() || audience.size() != 2 || audience.stream().anyMatch(claim -> !CLAIM.matcher(claim)
+                .matches()) || audience.get(0).equals(audience.get(1))
+                || keys.stream().filter(key -> key.readsAudience(audience)).count() != 1) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives webIdentityClaims " + claims
+                    + ", which are not keys, one of them reading the two claims a token's audience is read from");
+        }
+        return new WebIdentityClaims(List.copyOf(keys), audience);
     }
 
     /** Each namespace's operations' members returned only with an action, keyed {@code <namespace>:<Operation>}. */
@@ -284,7 +675,7 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<ReturnedOnlyIf> gated = new ArrayList<>();
             for (JsonNode gate : operation.getValue()) {
-                String member = gate.path("member").asText("");
+                String member = JsonNodes.asText(gate.path("member"), "");
                 if (member.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a response member returned only with an action naming none");
@@ -303,7 +694,7 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<PerEntry> needed = new ArrayList<>();
             for (JsonNode each : operation.getValue()) {
-                String type = each.path("type").asText("");
+                String type = JsonNodes.asText(each.path("type"), "");
                 if (type.isEmpty()) {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " an action on each entry naming no resource type");
@@ -321,11 +712,21 @@ public final class IamAuthorizedActions {
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             List<Companion> needed = new ArrayList<>();
             for (JsonNode companion : operation.getValue()) {
-                String member = companion.path("member").asText(null);
-                String attribute = companion.path("attribute").asText(null);
-                String claim = companion.path("claim").asText(null);
-                String key = companion.path("key").asText(null);
-                String carried = companion.path("carried").asText(null);
+                String member = JsonNodes.asText(companion.path("member"), null);
+                String attribute = JsonNodes.asText(companion.path("attribute"), null);
+                String claim = JsonNodes.asText(companion.path("claim"), null);
+                String key = JsonNodes.asText(companion.path("key"), null);
+                String carried = JsonNodes.asText(companion.path("carried"), null);
+                boolean always = JsonNodes.asBoolean(companion.path("always"), false);
+                if (always) {
+                    if (member != null || attribute != null || claim != null || key != null || carried != null) {
+                        throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                                + operation.getKey() + " a companion every request needs that also names a source");
+                    }
+                    needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
+                            null, null, null, null, null, false, true, List.of()));
+                    continue;
+                }
                 boolean fromMember = member != null && attribute == null && claim == null;
                 boolean fromProvider = member == null && key != null && (attribute == null) != (claim == null);
                 // A value an identity provider sets is always carried into the session; one a request member sets
@@ -337,7 +738,7 @@ public final class IamAuthorizedActions {
                 }
                 needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
                         member, attribute, claim, key, carried,
-                        companion.path("callerPolicyWhenChained").asBoolean(false)));
+                        JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false, List.of()));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));
@@ -359,11 +760,11 @@ public final class IamAuthorizedActions {
         Map<String, Versioned> found = new LinkedHashMap<>();
         namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
             JsonNode choice = operation.getValue();
-            if (!choice.path("parameter").isTextual() || choice.path("parameter").asText().isEmpty()) {
+            if (!choice.path("parameter").isString() || JsonNodes.asText(choice.path("parameter")).isEmpty()) {
                 throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                         + operation.getKey() + " a version choice naming no parameter");
             }
-            found.put(namespace.getKey() + ":" + operation.getKey(), new Versioned(choice.path("parameter").asText(),
+            found.put(namespace.getKey() + ":" + operation.getKey(), new Versioned(JsonNodes.asText(choice.path("parameter")),
                     actionOf(namespace.getKey(), operation.getKey(), choice.path("without")),
                     actionOf(namespace.getKey(), operation.getKey(), choice.path("with"))));
         }));
@@ -386,7 +787,7 @@ public final class IamAuthorizedActions {
 
     /** The action a value names, refused unless it is one of the namespace's. */
     private static String actionOf(String namespace, String operation, JsonNode value) {
-        String action = value.asText("");
+        String action = JsonNodes.asText(value, "");
         if (!action.startsWith(namespace + ":") || action.length() == namespace.length() + 1) {
             throw new IllegalStateException(RESOURCE_NAME + " maps " + namespace + ":" + operation + " to " + value
                     + ", which is not an action of " + namespace);
@@ -406,11 +807,11 @@ public final class IamAuthorizedActions {
                         + scope.getKey() + " as something other than a list");
             }
             scope.getValue().forEach(operation -> {
-                if (!operation.isTextual() || operation.textValue().isBlank()) {
+                if (!operation.isString() || operation.stringValue(null).isBlank()) {
                     throw new IllegalStateException(RESOURCE_NAME + " lists " + operation + " among "
                             + scope.getKey() + "'s operations authorized by method");
                 }
-                operations.add(scope.getKey() + ":" + operation.textValue());
+                operations.add(scope.getKey() + ":" + operation.stringValue(null));
             });
         });
         return Set.copyOf(operations);
@@ -428,11 +829,11 @@ public final class IamAuthorizedActions {
                         + scope.getKey() + " as something other than a list");
             }
             scope.getValue().forEach(action -> {
-                if (!action.isTextual() || action.textValue().isBlank()) {
+                if (!action.isString() || action.stringValue(null).isBlank()) {
                     throw new IllegalStateException(RESOURCE_NAME + " lists " + action + " among "
                             + scope.getKey() + "'s actions without resource types");
                 }
-                actions.add((scope.getKey() + ":" + action.textValue()).toLowerCase(Locale.ROOT));
+                actions.add((scope.getKey() + ":" + action.stringValue(null)).toLowerCase(Locale.ROOT));
             });
         });
         return Set.copyOf(actions);

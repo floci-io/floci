@@ -1,7 +1,6 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cognito.CognitoCustomDomainFixtures.SignedInUser;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -14,6 +13,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -45,7 +46,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CognitoOAuthTokenIntegrationTest {
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final String REVOKE = "/cognito-idp/oauth2/revoke";
     private static final String INVALID_GRANT = "{\"error\":\"invalid_grant\"}";
 
@@ -68,7 +69,7 @@ class CognitoOAuthTokenIntegrationTest {
                   "PoolName": "OAuthPool"
                 }
                 """);
-        poolId = poolResponse.path("UserPool").path("Id").asText();
+        poolId = poolResponse.path("UserPool").path("Id").asString();
 
         JsonNode clientResponse = cognitoJson("CreateUserPoolClient", """
                 {
@@ -76,7 +77,7 @@ class CognitoOAuthTokenIntegrationTest {
                   "ClientName": "oauth-client"
                 }
                 """.formatted(poolId));
-        clientId = clientResponse.path("UserPoolClient").path("ClientId").asText();
+        clientId = clientResponse.path("UserPoolClient").path("ClientId").asString();
 
         JsonNode confidentialClientResponse = cognitoJson("CreateUserPoolClient", """
                 {
@@ -88,8 +89,8 @@ class CognitoOAuthTokenIntegrationTest {
                   "AllowedOAuthScopes": ["notes/read", "notes/write"]
                 }
                 """.formatted(poolId));
-        confidentialClientId = confidentialClientResponse.path("UserPoolClient").path("ClientId").asText();
-        confidentialClientSecret = confidentialClientResponse.path("UserPoolClient").path("ClientSecret").asText();
+        confidentialClientId = confidentialClientResponse.path("UserPoolClient").path("ClientId").asString();
+        confidentialClientSecret = confidentialClientResponse.path("UserPoolClient").path("ClientSecret").asString();
 
         JsonNode limitedClientResponse = cognitoJson("CreateUserPoolClient", """
                 {
@@ -101,7 +102,7 @@ class CognitoOAuthTokenIntegrationTest {
                   "AllowedOAuthScopes": ["notes/read"]
                 }
                 """.formatted(poolId));
-        limitedClientId = limitedClientResponse.path("UserPoolClient").path("ClientId").asText();
+        limitedClientId = limitedClientResponse.path("UserPoolClient").path("ClientId").asString();
 
         JsonNode resourceServerResponse = cognitoJson("CreateResourceServer", """
                 {
@@ -134,12 +135,12 @@ class CognitoOAuthTokenIntegrationTest {
                 }
                 """.formatted(poolId, confidentialClientId));
 
-        assertEquals(confidentialClientId, response.path("UserPoolClient").path("ClientId").asText());
-        assertEquals(confidentialClientSecret, response.path("UserPoolClient").path("ClientSecret").asText());
+        assertEquals(confidentialClientId, response.path("UserPoolClient").path("ClientId").asString());
+        assertEquals(confidentialClientSecret, response.path("UserPoolClient").path("ClientSecret").asString());
         assertTrue(response.path("UserPoolClient").path("GenerateSecret").asBoolean());
         assertTrue(response.path("UserPoolClient").path("AllowedOAuthFlowsUserPoolClient").asBoolean());
         assertEquals("client_credentials",
-                response.path("UserPoolClient").path("AllowedOAuthFlows").get(0).asText());
+                response.path("UserPoolClient").path("AllowedOAuthFlows").get(0).asString());
     }
 
     @Test
@@ -173,14 +174,14 @@ class CognitoOAuthTokenIntegrationTest {
                 """.formatted(poolId));
 
         JsonNode resourceServer = updateResponse.path("ResourceServer");
-        assertEquals("notes", resourceServer.path("Identifier").asText());
-        assertEquals("Notes API v2", resourceServer.path("Name").asText());
+        assertEquals("notes", resourceServer.path("Identifier").asString());
+        assertEquals("Notes API v2", resourceServer.path("Name").asString());
         assertEquals(creationDate, resourceServer.path("CreationDate").asLong());
         assertTrue(resourceServer.path("LastModifiedDate").asLong() >= previousLastModifiedDate);
-        assertEquals("read", resourceServer.path("Scopes").get(0).path("ScopeName").asText());
-        assertEquals("Read notes v2", resourceServer.path("Scopes").get(0).path("ScopeDescription").asText());
-        assertEquals("write", resourceServer.path("Scopes").get(1).path("ScopeName").asText());
-        assertEquals("Write notes v2", resourceServer.path("Scopes").get(1).path("ScopeDescription").asText());
+        assertEquals("read", resourceServer.path("Scopes").get(0).path("ScopeName").asString());
+        assertEquals("Read notes v2", resourceServer.path("Scopes").get(0).path("ScopeDescription").asString());
+        assertEquals("write", resourceServer.path("Scopes").get(1).path("ScopeName").asString());
+        assertEquals("Write notes v2", resourceServer.path("Scopes").get(1).path("ScopeDescription").asString());
 
         JsonNode described = cognitoJson("DescribeResourceServer", """
                 {
@@ -188,8 +189,8 @@ class CognitoOAuthTokenIntegrationTest {
                   "Identifier": "notes"
                 }
                 """.formatted(poolId));
-        assertEquals("Notes API v2", described.path("ResourceServer").path("Name").asText());
-        assertEquals("write", described.path("ResourceServer").path("Scopes").get(1).path("ScopeName").asText());
+        assertEquals("Notes API v2", described.path("ResourceServer").path("Name").asString());
+        assertEquals("write", described.path("ResourceServer").path("Scopes").get(1).path("ScopeName").asString());
     }
 
     @Test
@@ -252,8 +253,8 @@ class CognitoOAuthTokenIntegrationTest {
                 .body("token_type", equalTo("Bearer"));
 
         JsonNode payload = decodeJwtPayload(response.jsonPath().getString("access_token"));
-        assertEquals(confidentialClientId, payload.path("client_id").asText());
-        assertEquals("http://localhost:4566/" + poolId, payload.path("iss").asText());
+        assertEquals(confidentialClientId, payload.path("client_id").asString());
+        assertEquals("http://localhost:4566/" + poolId, payload.path("iss").asString());
     }
 
     @Test
@@ -272,8 +273,8 @@ class CognitoOAuthTokenIntegrationTest {
         response.then().statusCode(200);
 
         JsonNode payload = decodeJwtPayload(response.jsonPath().getString("access_token"));
-        assertEquals("notes/read notes/write", payload.path("scope").asText());
-        assertEquals(confidentialClientId, payload.path("client_id").asText());
+        assertEquals("notes/read notes/write", payload.path("scope").asString());
+        assertEquals(confidentialClientId, payload.path("client_id").asString());
     }
 
     @Test
@@ -291,7 +292,7 @@ class CognitoOAuthTokenIntegrationTest {
         response.then().statusCode(200);
 
         JsonNode payload = decodeJwtPayload(response.jsonPath().getString("access_token"));
-        assertEquals("notes/read notes/write", payload.path("scope").asText());
+        assertEquals("notes/read notes/write", payload.path("scope").asString());
     }
 
     @Test
@@ -455,8 +456,8 @@ class CognitoOAuthTokenIntegrationTest {
 
         String accessToken = tokenResponse.jsonPath().getString("access_token");
         JsonNode header = decodeJwtHeader(accessToken);
-        assertEquals("RS256", header.path("alg").asText());
-        assertEquals(poolId, header.path("kid").asText());
+        assertEquals("RS256", header.path("alg").asString());
+        assertEquals(poolId, header.path("kid").asString());
 
         String jwksResponse = given()
         .when()
@@ -469,10 +470,10 @@ class CognitoOAuthTokenIntegrationTest {
         JsonNode jwks = OBJECT_MAPPER.readTree(jwksResponse);
         JsonNode key = jwks.path("keys").get(0);
         assertNotNull(key);
-        assertEquals("RSA", key.path("kty").asText());
-        assertEquals("RS256", key.path("alg").asText());
-        assertEquals("sig", key.path("use").asText());
-        assertEquals(poolId, key.path("kid").asText());
+        assertEquals("RSA", key.path("kty").asString());
+        assertEquals("RS256", key.path("alg").asString());
+        assertEquals("sig", key.path("use").asString());
+        assertEquals(poolId, key.path("kid").asString());
         assertTrue(key.hasNonNull("n"));
         assertTrue(key.hasNonNull("e"));
         assertTrue(verifyJwtSignature(accessToken, key));
@@ -492,9 +493,9 @@ class CognitoOAuthTokenIntegrationTest {
         JsonNode document = OBJECT_MAPPER.readTree(openIdResponse);
         assertEquals(
                 "http://localhost:4566/cognito-idp/oauth2/token",
-                document.path("token_endpoint").asText());
-        assertEquals("client_credentials", document.path("grant_types_supported").get(0).asText());
-        assertEquals("client_secret_basic", document.path("token_endpoint_auth_methods_supported").get(0).asText());
+                document.path("token_endpoint").asString());
+        assertEquals("client_credentials", document.path("grant_types_supported").get(0).asString());
+        assertEquals("client_secret_basic", document.path("token_endpoint_auth_methods_supported").get(0).asString());
     }
 
     /**
@@ -569,7 +570,7 @@ class CognitoOAuthTokenIntegrationTest {
         SignedInUser user = signIn(poolId);
         String otherClientId = cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId": "%s", "ClientName": "other-public-client"}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
 
         assertInvalidClient(revoke(user.refreshToken(), otherClientId));
         refresh(user).then().statusCode(200);
@@ -638,7 +639,7 @@ class CognitoOAuthTokenIntegrationTest {
     void revokeIsInvalidRequestWhenTheClientDisablesRevocation() throws Exception {
         String disabledClientId = cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId": "%s", "ClientName": "revocation-disabled-client", "EnableTokenRevocation": false}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
 
         assertInvalidRequest(revoke("any-token", disabledClientId), "Unsupported operation");
     }
@@ -647,7 +648,7 @@ class CognitoOAuthTokenIntegrationTest {
     private static SignedInUser signInAgain(SignedInUser user) throws Exception {
         String username = cognitoJson("GetUser", """
                 {"AccessToken": "%s"}
-                """.formatted(user.accessToken())).path("Username").asText();
+                """.formatted(user.accessToken())).path("Username").asString();
         JsonNode tokens = cognitoJson("InitiateAuth", """
                 {
                   "ClientId": "%s",
@@ -655,8 +656,8 @@ class CognitoOAuthTokenIntegrationTest {
                   "AuthParameters": {"USERNAME": "%s", "PASSWORD": "%s"}
                 }
                 """.formatted(user.clientId(), username, PASSWORD)).path("AuthenticationResult");
-        return new SignedInUser(user.clientId(), tokens.path("AccessToken").asText(),
-                tokens.path("RefreshToken").asText());
+        return new SignedInUser(user.clientId(), tokens.path("AccessToken").asString(),
+                tokens.path("RefreshToken").asString());
     }
 
     /**
@@ -680,12 +681,12 @@ class CognitoOAuthTokenIntegrationTest {
         assertEquals(Set.of("access_token", "id_token", "expires_in", "token_type"), fieldNames(response));
         JsonNode signedIn = decodeJwtPayload(user.accessToken());
         JsonNode refreshed = decodeJwtPayload(response.path("access_token"));
-        assertEquals("aws.cognito.signin.user.admin", refreshed.path("scope").asText());
-        assertNotEquals(signedIn.path("jti").asText(), refreshed.path("jti").asText());
-        assertEquals(signedIn.path("origin_jti").asText(), refreshed.path("origin_jti").asText());
+        assertEquals("aws.cognito.signin.user.admin", refreshed.path("scope").asString());
+        assertNotEquals(signedIn.path("jti").asString(), refreshed.path("jti").asString());
+        assertEquals(signedIn.path("origin_jti").asString(), refreshed.path("origin_jti").asString());
         assertEquals(signedIn.path("auth_time").asLong(), refreshed.path("auth_time").asLong());
         assertTrue(refreshed.path("iat").asLong() >= signedIn.path("iat").asLong());
-        assertEquals(user.clientId(), decodeJwtPayload(response.path("id_token")).path("aud").asText());
+        assertEquals(user.clientId(), decodeJwtPayload(response.path("id_token")).path("aud").asString());
         getUser(response.path("access_token")).then().statusCode(200);
     }
 
@@ -783,8 +784,8 @@ class CognitoOAuthTokenIntegrationTest {
                 {"UserPoolId": "%s", "ClientName": "confidential-refresh-client", "GenerateSecret": true,
                  "ExplicitAuthFlows": ["ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]}
                 """.formatted(poolId)).path("UserPoolClient");
-        String confidentialId = created.path("ClientId").asText();
-        String secret = created.path("ClientSecret").asText();
+        String confidentialId = created.path("ClientId").asString();
+        String secret = created.path("ClientSecret").asString();
         String refreshToken = confidentialRefreshToken(confidentialId, secret);
         String publicClientId = signIn(poolId).clientId();
         String invalidSecret = "{\"error\":\"invalid_client\",\"error_description\":\"invalid_client_secret\"}";
@@ -797,7 +798,7 @@ class CognitoOAuthTokenIntegrationTest {
         refreshWithBasic(basic(confidentialId, secret), confidentialId, refreshToken).then().statusCode(200);
         Response basicWins = refreshWithBasic(basic(confidentialId, secret), publicClientId, refreshToken);
         basicWins.then().statusCode(200);
-        assertEquals(confidentialId, decodeJwtPayload(basicWins.path("access_token")).path("client_id").asText());
+        assertEquals(confidentialId, decodeJwtPayload(basicWins.path("access_token")).path("client_id").asString());
     }
 
     /**
@@ -810,7 +811,7 @@ class CognitoOAuthTokenIntegrationTest {
         String passwordOnlyClient = cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId": "%s", "ClientName": "password-only-client",
                  "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         String username = "password-only-" + System.nanoTime();
         cognitoAction("AdminCreateUser", """
                 {"UserPoolId": "%s", "Username": "%s"}
@@ -822,7 +823,7 @@ class CognitoOAuthTokenIntegrationTest {
                 {"ClientId": "%s", "AuthFlow": "USER_PASSWORD_AUTH",
                  "AuthParameters": {"USERNAME": "%s", "PASSWORD": "%s"}}
                 """.formatted(passwordOnlyClient, username, PASSWORD))
-                .path("AuthenticationResult").path("RefreshToken").asText();
+                .path("AuthenticationResult").path("RefreshToken").asString();
 
         Response response = refreshGrant(null, passwordOnlyClient, refreshToken);
 
@@ -861,7 +862,7 @@ class CognitoOAuthTokenIntegrationTest {
 
         response.then().statusCode(200);
         JsonNode payload = decodeJwtPayload(response.jsonPath().getString("access_token"));
-        assertEquals(confidentialClientId, payload.path("client_id").asText());
+        assertEquals(confidentialClientId, payload.path("client_id").asString());
     }
 
     @Test
@@ -900,6 +901,76 @@ class CognitoOAuthTokenIntegrationTest {
                 .body("error", equalTo("invalid_request"));
     }
 
+    /**
+     * AWS reads both OAuth 2.0 endpoints from the query string when the body does not carry the
+     * parameter, which is how a client that posts an empty body sends a grant. A bogus refresh token
+     * answering invalid_grant, rather than invalid_request, is what shows the grant was parsed.
+     */
+    @Test
+    @Order(44)
+    void tokenAndRevokeReadTheirParametersFromTheQueryString() throws Exception {
+        SignedInUser user = signIn(poolId);
+
+        given()
+                .queryParam("grant_type", "refresh_token")
+                .queryParam("client_id", user.clientId())
+                .queryParam("refresh_token", "not-a-refresh-token")
+        .when()
+                .post("/cognito-idp/oauth2/token")
+        .then()
+                .statusCode(400)
+                .body(equalTo(INVALID_GRANT));
+
+        given()
+                .queryParam("client_id", user.clientId())
+                .queryParam("token", "not-a-token")
+        .when()
+                .post(REVOKE)
+        .then()
+                .statusCode(200);
+
+        given()
+                .queryParam("grant_type", "refresh_token")
+                .queryParam("client_id", user.clientId())
+                .queryParam("refresh_token", user.refreshToken())
+        .when()
+                .post("/cognito-idp/oauth2/token")
+        .then()
+                .statusCode(200)
+                .body("token_type", equalTo("Bearer"));
+    }
+
+    /**
+     * AWS merges the body and the query string, and a parameter present in both takes its body value.
+     * A valid grant spread across the two sources is what proves the merge: reading only one source
+     * would answer invalid_request, and letting the query win would refuse a token the body names.
+     */
+    @Test
+    @Order(45)
+    void tokenParametersMergeAcrossBodyAndQueryWithTheBodyWinning() throws Exception {
+        SignedInUser user = signIn(poolId);
+
+        given()
+            .formParam("grant_type", "refresh_token")
+            .formParam("client_id", user.clientId())
+            .queryParam("refresh_token", user.refreshToken())
+        .when()
+            .post("/cognito-idp/oauth2/token")
+        .then()
+            .statusCode(200)
+            .body("token_type", equalTo("Bearer"));
+
+        given()
+            .formParam("grant_type", "refresh_token")
+            .formParam("client_id", user.clientId())
+            .formParam("refresh_token", user.refreshToken())
+            .queryParam("refresh_token", "not-a-refresh-token")
+        .when()
+            .post("/cognito-idp/oauth2/token")
+        .then()
+            .statusCode(200)
+            .body("token_type", equalTo("Bearer"));
+    }
     private static String confidentialRefreshToken(String confidentialId, String secret) throws Exception {
         String username = "confidential-" + System.nanoTime();
         cognitoAction("AdminCreateUser", """
@@ -913,7 +984,7 @@ class CognitoOAuthTokenIntegrationTest {
                 {"UserPoolId": "%s", "ClientId": "%s", "AuthFlow": "ADMIN_USER_PASSWORD_AUTH",
                  "AuthParameters": {"USERNAME": "%s", "PASSWORD": "%s", "SECRET_HASH": "%s"}}
                 """.formatted(poolId, confidentialId, username, PASSWORD, secretHash))
-                .path("AuthenticationResult").path("RefreshToken").asText();
+                .path("AuthenticationResult").path("RefreshToken").asString();
     }
 
     private static Response refreshWithBodySecret(String clientId, String clientSecret, String refreshToken) {
@@ -945,7 +1016,7 @@ class CognitoOAuthTokenIntegrationTest {
 
     private static Set<String> fieldNames(Response response) throws Exception {
         Set<String> names = new HashSet<>();
-        OBJECT_MAPPER.readTree(response.asString()).fieldNames().forEachRemaining(names::add);
+        OBJECT_MAPPER.readTree(response.asString()).propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 
@@ -1004,8 +1075,8 @@ class CognitoOAuthTokenIntegrationTest {
         String[] parts = token.split("\\.");
         assertEquals(3, parts.length);
 
-        BigInteger modulus = new BigInteger(1, Base64.getUrlDecoder().decode(padBase64(jwk.path("n").asText())));
-        BigInteger exponent = new BigInteger(1, Base64.getUrlDecoder().decode(padBase64(jwk.path("e").asText())));
+        BigInteger modulus = new BigInteger(1, Base64.getUrlDecoder().decode(padBase64(jwk.path("n").asString())));
+        BigInteger exponent = new BigInteger(1, Base64.getUrlDecoder().decode(padBase64(jwk.path("e").asString())));
         RSAPublicKeySpec keySpec = new RSAPublicKeySpec(modulus, exponent);
         PublicKey publicKey = KeyFactory.getInstance("RSA").generatePublic(keySpec);
 

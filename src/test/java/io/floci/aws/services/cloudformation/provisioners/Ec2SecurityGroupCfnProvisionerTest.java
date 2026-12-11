@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.IpPermission;
@@ -13,6 +11,8 @@ import io.floci.aws.services.ec2.model.Tag;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -50,7 +50,7 @@ class Ec2SecurityGroupCfnProvisionerTest {
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final Ec2SecurityGroupCfnProvisioner provisioner = new Ec2SecurityGroupCfnProvisioner(ec2);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void createPublishesGroupIdIdAndVpcId() throws Exception {
@@ -292,8 +292,8 @@ class Ec2SecurityGroupCfnProvisionerTest {
         provisioner.provision(r, props(untagged), ctx("sg-1"));
         assertEquals("[]", r.getAttributes().get(Ec2SecurityGroupCfnProvisioner.TAG_KEYS_ATTR));
 
-        // An Fn::If over the next update's conditions can make the previous Tags resolve to a key
-        // that deployment never wrote; the recorded empty set keeps it from being removed.
+        // The recorded empty set wins over whatever the previous Tags resolve to now, so a key that
+        // deployment never wrote is not removed.
         provisioner.provision(r, props(untagged), ctx("sg-1", props("""
                 {"GroupName": "web", "GroupDescription": "web tier", "VpcId": "vpc-1",
                  "Tags": [{"Key": "external", "Value": "x"}]}
@@ -545,14 +545,8 @@ class Ec2SecurityGroupCfnProvisionerTest {
     }
 
     private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
-        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(inv -> {
-            JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
-        });
-        when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId,
-                event -> {}, priorProperties);
+        return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "000000000000", "my-stack",
+                priorPhysicalId, event -> {}, priorProperties);
     }
 
     private JsonNode props(String json) throws Exception {

@@ -1,8 +1,7 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
@@ -18,10 +17,13 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -54,6 +56,9 @@ class IamPassRoleEnforcementIntegrationTest {
     private static final String LAMBDA = "lambda.amazonaws.com";
     private static final String SCHEDULER = "scheduler.amazonaws.com";
     private static final String PIPES = "pipes.amazonaws.com";
+    private static final String FIS = "fis.amazonaws.com";
+    private static final String MALWARE_PROTECTION_PLAN = "malware-protection-plan.guardduty.amazonaws.com";
+    private static final String CLOUDFRONT = "cloudfront.amazonaws.com";
     private static final String AUTOSCALING = "autoscaling.amazonaws.com";
     private static final String REDSHIFT = "redshift.amazonaws.com";
     private static final String REDSHIFT_SERVERLESS = "redshift-serverless.amazonaws.com";
@@ -63,7 +68,7 @@ class IamPassRoleEnforcementIntegrationTest {
     private static final String SERVICE_CATALOG = "servicecatalog.amazonaws.com";
     private static final String SERVICE_LINKED_ROLES =
             "arn:aws:iam::" + ACCOUNT + ":role/aws-service-role/autoscaling.amazonaws.com/";
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
 
     @TestHTTPResource("/")
     static URI baseUri;
@@ -251,6 +256,73 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void anMwaaEnvironmentNeedsPassRoleOnItsExecutionRoleForMwaa() {
+        // The Service Reference passes CreateEnvironment's and UpdateEnvironment's ExecutionRoleArn to MWAA alone.
+        String role = role("mwaa-execution");
+        String other = role("mwaa-execution-update");
+        User user = user("passrole-mwaa");
+        String name = "passrole-mwaa-" + suffix();
+        String environment = """
+                {"ExecutionRoleArn":"%s","SourceBucketArn":"arn:aws:s3:::passrole-mwaa","DagS3Path":"dags",
+                 "NetworkConfiguration":{"SubnetIds":["subnet-1","subnet-2"],"SecurityGroupIds":["sg-1"]}}"""
+                .formatted(role);
+        String create = allow("airflow:CreateEnvironment", "*");
+
+        user.policy(create);
+        denied(user.rest("airflow").body(environment).put("/environments/" + name).then());
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("airflow").body(environment).put("/environments/" + name).then());
+        user.policy(create + "," + passRole(role, "airflow.amazonaws.com"));
+        user.rest("airflow").body(environment).put("/environments/" + name).then().statusCode(200);
+        cleanup.register(() -> admin("airflow").delete("/environments/" + name));
+
+        String update = allow("airflow:UpdateEnvironment", "*");
+        String patch = "{\"ExecutionRoleArn\":\"" + other + "\"}";
+        user.policy(update + "," + passRole(role, "airflow.amazonaws.com"));
+        denied(user.rest("airflow").body(patch).patch("/environments/" + name).then());
+        user.policy(update + "," + passRole(other, "airflow.amazonaws.com"));
+        user.rest("airflow").body(patch).patch("/environments/" + name).then().statusCode(200);
+    }
+
+    @Test
+    void appConfigNeedsPassRoleOnTheRolesAProfileOrAnEnvironmentNamesForAppConfig() {
+        // The Service Reference passes a configuration profile's RetrievalRoleArn and each environment monitor's
+        // AlarmRoleArn to AppConfig, and the role is no resource of the operation: a grant on the application is enough.
+        // Floci serves no extension, whose actions' roles PassedRolesTest reads.
+        String role = role("appconfig-retrieval");
+        User user = user("passrole-appconfig");
+        String application = admin("appconfig").contentType("application/json")
+                .body("{\"Name\":\"passrole-app-" + suffix() + "\"}")
+                .post("/applications").then().statusCode(201).extract().path("Id");
+        cleanup.register(() -> admin("appconfig").delete("/applications/" + application));
+        String applicationArn = "arn:aws:appconfig:us-east-1:" + ACCOUNT + ":application/" + application;
+        String profiles = "/applications/" + application + "/configurationprofiles";
+        String profile = "{\"Name\":\"passrole-profile\",\"LocationUri\":\"hosted\",\"RetrievalRoleArn\":\"" + role
+                + "\"}";
+        String createProfile = allow("appconfig:CreateConfigurationProfile", applicationArn);
+
+        user.policy(createProfile);
+        denied(user.rest("appconfig").body(profile).post(profiles).then());
+        user.policy(createProfile + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("appconfig").body(profile).post(profiles).then());
+        user.policy(createProfile + "," + passRole(role, "appconfig.amazonaws.com"));
+        String profileId = user.rest("appconfig").body(profile).post(profiles).then().statusCode(201)
+                .extract().path("Id");
+        cleanup.register(() -> admin("appconfig").delete(profiles + "/" + profileId));
+
+        String environments = "/applications/" + application + "/environments";
+        String environment = "{\"Name\":\"passrole-environment\",\"Monitors\":[{\"AlarmArn\":"
+                + "\"arn:aws:cloudwatch:us-east-1:" + ACCOUNT + ":alarm:passrole\",\"AlarmRoleArn\":\"" + role + "\"}]}";
+        String createEnvironment = allow("appconfig:CreateEnvironment", applicationArn);
+        user.policy(createEnvironment);
+        denied(user.rest("appconfig").body(environment).post(environments).then());
+        user.policy(createEnvironment + "," + passRole(role, "appconfig.amazonaws.com"));
+        String environmentId = user.rest("appconfig").body(environment).post(environments).then().statusCode(201)
+                .extract().path("Id");
+        cleanup.register(() -> admin("appconfig").delete(environments + "/" + environmentId));
+    }
+
+    @Test
     void apiGatewayNeedsPassRoleOnTheRolesAnIntegrationAnUpdateOrAnImportNames() {
         // API Gateway is authorized by HTTP method, and its roles are checked for the operation its route resolves:
         // PutIntegration's credentials, the role an UpdateIntegration's patch operation sets, and an imported
@@ -316,7 +388,7 @@ class IamPassRoleEnforcementIntegrationTest {
                  "x-amazon-apigateway-integration":{"type":"aws_proxy","httpMethod":"POST","payloadFormatVersion":"1.0",
                  "credentials":"%s","uri":"arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/x/invocations"}}}}}"""
                 .formatted(role);
-        String importApi = new ObjectMapper().createObjectNode().put("Body", definition).toString();
+        String importApi = JacksonConfig.jsonMapper().createObjectNode().put("Body", definition).toString();
         User user = user("passrole-apigw-v2");
 
         user.policy(allow("apigateway:*", "*"));
@@ -633,7 +705,7 @@ class IamPassRoleEnforcementIntegrationTest {
         user.policy(allow("states:CreateStateMachine", "*"));
         deniedJson(user.states("CreateStateMachine").body(body).post("/").then());
         // A Smithy RPC v2 CBOR call names the role in the same member.
-        byte[] cbor = CBOR_MAPPER.writeValueAsBytes(new ObjectMapper().readTree(body));
+        byte[] cbor = CBOR_MAPPER.writeValueAsBytes(JacksonConfig.jsonMapper().readTree(body));
         assertPassRoleDenied(user.cbor("states").body(cbor)
                 .post("/service/AWSStepFunctions/operation/CreateStateMachine"));
         // A gzip-encoded body, which the CBOR endpoint decompresses before it runs the request.
@@ -730,6 +802,255 @@ class IamPassRoleEnforcementIntegrationTest {
         denied(user.rest("pipes").body(update).put(path).then());
         user.policy(allow("pipes:UpdatePipe", arn) + "," + passRole(other, PIPES));
         user.rest("pipes").body(update).put(path).then().statusCode(200);
+    }
+
+    @Test
+    void anFisExperimentTemplateNeedsPassRoleOnItsRoleForFis() {
+        String role = role("fis");
+        String other = role("fis-other");
+        User user = user("passrole-fis");
+        String create = """
+                {"clientToken":"%s","description":"passrole","roleArn":"%s","stopConditions":[{"source":"none"}],
+                 "targets":{},"actions":{"wait":{"actionId":"aws:fis:wait","parameters":{"duration":"PT1M"}}}}"""
+                .formatted(suffix(), role);
+
+        user.policy(allow("fis:CreateExperimentTemplate", "*"));
+        denied(user.rest("fis").body(create).post("/experimentTemplates").then());
+        user.policy(allow("fis:CreateExperimentTemplate", "*") + "," + passRole(role, FIS));
+        String id = user.rest("fis").body(create).post("/experimentTemplates").then().statusCode(200)
+                .extract().path("experimentTemplate.id");
+        cleanup.register(() -> admin("fis").delete("/experimentTemplates/" + id));
+
+        String update = "{\"roleArn\":\"" + other + "\"}";
+        user.policy(allow("fis:UpdateExperimentTemplate", "*") + "," + passRole(role, FIS));
+        denied(user.rest("fis").body(update).patch("/experimentTemplates/" + id).then());
+        user.policy(allow("fis:UpdateExperimentTemplate", "*") + "," + passRole(other, FIS));
+        user.rest("fis").body(update).patch("/experimentTemplates/" + id).then().statusCode(200);
+    }
+
+    @Test
+    void anElasticsearchDomainNeedsPassRoleOnItsCognitoRoleButNotOnItsSamlMasterBackendRole() {
+        // The Service Reference passes CreateElasticsearchDomain's role to OpenSearch Service alone. Its SAML master
+        // backend role is the identity provider's group the master user is mapped to, so no role is passed for it,
+        // even one written as a role's ARN.
+        String role = role("es-cognito");
+        String backend = role("es-saml-backend");
+        User user = user("passrole-es");
+        String name = "passrole-es-" + suffix();
+        String domain = """
+                {"DomainName":"%s","ElasticsearchVersion":"7.10",
+                 "CognitoOptions":{"Enabled":true,"UserPoolId":"us-east-1_passrole","IdentityPoolId":
+                  "us-east-1:00000000-0000-0000-0000-000000000000","RoleArn":"%s"},
+                 "AdvancedSecurityOptions":{"Enabled":true,"InternalUserDatabaseEnabled":false,
+                  "SAMLOptions":{"Enabled":true,"MasterBackendRole":"%s"}}}""".formatted(name, role, backend);
+        String create = allow("es:CreateElasticsearchDomain", "*");
+
+        user.policy(create);
+        denied(user.rest("es").body(domain).post("/2015-01-01/es/domain").then());
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("es").body(domain).post("/2015-01-01/es/domain").then());
+        user.policy(create + "," + passRole(role, "es.amazonaws.com"));
+        user.rest("es").body(domain).post("/2015-01-01/es/domain").then().statusCode(200);
+        cleanup.register(() -> admin("es").delete("/2015-01-01/es/domain/" + name));
+    }
+
+    @Test
+    void anOpenSearchDomainNeedsPassRoleOnItsCognitoRoleForOpenSearchService() {
+        // The Service Reference lists the opensearch client's CreateDomain in an opensearch document of its own, while
+        // the client signs as es: the request is authorized as es:CreateDomain, and its role passed to OpenSearch
+        // Service.
+        String role = role("os-cognito");
+        User user = user("passrole-os");
+        String name = "passrole-os-" + suffix();
+        String domain = """
+                {"DomainName":"%s",
+                 "CognitoOptions":{"Enabled":true,"UserPoolId":"us-east-1_passrole","IdentityPoolId":
+                  "us-east-1:00000000-0000-0000-0000-000000000000","RoleArn":"%s"}}""".formatted(name, role);
+        String create = allow("es:CreateDomain", "*");
+
+        user.policy(create);
+        denied(user.rest("es").body(domain).post("/2021-01-01/opensearch/domain").then());
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("es").body(domain).post("/2021-01-01/opensearch/domain").then());
+        user.policy(create + "," + passRole(role, "es.amazonaws.com"));
+        user.rest("es").body(domain).post("/2021-01-01/opensearch/domain").then().statusCode(200);
+        cleanup.register(() -> admin("es").delete("/2021-01-01/opensearch/domain/" + name));
+    }
+
+    @Test
+    void aQuickSightDataSourceNeedsPassRoleOnlyOnTheRoleItsOwnParametersGiveIt() {
+        // An Athena data source's role is passed to QuickSight. The consumer account role is one QuickSight assumes
+        // through it, and the roles of the credentials' alternate parameters are an allow list the request's own
+        // parameters are compared with, so neither is passed. A Snowflake data source's DatabaseAccessControlRole is
+        // a role of the database, whose default the database takes when the request names none, so no role is passed
+        // for it either, even one written as a role's ARN.
+        String role = role("qs-athena");
+        String consumer = role("qs-consumer");
+        String alternate = role("qs-alternate");
+        String database = role("qs-snowflake");
+        User user = user("passrole-qs");
+        String path = "/accounts/" + ACCOUNT + "/data-sources";
+        String athenaId = "passrole-qs-" + suffix();
+        String athena = """
+                {"DataSourceId":"%s","Name":"athena","Type":"ATHENA",
+                 "DataSourceParameters":{"AthenaParameters":{"WorkGroup":"primary","RoleArn":"%s",
+                  "ConsumerAccountRoleArn":"%s"}},
+                 "Credentials":{"CredentialPair":{"Username":"reader","Password":"secret",
+                  "AlternateDataSourceParameters":[{"AthenaParameters":{"WorkGroup":"other","RoleArn":"%s"}}]}}}"""
+                .formatted(athenaId, role, consumer, alternate);
+        String create = allow("quicksight:CreateDataSource", "*");
+
+        // QuickSight's model sends AccessDeniedException as a 401.
+        user.policy(create);
+        user.rest("quicksight").body(athena).post(path).then().statusCode(401).body(containsString("iam:PassRole"));
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        user.rest("quicksight").body(athena).post(path).then().statusCode(401).body(containsString("iam:PassRole"));
+        user.policy(create + "," + passRole(role, "quicksight.amazonaws.com"));
+        user.rest("quicksight").body(athena).post(path).then().statusCode(202);
+        cleanup.register(() -> admin("quicksight").delete(path + "/" + athenaId));
+
+        String snowflakeId = "passrole-qs-" + suffix();
+        String snowflake = """
+                {"DataSourceId":"%s","Name":"snowflake","Type":"SNOWFLAKE",
+                 "DataSourceParameters":{"SnowflakeParameters":{"Host":"example.snowflakecomputing.com",
+                  "Database":"sales","Warehouse":"reporting","DatabaseAccessControlRole":"%s"}}}"""
+                .formatted(snowflakeId, database);
+        user.policy(create);
+        user.rest("quicksight").body(snowflake).post(path).then().statusCode(202);
+        cleanup.register(() -> admin("quicksight").delete(path + "/" + snowflakeId));
+    }
+
+    @Test
+    void aGuardDutyMalwareProtectionPlanNeedsPassRoleOnItsRoleForThePlan() {
+        String role = role("malware-plan");
+        String other = role("malware-plan-other");
+        User user = user("passrole-guardduty");
+        String plan = "{\"role\":\"" + role + "\",\"protectedResource\":{\"s3Bucket\":{\"bucketName\":\"passrole-plan-"
+                + suffix() + "\"}}}";
+
+        user.policy(allow("guardduty:CreateMalwareProtectionPlan", "*"));
+        denied(user.rest("guardduty").body(plan).post("/malware-protection-plan").then());
+        user.policy(allow("guardduty:CreateMalwareProtectionPlan", "*") + ","
+                + passRole(role, MALWARE_PROTECTION_PLAN));
+        String id = user.rest("guardduty").body(plan).post("/malware-protection-plan").then().statusCode(200)
+                .extract().path("malwareProtectionPlanId");
+        cleanup.register(() -> admin("guardduty").delete("/malware-protection-plan/" + id));
+
+        String update = "{\"role\":\"" + other + "\"}";
+        user.policy(allow("guardduty:UpdateMalwareProtectionPlan", "*") + ","
+                + passRole(role, MALWARE_PROTECTION_PLAN));
+        denied(user.rest("guardduty").body(update).patch("/malware-protection-plan/" + id).then());
+        user.policy(allow("guardduty:UpdateMalwareProtectionPlan", "*") + ","
+                + passRole(other, MALWARE_PROTECTION_PLAN));
+        user.rest("guardduty").body(update).patch("/malware-protection-plan/" + id).then().statusCode(200);
+    }
+
+    /** CloudFront's request is XML: the role is the Kinesis stream config's RoleARN of each of its endpoints. */
+    @Test
+    void aCloudFrontRealtimeLogConfigNeedsPassRoleOnItsStreamsRoleForCloudFront() {
+        String role = role("realtime-logs");
+        String other = role("realtime-logs-other");
+        User user = user("passrole-cloudfront");
+        String name = "passrole-rtlc-" + suffix();
+        String path = "/2020-05-31/realtime-log-config";
+
+        user.policy(allow("cloudfront:CreateRealtimeLogConfig", "*"));
+        denied(user.rest("cloudfront").contentType("application/xml").body(realtimeLogConfig("Create", name, role))
+                .post(path).then());
+        user.policy(allow("cloudfront:CreateRealtimeLogConfig", "*") + "," + passRole(role, CLOUDFRONT));
+        user.rest("cloudfront").contentType("application/xml").body(realtimeLogConfig("Create", name, role))
+                .post(path).then().statusCode(201);
+        cleanup.register(() -> admin("cloudfront").contentType("application/xml")
+                .body("<DeleteRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>" + name
+                        + "</Name></DeleteRealtimeLogConfigRequest>")
+                .post("/2020-05-31/delete-realtime-log-config"));
+
+        user.policy(allow("cloudfront:UpdateRealtimeLogConfig", "*") + "," + passRole(role, CLOUDFRONT));
+        denied(user.rest("cloudfront").contentType("application/xml").body(realtimeLogConfig("Update", name, other))
+                .put(path).then());
+        user.policy(allow("cloudfront:UpdateRealtimeLogConfig", "*") + "," + passRole(other, CLOUDFRONT));
+        user.rest("cloudfront").contentType("application/xml").body(realtimeLogConfig("Update", name, other))
+                .put(path).then().statusCode(200);
+
+        // An endpoint under another element than botocore's <member> is none, as AWS reads none of it: the role it
+        // names is neither checked nor saved.
+        String unmodeled = name + "-unmodeled";
+        String third = role("realtime-logs-unmodeled");
+        user.policy(allow("cloudfront:CreateRealtimeLogConfig", "*"));
+        user.rest("cloudfront").contentType("application/xml")
+                .body(realtimeLogConfig("Create", unmodeled, third).replace("member>", "EndPoint>")).post(path);
+        cleanup.register(() -> admin("cloudfront").contentType("application/xml")
+                .body("<DeleteRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>" + unmodeled
+                        + "</Name></DeleteRealtimeLogConfigRequest>")
+                .post("/2020-05-31/delete-realtime-log-config"));
+        admin("cloudfront").contentType("application/xml")
+                .body("<GetRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>" + unmodeled
+                        + "</Name></GetRealtimeLogConfigRequest>")
+                .post("/2020-05-31/get-realtime-log-config").then().body(not(containsString(third)));
+
+        // A RoleARN holding elements, which IAM reads no role from, is refused, and no config saved.
+        String held = name + "-held";
+        user.policy(allow("cloudfront:CreateRealtimeLogConfig", "*"));
+        user.rest("cloudfront").contentType("application/xml")
+                .body(realtimeLogConfig("Create", held, third).replace(third + "</RoleARN>", third + "<x/></RoleARN>"))
+                .post(path).then().statusCode(400).body(containsString("InvalidArgument"));
+        admin("cloudfront").contentType("application/xml")
+                .body("<GetRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>" + held
+                        + "</Name></GetRealtimeLogConfigRequest>")
+                .post("/2020-05-31/get-realtime-log-config").then().body(not(containsString(third)));
+
+        // Nor one holding a second RoleARN that IAM stops reading at, ahead of which the first is the one a handler
+        // reading the first would save; a second KinesisStreamConfig's role IAM reads, and refuses for this caller.
+        user.rest("cloudfront").contentType("application/xml")
+                .body(realtimeLogConfig("Create", held, third).replace(third + "</RoleARN>",
+                        third + "</RoleARN><RoleARN>" + third + "<x/></RoleARN>"))
+                .post(path).then().statusCode(400).body(containsString("InvalidArgument"));
+        denied(user.rest("cloudfront").contentType("application/xml")
+                .body(realtimeLogConfig("Create", held, third).replace(third + "</RoleARN>", third
+                        + "</RoleARN><StreamARN>s</StreamARN></KinesisStreamConfig><KinesisStreamConfig><RoleARN>" + role
+                        + "</RoleARN>"))
+                .post(path).then());
+        admin("cloudfront").contentType("application/xml")
+                .body("<GetRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>" + held
+                        + "</Name></GetRealtimeLogConfigRequest>")
+                .post("/2020-05-31/get-realtime-log-config").then().body(not(containsString(third)));
+
+        // A body in another charset than the UTF-8 the check reads, whatever its Content-Type declares, saves no role.
+        user.rest("cloudfront").contentType("application/xml; charset=UTF-16BE")
+                .body(realtimeLogConfig("Create", held, third).getBytes(StandardCharsets.UTF_16BE)).post(path);
+        admin("cloudfront").contentType("application/xml")
+                .body("<GetRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>" + held
+                        + "</Name></GetRealtimeLogConfigRequest>")
+                .post("/2020-05-31/get-realtime-log-config").then().body(not(containsString(third)));
+
+        // Nor is an EndPoints nested in another element ahead of the request's own: the role checked is the request's
+        // own endpoint's, and only that one is saved.
+        String nested = name + "-nested";
+        String body = realtimeLogConfig("Create", nested, role).replace("<Fields>", "<Wrapper><EndPoints><member>"
+                + "<StreamType>Kinesis</StreamType><KinesisStreamConfig><RoleARN>" + third + "</RoleARN><StreamARN>"
+                + "arn:aws:kinesis:us-east-1:" + ACCOUNT + ":stream/realtime</StreamARN></KinesisStreamConfig></member>"
+                + "</EndPoints></Wrapper><Fields>");
+        user.policy(allow("cloudfront:CreateRealtimeLogConfig", "*") + "," + passRole(role, CLOUDFRONT));
+        user.rest("cloudfront").contentType("application/xml").body(body).post(path);
+        cleanup.register(() -> admin("cloudfront").contentType("application/xml")
+                .body("<DeleteRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>" + nested
+                        + "</Name></DeleteRealtimeLogConfigRequest>")
+                .post("/2020-05-31/delete-realtime-log-config"));
+        admin("cloudfront").contentType("application/xml")
+                .body("<GetRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>" + nested
+                        + "</Name></GetRealtimeLogConfigRequest>")
+                .post("/2020-05-31/get-realtime-log-config").then().body(not(containsString(third)));
+    }
+
+    /** A realtime log config request sending its records to a Kinesis stream under {@code role}. */
+    private static String realtimeLogConfig(String operation, String name, String role) {
+        return """
+                <%sRealtimeLogConfigRequest xmlns="%s"><Name>%s</Name><SamplingRate>50</SamplingRate>
+                  <Fields><Field>timestamp</Field></Fields>
+                  <EndPoints><member><StreamType>Kinesis</StreamType><KinesisStreamConfig><RoleARN>%s</RoleARN>
+                    <StreamARN>arn:aws:kinesis:us-east-1:%s:stream/realtime</StreamARN></KinesisStreamConfig></member>
+                  </EndPoints></%sRealtimeLogConfigRequest>""".formatted(operation, AwsNamespaces.CLOUDFRONT, name,
+                role, ACCOUNT, operation);
     }
 
     @Test
@@ -1433,6 +1754,91 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void theDefaultHostManagementSettingNeedsPassRoleOnTheRoleItNamesForSsm() {
+        String name = "dhmc-" + suffix();
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/service-role/", name,
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
+                        + "\"Resource\":\"*\"}]}");
+        User user = user("passrole-dhmc");
+        String setting = "/ssm/managed-instance/default-ec2-instance-management-role";
+        cleanup.register(() -> ssmAdmin("ResetServiceSetting", "{\"SettingId\":\"" + setting + "\"}"));
+        String update = allow("ssm:UpdateServiceSetting", "*");
+        String[] settingIds = {setting, "arn:aws:ssm:us-east-1:" + ACCOUNT + ":servicesetting" + setting};
+
+        // The setting names its role by name, under the role's path, whether the request gives the setting by its id
+        // or its ARN; a grant to pass the role to Lambda does not cover SSM.
+        user.policy(update + "," + passRole(role, LAMBDA));
+        for (String settingId : settingIds) {
+            deniedJson(ssm(user, "UpdateServiceSetting").body(dhmcUpdate(settingId, name)).post("/").then());
+        }
+        user.policy(update + "," + passRole(role, SSM));
+        for (String settingId : settingIds) {
+            ssm(user, "UpdateServiceSetting").body(dhmcUpdate(settingId, name)).post("/").then().statusCode(200);
+        }
+        ssmAdmin("GetServiceSetting", "{\"SettingId\":\"" + setting + "\"}")
+                .body(containsString("\"service-role/" + name + "\""));
+    }
+
+    private static String dhmcUpdate(String settingId, String roleName) {
+        return "{\"SettingId\":\"" + settingId + "\",\"SettingValue\":\"service-role/" + roleName + "\"}";
+    }
+
+    private static ValidatableResponse ssmAdmin(String operation, String body) {
+        return admin("ssm").header("X-Amz-Target", "AmazonSSM." + operation)
+                .contentType("application/x-amz-json-1.1").body(body).post("/").then().statusCode(200);
+    }
+
+    @Test
+    void creatingAnAutomationRunbookNeedsPassRoleOnTheConstantRoleItAssumesForSsm() {
+        String role = role("runbook-create");
+        User user = user("passrole-runbook-create");
+        // YAML opening with a quoted key, its role in a block ending in a line break.
+        String runbook = "\"schemaVersion\": '0.3'\nassumeRole: |\n  " + role + "\nmainSteps:\n- name: wait\n"
+                + "  action: aws:sleep\n  inputs:\n    Duration: PT1S\n";
+        String create = allow("ssm:CreateDocument", "*");
+
+        // A grant to pass the role to Lambda does not cover SSM.
+        user.policy(create + "," + passRole(role, LAMBDA));
+        deniedJson(ssm(user, "CreateDocument").body(automationRunbook("passrole-" + suffix(), runbook))
+                .post("/").then());
+        user.policy(create + "," + passRole(role, SSM));
+        createRunbook(user, runbook);
+    }
+
+    @Test
+    void startingARunbookAwsOwnsNeedsPassRoleOnTheRoleItsRoleParameterIsGivenForSsm() {
+        String role = role("runbook-owned");
+        User user = user("passrole-runbook-owned");
+        String start = "{\"DocumentName\":\"AWS-RestartEC2Instance\",\"Parameters\":{\"AutomationAssumeRole\":[\""
+                + role + "\"],\"InstanceId\":[\"i-0123456789abcdef0\"]}}";
+        String asCaller = "{\"DocumentName\":\"AWS-RestartEC2Instance\",\"Parameters\":{\"InstanceId\":"
+                + "[\"i-0123456789abcdef0\"]}}";
+        String actions = allow("ssm:StartAutomationExecution", "*");
+
+        // A grant to pass the role to Lambda does not cover SSM; with no role given the runbook runs as its caller.
+        user.policy(actions + "," + passRole(role, LAMBDA));
+        deniedJson(ssm(user, "StartAutomationExecution").body(start).post("/").then());
+        ssm(user, "StartAutomationExecution").body(asCaller).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+        // With one for SSM the request reaches SSM.
+        user.policy(actions + "," + passRole(role, SSM));
+        ssm(user, "StartAutomationExecution").body(start).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+    }
+
+    /** Creates the YAML Automation runbook as the user, under a fresh name deleted after the test. */
+    private void createRunbook(User user, String content) {
+        String name = "passrole-" + suffix();
+        ssm(user, "CreateDocument").body(automationRunbook(name, content)).post("/").then().statusCode(200);
+        cleanup.register(() -> ssmAdmin("DeleteDocument", "{\"Name\":\"" + name + "\"}"));
+    }
+
+    private static String automationRunbook(String name, String content) {
+        return JacksonConfig.jsonMapper().createObjectNode().put("Name", name).put("Content", content)
+                .put("DocumentType", "Automation").put("DocumentFormat", "YAML").toString();
+    }
+
+    @Test
     void aServiceCatalogLaunchRoleNeedsPassRoleForServiceCatalog() {
         String role = role("catalog-launch");
         User user = user("passrole-catalog");
@@ -1757,7 +2163,7 @@ class IamPassRoleEnforcementIntegrationTest {
 
     private static void assertPassRoleDenied(Response response) throws IOException {
         JsonNode error = CBOR_MAPPER.readTree(response.then().statusCode(403).extract().asByteArray());
-        assertTrue(error.path("message").asText().contains("iam:PassRole"), error.toString());
+        assertTrue(error.path("message").asString().contains("iam:PassRole"), error.toString());
     }
 
     private static byte[] gzip(byte[] body) throws IOException {

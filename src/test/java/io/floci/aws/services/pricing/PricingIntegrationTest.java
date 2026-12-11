@@ -3,9 +3,11 @@ package io.floci.aws.services.pricing;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
@@ -24,6 +26,8 @@ class PricingIntegrationTest {
     private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/pricing/aws4_request";
+    /** The instance types of the EC2 products the us-east-1 snapshot carries. */
+    private static final List<String> EVERY_INSTANCE_TYPE = List.of("c5.large", "m5.large", "t3.micro");
 
     @BeforeAll
     static void configureRestAssured() {
@@ -101,7 +105,9 @@ class PricingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("1 validation error detected: Value null at 'serviceCode' failed to satisfy "
+                    + "constraint: Member must not be null"));
     }
 
     @Test
@@ -149,18 +155,61 @@ class PricingIntegrationTest {
     /** Only an exact regionCode picks a Region's snapshot; any other type filters the products the bundle has. */
     @Test
     void getProducts_appliesANonExactRegionFilterToTheProducts() {
-        assertEquals(List.of("c5.large", "m5.large", "t3.micro"), regionFiltered("CONTAINS", "us-east"));
-        assertEquals(List.of("c5.large", "m5.large", "t3.micro"), regionFiltered("ANY_OF", "us-east-1,us-west-2"));
+        assertEquals(EVERY_INSTANCE_TYPE, regionFiltered("CONTAINS", "us-east"));
+        assertEquals(EVERY_INSTANCE_TYPE, regionFiltered("ANY_OF", "us-east-1,us-west-2"));
         assertEquals(List.of(), regionFiltered("NONE_OF", "us-east-1"));
     }
 
+    /** productFamily, an attribute name DescribeServices lists, sits beside a product's attributes and filters too. */
+    @Test
+    void getProducts_filtersByProductFamily() {
+        assertEquals(EVERY_INSTANCE_TYPE, fieldMatched("productFamily", "Compute Instance"));
+        assertEquals(List.of(), fieldMatched("productFamily", "Storage"));
+        assertEquals(List.of("t3.micro"), instanceTypesFor(filter("TERM_MATCH", "productFamily", "Compute Instance")
+                + "," + filter("TERM_MATCH", "instanceType", "t3.micro")));
+    }
+
+    /** Fields match without regard to case, so every spelling of the service code reads the servicecode attribute. */
+    @Test
+    void getProducts_filtersByServiceCodeInAnyCase() {
+        for (String field : List.of("ServiceCode", "serviceCode", "servicecode")) {
+            assertEquals(EVERY_INSTANCE_TYPE, fieldMatched(field, "AmazonEC2"), field);
+        }
+        assertEquals(List.of(), fieldMatched("serviceCode", "AmazonS3"));
+    }
+
+    /** No filter type is case sensitive, and an exact regionCode in any case picks its Region's snapshot. */
+    @Test
+    void getProducts_matchesValuesWithoutRegardToCase() {
+        assertEquals(List.of("t3.micro"), instanceTypes("TERM_MATCH", "T3.MICRO"));
+        assertEquals(List.of("c5.large", "m5.large"), instanceTypes("CONTAINS", "5.LARGE"));
+        assertEquals(List.of("c5.large", "t3.micro"), instanceTypes("ANY_OF", "T3.Micro, C5.LARGE"));
+        assertEquals(List.of("m5.large"), instanceTypes("NONE_OF", "T3.MICRO,c5.LARGE"));
+        assertEquals(EVERY_INSTANCE_TYPE, fieldMatched("RegionCode", "US-EAST-1"));
+    }
+
+    /** A filter on a field no product holds is neither refused nor ignored: it matches nothing. */
+    @Test
+    void getProducts_aFieldNoProductHoldsMatchesNothing() {
+        assertEquals(List.of(), instanceTypesFor(filter("TERM_MATCH", "instanceType", "t3.micro") + ","
+                + filter("TERM_MATCH", "noSuchAttribute", "t3.micro")));
+    }
+
+    private static List<String> fieldMatched(String field, String value) {
+        return instanceTypesFor(filter("TERM_MATCH", field, value));
+    }
+
     private static List<String> regionFiltered(String type, String value) {
-        return instanceTypesFor("{\"Type\":\"" + type + "\",\"Field\":\"regionCode\",\"Value\":\"" + value + "\"}");
+        return instanceTypesFor(filter(type, "regionCode", value));
     }
 
     private static List<String> instanceTypes(String type, String value) {
-        return instanceTypesFor("{\"Type\":\"" + type + "\",\"Field\":\"instanceType\",\"Value\":\"" + value + "\"},"
-                + "{\"Type\":\"TERM_MATCH\",\"Field\":\"regionCode\",\"Value\":\"us-east-1\"}");
+        return instanceTypesFor(filter(type, "instanceType", value) + ","
+                + filter("TERM_MATCH", "regionCode", "us-east-1"));
+    }
+
+    private static String filter(String type, String field, String value) {
+        return "{\"Type\":\"" + type + "\",\"Field\":\"" + field + "\",\"Value\":\"" + value + "\"}";
     }
 
     private static List<String> instanceTypesFor(String filters) {
@@ -205,7 +254,9 @@ class PricingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("1 validation error detected: Value null at 'serviceCode' failed to satisfy "
+                    + "constraint: Member must not be null"));
     }
 
     @Test
@@ -296,7 +347,9 @@ class PricingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("1 validation error detected: Value null at 'priceListArn' failed to satisfy "
+                    + "constraint: Member must not be null"));
     }
 
     @Test
@@ -493,5 +546,104 @@ class PricingIntegrationTest {
             .statusCode(200)
             .body("PriceList", hasSize(1))
             .body("NextToken", nullValue());
+    }
+
+    /** MaxResults is held to the range botocore models, in the words AWS answers with. */
+    @Test
+    void getProducts_rejectsMaxResultsOutsideTheModeledRange() {
+        getProducts("{\"ServiceCode\":\"AmazonEC2\",\"MaxResults\":101}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("1 validation error detected: Value '101' at 'maxResults' failed to satisfy "
+                    + "constraint: Member must have value less than or equal to 100"));
+
+        getProducts("{\"ServiceCode\":\"AmazonEC2\",\"MaxResults\":0}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("1 validation error detected: Value '0' at 'maxResults' failed to satisfy "
+                    + "constraint: Member must have value greater than or equal to 1"));
+    }
+
+    @Test
+    void getProducts_rejectsATokenNoPageWrote() {
+        getProducts("{\"ServiceCode\":\"AmazonEC2\",\"NextToken\":\"this-is-not-a-valid-token-either\"}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidNextTokenException"))
+            .body("message", equalTo("NextToken is invalid. "));
+    }
+
+    /** The Filters list and each filter's members are held to the shapes botocore models. */
+    @Test
+    void getProducts_rejectsMoreFiltersThanTheModelAllows() {
+        String filter = "{\"Type\":\"TERM_MATCH\",\"Field\":\"instanceType\",\"Value\":\"t3.micro\"}";
+        String filters = String.join(",", Collections.nCopies(51, filter));
+
+        getProducts("{\"ServiceCode\":\"AmazonEC2\",\"Filters\":[" + filters + "]}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("1 validation error detected: Value at 'filters' failed to satisfy "
+                    + "constraint: Member must have length less than or equal to 50"));
+    }
+
+    @Test
+    void getProducts_rejectsAFilterFieldLongerThanTheModelAllows() {
+        String field = "f".repeat(1025);
+
+        getProducts("{\"ServiceCode\":\"AmazonEC2\",\"Filters\":["
+                + "{\"Type\":\"TERM_MATCH\",\"Field\":\"instanceType\",\"Value\":\"t3.micro\"},"
+                + "{\"Type\":\"TERM_MATCH\",\"Field\":\"" + field + "\",\"Value\":\"x\"}]}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("1 validation error detected: Value '" + field + "' at "
+                    + "'filters.2.member.field' failed to satisfy constraint: "
+                    + "Member must have length less than or equal to 1024"));
+    }
+
+    @Test
+    void getProducts_requiresEachFiltersField() {
+        getProducts("{\"ServiceCode\":\"AmazonEC2\",\"Filters\":[{\"Type\":\"TERM_MATCH\",\"Value\":\"t3.micro\"}]}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("1 validation error detected: Value null at 'filters.1.member.field' failed to "
+                    + "satisfy constraint: Member must not be null"));
+    }
+
+    @Test
+    void getProducts_rejectsAnEmptyFilterValue() {
+        getProducts("{\"ServiceCode\":\"AmazonEC2\",\"Filters\":["
+                + "{\"Type\":\"TERM_MATCH\",\"Field\":\"instanceType\",\"Value\":\"\"}]}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", equalTo("1 validation error detected: Value '' at 'filters.1.member.value' failed to "
+                    + "satisfy constraint: Member must have length greater than or equal to 1"));
+    }
+
+    /** AWS's answer, recorded: the member's position in the list, counting from 1. */
+    @Test
+    void getProducts_refusesAFilterTypeOutsideTheModelAtItsPosition() {
+        getProducts("{\"ServiceCode\":\"AmazonEC2\",\"Filters\":["
+                + "{\"Type\":\"EXACT\",\"Field\":\"instanceType\",\"Value\":\"t3.micro\"}]}")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"))
+            .body("message", startsWith("1 validation error detected: Value 'EXACT' at 'filters.1.member.type' "
+                    + "failed to satisfy constraint: Member must satisfy enum value set: ["));
+    }
+
+    private static Response getProducts(String body) {
+        return given()
+            .contentType(CONTENT_TYPE)
+            .header("X-Amz-Target", "AWSPriceListService.GetProducts")
+            .header("Authorization", AUTH_HEADER)
+            .body(body)
+        .when()
+            .post("/");
     }
 }

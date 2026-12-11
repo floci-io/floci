@@ -7,6 +7,7 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -122,8 +123,17 @@ public abstract class AbstractRedisAuthProxy {
     /** Whether the {@code AUTH} command is required before bridging to the backend. */
     protected abstract boolean authRequired();
 
-    /** Validates the supplied credentials. Not called when {@link #authRequired()} is false. */
-    protected abstract boolean authenticate(String username, String password);
+    /**
+     * Validates the credentials a client connected from {@code sourceIp}, the address its connection came from, or null
+     * where it names none, supplies. Not called when {@link #authRequired()} is false.
+     */
+    protected abstract boolean authenticate(String username, String password, String sourceIp);
+
+    /** The address {@code client}'s connection came from, as an IP address; null when it names none. */
+    private static String sourceAddress(Socket client) {
+        InetAddress address = client.getInetAddress();
+        return address == null ? null : address.getHostAddress();
+    }
 
     /** Closes a socket, tolerating errors. Implementations may add their own logging. */
     protected abstract void closeQuietly(Socket socket);
@@ -321,7 +331,7 @@ public abstract class AbstractRedisAuthProxy {
             return;
         }
 
-        boolean authenticated = authenticate(username, password);
+        boolean authenticated = authenticate(username, password, sourceAddress(client));
         if (!authenticated) {
             writeResponse(client, INVALID_AUTH_RESPONSE);
             closeQuietly(client);
@@ -388,7 +398,7 @@ public abstract class AbstractRedisAuthProxy {
             writeResponse(client, HELLO_NOAUTH_RESPONSE);
             return false;
         }
-        if (authProvided && !authenticate(username, password)) {
+        if (authProvided && !authenticate(username, password, sourceAddress(client))) {
             writeResponse(client, WRONGPASS_RESPONSE);
             return false;
         }
@@ -712,7 +722,8 @@ public abstract class AbstractRedisAuthProxy {
                 // cannot be queued, which also aborts the transaction, and the refusal keeps its place.
                 return List.of("MULTI");
             }
-            List<String> credentials = authenticate(username, signIn.password()) ? switchTo(username) : null;
+            List<String> credentials = authenticate(username, signIn.password(), sourceAddress(connection.client))
+                    ? switchTo(username) : null;
             if (credentials == null) {
                 return signIn.relayed(refusedCredentials());
             }

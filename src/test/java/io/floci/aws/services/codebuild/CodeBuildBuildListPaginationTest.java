@@ -1,15 +1,16 @@
 package io.floci.aws.services.codebuild;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codebuild.model.ProjectArtifacts;
 import io.floci.aws.services.codebuild.model.ProjectEnvironment;
 import io.floci.aws.services.codebuild.model.ProjectSource;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -21,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 
 class CodeBuildBuildListPaginationTest {
@@ -29,9 +31,9 @@ class CodeBuildBuildListPaginationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String PROJECT = "pagination-builds";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CodeBuildService service = new CodeBuildService(
-            mock(CodeBuildRunner.class), mock(EmulatorConfig.class), null);
+            mock(CodeBuildRunner.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), null);
     private final CodeBuildJsonHandler handler = new CodeBuildJsonHandler(service, mapper);
 
     @BeforeEach
@@ -50,9 +52,9 @@ class CodeBuildBuildListPaginationTest {
         createBuilds(101);
         JsonNode first = list("ListBuilds", Map.of());
         assertEquals(100, ids(first).size());
-        assertTrue(first.path("nextToken").isTextual());
+        assertTrue(first.path("nextToken").isString());
 
-        JsonNode last = list("ListBuilds", Map.of("nextToken", first.path("nextToken").asText()));
+        JsonNode last = list("ListBuilds", Map.of("nextToken", first.path("nextToken").asString()));
         assertEquals(1, ids(last).size());
         assertFalse(last.has("nextToken"));
         List<String> seen = new ArrayList<>(ids(first));
@@ -66,10 +68,10 @@ class CodeBuildBuildListPaginationTest {
         createBuilds(101);
         JsonNode first = list("ListBuildsForProject", Map.of("projectName", PROJECT));
         assertEquals(100, ids(first).size());
-        assertTrue(first.path("nextToken").isTextual());
+        assertTrue(first.path("nextToken").isString());
 
         JsonNode last = list("ListBuildsForProject", Map.of(
-                "projectName", PROJECT, "nextToken", first.path("nextToken").asText()));
+                "projectName", PROJECT, "nextToken", first.path("nextToken").asString()));
         assertEquals(List.of(PROJECT + ":1"), ids(last));
         assertFalse(last.has("nextToken"));
         List<String> seen = new ArrayList<>(ids(first));
@@ -97,7 +99,7 @@ class CodeBuildBuildListPaginationTest {
         createBuilds(101);
         JsonNode first = list("ListBuilds", Map.of("sortOrder", "ASCENDING"));
         JsonNode last = list("ListBuilds", Map.of(
-                "sortOrder", "ASCENDING", "nextToken", first.path("nextToken").asText()));
+                "sortOrder", "ASCENDING", "nextToken", first.path("nextToken").asString()));
         List<String> seen = new ArrayList<>(ids(first));
         seen.addAll(ids(last));
         assertEquals(IntStream.rangeClosed(1, 101).mapToObj(number -> PROJECT + ":" + number)
@@ -117,7 +119,7 @@ class CodeBuildBuildListPaginationTest {
             JsonNode page = list("ListBuildsForProject", request);
             assertEquals(pageIndex < 2 ? 100 : 1, ids(page).size());
             seen.addAll(ids(page));
-            token = page.path("nextToken").isTextual() ? page.path("nextToken").asText() : null;
+            token = page.path("nextToken").isString() ? page.path("nextToken").asString() : null;
         }
         assertEquals(IntStream.rangeClosed(1, 201).mapToObj(number -> PROJECT + ":" + number)
                 .toList().reversed(), seen);
@@ -127,7 +129,7 @@ class CodeBuildBuildListPaginationTest {
     void projectContinuationKeepsItsPositionWhenANewBuildStarts() throws Exception {
         createBuilds(101);
         JsonNode first = list("ListBuildsForProject", Map.of("projectName", PROJECT));
-        String token = first.path("nextToken").asText();
+        String token = first.path("nextToken").asString();
 
         createBuilds(1);
 
@@ -156,9 +158,9 @@ class CodeBuildBuildListPaginationTest {
     @Test
     void continuationRejectsOtherRequestScopesAndMalformedTokens() throws Exception {
         createBuilds(101);
-        String globalToken = list("ListBuilds", Map.of()).path("nextToken").asText();
+        String globalToken = list("ListBuilds", Map.of()).path("nextToken").asString();
         String projectToken = list("ListBuildsForProject", Map.of("projectName", PROJECT))
-                .path("nextToken").asText();
+                .path("nextToken").asString();
         assertInvalidToken("ListBuilds", Map.of("nextToken", globalToken, "sortOrder", "ASCENDING"),
                 REGION, ACCOUNT);
         assertInvalidToken("ListBuilds", Map.of("nextToken", globalToken), "eu-west-1", ACCOUNT);

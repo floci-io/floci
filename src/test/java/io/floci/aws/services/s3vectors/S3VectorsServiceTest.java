@@ -1,19 +1,20 @@
 package io.floci.aws.services.s3vectors;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -214,7 +215,9 @@ class S3VectorsServiceTest {
         assertEquals(CREATION_TIME, bucket.getCreationTime());
         assertEquals(CREATION_TIME, index.getCreationTime());
 
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         VectorBucket restored = mapper.readValue(mapper.writeValueAsString(bucket), VectorBucket.class);
         VectorIndex restoredIndex = restored.getIndexes().get("index");
         assertEquals(bucket.getCreationTime(), restored.getCreationTime());
@@ -234,7 +237,9 @@ class S3VectorsServiceTest {
         service.replaceBucketTags("bucket", Map.of("new", "value"), REGION);
         service.replaceIndexTags("bucket", "index", Map.of(), REGION);
 
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         VectorBucket restored = mapper.readValue(mapper.writeValueAsString(bucket), VectorBucket.class);
         VectorIndex restoredIndex = restored.getIndexes().get("index");
         assertEquals(bucket.getCreationTime(), restored.getCreationTime());
@@ -312,7 +317,9 @@ class S3VectorsServiceTest {
         assertEquals(policyV1, service.getVectorBucketPolicy("bucket", null, REGION));
         assertEquals(policyV1, service.getVectorBucketPolicy(null, bucket.getVectorBucketArn(), REGION));
 
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         VectorBucket restored = mapper.readValue(mapper.writeValueAsString(bucket), VectorBucket.class);
         assertEquals(policyV1, restored.getPolicy());
 

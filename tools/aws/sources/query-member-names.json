@@ -1,0 +1,56 @@
+{
+  "_source": {
+    "models": [
+      "https://raw.githubusercontent.com/boto/botocore/1.34.89/botocore/data/sqs/2012-11-05/service-2.json"
+    ],
+    "fetcher": "tools/aws/fetch_query_member_names.py",
+    "retrieved": "2026-12-07",
+    "note": "The Query name of each top-level request member whose name it is not, from the last botocore release whose model of the client speaks Query, copied as it stands."
+  },
+  "clients": {
+    "sqs": {
+      "release": "1.34.89",
+      "next": "1.34.90",
+      "apiVersion": "2012-11-05",
+      "operations": {
+        "AddPermission": {
+          "AWSAccountIds": "AWSAccountId",
+          "Actions": "ActionName"
+        },
+        "ChangeMessageVisibilityBatch": {
+          "Entries": "ChangeMessageVisibilityBatchRequestEntry"
+        },
+        "CreateQueue": {
+          "Attributes": "Attribute",
+          "tags": "Tag"
+        },
+        "DeleteMessageBatch": {
+          "Entries": "DeleteMessageBatchRequestEntry"
+        },
+        "GetQueueAttributes": {
+          "AttributeNames": "AttributeName"
+        },
+        "ReceiveMessage": {
+          "AttributeNames": "AttributeName",
+          "MessageAttributeNames": "MessageAttributeName"
+        },
+        "SendMessage": {
+          "MessageAttributes": "MessageAttribute",
+          "MessageSystemAttributes": "MessageSystemAttribute"
+        },
+        "SendMessageBatch": {
+          "Entries": "SendMessageBatchRequestEntry"
+        },
+        "SetQueueAttributes": {
+          "Attributes": "Attribute"
+        },
+        "TagQueue": {
+          "Tags": "Tag"
+        },
+        "UntagQueue": {
+          "TagKeys": "TagKey"
+        }
+      }
+    }
+  }
+}

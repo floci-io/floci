@@ -1,10 +1,11 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.core.storage.StorageException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -86,7 +87,7 @@ class StorageFactoryLifecycleTest {
         assertTrue(Files.readString(tempDir.resolve("svc-snapshot.json")).contains("before"),
                 "final shutdown must flush the store into the snapshot");
         long walSizeAfterShutdown = walSize();
-        assertThrows(IllegalStateException.class, () -> backend.put("after", "v2"));
+        assertThrows(StorageException.class, () -> backend.put("after", "v2"));
         assertEquals(Optional.empty(), backend.get("after"), "a rejected write must not change memory");
         assertEquals(walSizeAfterShutdown, walSize(), "no WAL writer may be open after shutdown");
     }
@@ -102,7 +103,7 @@ class StorageFactoryLifecycleTest {
         assertDoesNotThrow(factory::shutdownAll);
 
         long walSizeAfterShutdown = walSize();
-        assertThrows(IllegalStateException.class, () -> backend.put("after", "v2"));
+        assertThrows(StorageException.class, () -> backend.put("after", "v2"));
         assertEquals(Optional.empty(), backend.get("after"), "a rejected write must not change memory");
         assertEquals(walSizeAfterShutdown, walSize(), "no WAL writer may be open after shutdown");
 

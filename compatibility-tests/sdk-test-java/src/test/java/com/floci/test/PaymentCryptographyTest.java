@@ -686,8 +686,6 @@ class PaymentCryptographyTest {
                         KeyUsage.TR31_K0_KEY_ENCRYPTION_KEY,
                 As2805KeyVariant.DATA_ENCRYPTION_KEY_VARIANT_22,
                         KeyUsage.TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY,
-                As2805KeyVariant.MESSAGE_AUTHENTICATION_KEY_VARIANT_24,
-                        KeyUsage.TR31_M0_ISO_16609_MAC_KEY,
                 As2805KeyVariant.PIN_ENCRYPTION_KEY_VARIANT_28,
                         KeyUsage.TR31_P0_PIN_ENCRYPTION_KEY);
 

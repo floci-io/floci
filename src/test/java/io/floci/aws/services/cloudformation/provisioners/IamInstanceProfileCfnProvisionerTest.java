@@ -1,26 +1,29 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Set;
 
+import static io.floci.aws.services.cloudformation.provisioners.ProvisionContexts.standalone;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -34,30 +37,33 @@ import static org.mockito.Mockito.when;
  * {@code AWS::IAM::InstanceProfile} in isolation: Ref is the name, Fn::GetAtt Arn is the arn, Path
  * and Roles are applied, a role swap reconciles in place, a createOnly change (name, or path on an
  * auto-named profile, or a dropped name) replaces the profile and marks the old one for cleanup, a
- * path change that keeps an explicit name collides with EntityAlreadyExists, a missing Roles is
+ * path change that keeps an explicit name is refused by CloudFormation, a missing Roles is
  * rejected, and delete detaches roles before removing the profile, tolerating a pairing another
  * caller detached first while still stopping where the profile itself has gone.
  */
 class IamInstanceProfileCfnProvisionerTest {
 
     private static final String TYPE = "AWS::IAM::InstanceProfile";
+    private static final String AUTO_NAMED = "{\"Roles\": [\"app-role\"]}";
+    private static final String NAMED_WEB = "{\"InstanceProfileName\": \"web\", \"Roles\": [\"app-role\"]}";
+    private static final String NAMED_OLD = "{\"InstanceProfileName\": \"old\", \"Roles\": [\"app-role\"]}";
+    private static final String NAMED_NEW = "{\"InstanceProfileName\": \"new\", \"Roles\": [\"app-role\"]}";
+    private static final String OLD_ROLE = "{\"InstanceProfileName\": \"web\", \"Roles\": [\"old-role\"]}";
+    private static final String NEW_ROLE = "{\"InstanceProfileName\": \"web\", \"Roles\": [\"new-role\"]}";
 
     private final IamService iam = mock(IamService.class);
     private final IamInstanceProfileCfnProvisioner provisioner = new IamInstanceProfileCfnProvisioner(iam);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void publishesNameArnAndAttachesTheRole() throws Exception {
         when(iam.createInstanceProfile("web", "/")).thenReturn(profile("web", "/"));
 
         StackResource r = resource();
-        provisioner.provision(r, props("""
-                {"InstanceProfileName": "web", "Roles": ["app-role"]}
-                """), ctx(null));
+        provisioner.provision(r, props(NAMED_WEB), ctx());
 
         assertEquals("web", r.getPhysicalId());
-        // Arn is the published attribute; the __Floci record is internal and filtered before publishing.
-        assertEquals(Set.of("Arn", "__FlociIamInstanceProfileExplicitName"), r.getAttributes().keySet());
+        assertEquals(Set.of("Arn"), r.getAttributes().keySet());
         assertEquals("arn:aws:iam::000000000000:instance-profile/web", r.getAttributes().get("Arn"));
         verify(iam).addRoleToInstanceProfile("web", "app-role");
     }
@@ -69,7 +75,7 @@ class IamInstanceProfileCfnProvisionerTest {
         StackResource r = resource();
         provisioner.provision(r, props("""
                 {"InstanceProfileName": "web", "Path": "/team/", "Roles": ["app-role"]}
-                """), ctx(null));
+                """), ctx());
 
         verify(iam).createInstanceProfile("web", "/team/");
         verify(iam).addRoleToInstanceProfile("web", "app-role");
@@ -80,7 +86,7 @@ class IamInstanceProfileCfnProvisionerTest {
         when(iam.createInstanceProfile(anyString(), eq("/"))).thenReturn(profile("generated", "/"));
 
         StackResource r = resource();
-        provisioner.provision(r, props("{\"Roles\": [\"app-role\"]}"), ctx(null));
+        provisioner.provision(r, props(AUTO_NAMED), ctx());
 
         assertTrue(r.getPhysicalId().matches("my-stack-Profile-[0-9a-f]{12}"), r.getPhysicalId());
     }
@@ -89,7 +95,7 @@ class IamInstanceProfileCfnProvisionerTest {
     void missingRolesIsRejected() {
         StackResource r = resource();
         AwsException failure = assertThrows(AwsException.class,
-                () -> provisioner.provision(r, props("{\"InstanceProfileName\": \"web\"}"), ctx(null)));
+                () -> provisioner.provision(r, props("{\"InstanceProfileName\": \"web\"}"), ctx()));
         assertEquals("ValidationError", failure.getErrorCode());
         verify(iam, never()).createInstanceProfile(anyString(), anyString());
     }
@@ -104,48 +110,50 @@ class IamInstanceProfileCfnProvisionerTest {
 
         StackResource r = resource();
         r.setPhysicalId("web");
-        provisioner.provision(r, props("""
-                {"InstanceProfileName": "web", "Roles": ["new-role"]}
-                """), ctx("web"));
+        provisioner.provision(r, props(NEW_ROLE), standalone("web", props(OLD_ROLE)));
 
+        assertEquals("web", r.getPhysicalId());
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        assertNull(provisioner.updateCleanupPhysicalId(r));
         InOrder order = inOrder(iam);
         order.verify(iam).removeRoleFromInstanceProfile("web", "old-role");
         order.verify(iam).addRoleToInstanceProfile("web", "new-role");
     }
 
     @Test
-    void changingThePathOnANamedProfileCollidesWithEntityAlreadyExists() throws Exception {
-        // A Path change needs replacement, but the replacement keeps the explicit name, so
-        // CreateInstanceProfile collides and IAM answers EntityAlreadyExists, as CloudFormation does.
+    void changingThePathOnANamedProfileIsRefusedBeforeModifyingIam() throws Exception {
         when(iam.getInstanceProfile("web")).thenReturn(profile("web", "/"));
-        when(iam.createInstanceProfile("web", "/team/"))
-                .thenThrow(new AwsException("EntityAlreadyExists", "exists", 409));
 
         StackResource r = resource();
         r.setPhysicalId("web");
         AwsException failure = assertThrows(AwsException.class,
                 () -> provisioner.provision(r, props("""
                         {"InstanceProfileName": "web", "Path": "/team/", "Roles": ["app-role"]}
-                        """), ctx("web")));
-        assertEquals("EntityAlreadyExists", failure.getErrorCode());
+                        """), standalone("web", props(NAMED_WEB))));
+        assertAll(
+                () -> assertEquals("ValidationError", failure.getErrorCode()),
+                () -> assertEquals("CloudFormation cannot update a stack when a custom-named resource requires "
+                        + "replacing. Rename web and update the stack again.", failure.getMessage()),
+                () -> verify(iam, never()).createInstanceProfile(anyString(), anyString()),
+                () -> verify(iam, never()).addRoleToInstanceProfile(anyString(), anyString()),
+                () -> verify(iam, never()).removeRoleFromInstanceProfile(anyString(), anyString()),
+                () -> verify(iam, never()).deleteInstanceProfile(anyString()));
     }
 
     @Test
     void droppingTheExplicitNameReplacesWithAGeneratedName() throws Exception {
-        // Created under an explicit name ("web"), which the create records; removing
-        // InstanceProfileName afterwards is a createOnly change that replaces it.
         when(iam.getInstanceProfile("web")).thenReturn(profile("web", "/"));
         when(iam.createInstanceProfile(anyString(), eq("/")))
                 .thenAnswer(inv -> profile(inv.getArgument(0), "/"));
         StackResource r = resource();
-        provisioner.provision(r, props("{\"InstanceProfileName\": \"web\", \"Roles\": [\"app-role\"]}"), ctx(null));
+        JsonNode previous = props(NAMED_WEB);
+        provisioner.provision(r, previous, ctx());
         assertEquals("web", r.getPhysicalId());
-        assertEquals("true", r.getAttributes().get("__FlociIamInstanceProfileExplicitName"));
 
-        provisioner.provision(r, props("{\"Roles\": [\"app-role\"]}"), ctx("web"));
+        provisioner.provision(r, props(AUTO_NAMED), standalone("web", previous));
 
         assertTrue(r.getPhysicalId().matches("my-stack-Profile-[0-9a-f]{12}"), r.getPhysicalId());
-        assertEquals("false", r.getAttributes().get("__FlociIamInstanceProfileExplicitName"));
+        verify(iam).createInstanceProfile(r.getPhysicalId(), "/");
         assertTrue(provisioner.hasReplacementUpdate(r));
         assertEquals("web", provisioner.updateCleanupPhysicalId(r));
     }
@@ -162,32 +170,52 @@ class IamInstanceProfileCfnProvisionerTest {
         when(iam.createInstanceProfile(anyString(), eq("/")))
                 .thenAnswer(inv -> profile(inv.getArgument(0), "/"));
         StackResource r = resource();
-        provisioner.provision(r, props("{\"Roles\": [\"app-role\"]}"), ctx(stackName, null));
+        JsonNode properties = props(AUTO_NAMED);
+        provisioner.provision(r, properties, ctx(stackName, null, null));
         String generated = r.getPhysicalId();
         assertEquals(128, generated.length());
         assertTrue(generated.matches("a{115}-[0-9a-f]{12}"), generated);
         when(iam.getInstanceProfile(generated)).thenReturn(profile(generated, "/"));
 
-        provisioner.provision(r, props("{\"Roles\": [\"app-role\"]}"), ctx(stackName, generated));
+        provisioner.provision(r, properties, ctx(stackName, generated, properties));
 
         assertEquals(generated, r.getPhysicalId());
-        assertTrue(!provisioner.hasReplacementUpdate(r), "a no-op update must not replace the profile");
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        assertNull(provisioner.updateCleanupPhysicalId(r));
         verify(iam, never()).deleteInstanceProfile(anyString());
     }
 
-    /** A prior profile with no create-time record (state from before the record) is kept, not churned. */
     @Test
-    void anUnrecordedPriorProfileIsNotReplacedWhenTheTemplateNamesNone() throws Exception {
+    void aPriorProfileKeepsItsNameWhenNeitherTemplateDeclaresOne() throws Exception {
         when(iam.getInstanceProfile("web")).thenReturn(profile("web", "/"));
         when(iam.createInstanceProfile("web", "/")).thenReturn(profile("web", "/"));
         StackResource r = resource();
         r.setPhysicalId("web");
 
-        provisioner.provision(r, props("{\"Roles\": [\"app-role\"]}"), ctx("web"));
+        JsonNode properties = props(AUTO_NAMED);
+        provisioner.provision(r, properties, standalone("web", properties));
 
         assertEquals("web", r.getPhysicalId());
-        assertTrue(!provisioner.hasReplacementUpdate(r));
+        assertFalse(provisioner.hasReplacementUpdate(r));
+        assertNull(provisioner.updateCleanupPhysicalId(r));
         verify(iam, never()).deleteInstanceProfile(anyString());
+    }
+
+    @Test
+    void anUnchangedUpdateRecreatesADeletedProfileUnderItsPriorName() throws Exception {
+        String priorName = "my-stack-Profile-0123456789ab";
+        when(iam.getInstanceProfile(priorName)).thenThrow(new AwsException("NoSuchEntity", "gone", 404));
+        when(iam.createInstanceProfile(priorName, "/")).thenReturn(profile(priorName, "/"));
+        StackResource r = resource();
+        r.setPhysicalId(priorName);
+        JsonNode properties = props(AUTO_NAMED);
+
+        provisioner.provision(r, properties, standalone(priorName, properties));
+
+        assertEquals(priorName, r.getPhysicalId());
+        verify(iam).createInstanceProfile(priorName, "/");
+        verify(iam).addRoleToInstanceProfile(priorName, "app-role");
+        assertNull(provisioner.updateCleanupPhysicalId(r));
     }
 
     @Test
@@ -198,9 +226,7 @@ class IamInstanceProfileCfnProvisionerTest {
         StackResource r = resource();
         r.setPhysicalId("old");
         r.getAttributes().put("Arn", "arn:aws:iam::000000000000:instance-profile/old");
-        provisioner.provision(r, props("""
-                {"InstanceProfileName": "new", "Roles": ["app-role"]}
-                """), ctx("old"));
+        provisioner.provision(r, props(NAMED_NEW), standalone("old", props(NAMED_OLD)));
 
         assertEquals("new", r.getPhysicalId());
         assertEquals("arn:aws:iam::000000000000:instance-profile/new", r.getAttributes().get("Arn"));
@@ -219,7 +245,8 @@ class IamInstanceProfileCfnProvisionerTest {
 
         StackResource r = resource();
         r.setPhysicalId(priorName);
-        provisioner.provision(r, props("{\"Path\": \"/team/\", \"Roles\": [\"app-role\"]}"), ctx(priorName));
+        provisioner.provision(r, props("{\"Path\": \"/team/\", \"Roles\": [\"app-role\"]}"),
+                standalone(priorName, props(AUTO_NAMED)));
 
         assertTrue(r.getPhysicalId().matches("my-stack-Profile-[0-9a-f]{12}"), r.getPhysicalId());
         assertNotEquals(priorName, r.getPhysicalId());
@@ -234,14 +261,14 @@ class IamInstanceProfileCfnProvisionerTest {
         when(iam.createInstanceProfile("new", "/")).thenReturn(profile("new", "/"));
         StackResource r = resource();
         r.setPhysicalId("old");
-        provisioner.provision(r, props("""
-                {"InstanceProfileName": "new", "Roles": ["app-role"]}
-                """), ctx("old"));
+        provisioner.provision(r, props(NAMED_NEW), standalone("old", props(NAMED_OLD)));
+        verify(iam, never()).deleteInstanceProfile(anyString());
 
         UpdateCleanupResult result = provisioner.completeUpdate(r);
 
         assertTrue(result.applicable() && result.complete());
         verify(iam).deleteInstanceProfile("old");
+        verify(iam, never()).deleteInstanceProfile("new");
     }
 
     @Test
@@ -253,7 +280,7 @@ class IamInstanceProfileCfnProvisionerTest {
         AwsException failure = assertThrows(AwsException.class,
                 () -> provisioner.provision(r, props("""
                         {"InstanceProfileName": "web", "Roles": ["app-role"]}
-                        """), ctx(null)));
+                        """), ctx()));
         assertEquals("EntityAlreadyExists", failure.getErrorCode());
     }
 
@@ -329,32 +356,20 @@ class IamInstanceProfileCfnProvisionerTest {
 
         StackResource r = resource();
         r.setPhysicalId("web");
-        provisioner.provision(r, props("""
-                {"InstanceProfileName": "web", "Roles": ["new-role"]}
-                """), ctx("web"));
+        provisioner.provision(r, props(NEW_ROLE), standalone("web", props(OLD_ROLE)));
 
         verify(iam).addRoleToInstanceProfile("web", "new-role");
     }
 
-    private ProvisionContext ctx(String priorPhysicalId) {
-        return ctx("my-stack", priorPhysicalId);
+    private ProvisionContext ctx() {
+        return standalone(null, null);
     }
 
-    private ProvisionContext ctx(String stackName, String priorPhysicalId) {
-        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(inv -> {
-            JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
-        });
-        when(engine.resolveStringList(any())).thenAnswer(inv -> {
-            JsonNode node = inv.getArgument(0);
-            List<String> out = new ArrayList<>();
-            if (node != null && node.isArray()) {
-                node.forEach(element -> out.add(element.asText()));
-            }
-            return out;
-        });
-        return new ProvisionContext(engine, "us-east-1", "000000000000", stackName, priorPhysicalId);
+    private ProvisionContext ctx(String stackName, String priorPhysicalId, JsonNode priorProperties) {
+        CloudFormationTemplateEngine engine =
+                CloudFormationTemplateEngine.standalone("000000000000", "us-east-1", stackName, mapper, null);
+        return new ProvisionContext(engine, "us-east-1", "000000000000", stackName, priorPhysicalId,
+                event -> {}, priorProperties);
     }
 
     private JsonNode props(String json) throws Exception {

@@ -1,7 +1,5 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.glue.GlueService;
@@ -11,6 +9,8 @@ import io.floci.aws.services.glue.model.StorageDescriptor;
 import io.floci.aws.services.glue.model.Table;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -21,6 +21,10 @@ import java.util.Map;
 @ApplicationScoped
 public class ExternalMetadataWriter {
     private static final Logger LOG = Logger.getLogger(ExternalMetadataWriter.class);
+    /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a federated schema over Aurora or RDS PostgreSQL. */
+    private static final int POSTGRES_SCHEMA_KIND = 3;
+    /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a federated schema over a MySQL database. */
+    private static final int MYSQL_SCHEMA_KIND = 8;
     /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a schema over an Amazon Kinesis data stream. */
     private static final int KINESIS_SCHEMA_KIND = 9;
     /** The {@code eskind} that SVV_EXTERNAL_SCHEMAS gives a schema over an Amazon MSK cluster. */
@@ -51,6 +55,10 @@ public class ExternalMetadataWriter {
         run(backend, refreshMskSql(binding), false);
     }
 
+    public void refreshFederated(BackendSql backend, FederatedSchemaBinding binding) {
+        run(backend, refreshFederatedSql(binding), false);
+    }
+
     public void purge(BackendSql backend, String schemaName) {
         run(backend, purgeSql(schemaName), true);
     }
@@ -75,7 +83,7 @@ public class ExternalMetadataWriter {
      * A schema over a Kinesis stream lists as kind 9 with no tables.
      */
     String refreshKinesisSql(KinesisSchemaBinding binding) {
-        return refreshStreamingSql(binding.schemaName(), KINESIS_SCHEMA_KIND,
+        return refreshTablelessSql(binding.schemaName(), KINESIS_SCHEMA_KIND, "",
                 Map.of("IAM_ROLE", binding.iamRoleArn()));
     }
 
@@ -87,17 +95,38 @@ public class ExternalMetadataWriter {
                 "IAM_ROLE", binding.iamRoleArn(),
                 "AUTHENTICATION", binding.authentication(),
                 "CLUSTER_ARN", binding.clusterArn());
-        return refreshStreamingSql(binding.schemaName(), MSK_SCHEMA_KIND, options);
+        return refreshTablelessSql(binding.schemaName(), MSK_SCHEMA_KIND, "", options);
     }
 
     /**
-     * Streaming external schemas list with no tables: their streams or topics are read only through a
-     * streaming materialized view, and Redshift documents no external database name for them.
+     * A federated schema lists as kind 3 (PostgreSQL) or 8 (MySQL), with the source database as its database
+     * name. Its tables live in the source database and are not listed here.
      */
-    private String refreshStreamingSql(String schemaName, int kind, Map<String, ?> options) {
+    String refreshFederatedSql(FederatedSchemaBinding binding) {
+        Map<String, Object> options = new LinkedHashMap<>();
+        if (binding.federatedSchema() != null) {
+            options.put("SCHEMA", binding.federatedSchema());
+        }
+        options.put("URI", binding.uri());
+        options.put("PORT", binding.port());
+        options.put("IAM_ROLE", binding.iamRoleArn());
+        options.put("SECRET_ARN", binding.secretArn());
+        int kind = switch (binding.engine()) {
+            case POSTGRES -> POSTGRES_SCHEMA_KIND;
+            case MYSQL -> MYSQL_SCHEMA_KIND;
+        };
+        return refreshTablelessSql(binding.schemaName(), kind, binding.federatedDatabase(), options);
+    }
+
+    /**
+     * An external schema whose tables are not listed. Streaming schemas have none to list, their streams or topics
+     * being read only through a streaming materialized view, and Redshift documents no external database name for
+     * them, so theirs is empty.
+     */
+    private String refreshTablelessSql(String schemaName, int kind, String databaseName, Map<String, ?> options) {
         Map<String, Object> payload = row(
                 "eskind", kind,
-                "databasename", "",
+                "databasename", databaseName,
                 "esoptions", json(options),
                 "tables", List.of(),
                 "columns", List.of(),
@@ -210,7 +239,7 @@ public class ExternalMetadataWriter {
     private String json(Object value) {
         try {
             return objectMapper.writeValueAsString(value == null ? new LinkedHashMap<>() : value);
-        } catch (JsonProcessingException exception) {
+        } catch (JacksonException exception) {
             throw new IllegalStateException("Unable to serialize external table metadata", exception);
         }
     }
@@ -218,7 +247,7 @@ public class ExternalMetadataWriter {
     private String jsonValues(List<String> values) {
         try {
             return objectMapper.writeValueAsString(values == null ? List.of() : values);
-        } catch (JsonProcessingException exception) {
+        } catch (JacksonException exception) {
             throw new IllegalStateException("Unable to serialize external partition values", exception);
         }
     }

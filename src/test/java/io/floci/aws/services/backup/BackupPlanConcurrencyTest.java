@@ -1,13 +1,14 @@
 package io.floci.aws.services.backup;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.backup.model.BackupPlan;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -18,7 +19,6 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -36,7 +36,7 @@ class BackupPlanConcurrencyTest {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().backup().jobCompletionDelaySeconds()).thenReturn(3600);
         BackupService service = new BackupService(storage, config, new RegionResolver("eu-west-2", account),
-                new ObjectMapper(), mock(SnsService.class));
+                JacksonConfig.jsonMapper(), mock(SnsService.class));
         CountDownLatch writing = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         try {
@@ -44,7 +44,7 @@ class BackupPlanConcurrencyTest {
             String id = plan.getBackupPlanId();
             doAnswer(call -> {
                 writing.countDown();
-                assertTrue(release.await(5, TimeUnit.SECONDS));
+                assertTrue(release.await(30, TimeUnit.SECONDS), "backup plan writer was never released");
                 return call.callRealMethod();
             }).when(plans).put(eq(id), any());
             FutureTask<Void> write = new FutureTask<>(() -> {
@@ -68,8 +68,7 @@ class BackupPlanConcurrencyTest {
             Thread deleter = new Thread(delete, "backup-plan-delete");
             deleter.setDaemon(true);
             deleter.start();
-            await().atMost(Duration.ofSeconds(5)).until(() ->
-                    deleter.getState() == Thread.State.BLOCKED || delete.isDone());
+            ThreadStates.awaitBlockedBehind(() -> deleter, writer, delete, Duration.ofSeconds(5));
             release.countDown();
             write.get(5, TimeUnit.SECONDS);
             delete.get(5, TimeUnit.SECONDS);

@@ -1,8 +1,8 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 /** Service-specific controller invoked by the shared AWS JSON 1.0 protocol handler. */
 @ApplicationScoped

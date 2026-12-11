@@ -1,10 +1,8 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cognito.model.CognitoGroup;
@@ -16,10 +14,12 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
@@ -59,14 +60,12 @@ import java.util.function.Function;
 final class CognitoAuthFlowHandler {
 
     private static final Logger LOG = Logger.getLogger(CognitoAuthFlowHandler.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String CUSTOM_MESSAGE_CODE_PARAMETER = "{####}";
     private static final String CUSTOM_MESSAGE_USERNAME_PARAMETER = "{username}";
     /** The {@code callerContext.clientId} AWS sends for an admin action, which names no app client. */
     private static final String CLIENT_ID_NOT_APPLICABLE = "CLIENT_ID_NOT_APPLICABLE";
     private static final String CLIENT_CREDENTIALS_TRIGGER_SOURCE = "TokenGeneration_ClientCredentials";
-    /** The message of a wrong password, which managed login also shows for an unknown user. */
-    static final String INCORRECT_CREDENTIALS = "Incorrect username or password";
     static final int MAX_USER_AUTH_SESSIONS_PER_PARTITION = 4_096;
     /** VerifySoftwareToken's {@code FriendlyDeviceName} length limit in the service model. */
     static final int MAX_FRIENDLY_DEVICE_NAME_LENGTH = 131_072;
@@ -74,6 +73,11 @@ final class CognitoAuthFlowHandler {
     private static final List<String> PREFERRED_CHALLENGES =
             List.of("PASSWORD", "PASSWORD_SRP", "SMS_OTP", "EMAIL_OTP", "WEB_AUTHN");
     private static final String CODE_MISMATCH = "Invalid verification code provided, please try again.";
+    /** The {@code ChallengeNameType} enum of the Cognito model, the names RespondToAuthChallenge accepts. */
+    private static final Set<String> CHALLENGE_NAME_TYPES = Set.of("SMS_MFA", "EMAIL_OTP", "SOFTWARE_TOKEN_MFA",
+            "SELECT_MFA_TYPE", "MFA_SETUP", "PASSWORD_VERIFIER", "CUSTOM_CHALLENGE", "SELECT_CHALLENGE",
+            "DEVICE_SRP_AUTH", "DEVICE_PASSWORD_VERIFIER", "ADMIN_NO_SRP_AUTH", "NEW_PASSWORD_REQUIRED", "SMS_OTP",
+            "PASSWORD", "WEB_AUTHN", "PASSWORD_SRP");
     private static final String MANAGED_LOGIN_NEW_PASSWORD = "This user must set a new password, which this "
             + "sign-in page does not support. Set a permanent password with AdminSetUserPassword.";
 
@@ -196,7 +200,7 @@ final class CognitoAuthFlowHandler {
 
     Map<String, Object> initiateAuth(String clientId, String authFlow, Map<String, String> authParameters,
                                       Map<String, String> clientMetadata) {
-        UserPoolClient client = service.findClientById(clientId);
+        UserPoolClient client = service.describeUserPoolClient(clientId);
         UserPool pool = service.describeUserPool(client.getUserPoolId());
 
         return switch (authFlow) {
@@ -205,7 +209,9 @@ final class CognitoAuthFlowHandler {
                 yield authenticateWithPassword(pool, client, authParameters, clientMetadata, true);
             }
             case "REFRESH_TOKEN_AUTH", "REFRESH_TOKEN" -> {
-                requireRefreshEnabled(client, authFlow);
+                if (refreshGated(client)) {
+                    requireFlowEnabled(client, authFlow, "ALLOW_REFRESH_TOKEN_AUTH");
+                }
                 yield handleRefreshToken(pool, client, authParameters, clientMetadata);
             }
             case "USER_SRP_AUTH" -> {
@@ -244,32 +250,34 @@ final class CognitoAuthFlowHandler {
 
         return switch (authFlow) {
             case "ADMIN_USER_PASSWORD_AUTH" -> {
-                requireFlowEnabled(client, authFlow, "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ADMIN_NO_SRP_AUTH");
+                requireAdminFlowEnabled(client, "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ADMIN_NO_SRP_AUTH");
                 yield authenticateWithPassword(pool, client, authParameters, clientMetadata, true);
             }
             case "ADMIN_NO_SRP_AUTH" -> {
-                requireFlowEnabled(client, authFlow, "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ADMIN_NO_SRP_AUTH");
+                requireAdminFlowEnabled(client, "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ADMIN_NO_SRP_AUTH");
                 yield authenticateWithPassword(pool, client, authParameters, clientMetadata, true);
             }
             case "USER_PASSWORD_AUTH" -> {
-                requireFlowEnabled(client, authFlow, "ALLOW_USER_PASSWORD_AUTH", "USER_PASSWORD_AUTH",
+                requireAdminFlowEnabled(client, "ALLOW_USER_PASSWORD_AUTH", "USER_PASSWORD_AUTH",
                         "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ADMIN_NO_SRP_AUTH");
                 yield authenticateWithPassword(pool, client, authParameters, clientMetadata, true);
             }
             case "REFRESH_TOKEN_AUTH", "REFRESH_TOKEN" -> {
-                requireRefreshEnabled(client, authFlow);
+                if (refreshGated(client)) {
+                    requireAdminFlowEnabled(client, "ALLOW_REFRESH_TOKEN_AUTH");
+                }
                 yield handleRefreshToken(pool, client, authParameters, clientMetadata);
             }
             case "ADMIN_USER_SRP_AUTH", "USER_SRP_AUTH" -> {
-                requireFlowEnabled(client, authFlow, "ALLOW_USER_SRP_AUTH");
+                requireAdminFlowEnabled(client, "ALLOW_USER_SRP_AUTH");
                 yield handleUserSrpAuth(pool, client, authParameters, clientMetadata, true);
             }
             case "CUSTOM_AUTH" -> {
-                requireFlowEnabled(client, authFlow, "ALLOW_CUSTOM_AUTH", "CUSTOM_AUTH_FLOW_ONLY");
+                requireAdminFlowEnabled(client, "ALLOW_CUSTOM_AUTH", "CUSTOM_AUTH_FLOW_ONLY");
                 yield handleCustomAuth(pool, client, authParameters, clientMetadata);
             }
             case "USER_AUTH" -> {
-                requireFlowEnabled(client, authFlow, "ALLOW_USER_AUTH");
+                requireAdminFlowEnabled(client, "ALLOW_USER_AUTH");
                 yield handleUserAuth(pool, client, authParameters, clientMetadata);
             }
             default -> throw unsupportedAuthFlow(authFlow);
@@ -281,13 +289,26 @@ final class CognitoAuthFlowHandler {
      * {@code acceptedValues}.
      */
     private static void requireFlowEnabled(UserPoolClient client, String authFlow, String... acceptedValues) {
+        if (!flowEnabled(client, acceptedValues)) {
+            throw CognitoErrors.authFlowNotEnabled(authFlow);
+        }
+    }
+
+    /** {@link #requireFlowEnabled} for AdminInitiateAuth, which words the refusal without the flow. */
+    private static void requireAdminFlowEnabled(UserPoolClient client, String... acceptedValues) {
+        if (!flowEnabled(client, acceptedValues)) {
+            throw CognitoErrors.adminAuthFlowNotEnabled();
+        }
+    }
+
+    private static boolean flowEnabled(UserPoolClient client, String... acceptedValues) {
         List<String> enabled = enabledAuthFlows(client);
         for (String accepted : acceptedValues) {
             if (enabled.contains(accepted)) {
-                return;
+                return true;
             }
         }
-        throw new AwsException("InvalidParameterException", authFlow + " flow not enabled for this client", 400);
+        return false;
     }
 
     /**
@@ -301,14 +322,11 @@ final class CognitoAuthFlowHandler {
     }
 
     /**
-     * Refresh has to be listed explicitly via {@code ALLOW_REFRESH_TOKEN_AUTH}, except on clients that
-     * only use legacy (non {@code ALLOW_}) values, where refresh was never gated.
+     * True when refresh has to be listed explicitly via {@code ALLOW_REFRESH_TOKEN_AUTH}: the client
+     * uses any {@code ALLOW_} value. Clients with only legacy values were never gated for refresh.
      */
-    private static void requireRefreshEnabled(UserPoolClient client, String authFlow) {
-        if (enabledAuthFlows(client).stream().noneMatch(flow -> flow.startsWith("ALLOW_"))) {
-            return;
-        }
-        requireFlowEnabled(client, authFlow, "ALLOW_REFRESH_TOKEN_AUTH");
+    private static boolean refreshGated(UserPoolClient client) {
+        return enabledAuthFlows(client).stream().anyMatch(flow -> flow.startsWith("ALLOW_"));
     }
 
     private static AwsException unsupportedAuthFlow(String authFlow) {
@@ -317,7 +335,7 @@ final class CognitoAuthFlowHandler {
 
     Map<String, Object> respondToAuthChallenge(String clientId, String challengeName, String session,
                                                 Map<String, String> responses, Map<String, String> clientMetadata) {
-        UserPoolClient client = service.findClientById(clientId);
+        UserPoolClient client = service.describeUserPoolClient(clientId);
         UserPool pool = service.describeUserPool(client.getUserPoolId());
         return processChallenge(pool, client, challengeName, session, responses, clientMetadata);
     }
@@ -745,7 +763,7 @@ final class CognitoAuthFlowHandler {
                     "UserMigration_Authentication");
             if (user == null) {
                 if ("ENABLED".equals(client.getPreventUserExistenceErrors())) {
-                    throw new AwsException("NotAuthorizedException", INCORRECT_CREDENTIALS, 400);
+                    throw CognitoErrors.incorrectCredentials();
                 }
                 throw ae;
             }
@@ -758,7 +776,7 @@ final class CognitoAuthFlowHandler {
             if (recordAuthEvent) {
                 service.recordSignInEvent(pool, user, false);
             }
-            throw new AwsException("NotAuthorizedException", INCORRECT_CREDENTIALS, 400);
+            throw CognitoErrors.incorrectCredentials();
         }
         return user;
     }
@@ -769,14 +787,14 @@ final class CognitoAuthFlowHandler {
         if (refreshToken == null) throw new AwsException("InvalidParameterException", "REFRESH_TOKEN is required", 400);
         String[] parts = service.parseRefreshToken(refreshToken);
         if (parts == null) {
-            throw new AwsException("NotAuthorizedException", "Invalid Refresh Token", 400);
+            throw new AwsException("NotAuthorizedException", CognitoErrors.INVALID_REFRESH_TOKEN, 400);
         }
         // Scope the token to the pool that minted it. HMAC verification only proves the token
         // was signed by parts[0]'s pool, not that parts[0] is the pool serving this request, so
         // a token legitimately issued for pool A must not be replayed against pool B's client.
         // Mirrors getTokensFromRefreshToken's pool-id check.
         if (!pool.getId().equals(parts[0])) {
-            throw new AwsException("NotAuthorizedException", "Invalid Refresh Token", 400);
+            throw new AwsException("NotAuthorizedException", CognitoErrors.INVALID_REFRESH_TOKEN, 400);
         }
         CognitoService.requireRefreshTokenOfClient(client, parts);
         List<String> scopes = CognitoService.refreshTokenScopes(parts);
@@ -786,7 +804,7 @@ final class CognitoAuthFlowHandler {
         try {
             iat = parts.length > 3 && !parts[3].isEmpty() ? Long.parseLong(parts[3]) : 0L;
         } catch (NumberFormatException e) {
-            throw new AwsException("NotAuthorizedException", "Invalid Refresh Token", 400);
+            throw new AwsException("NotAuthorizedException", CognitoErrors.INVALID_REFRESH_TOKEN, 400);
         }
         String refreshTokenUuid = parts.length > 4 ? parts[4] : null;
 
@@ -804,7 +822,7 @@ final class CognitoAuthFlowHandler {
             // Real Cognito never reveals whether the encoded username exists; any
             // refresh token that doesn't resolve to a real user is simply invalid.
             if ("UserNotFoundException".equals(ae.getErrorCode())) {
-                throw new AwsException("NotAuthorizedException", "Invalid Refresh Token", 400);
+                throw new AwsException("NotAuthorizedException", CognitoErrors.INVALID_REFRESH_TOKEN, 400);
             }
             throw ae;
         }
@@ -839,7 +857,7 @@ final class CognitoAuthFlowHandler {
         params.put("requiredAttributes", "[]");
         try {
             params.put("userAttributes",
-                    new ObjectMapper().writeValueAsString(user.getAttributes() == null ? Map.of() : user.getAttributes()));
+                    JacksonConfig.jsonMapper().writeValueAsString(user.getAttributes() == null ? Map.of() : user.getAttributes()));
         } catch (Exception e) {
             params.put("userAttributes", "{}");
         }
@@ -1062,7 +1080,7 @@ final class CognitoAuthFlowHandler {
             if (srp.recordAuthEvent()) {
                 service.recordSignInEvent(pool, user, false);
             }
-            throw new AwsException("NotAuthorizedException", "Incorrect username or password", 400);
+            throw CognitoErrors.incorrectCredentials();
         }
         return user;
     }
@@ -1386,7 +1404,7 @@ final class CognitoAuthFlowHandler {
 
     private void rejectSimulatedUser(UserAuthSession session) {
         if (!session.userExists()) {
-            throw new AwsException("NotAuthorizedException", INCORRECT_CREDENTIALS, 400);
+            throw CognitoErrors.incorrectCredentials();
         }
     }
 
@@ -1399,7 +1417,7 @@ final class CognitoAuthFlowHandler {
                                                            String preferred) {
         List<String> available = configuredUserAuthChallenges(pool);
         if (available.isEmpty()) {
-            throw new AwsException("NotAuthorizedException", INCORRECT_CREDENTIALS, 400);
+            throw CognitoErrors.incorrectCredentials();
         }
         String challenge;
         if (preferred == null) {
@@ -1705,7 +1723,7 @@ final class CognitoAuthFlowHandler {
         }
         if (!passwordOK) {
             customAuthSessions.remove(session);
-            throw new AwsException("NotAuthorizedException", "Incorrect username or password", 400);
+            throw CognitoErrors.incorrectCredentials();
         }
 
         Map<String, Object> defineResp = defineAuthChallenge(pool, client, user, state);
@@ -1748,10 +1766,23 @@ final class CognitoAuthFlowHandler {
         }
         CustomAuthSession state = token.state();
         if (!state.userPoolId.equals(pool.getId()) || !state.clientId.equals(client.getClientId())
-                || !challengeName.equals(state.currentChallengeName)) {
+                || !challengeName.equals(answeredAs(state.currentChallengeName))) {
             throw new AwsException("NotAuthorizedException", "Invalid session for the user.", 400);
         }
         return state;
+    }
+
+    /**
+     * The {@code ChallengeName} that answers a custom auth session's current challenge. DefineAuthChallenge can
+     * name the challenge anything, but RespondToAuthChallenge takes only {@code ChallengeNameType} values, so a name
+     * outside them labels a custom challenge, answered as {@code CUSTOM_CHALLENGE}; the label is what the session's
+     * history and the next challenge response carry.
+     */
+    private static String answeredAs(String challengeName) {
+        if (challengeName == null || CHALLENGE_NAME_TYPES.contains(challengeName)) {
+            return challengeName;
+        }
+        return "CUSTOM_CHALLENGE";
     }
 
     private void consumeCustomSession(String session, CustomAuthSession state) {
@@ -1928,7 +1959,7 @@ final class CognitoAuthFlowHandler {
             Map<String, Object> parsed;
             try {
                 parsed = MAPPER.readValue(result.getPayload(), new TypeReference<>() {});
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.debugv(e, "Cognito trigger {0} returned malformed JSON", triggerKey);
                 return TriggerResult.error(TriggerErrorKind.INVALID_RESPONSE,
                         triggerKey + " trigger returned malformed JSON");
@@ -1998,19 +2029,8 @@ final class CognitoAuthFlowHandler {
     }
 
     private static String lambdaFunctionErrorMessage(InvokeResult result) {
-        byte[] payload = result.getPayload();
-        if (payload == null || payload.length == 0) {
-            return result.getFunctionError();
-        }
-        try {
-            JsonNode errorMessage = MAPPER.readTree(payload).path("errorMessage");
-            if (errorMessage.isTextual() && !errorMessage.asText().isBlank()) {
-                return errorMessage.asText();
-            }
-        } catch (Exception e) {
-            LOG.debugv(e, "Unable to parse Cognito Lambda function error payload");
-        }
-        return result.getFunctionError();
+        String message = LambdaFunctionErrors.errorMessage(MAPPER.reader(), result.getPayload());
+        return message != null && !message.isBlank() ? message : result.getFunctionError();
     }
 
     private Map<String, Object> requireCustomAuthTriggerResponse(TriggerResult result, String triggerName) {
@@ -2218,7 +2238,7 @@ final class CognitoAuthFlowHandler {
             payload = MAPPER.writeValueAsBytes(
                     triggerEvent(pool, clientId == null ? CLIENT_ID_NOT_APPLICABLE : clientId,
                             user, "CustomEmailSender", triggerSource, req));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot serialize the CustomEmailSender event", e);
         }
         lambdaService.invoke(regionForPool(pool), resolveTriggerArn(pool, "CustomEmailSender"), payload,
@@ -2556,7 +2576,7 @@ final class CognitoAuthFlowHandler {
         parameters.put("USERNAME", user.getUsername());
         try {
             parameters.put("MFAS_CAN_CHOOSE", MAPPER.writeValueAsString(factors));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalErrorException", "Failed to list the MFA choices", 500);
         }
         Map<String, Object> result = new HashMap<>();

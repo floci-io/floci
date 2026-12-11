@@ -1,8 +1,8 @@
 package io.floci.aws.services.fis.model;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.node.ObjectNode;
 
 @RegisterForReflection
 @JsonInclude(JsonInclude.Include.NON_NULL)

@@ -7,8 +7,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.VpcRelayFixture;
 import io.floci.aws.services.ec2.model.Subnet;
@@ -29,6 +27,8 @@ import io.floci.aws.services.rds.model.ReadReplicaRequest;
 import io.floci.aws.services.rds.proxy.RdsProxyBinding;
 import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -107,7 +107,7 @@ class RdsEndpointsInVpcTest {
         when(rds.iamTokenEndpointBinding()).thenReturn(true);
         when(rds.mock()).thenReturn(false);
         when(rds.endpointsInVpc()).thenReturn(true);
-        when(rds.defaultSqlServerImage()).thenReturn("mcr.microsoft.com/mssql/server:2022-latest");
+        when(rds.defaultSqlServerImage()).thenReturn("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04");
         when(config.services().ec2().vpcNetworks().enabled()).thenReturn(true);
         when(config.services().ec2().mock()).thenReturn(false);
 
@@ -469,7 +469,7 @@ class RdsEndpointsInVpcTest {
         assertThrows(IllegalStateException.class, () -> rdsService.ensureInstanceBackend("app", REGION));
         fixture.startsRelaysNormally();
 
-        int relayTarget = fixture.placements.all().getFirst().relay().targetPort();
+        int relayTarget = fixture.placements.all().getFirst().relay().forwards().getFirst().targetPort();
         for (int i = 0; i < 3; i++) {
             assertNotEquals(relayTarget, create("other-" + i, "postgres", 5432).getProxyPort());
         }

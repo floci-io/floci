@@ -51,12 +51,65 @@ TAG_SHAPES = {
 
 
 @pytest.fixture
-def corrections(monkeypatch):
-    """No corrections at all, so a test sees the rule alone and sets what it needs."""
-    for name in ("BY_HAND", "NOT_READ", "EXCLUDED_MEMBERS", "QUERY_MEMBERS"):
+def corrections(monkeypatch, tmp_path):
+    """No vendored sources at all, so a test sees the rule alone and sets what it needs."""
+    for name in ("TAG_ACTION_SOURCES", "REQUEST_TAG_KEY_SOURCES", "QUERY_SERVICES"):
         monkeypatch.setattr(r, name, {})
     monkeypatch.setattr(r, "NAMESPACES", ("svc",))
+    descriptions(monkeypatch, tmp_path)
+    query_names(monkeypatch, tmp_path, {})
+    rest_models(monkeypatch, {})
     return monkeypatch
+
+
+def descriptions(monkeypatch, tmp_path, members: dict[tuple[str, str], bool] | None = None,
+                 tagging: dict[str, tuple[str, list[str]]] | None = None, requests: list[dict] | None = None,
+                 keys: dict[tuple[str, str], bool] | None = None, scoped: dict[str, tuple[str, str]] | None = None,
+                 needs: dict[str, tuple[str, list[str]]] | None = None):
+    """What the API reference says of tag members, as fetch_tag_member_descriptions writes it: `members` gives an
+    operation's parameter whether it holds the tags of what the operation makes, `tagging` an operation the parameter
+    and the tagging actions its tags need either of, `keys` an operation's list of strings whether it lists the keys of
+    the tags it removes, and `requests` the members asked about, those and `needs` by default. `scoped` gives an
+    operation the tagging action a guide says is checked for one member alone, and that member, and `needs` an
+    operation the parameter and the tagging actions its API reference says the tags need."""
+    members, tagging, keys, needs = members or {}, tagging or {}, keys or {}, needs or {}
+    asked = [{"operation": operation, "parameter": parameter, "question": "attaches"}
+             for operation, parameter in members]
+    asked += [{"operation": operation, "parameter": parameter, "question": "keys"} for operation, parameter in keys]
+    asked += [{"operation": operation, "parameter": parameter, "question": "eitherOf"}
+              for operation, (parameter, _actions) in tagging.items()]
+    asked += [{"operation": operation, "parameter": parameter, "question": "needs"}
+              for operation, (parameter, _actions) in needs.items()]
+    path = tmp_path / "inputs" / "tag-member-descriptions.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({
+        "requests": asked if requests is None else requests,
+        "members": [{"operation": operation, "parameter": parameter, "attaches": value}
+                    for (operation, parameter), value in members.items()],
+        "keys": [{"operation": operation, "parameter": parameter, "keys": value}
+                 for (operation, parameter), value in keys.items()],
+        "tagging": [{"operation": operation, "parameter": parameter, "eitherOf": list(actions)}
+                    for operation, (parameter, actions) in tagging.items()],
+        "needs": [{"operation": operation, "parameter": parameter, "needs": list(actions)}
+                  for operation, (parameter, actions) in needs.items()],
+        "scopedTagging": [{"operation": operation, "action": action, "member": member}
+                          for operation, (action, member) in (scoped or {}).items()]}), encoding="utf-8")
+    monkeypatch.setattr(r, "TAG_MEMBER_DESCRIPTIONS", path)
+
+
+def query_names(monkeypatch, tmp_path, clients: dict[str, dict[str, dict[str, str]]]):
+    """The Query names of each client's operations' members, as fetch_query_member_names writes them."""
+    path = tmp_path / "inputs" / "query-member-names.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"clients": {client: {"operations": operations}
+                                            for client, operations in clients.items()}}), encoding="utf-8")
+    monkeypatch.setattr(r, "QUERY_NAMES", path)
+
+
+def rest_models(monkeypatch, scopes: dict[str, str]):
+    """The REST models Floci routes, each under the namespace its model signs for, as a test's botocore holds them."""
+    monkeypatch.setattr(r, "REST_CLIENTS", tuple(scopes))
+    monkeypatch.setattr(r, "rest_scopes", lambda data: dict(scopes))
 
 
 # --------------------------------------------------------------------------- #
@@ -69,6 +122,26 @@ def test_only_operations_listing_an_action_that_adds_tags_are_kept_with_their_cl
         {"CreateThing": ["svc", "svcv2"]})])
     assert found == {"svc:CreateThing": {"tagging": ["svc:TagResource"], "createAction": False,
                                          "requestTags": False, "clients": ["svc", "svcv2"]}}
+
+
+def test_an_operation_whose_own_action_takes_the_request_s_tags_is_kept_with_no_tagging_action():
+    document = reference("svc", {"CreateThing": [], "TagResource": [], "UntagResource": [], "GetThing": []},
+                         tagging={"TagResource": ["aws:RequestTag/${TagKey}", "aws:TagKeys"],
+                                  "UntagResource": ["aws:TagKeys"]},
+                         keys={"CreateThing": ["aws:RequestTag/${TagKey}"]})
+    found = r.tag_on_create_operations([document])
+    # A create listing no tagging action, and the tagging operations themselves, whose own action is the one that
+    # tags: no tagging action beside their own, which takes the request's tags. One taking none is left out.
+    assert found == {operation: {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"]}
+                     for operation in ("svc:CreateThing", "svc:TagResource", "svc:UntagResource")}
+
+
+def test_a_tagging_operation_needs_no_tagging_action_beside_its_own_even_one_the_reference_lists():
+    document = reference("svc", {"TagResource": ["other:TagResource"]},
+                         tagging={"TagResource": ["aws:RequestTag/${TagKey}"]})
+    found = r.tag_on_create_operations([document, reference("other", {}, tagging={"TagResource": []})])
+    assert found == {"svc:TagResource": {"tagging": [], "createAction": False, "requestTags": True,
+                                         "clients": ["svc"]}}
 
 
 def test_an_action_the_reference_does_not_mark_as_only_tagging_is_no_tagging_action():
@@ -123,21 +196,31 @@ def test_an_operation_with_no_action_of_its_name_goes_by_the_other_actions_of_it
 
 def test_a_rest_operation_the_reference_does_not_list_needs_the_tagging_of_the_operations_needing_its_action(
         monkeypatch):
-    monkeypatch.setattr(r, "REST_MODELS", {"svc": "svc", "svcv2": "svc"})
     document = reference("svc", {"CreateLegacyThing": ["svc:CreateThing", "svc:PutThing", "other:DescribeThing",
                                                        "svc:AddTags"], "PutThing": []}, tagging={"AddTags": []})
     document["Actions"] += [{"Name": name, "ActionConditionKeys": keys,
                              "Annotations": {"Properties": {"IsTaggingOnly": False}}}
                             for name, keys in (("CreateThing", ["aws:RequestTag/${TagKey}"]), ("DescribeThing", []))]
     found = r.with_rest_operations(r.tag_on_create_operations([document]), [document], {
-        "svcv2": {"CreateLegacyThing", "CreateThing", "PutThing", "DescribeThing", "AddTags", "Unknown"}})
+        "svcv2": {"CreateLegacyThing", "CreateThing", "PutThing", "DescribeThing", "AddTags", "Unknown"}},
+        {"svc": "svc", "svcv2": "svc"})
     # The action of its name needs the legacy create's tagging action; the legacy create gains the client.
     assert found["svc:CreateThing"] == {"tagging": ["svc:AddTags"], "createAction": False, "requestTags": True,
                                         "clients": ["svcv2"]}
     assert found["svc:CreateLegacyThing"]["clients"] == ["svc", "svcv2"]
-    # Listed with no tagging action, listed for another namespace only, the tagging action itself, or of no action:
-    # left out.
+    # Listed with no tagging action, listed for another namespace only, a tagging action whose action takes no request
+    # tags, or of no action: left out.
     assert set(found) == {"svc:CreateLegacyThing", "svc:CreateThing"}
+
+
+def test_a_rest_operation_the_reference_does_not_list_is_kept_where_its_own_action_takes_the_request_s_tags(
+        monkeypatch):
+    document = reference("svc", {"CreateThing": []}, tagging={"AddTags": ["aws:RequestTag/${TagKey}"],
+                                                              "RemoveTags": []})
+    found = r.with_rest_operations(r.tag_on_create_operations([document]), [document],
+                                   {"svcv2": {"AddTags", "RemoveTags"}}, {"svc": "svc", "svcv2": "svc"})
+    assert found == {"svc:AddTags": {"tagging": [], "createAction": False, "requestTags": True,
+                                     "clients": ["svcv2"]}}
 
 
 def test_an_unusable_namespace_is_rejected():
@@ -201,13 +284,31 @@ def test_an_ec2_query_name_wins_over_its_location_name():
 
 def test_members_named_otherwise_nested_deeper_or_holding_no_tags_are_not_read():
     m = model({"Op": "In"}, {
-        "In": structure(TagFilters="TagList", Config="Config", Tag="TagList", Tags="String",
+        "In": structure(Filters="TagList", Config="Config", Tag="TagList", Tags="String",
                         TagKeys="Keys"),
         "Config": structure(Tags="TagList"),
         "Keys": {"type": "list", "member": {"shape": "String"}},
         **TAG_SHAPES,
     })
+    # Config's tags are nested deeper than the members read, which says so; without them, nothing carries tags.
+    assert r.tag_members(m, "Op") == ([], r.NESTED_TAGS)
+    m["shapes"]["Config"] = structure(Name="String")
     assert r.tag_members(m, "Op") == ([], r.NO_TAGS)
+
+
+def test_a_member_with_a_word_for_tags_in_its_name_is_read_where_its_api_reference_says_it_holds_the_tags(
+        corrections, tmp_path):
+    models = {"svc": model({"TagThing": "In"}, {"In": structure(Arn="String", TagsToAdd="TagMap",
+                                                                TagFilters="TagList"), **TAG_SHAPES})}
+    assert r.tag_members(models["svc"], "TagThing")[0] == [{"member": "TagsToAdd{}"},
+                                                           {"member": "TagFilters[]", "key": "Key", "value": "Value"}]
+    with pytest.raises(ValueError, match="says nothing of whether TagsToAdd holds"):
+        r.entry_for("svc:TagThing", upstream(request_tags=True), models)
+    # "Tags to add to this resource." and "The thing tags on which to filter."
+    descriptions(corrections, tmp_path, members={("svc:TagThing", "TagsToAdd"): True,
+                                                 ("svc:TagThing", "TagFilters"): False})
+    assert r.entry_for("svc:TagThing", upstream(request_tags=True), models) == {
+        "tagging": [], "requestTags": True, "tags": [{"member": "TagsToAdd{}"}]}
 
 
 def test_a_member_bound_to_the_uri_a_header_or_the_query_string_is_not_read():
@@ -216,10 +317,80 @@ def test_a_member_bound_to_the_uri_a_header_or_the_query_string_is_not_read():
     assert r.tag_members(m, "Op")[0] == [{"member": "tags{}"}]
 
 
-@pytest.mark.parametrize("protocol", ["rest-xml"])
-def test_a_model_whose_requests_are_not_read_has_no_members(protocol):
-    m = model({"Op": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES}, protocol=protocol)
+def test_a_model_whose_requests_are_not_read_has_no_members():
+    m = model({"Op": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES}, protocol="a-protocol-not-read")
     assert r.tag_members(m, "Op") == ([], r.UNREADABLE_PROTOCOL)
+
+
+XML_TAG_SHAPES = {
+    "Tags": structure(Items="TagList"),
+    "TagList": {"type": "list", "member": {"shape": "Tag", "locationName": "Tag"}},
+    "Tag": structure(Key="String", Value="String"),
+    "TagKeys": structure(Items="TagKeyList"),
+    "TagKeyList": {"type": "list", "member": {"shape": "String", "locationName": "Key"}},
+}
+
+
+def test_an_xml_body_is_read_through_a_structure_holding_nothing_but_its_tags():
+    """CloudFront's creates carry `Tags`, a structure whose one member `Items` lists `Tag` elements: the path steps
+    through it, the member named by `Tags`, a bare tag name."""
+    m = model({"Op": "In"}, {"In": {**structure(Name="String", Tags="Tags"), "locationName": "OpRequest"},
+                             **XML_TAG_SHAPES}, protocol="rest-xml")
+    assert r.tag_members(m, "Op")[0] == [
+        {"member": "Tags.Items[Tag]", "key": "Key", "value": "Value", "named": "Tags"}]
+    assert not r.named_otherwise(r.naming(r.tag_members(m, "Op")[0][0]))
+    # A structure holding anything beside its tags is no wrapper of them.
+    m["shapes"]["Tags"] = structure(Items="TagList", Quantity="String")
+    assert r.tag_members(m, "Op")[0] == []
+
+
+def test_a_structure_payload_is_the_body_and_one_named_as_tags_is_read_below_it():
+    """A structure payload is the whole body, an XML one's document element: CloudFront's CreateDistributionWithTags
+    sends `DistributionConfigWithTags`, its tags at `Tags.Items[Tag]` below it, and its TagResource sends the `Tags`
+    themselves, the tags at `Items[Tag]`; its UntagResource sends `TagKeys`, the keys at `Items[Key]`."""
+    m = model({"Create": "CreateIn", "Tag": "TagIn", "Untag": "UntagIn", "Stream": "StreamIn"}, {
+        "CreateIn": {**structure(Config="ConfigWithTags"), "payload": "Config"},
+        "ConfigWithTags": structure(Config="String", Tags="Tags"),
+        "TagIn": {**structure(Resource={"shape": "String", "location": "querystring"},
+                              Tags={"shape": "Tags", "locationName": "Tags"}), "payload": "Tags"},
+        "UntagIn": {**structure(Resource={"shape": "String", "location": "querystring"},
+                                TagKeys={"shape": "TagKeys", "locationName": "TagKeys"}), "payload": "TagKeys"},
+        "StreamIn": {**structure(Body="Events", Tags="Tags"), "payload": "Body"},
+        "Events": {**structure(Tags="Tags"), "eventstream": True},
+        **XML_TAG_SHAPES}, protocol="rest-xml")
+    assert r.tag_members(m, "Create")[0] == [
+        {"member": "Tags.Items[Tag]", "key": "Key", "value": "Value", "named": "Tags"}]
+    assert r.tag_members(m, "Tag")[0] == [{"member": "Items[Tag]", "key": "Key", "value": "Value", "named": "Tags"}]
+    assert r.tag_key_members(m, "Untag") == [("TagKeys", {"member": "Items[Key]"})]
+    assert r.named_as_tag_keys("Items[Key]", "TagKeys")
+    # An event stream is no body of members.
+    assert r.tag_members(m, "Stream") == ([], r.OPAQUE_PAYLOAD)
+
+
+def test_an_entry_reads_a_wrapped_member_by_the_name_it_is_named_by(corrections):
+    models = {"svc": model({"TagThing": "In"}, {"In": {**structure(Tags={"shape": "Tags", "locationName": "Tags"}),
+                                                       "payload": "Tags"}, **XML_TAG_SHAPES}, protocol="rest-xml")}
+    assert r.entry_for("svc:TagThing", upstream(request_tags=True), models) == {
+        "tagging": [], "requestTags": True, "tags": [{"member": "Items[Tag]", "key": "Key", "value": "Value"}]}
+
+
+def test_tags_an_xml_body_holds_in_a_map_or_a_flattened_list_fail():
+    """Neither nests as a path's steps do, so the generation fails rather than reading them wrong."""
+    m = model({"Op": "In"}, {"In": structure(Tags="TagMap"), **TAG_SHAPES}, protocol="rest-xml")
+    with pytest.raises(ValueError, match="map or a flattened list"):
+        r.tag_members(m, "Op")
+    m["shapes"]["In"] = structure(Tags="Flat")
+    m["shapes"]["Flat"] = {"type": "list", "member": {"shape": "Tag", "locationName": "Tag"}, "flattened": True}
+    with pytest.raises(ValueError, match="map or a flattened list"):
+        r.tag_members(m, "Op")
+    # A flattened list a structure wraps, as a member or as the payload, is refused too.
+    m["shapes"]["In"] = structure(Tags="Wrapper")
+    m["shapes"]["Wrapper"] = structure(Items="Flat")
+    with pytest.raises(ValueError, match="map or a flattened list"):
+        r.tag_members(m, "Op")
+    m["shapes"]["In"] = {**structure(Tags={"shape": "Wrapper", "locationName": "Tags"}), "payload": "Tags"}
+    with pytest.raises(ValueError, match="map or a flattened list"):
+        r.tag_members(m, "Op")
 
 
 # --------------------------------------------------------------------------- #
@@ -238,6 +409,11 @@ def test_an_operation_reads_its_members_for_its_one_tagging_action(corrections):
                                    "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
 
 
+def test_an_operation_needing_no_tagging_action_reads_its_members_for_its_own_action(corrections):
+    assert r.entry_for("svc:CreateThing", upstream(request_tags=True), SIMPLE) == {
+        "tagging": [], "requestTags": True, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+
+
 def test_a_modeled_operation_without_tag_members_derives_no_tags(corrections):
     models = {"svc": model({"CreateThing": "In"}, {"In": structure(Name="String")})}
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), models) == {
@@ -248,7 +424,7 @@ def test_an_unreadable_client_does_not_derive_no_tags_from_another_client(correc
     models = {
         "svc": model({"CreateThing": "In"}, {"In": structure(Name="String")}),
         "svc-xml": model({"CreateThing": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES},
-                         protocol="rest-xml"),
+                         protocol="a-protocol-not-read"),
     }
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), models) == {
         "tagging": ["svc:TagResource"], "notRead": r.UNREADABLE_PROTOCOL}
@@ -258,7 +434,7 @@ def test_an_unreadable_client_does_not_hide_another_client_s_tag_members(correct
     models = {
         "svc": model({"CreateThing": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES}),
         "svc-xml": model({"CreateThing": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES},
-                         protocol="rest-xml"),
+                         protocol="a-protocol-not-read"),
     }
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), models) == {
         "tagging": ["svc:TagResource"], "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
@@ -274,7 +450,7 @@ def test_an_opaque_client_does_not_hide_another_client_s_tag_members(corrections
 
 def test_an_unreadable_client_derives_its_reason_without_a_hand_entry(corrections):
     models = {"svc-xml": model({"CreateThing": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES},
-                               protocol="rest-xml")}
+                               protocol="a-protocol-not-read")}
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), models) == {
         "tagging": ["svc:TagResource"], "notRead": r.UNREADABLE_PROTOCOL}
 
@@ -321,12 +497,177 @@ def test_a_stale_no_tags_verdict_cannot_hide_modeled_request_tags(operation, cli
         "tagging": [f"{client}:TagResource"], "tags": [member]}
 
 
-def test_several_tagging_actions_must_be_checked_by_hand(corrections):
-    with pytest.raises(ValueError, match="BY_HAND"):
+def test_several_tagging_actions_need_a_source_saying_which_the_tags_need(corrections, tmp_path):
+    with pytest.raises(ValueError, match="neither TAG_ACTION_SOURCES nor its API reference"):
         r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing"), SIMPLE)
-    corrections.setattr(r, "BY_HAND", {"svc:CreateThing": "either action"})
+    # "To assign tags when you create a thing, you must have either the svc:TagThing or svc:TagResource permission."
+    descriptions(corrections, tmp_path, tagging={"svc:CreateThing": ("Tags", ["svc:TagThing", "svc:TagResource"])})
+    # The actions keep the sentence's order, so a refusal names the one it names first.
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing"), SIMPLE) == {
-        "tagging": ["svc:TagResource", "svc:TagThing"], "byHand": "either action"}
+        "tagging": ["svc:TagThing", "svc:TagResource"], "anyTagging": True,
+        "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+
+
+def test_an_api_reference_giving_other_tagging_actions_than_the_reference_lists_fails(corrections, tmp_path):
+    descriptions(corrections, tmp_path, tagging={"svc:CreateThing": ("Tags", ["svc:TagOther", "svc:TagResource"])})
+    with pytest.raises(ValueError, match="tag-member-descriptions.json gives .* while the reference lists"):
+        r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing"), SIMPLE)
+
+
+def test_an_operation_given_every_tagging_action_and_either_of_them_fails(corrections, tmp_path):
+    tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagResource",
+                                                                                       "svc:TagThing"]}])
+    descriptions(corrections, tmp_path, tagging={"svc:CreateThing": ("Tags", ["svc:TagResource", "svc:TagThing"])})
+    with pytest.raises(ValueError, match="TAG_ACTION_SOURCES gives every one of"):
+        r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing"), SIMPLE)
+
+
+def tag_action_source(corrections, tmp_path, operations: list[dict]):
+    """A vendored source granted for svc, giving the tagging actions each of `operations` needs."""
+    path = tmp_path / "svc-tag-actions.json"
+    path.write_text(json.dumps({"_source": {"pages": ["https://example.com"],
+                                            "fetcher": "tools/aws/fetch_svc_tag_actions.py"},
+                                "operations": operations}), encoding="utf-8")
+    corrections.setattr(r, "TAG_ACTION_SOURCES", {"svc": path})
+
+
+def test_several_tagging_actions_a_vendored_source_says_the_tags_need_are_all_read(corrections, tmp_path):
+    tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagThing",
+                                                                                       "svc:TagResource"]}])
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing", request_tags=True), SIMPLE) == {
+        "tagging": ["svc:TagResource", "svc:TagThing"], "requestTags": True,
+        "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+    # Another operation listing several still needs its own answer.
+    with pytest.raises(ValueError, match="neither TAG_ACTION_SOURCES nor its API reference"):
+        r.entry_for("svc:CreateOther", upstream("svc:TagResource", "svc:TagThing"),
+                    {"svc": model({"CreateOther": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES})})
+
+
+def test_tagging_actions_a_vendored_source_grants_on_any_resource_are_checked_on_any(corrections, tmp_path):
+    tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagThing",
+                                                                                       "svc:TagResource"],
+                                               "grantedOn": "*"}])
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing", request_tags=True), SIMPLE) == {
+        "tagging": ["svc:TagResource", "svc:TagThing"], "requestTags": True, "anyResource": True,
+        "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+
+
+def test_a_document_checks_tags_on_any_resource_only_where_its_source_grants_them_there(corrections, tmp_path):
+    document = good_document()
+    document["operations"]["svc:A"]["tagging"] = ["svc:CreateTags", "svc:TagResource"]
+    document["operations"]["svc:A"]["anyResource"] = True
+    tag_action_source(corrections, tmp_path, [{"operation": "A", "tagging": ["svc:TagResource", "svc:CreateTags"]}])
+    assert r.validate(document) == ["svc:A is checked on any resource, while TAG_ACTION_SOURCES does not grant its "
+                                    "tagging actions on *"]
+    tag_action_source(corrections, tmp_path, [{"operation": "A", "tagging": ["svc:TagResource", "svc:CreateTags"],
+                                               "grantedOn": "*"}])
+    assert r.validate(document) == []
+    del document["operations"]["svc:A"]["anyResource"]
+    assert r.validate(document) == ["svc:A is not checked on any resource, while TAG_ACTION_SOURCES grants its "
+                                    "tagging actions on *"]
+    document["operations"]["svc:A"]["anyResource"] = False
+    assert r.validate(document) == ["svc:A carries an unknown field"]
+
+
+def test_a_vendored_source_giving_other_actions_than_the_reference_lists_fails(corrections, tmp_path):
+    tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagResource"]}])
+    with pytest.raises(ValueError, match="while the reference lists"):
+        r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing"), SIMPLE)
+
+
+def test_a_vendored_source_outliving_the_reference_s_several_tagging_actions_fails(corrections, tmp_path):
+    write_models(tmp_path, SIMPLE)
+    tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagResource",
+                                                                                       "svc:TagThing"]}])
+    with pytest.raises(ValueError, match="TAG_ACTION_SOURCES gives svc:CreateThing"):
+        r.build([reference("svc", {"CreateThing": ["svc:TagResource"]})], "test", tmp_path, "botocore test")
+
+
+def test_a_document_reading_tags_for_several_actions_validates_only_as_its_source_gives_them(corrections, tmp_path):
+    document = good_document()
+    document["operations"]["svc:A"]["tagging"] = ["svc:CreateTags", "svc:TagResource"]
+    assert any("not one tagging action" in problem for problem in r.validate(document))
+    tag_action_source(corrections, tmp_path, [{"operation": "A", "tagging": ["svc:TagResource", "svc:CreateTags"]}])
+    assert r.validate(document) == []
+
+
+def request_tag_key_source(corrections, tmp_path, keys: list[dict]):
+    """A vendored source granted for svc, giving the keys naming a resource type's tags each create's request tags go
+    to."""
+    path = tmp_path / "svc-tag-keys.json"
+    path.write_text(json.dumps({"_source": {"pages": ["https://example.com"],
+                                            "fetcher": "tools/aws/fetch_svc_tag_keys.py"},
+                                "keys": keys}), encoding="utf-8")
+    corrections.setattr(r, "REQUEST_TAG_KEY_SOURCES", {"svc": path})
+
+
+def test_a_key_a_vendored_source_says_acts_on_the_request_s_tags_is_given_them(corrections, tmp_path):
+    request_tag_key_source(corrections, tmp_path, [{"key": "svc:ThingTag/", "operation": "CreateThing"}])
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource", request_tags=True), SIMPLE) == {
+        "tagging": ["svc:TagResource"], "requestTags": True, "requestTagKeys": ["svc:ThingTag/"],
+        "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+    write_models(tmp_path, SIMPLE)
+    document = r.build([reference("svc", {"CreateThing": ["svc:TagResource"]},
+                                  keys={"CreateThing": ["aws:RequestTag/${TagKey}", "svc:ThingTag/${TagKey}"]})],
+                       "test", tmp_path, "botocore test")
+    assert document["operations"]["svc:CreateThing"]["requestTagKeys"] == ["svc:ThingTag/"]
+    assert r.validate(document) == []
+    assert r.derive(document, tmp_path) == []
+
+
+@pytest.mark.parametrize("keys, problem", [
+    ({"CreateThing": ["svc:ThingTag/${TagKey}"]},
+     "which the reference does not list with a tagging action and the request's tags"),
+    ({"CreateThing": ["aws:RequestTag/${TagKey}"]}, "which the reference does not give its action"),
+])
+def test_a_vendored_key_the_reference_does_not_give_the_create_fails(corrections, tmp_path, keys, problem):
+    write_models(tmp_path, SIMPLE)
+    request_tag_key_source(corrections, tmp_path, [{"key": "svc:ThingTag/", "operation": "CreateThing"}])
+    with pytest.raises(ValueError, match=f"REQUEST_TAG_KEY_SOURCES gives svc:CreateThing svc:ThingTag/, {problem}"):
+        r.build([reference("svc", {"CreateThing": ["svc:TagResource"]}, keys=keys)], "test", tmp_path,
+                "botocore test")
+
+
+def test_a_document_gives_the_request_s_tags_only_the_keys_its_source_names(corrections, tmp_path):
+    document = good_document()
+    document["operations"]["svc:A"]["requestTagKeys"] = ["svc:ThingTag/"]
+    problem = ("svc:A reads the request's tags as {}, not the keys REQUEST_TAG_KEY_SOURCES gives an operation whose "
+               "own action takes them")
+    assert r.validate(document) == [problem.format(["svc:ThingTag/"])]
+    request_tag_key_source(corrections, tmp_path, [{"key": "svc:ThingTag/", "operation": "A"}])
+    assert r.validate(document) == []
+    del document["operations"]["svc:A"]["requestTags"]
+    assert r.validate(document) == [problem.format(["svc:ThingTag/"])]
+    del document["operations"]["svc:A"]["requestTagKeys"]
+    assert r.validate(document) == [problem.format([])]
+
+
+def test_verify_fails_when_a_vendored_source_s_page_says_something_else(corrections, tmp_path):
+    tag_action_source(corrections, tmp_path, [{"operation": "CreateThing", "tagging": ["svc:TagResource"]}])
+
+    class Fetcher:
+        changed = False
+
+        @staticmethod
+        def fetch_all():
+            return ("<page>",)
+
+        @classmethod
+        def stale(cls, source, page):
+            return cls.changed
+
+    corrections.setattr(r, "TAG_ACTION_FETCHERS", {"svc": Fetcher})
+    assert r.verify_tag_action_sources() == []
+    Fetcher.changed = True
+    assert r.verify_tag_action_sources() == [
+        "https://example.com no longer give what svc-tag-actions.json holds for svc: run "
+        "tools/aws/fetch_svc_tag_actions.py"]
+
+
+def test_several_tagging_actions_need_no_source_when_the_request_cannot_be_read(corrections):
+    models = {"svc": model({"CreateOther": "In"}, {"In": structure(Tags="TagList"), **TAG_SHAPES})}
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource", "svc:TagThing"), models) == {
+        "tagging": ["svc:TagResource", "svc:TagThing"], "notRead": r.NOT_IN_BOTOCORE}
 
 
 def test_an_operation_absent_from_botocore_is_read_after_a_model_bump(corrections):
@@ -338,25 +679,433 @@ def test_an_operation_absent_from_botocore_is_read_after_a_model_bump(correction
         "tagging": ["svc:TagResource"], "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
 
 
-def test_an_explicit_exception_keeps_its_reason(corrections):
-    corrections.setattr(r, "NOT_READ", {"svc:CreateThing": "tags nested deeper than this file reads"})
-    models = {"svc": model({"CreateThing": "In"}, {"In": structure(Name="String")})}
+def test_tags_nested_below_the_members_read_give_their_own_reason(corrections):
+    # As RequestSpotFleet's are, in its SpotFleetRequestConfig.
+    models = {"svc": model({"CreateThing": "In"}, {"In": structure(Config="Config"),
+                                                   "Config": structure(TagSpecifications="TagList"), **TAG_SHAPES})}
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), models) == {
-        "tagging": ["svc:TagResource"], "notRead": "tags nested deeper than this file reads"}
+        "tagging": ["svc:TagResource"], "notRead": r.NESTED_TAGS}
 
 
-def test_an_exclusion_drops_a_member_and_a_query_name_is_added(corrections):
-    models = {"svc": model({"CreateThing": "In"}, {"In": structure(Tags="TagList", tags="TagMap"), **TAG_SHAPES})}
-    corrections.setattr(r, "EXCLUDED_MEMBERS", {"svc:CreateThing": {"Tags[]": "the tags of something else"}})
-    corrections.setattr(r, "QUERY_MEMBERS", {"svc:CreateThing": {"tags{}": ("Tag{}", "the Query example")}})
+def test_a_member_named_otherwise_is_read_only_where_its_api_reference_says_it_holds_the_tags(corrections, tmp_path):
+    models = {"svc": model({"CreateThing": "In"}, {"In": structure(Tags="TagList", AllowedTags="TagList"),
+                                                   **TAG_SHAPES})}
+    with pytest.raises(ValueError, match="says nothing of whether AllowedTags holds"):
+        r.entry_for("svc:CreateThing", upstream("svc:TagResource"), models)
+    # "The list of tags that a thing uses to restrict access to resources."
+    descriptions(corrections, tmp_path, members={("svc:CreateThing", "AllowedTags"): False})
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), models)["tags"] == [
+        {"member": "Tags[]", "key": "Key", "value": "Value"}]
+    # "The tags to assign to the thing."
+    descriptions(corrections, tmp_path, members={("svc:CreateThing", "AllowedTags"): True})
+    assert [member["member"] for member in r.entry_for("svc:CreateThing", upstream("svc:TagResource"),
+                                                       models)["tags"]] == ["AllowedTags[]", "Tags[]"]
+
+
+def test_a_client_served_over_query_its_model_no_longer_speaks_takes_the_names_of_its_last_query_release(
+        corrections, tmp_path):
+    corrections.setattr(r, "QUERY_SERVICES", {"svc": ["svc"]})
+    models = {"svc": model({"CreateThing": "In"}, {"In": structure(tags="TagMap"), **TAG_SHAPES})}
+    with pytest.raises(ValueError, match="gives no Query names of svc"):
+        r.entry_for("svc:CreateThing", upstream("svc:TagResource"), models)
+    query_names(corrections, tmp_path, {"svc": {"CreateThing": {"tags": "Tag"}}})
     assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), models)["tags"] == [
         {"member": "tags{}", "query": "Tag{}"}]
+    # A model speaking Query names its members itself.
+    spoken = {"svc": model({"CreateThing": "In"}, {"In": structure(tags="TagMap"), **TAG_SHAPES}, protocol="query")}
+    assert r.entry_for("svc:CreateThing", upstream("svc:TagResource"), spoken)["tags"] == [{"member": "tags{}"}]
 
 
-def test_a_query_name_for_a_member_the_request_does_not_have_fails(corrections):
-    corrections.setattr(r, "QUERY_MEMBERS", {"svc:CreateThing": {"tags{}": ("Tag{}", "the Query example")}})
-    with pytest.raises(ValueError, match="QUERY_MEMBERS"):
-        r.entry_for("svc:CreateThing", upstream("svc:TagResource"), SIMPLE)
+def scoped_models() -> dict[str, dict]:
+    """A model of svc:CreateThing carrying the thing's own tags and, in its Settings, the tags of what it runs on."""
+    return {"svc": model({"CreateThing": "In", "UpdateThing": "Update"}, {
+        "In": structure(Name="String", Settings="Settings", tags="TagMap"),
+        "Update": structure(Name="String", Settings="Settings"),
+        "Settings": structure(Size="String", hostTags="TagMap", Inner="Settings"), **TAG_SHAPES})}
+
+
+def test_a_tagging_action_checked_for_one_member_alone_reads_it_wherever_it_sits(corrections, tmp_path):
+    # As AWS Batch checks batch:SetCapacityTags for a compute environment's computeResources.capacityTags.
+    with pytest.raises(ValueError, match="needs some of"):
+        r.entry_for("svc:CreateThing", upstream("svc:SetHostTags", "svc:TagResource", request_tags=True),
+                    scoped_models())
+    descriptions(corrections, tmp_path, scoped={"svc:CreateThing": ("svc:SetHostTags", "hostTags"),
+                                                "svc:UpdateThing": ("svc:SetHostTags", "hostTags")})
+    assert r.entry_for("svc:CreateThing", upstream("svc:SetHostTags", "svc:TagResource", request_tags=True),
+                       scoped_models()) == {
+        "tagging": ["svc:TagResource"], "requestTags": True,
+        "tags": [{"member": "Settings.hostTags{}", "tagging": ["svc:SetHostTags"]}, {"member": "tags{}"}]}
+    # An update carrying no other tags needs no tagging action beside it.
+    assert r.entry_for("svc:UpdateThing", upstream("svc:SetHostTags"), scoped_models()) == {
+        "tagging": [], "tags": [{"member": "Settings.hostTags{}", "tagging": ["svc:SetHostTags"]}]}
+    # The action alone is asked about no more as one of several.
+    assert r.requests_for({"svc:CreateThing": ["svc:SetHostTags", "svc:TagResource"]}, {"svc": ["svc"]},
+                          write_scoped(tmp_path)) == []
+
+
+def write_scoped(tmp_path):
+    root = tmp_path / "models"
+    write_models(root, scoped_models())
+    return root
+
+
+def test_a_member_a_tagging_action_is_checked_for_alone_is_found_or_refused(corrections, tmp_path):
+    descriptions(corrections, tmp_path, scoped={"svc:CreateThing": ("svc:SetHostTags", "otherTags")})
+    with pytest.raises(ValueError, match="checks svc:SetHostTags for otherTags, which no model of its request carries"):
+        r.entry_for("svc:CreateThing", upstream("svc:SetHostTags", "svc:TagResource"), scoped_models())
+    # One read as the tags of what the operation makes cannot need another action alone.
+    descriptions(corrections, tmp_path, scoped={"svc:CreateThing": ("svc:SetHostTags", "tags")})
+    with pytest.raises(ValueError, match="checks svc:SetHostTags for tags alone, which this file reads as tags"):
+        r.entry_for("svc:CreateThing", upstream("svc:SetHostTags", "svc:TagResource"), scoped_models())
+    # A page naming an action the reference does not list for the operation outlives it.
+    descriptions(corrections, tmp_path, scoped={"svc:CreateThing": ("svc:SetHostTags", "hostTags")})
+    with pytest.raises(ValueError, match="which the reference does not list for it"):
+        r._check_scoped({"svc:CreateThing": upstream("svc:TagResource")})
+    r._check_scoped({"svc:CreateThing": upstream("svc:SetHostTags", "svc:TagResource")})
+
+
+def test_a_document_gives_a_member_a_tagging_action_of_its_own_only_where_a_page_says_so(corrections, tmp_path):
+    root = write_scoped(tmp_path)
+    descriptions(corrections, tmp_path, scoped={"svc:CreateThing": ("svc:SetHostTags", "hostTags"),
+                                                "svc:UpdateThing": ("svc:SetHostTags", "hostTags")})
+    document = r.build([reference("svc", {"CreateThing": ["svc:SetHostTags", "svc:TagResource"],
+                                          "UpdateThing": ["svc:SetHostTags"]},
+                                  tagging={"TagResource": [], "SetHostTags": []},
+                                  keys={"CreateThing": ["aws:RequestTag/${TagKey}"]})],
+                       "test", root, "botocore test")
+    assert r.validate(document) == [] and r.derive(document, root) == []
+    assert r.all_tagging(document["operations"]["svc:CreateThing"]) == ["svc:SetHostTags", "svc:TagResource"]
+    entry = document["operations"]["svc:CreateThing"]
+    entry["tags"][0]["tagging"] = ["svc:TagResource"]
+    assert any("not the tagging action" in problem for problem in r.validate(document))
+    entry["tags"][1]["tagging"] = ["svc:SetHostTags"]
+    entry["tags"][0]["tagging"] = ["svc:SetHostTags"]
+    assert any("not the tagging action" in problem for problem in r.validate(document))
+
+
+def test_a_list_of_tag_keys_the_model_names_as_tag_keys_is_read_by_the_name_the_request_sends(corrections):
+    # QuickSight's UntagResource sends its TagKeys as keys, in the query string.
+    models = untag(TagKeys={"shape": "KeyList", "location": "querystring", "locationName": "keys"})
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), models)["tagKeys"] == [
+        {"member": "keys[]", "location": "querystring"}]
+
+
+KEY_SHAPES = {"KeyList": {"type": "list", "member": {"shape": "String"}}}
+
+
+def untag(**members) -> dict:
+    """A model of svc:UntagThing taking `members`, KeyList a list of strings."""
+    return {"svc": model({"UntagThing": "In"}, {"In": structure(**members), **TAG_SHAPES, **KEY_SHAPES})}
+
+
+def test_an_operation_removing_tags_is_read_for_the_keys_it_lists_beside_any_tags_it_adds(corrections):
+    models = untag(Arn="String", TagKeys="KeyList")
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), models) == {
+        "tagging": [], "requestTags": True, "tagKeys": [{"member": "TagKeys[]"}]}
+    # Where its own action takes no tags of the request, there is nothing to check them with.
+    assert r.entry_for("svc:UntagThing", upstream("svc:TagResource"), models) == {
+        "tagging": ["svc:TagResource"], "notRead": r.NO_TAGS}
+    # One adding tags and removing others, as Elastic Beanstalk's UpdateTagsForResource does, is read for both.
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), untag(Tags="TagList", TagKeys="KeyList")) == {
+        "tagging": [], "requestTags": True, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}],
+        "tagKeys": [{"member": "TagKeys[]"}]}
+
+
+def test_a_list_of_tag_keys_is_read_in_the_body_or_the_query_string_by_the_name_it_goes_by_there(corrections):
+    models = untag(TagKeys={"shape": "KeyList", "location": "querystring", "locationName": "tagKeys"},
+                   Keys={"shape": "Named", "locationName": "tagKeyList"})
+    models["svc"]["shapes"]["Named"] = {"type": "list", "member": {"shape": "String", "locationName": "Key"}}
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), models)["tagKeys"] == [
+        {"member": "tagKeyList[Key]"}, {"member": "tagKeys[]", "location": "querystring"}]
+
+
+@pytest.mark.parametrize("members", [
+    {"Accounts": "KeyList", "Regions": "KeyList"},
+    {"TagKeys": {"shape": "KeyList", "location": "header", "locationName": "x-tag-keys"}},
+    {"TagKeys": "String"},
+])
+def test_no_list_of_strings_naming_tags_or_keys_in_the_body_or_the_query_string_is_read_as_tag_keys(corrections,
+                                                                                                       members):
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), untag(**members)) == {
+        "tagging": [], "requestTags": True, "notRead": r.NO_TAGS}
+
+
+def test_a_list_of_tag_keys_named_otherwise_is_read_only_where_its_api_reference_says_it_lists_them(corrections,
+                                                                                                    tmp_path):
+    models = untag(TagsToRemove="KeyList")
+    with pytest.raises(ValueError, match="says nothing of whether TagsToRemove lists"):
+        r.entry_for("svc:UntagThing", upstream(request_tags=True), models)
+    # "Tags to remove from this resource."
+    descriptions(corrections, tmp_path, keys={("svc:UntagThing", "TagsToRemove"): True})
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), models)["tagKeys"] == [
+        {"member": "TagsToRemove[]"}]
+    # "A list of request parameters whose values the thing caches."
+    descriptions(corrections, tmp_path, keys={("svc:UntagThing", "TagsToRemove"): False})
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), models) == {
+        "tagging": [], "requestTags": True, "notRead": r.NO_TAGS}
+
+
+def test_a_client_served_over_query_names_its_list_of_tag_keys_as_its_last_query_release_does(corrections, tmp_path):
+    corrections.setattr(r, "QUERY_SERVICES", {"svc": ["svc"]})
+    query_names(corrections, tmp_path, {"svc": {"UntagThing": {"TagKeys": "TagKey"}}})
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), untag(TagKeys="KeyList"))["tagKeys"] == [
+        {"member": "TagKeys[]", "query": "TagKey[]"}]
+    # An older API version is its client's, served over Query by the same names.
+    older = {"svc@2014-01-01": untag(TagKeys="KeyList")["svc"]}
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), older)["tagKeys"] == [
+        {"member": "TagKeys[]", "query": "TagKey[]"}]
+
+
+def test_a_flattened_list_of_tag_keys_naming_its_elements_in_a_query_model_is_refused(corrections):
+    models = untag(TagKeys="Flat")
+    models["svc"]["metadata"]["protocol"] = "query"
+    models["svc"]["shapes"]["Flat"] = {"type": "list", "member": {"shape": "String", "locationName": "TagKey"},
+                                       "flattened": True}
+    with pytest.raises(ValueError, match="under the name it gives its elements"):
+        r.entry_for("svc:UntagThing", upstream(request_tags=True), models)
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_flattened_list_of_tag_keys_in_an_xml_body_is_refused_whatever_it_names_its_elements(corrections, named):
+    models = untag(TagKeys="Flat")
+    models["svc"]["metadata"]["protocol"] = "rest-xml"
+    models["svc"]["shapes"]["Flat"] = {"type": "list", "member": {"shape": "String", **(
+        {"locationName": "Key"} if named else {})}, "flattened": True}
+    with pytest.raises(ValueError, match="flattened list"):
+        r.entry_for("svc:UntagThing", upstream(request_tags=True), models)
+    # So is one the payload's structure wraps, as CloudFront's `TagKeys` wraps its `Items`.
+    models["svc"]["shapes"]["In"] = {**structure(TagKeys={"shape": "Keys", "locationName": "TagKeys"}),
+                                     "payload": "TagKeys"}
+    models["svc"]["shapes"]["Keys"] = structure(Items="Flat")
+    with pytest.raises(ValueError, match="flattened list"):
+        r.entry_for("svc:UntagThing", upstream(request_tags=True), models)
+
+
+def test_lists_of_tag_keys_named_otherwise_are_asked_about_where_the_operation_takes_the_request_s_tags(corrections,
+                                                                                                      tmp_path):
+    models = {"svc": model({"UntagThing": "In", "UntagPlain": "Plain", "TagThing": "Tagged"},
+                           {"In": structure(Keys="KeyList"), "Plain": structure(TagKeys="KeyList"),
+                            "Tagged": structure(Tags="TagList", Keys="KeyList"), **TAG_SHAPES, **KEY_SHAPES})}
+    models["svc"]["metadata"]["uid"] = "svc-2020-01-01"
+    write_models(tmp_path, models)
+    tagging = {"svc:UntagThing": [], "svc:UntagPlain": [], "svc:TagThing": []}
+    assert r.requests_for(tagging, {"svc": ["svc"]}, tmp_path, set(tagging)) == [
+        {"operation": "svc:TagThing", "parameter": "Keys", "question": "keys", "uid": "svc-2020-01-01"},
+        {"operation": "svc:UntagThing", "parameter": "Keys", "question": "keys", "uid": "svc-2020-01-01"}]
+    # Nor of an operation whose own action takes no tags of the request.
+    assert r.requests_for(tagging, {"svc": ["svc"]}, tmp_path) == []
+
+
+def test_query_names_are_given_for_exactly_the_clients_needing_them(corrections, tmp_path):
+    write_models(tmp_path, SIMPLE)
+    corrections.setattr(r, "QUERY_SERVICES", {"svc": ["svc"]})
+    assert r.query_name_problems({"svc": ["svc"]}, tmp_path) == [
+        "query-member-names.json lacks the Query names of svc: add it to fetch_query_member_names.RELEASES and run "
+        "the script"]
+    query_names(corrections, tmp_path, {"svc": {}})
+    assert r.query_name_problems({"svc": ["svc"]}, tmp_path) == []
+    corrections.setattr(r, "QUERY_SERVICES", {})
+    assert r.query_name_problems({"svc": ["svc"]}, tmp_path) == [
+        "query-member-names.json still gives the Query names of svc: take it out of "
+        "fetch_query_member_names.RELEASES and run the script"]
+
+
+def test_members_named_otherwise_and_operations_with_several_tagging_actions_are_asked_about(corrections, tmp_path):
+    models = {"svc": model({"CreateThing": "In", "CreateOther": "In", "CreatePlain": "Plain"},
+                           {"In": structure(ResourceTags="TagList"), "Plain": structure(Tags="TagList"),
+                            **TAG_SHAPES})}
+    models["svc"]["metadata"]["uid"] = "svc-2020-01-01"
+    write_models(tmp_path, models)
+    tagging = {"svc:CreateThing": ["svc:TagResource"], "svc:CreateOther": ["svc:TagResource", "svc:TagOther"],
+               "svc:CreatePlain": ["svc:TagResource"]}
+
+    def asked(operation, question):
+        return {"operation": operation, "parameter": "ResourceTags", "question": question, "uid": "svc-2020-01-01"}
+
+    assert r.requests_for(tagging, {"svc": ["svc"]}, tmp_path) == [
+        asked("svc:CreateOther", "attaches"), asked("svc:CreateOther", "eitherOf"),
+        asked("svc:CreateThing", "attaches")]
+    # Which actions an operation a vendored source gives needs is not asked.
+    tag_action_source(corrections, tmp_path, [{"operation": "CreateOther", "tagging": ["svc:TagOther",
+                                                                                       "svc:TagResource"]}])
+    assert r.requests_for(tagging, {"svc": ["svc"]}, tmp_path) == [
+        asked("svc:CreateOther", "attaches"), asked("svc:CreateThing", "attaches")]
+
+
+def test_the_tag_members_of_a_granted_namespace_are_asked_whether_the_tags_need_a_tagging_action(corrections,
+                                                                                                  tmp_path):
+    corrections.setattr(r, "STATED_TAGGING_NAMESPACES", ("svc",))
+    models = {"svc": model({"CreatePlain": "Plain", "CreateListed": "Plain"},
+                           {"Plain": structure(Tags="TagList"), **TAG_SHAPES})}
+    models["svc"]["metadata"]["uid"] = "svc-2020-01-01"
+    write_models(tmp_path, models)
+    tagging = {"svc:CreatePlain": [], "svc:CreateListed": ["svc:TagResource"]}
+
+    def asked(operation):
+        return {"operation": operation, "parameter": "Tags", "question": "needs", "uid": "svc-2020-01-01"}
+
+    # Whatever the reference lists, so the question stays the same once the answer joins the operation's actions.
+    assert r.requests_for(tagging, {"svc": ["svc"]}, tmp_path) == [asked("svc:CreateListed"), asked("svc:CreatePlain")]
+    corrections.setattr(r, "STATED_TAGGING_NAMESPACES", ())
+    assert r.requests_for(tagging, {"svc": ["svc"]}, tmp_path) == []
+
+
+def test_an_operation_listed_with_no_tagging_action_needs_the_ones_of_its_namespace_its_api_reference_names(
+        corrections, tmp_path):
+    documents = [reference("svc", {"CreatePlain": [], "CreateListed": ["svc:TagResource"]},
+                           tagging={"TagResource": [], "TagThing": ["svc:CreateAction"]})]
+    upstream = {"svc:CreatePlain": {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"]},
+                "svc:CreateListed": {"tagging": ["svc:TagResource"], "createAction": False, "requestTags": False,
+                                     "clients": ["svc"]}}
+    descriptions(corrections, tmp_path, needs={"svc:CreatePlain": ("Tags", ["svc:TagThing", "other:TagResource"]),
+                                               "svc:CreateListed": ("Tags", ["svc:TagThing"])})
+    found = r.with_stated_tagging(upstream, documents)
+    # Another namespace's action is for what a request of that namespace creates; the reference's own list stands.
+    assert found["svc:CreatePlain"] == {"tagging": ["svc:TagThing"], "createAction": True, "requestTags": True,
+                                        "clients": ["svc"]}
+    assert found["svc:CreateListed"] == upstream["svc:CreateListed"]
+    assert r.stated_tagging_problems(documents, upstream) == []
+
+
+def test_a_stated_tagging_action_the_reference_does_not_list_as_only_tagging_fails(corrections, tmp_path):
+    documents = [reference("svc", {"CreatePlain": []})]
+    upstream = {"svc:CreatePlain": {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"]}}
+    descriptions(corrections, tmp_path, needs={"svc:CreatePlain": ("Tags", ["svc:CreatePlain"]),
+                                               "svc:Gone": ("Tags", ["svc:TagResource"])})
+    assert r.stated_tagging_problems(documents, upstream) == [
+        "tag-member-descriptions.json gives svc:CreatePlain svc:CreatePlain, which the reference does not list as an "
+        "action that only tags",
+        "tag-member-descriptions.json gives svc:Gone a tagging action, while the reference lists no tagging action for "
+        "it nor gives its own action the request's tags"]
+
+
+TYPED_KEYS = ["svc:RequestThingTag/<key>", "svc:RequestThingTagKeys"]
+TYPED_NAMES = {"tag": "svc:RequestThingTag/", "keys": "svc:RequestThingTagKeys"}
+
+
+def test_actions_taking_the_request_s_tags_under_keys_named_after_a_type_are_read_under_them(corrections):
+    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ("svc",))
+    documents = [reference("svc", {"PutThing": ["svc:TagThing"], "TagThing": [], "GetThing": []},
+                           tagging={"TagThing": TYPED_KEYS}, keys={"PutThing": TYPED_KEYS,
+                                                                   "GetThing": ["svc:RequestThingTag/<key>"]})]
+    found = r.tag_on_create_operations(documents)
+    assert found["svc:PutThing"] == {"tagging": ["svc:TagThing"], "createAction": False, "requestTags": True,
+                                     "clients": ["svc"], "requestTagNames": TYPED_NAMES}
+    # A tagging operation's own action takes them too; a key without its list of keys is not the pair.
+    assert found["svc:TagThing"] == {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"],
+                                     "requestTagNames": TYPED_NAMES}
+    assert "svc:GetThing" not in found
+    # Not granted, the keys are not read.
+    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ())
+    assert r.tag_on_create_operations(documents)["svc:PutThing"] == {
+        "tagging": ["svc:TagThing"], "createAction": False, "requestTags": False, "clients": ["svc"]}
+
+
+def test_actions_taking_the_request_s_tags_under_different_keys_fail(corrections):
+    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ("svc",))
+    documents = [reference("svc", {"PutThing": ["svc:TagThing"]}, tagging={"TagThing": TYPED_KEYS},
+                           keys={"PutThing": ["aws:RequestTag/${TagKey}", "aws:TagKeys"]})]
+    with pytest.raises(ValueError, match="svc:PutThing: its actions take the request's tags under different keys"):
+        r.tag_on_create_operations(documents)
+    # One action taking both is two readings too: the table checks the tags under one pair of keys.
+    documents = [reference("svc", {"PutThing": []}, keys={"PutThing": TYPED_KEYS + ["aws:RequestTag/${TagKey}",
+                                                                                     "aws:TagKeys"]})]
+    with pytest.raises(ValueError, match="svc:PutThing: its actions take the request's tags under different keys"):
+        r.tag_on_create_operations(documents)
+
+
+def header_model(documentation: str, directive: list[str] | None = None) -> dict:
+    """A REST-XML model whose PutThing sends `Tagging` in a header, documented as `documentation`, and a directive."""
+    members = {"Tagging": {"shape": "TagHeader", "location": "header", "locationName": "x-amz-tagging",
+                           "documentation": documentation},
+               "Other": {"shape": "TagHeader", "location": "header", "locationName": "x-amz-other",
+                         "documentation": "<p>The tag-set for the thing.</p>"}}
+    shapes = {"In": {"type": "structure", "members": members}, "TagHeader": {"type": "string"}}
+    if directive is not None:
+        members["Directive"] = {"shape": "Directive", "location": "header", "locationName": "x-amz-directive"}
+        shapes["Directive"] = {"type": "string", "enum": directive}
+    return model({"PutThing": "In"}, shapes, protocol="rest-xml")
+
+
+ENCODED = "<p>The tag-set for the thing. The tag-set must be encoded as URL Query parameters.</p>"
+SAID = "The tag-set must be encoded as URL Query parameters."
+APPLIED = ("<p>This value must be used in conjunction with the <code>x-amz-directive</code> if you choose "
+           "<code>REPLACE</code> for the <code>x-amz-directive</code>.</p>")
+
+
+def test_a_header_member_documented_as_a_query_string_tag_set_is_read_from_its_header(corrections):
+    header = {"member": "Tagging", "header": "x-amz-tagging", "encoding": "query"}
+    assert r.header_tag_members(header_model(ENCODED), "PutThing", SAID) == [header]
+    assert r.header_tag_members(header_model(ENCODED + APPLIED, ["COPY", "REPLACE"]), "PutThing", SAID) == [
+        {**header, "when": {"header": "x-amz-directive", "is": "REPLACE"}}]
+    with pytest.raises(ValueError, match="applies Tagging only when x-amz-directive is REPLACE, which no header "
+                                         "member of the request takes"):
+        r.header_tag_members(header_model(ENCODED + APPLIED, ["COPY"]), "PutThing", SAID)
+    upstream = {"tagging": ["svc:TagThing"], "createAction": False, "requestTags": True,
+                "requestTagNames": TYPED_NAMES}
+    corrections.setattr(r, "HEADER_TAG_NAMESPACES", {"svc": SAID})
+    assert r.entry_for("svc:PutThing", upstream, {"svc": header_model(ENCODED)}) == {
+        "tagging": ["svc:TagThing"], "requestTags": True, "requestTagNames": TYPED_NAMES, "tags": [header]}
+    corrections.setattr(r, "HEADER_TAG_NAMESPACES", {})
+    assert r.entry_for("svc:PutThing", upstream, {"svc": header_model(ENCODED)}) == {
+        "tagging": ["svc:TagThing"], "requestTags": True, "requestTagNames": TYPED_NAMES, "notRead": r.NO_TAGS}
+
+
+
+def test_a_header_tag_set_is_read_in_the_words_its_namespace_documents_it_with():
+    # IoT's CreateTopicRule documents its `tags` header as a query string in other words than S3's, its `&` escaped.
+    iot = ("<p>Metadata which can be used to manage the topic rule.</p> <note> <p>For URI Request parameters use "
+           "format: ...key1=value1&amp;key2=value2...</p> </note>")
+    header = {"member": "Tagging", "header": "x-amz-tagging", "encoding": "query"}
+    assert r.header_tag_members(header_model(iot), "PutThing", r.HEADER_TAG_NAMESPACES["iot"]) == [header]
+    assert r.header_tag_members(header_model(iot), "PutThing", r.HEADER_TAG_NAMESPACES["s3"]) == []
+    assert r.header_tag_members(header_model(ENCODED), "PutThing", r.HEADER_TAG_NAMESPACES["iot"]) == []
+
+def test_s3_s_tag_set_is_a_bare_tag_name():
+    assert not r.named_otherwise("TagSet[Tag]")
+    assert r.named_otherwise("AllowedTagSet[Tag]")
+
+
+def test_a_document_reads_a_header_and_typed_keys_only_where_their_namespace_is_granted(corrections):
+    corrections.setattr(r, "HEADER_TAG_NAMESPACES", {"svc": SAID})
+    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ("svc",))
+    document = good_document()
+    document["operations"]["svc:F"] = {"tagging": ["svc:TagThing"], "requestTags": True,
+                                       "requestTagNames": dict(TYPED_NAMES),
+                                       "tags": [{"member": "Tagging", "header": "x-amz-tagging", "encoding": "query",
+                                                 "when": {"header": "x-amz-directive", "is": "REPLACE"}}]}
+    assert r.validate(document) == []
+    document["operations"]["svc:F"]["requestTagNames"]["keys"] = "svc:RequestOtherTagKeys"
+    assert any("svc:F reads the request's tags under" in p for p in r.validate(document))
+    # Present, the names are a pair, never null, and only for an operation whose own action takes the tags.
+    document["operations"]["svc:F"]["requestTagNames"] = None
+    assert any("svc:F reads the request's tags under None" in p for p in r.validate(document))
+    document["operations"]["svc:F"]["requestTagNames"] = {"tag": 1, "keys": 2}
+    assert any("svc:F reads the request's tags under" in p for p in r.validate(document))
+    document["operations"]["svc:F"]["requestTagNames"] = dict(TYPED_NAMES)
+    del document["operations"]["svc:F"]["requestTags"]
+    assert any("while its own action takes no request tags" in p for p in r.validate(document))
+    document["operations"]["svc:F"]["requestTags"] = True
+    document["operations"]["svc:F"]["tags"][0]["encoding"] = "json"
+    assert any("no header holding a tag set" in p for p in r.validate(document))
+    document["operations"]["svc:F"]["tags"][0]["encoding"] = "query"
+    corrections.setattr(r, "HEADER_TAG_NAMESPACES", {})
+    corrections.setattr(r, "TYPED_REQUEST_TAG_NAMESPACES", ())
+    problems = r.validate(document)
+    assert any("HEADER_TAG_NAMESPACES does not grant svc" in p for p in problems), problems
+    assert any("svc:F reads the request's tags under" in p for p in problems), problems
+
+
+def test_verify_fails_where_aws_takes_the_request_s_tags_under_other_keys():
+    document = good_document()
+    upstream = {operation: {"tagging": r.all_tagging(entry), "createAction": entry.get("createAction", False),
+                            "requestTags": entry.get("requestTags", False), "clients": ["svc"]}
+                for operation, entry in document["operations"].items()}
+    assert r.verify_against(document, upstream) == ([], [])
+    upstream["svc:E"]["requestTagNames"] = TYPED_NAMES
+    untrue, _added = r.verify_against(document, upstream)
+    assert untrue == ["AWS's actions for svc:E take the request's tags under "
+                      f"{TYPED_NAMES}, not aws:RequestTag and aws:TagKeys"]
 
 
 # --------------------------------------------------------------------------- #
@@ -397,27 +1146,90 @@ def test_a_stale_not_read_verdict_does_not_match_botocore(corrections, tmp_path)
     assert len(r.derive(document, tmp_path)) == 1
 
 
-def test_a_correction_naming_an_operation_the_reference_does_not_list_fails(corrections, tmp_path):
+def test_descriptions_fetched_for_other_members_than_the_file_asks_about_fail(corrections, tmp_path):
     write_models(tmp_path, SIMPLE)
-    corrections.setattr(r, "NOT_READ", {"svc:Gone": "no member of the request carries tags"})
-    with pytest.raises(ValueError, match="svc:Gone"):
+    descriptions(corrections, tmp_path, requests=[{"operation": "svc:Gone", "parameter": "Tags",
+                                                   "question": "eitherOf"}])
+    with pytest.raises(ValueError, match="still holds what the API reference says of svc:Gone's Tags"):
         r.build([reference("svc", {"CreateThing": ["svc:TagResource"]})], "test", tmp_path, "botocore test")
 
 
-def test_an_exclusion_its_operation_does_not_have_fails(corrections, tmp_path):
-    write_models(tmp_path, SIMPLE)
-    corrections.setattr(r, "EXCLUDED_MEMBERS", {"svc:CreateThing": {"Missing[]": "no longer there"}})
-    with pytest.raises(ValueError, match="does not have"):
-        r.build([reference("svc", {"CreateThing": ["svc:TagResource"]})], "test", tmp_path, "botocore test")
+def test_descriptions_read_on_a_page_the_model_no_longer_links_fail():
+    """A model whose uid changes moves its operations to other API reference pages, so descriptions read on the old
+    page no longer answer for them."""
+    def asked(uid):
+        return {"operation": "svc:CreateThing", "parameter": "ResourceTags", "question": "attaches", "uid": uid}
+
+    def fetched(uid):
+        return {"operation": "svc:CreateThing", "parameter": "ResourceTags", "question": "attaches",
+                "page": r.fetch_tag_member_descriptions.page_for("svc:CreateThing", uid)}
+
+    with pytest.MonkeyPatch.context() as patch, __import__("tempfile").TemporaryDirectory() as directory:
+        descriptions(patch, __import__("pathlib").Path(directory), requests=[fetched("svc-2020-01-01")])
+        assert r.description_problems([asked("svc-2020-01-01")]) == []
+        assert r.description_problems([asked("svc-2021-01-01")]) == [
+            "tag-member-descriptions.json still holds what the API reference says of svc:CreateThing's ResourceTags "
+            "(attaches) on https://docs.aws.amazon.com/goto/WebAPI/svc-2020-01-01/CreateThing: run "
+            "tools/aws/fetch_tag_member_descriptions.py",
+            "tag-member-descriptions.json lacks what the API reference says of svc:CreateThing's ResourceTags "
+            "(attaches) on https://docs.aws.amazon.com/goto/WebAPI/svc-2021-01-01/CreateThing: run "
+            "tools/aws/fetch_tag_member_descriptions.py"]
+
+
+def vendored_inputs(monkeypatch, tmp_path, failure: Exception | None):
+    """Both inputs read for every namespace, the descriptions' fetcher failing with `failure`."""
+    class Failing:
+        @staticmethod
+        def fetch_all():
+            return ()
+
+        @staticmethod
+        def stale(source):
+            if failure is not None:
+                raise failure
+            return False
+
+    class Unchanged:
+        @staticmethod
+        def fetch_all():
+            return ()
+
+        @staticmethod
+        def stale(source):
+            return False
+
+    for name, fetcher, attribute in (("tag-member-descriptions.json", Failing, "TAG_MEMBER_DESCRIPTIONS"),
+                                     ("query-member-names.json", Unchanged, "QUERY_NAMES")):
+        path = tmp_path / name
+        path.write_text(json.dumps({"_source": {"fetcher": f"tools/aws/fetch_{name[:-5]}.py"}}), encoding="utf-8")
+        monkeypatch.setattr(r, attribute, path)
+    monkeypatch.setattr(r, "fetch_tag_member_descriptions", Failing)
+    monkeypatch.setattr(r, "fetch_query_member_names", Unchanged)
+
+
+def test_verify_reports_wording_the_fetcher_does_not_know_as_drift(monkeypatch, tmp_path):
+    vendored_inputs(monkeypatch, tmp_path, None)
+    assert r.verify_vendored_inputs() == []
+    vendored_inputs(monkeypatch, tmp_path, ValueError("says neither"))
+    assert r.verify_vendored_inputs() == [
+        "what tag-member-descriptions.json was copied from no longer reads as it did (says neither): run "
+        "tools/aws/fetch_tag-member-descriptions.py"]
+
+
+def test_verify_reports_a_source_it_cannot_reach_as_an_outage(monkeypatch, tmp_path):
+    vendored_inputs(monkeypatch, tmp_path, OSError("404"))
+    with pytest.raises(OSError, match="could not read what tag-member-descriptions.json was copied from"):
+        r.verify_vendored_inputs()
 
 
 def good_document() -> dict:
     return {"namespaces": {"svc": ["svc"]}, "operations": {
         "svc:A": {"tagging": ["svc:CreateTags"], "createAction": True, "requestTags": True,
                   "tags": [{"member": "TagSpecification[item].Tag[item]", "key": "Key", "value": "Value"}]},
-        "svc:B": {"tagging": ["svc:TagResource", "svc:TagThing"], "byHand": "either action"},
+        "svc:B": {"tagging": ["svc:TagResource", "svc:TagThing"], "notRead": r.NOT_IN_BOTOCORE},
         "svc:C": {"tagging": ["svc:TagResource"], "notRead": "no member of the request carries tags"},
-        "svc:D": {"tagging": ["svc:TagResource"], "tags": [{"member": "tags{}", "query": "Tag{}"}]}}}
+        "svc:D": {"tagging": ["svc:TagResource"], "tags": [{"member": "tags{}", "query": "Tag{}"}]},
+        "svc:E": {"tagging": [], "requestTags": True, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}}}
 
 
 def test_a_well_formed_document_validates():
@@ -435,7 +1247,7 @@ def typed(document: dict) -> dict:
 
 
 @pytest.mark.parametrize("change, problem", [
-    (lambda d: d["operations"]["svc:A"].update(byHand="x"), "exactly one"),
+    (lambda d: d["operations"]["svc:A"].update(notRead="x"), "or is both"),
     (lambda d: d["operations"]["svc:A"]["tags"][0].update(member="TagSpecification..Tag[]"), "no path"),
     (lambda d: d["operations"]["svc:A"]["tags"][0].update(member="TagSpecification[item].Key"), "no path"),
     (lambda d: d["operations"]["svc:A"]["tags"][0].pop("value"), "names no key and value"),
@@ -444,7 +1256,9 @@ def typed(document: dict) -> dict:
     (lambda d: d["operations"]["svc:A"].update(createAction=False), "unknown field"),
     (lambda d: d["operations"]["svc:A"].update(requestTags=False), "unknown field"),
     (lambda d: d["operations"]["svc:A"].update(tagging=["svc:CreateTags", "svc:TagResource"]), "not one tagging"),
-    (lambda d: d["operations"]["svc:C"].update(tagging=[]), "no usable tagging"),
+    (lambda d: d["operations"]["svc:C"].update(tagging=[]), "its own action takes no tags of the request"),
+    (lambda d: d["operations"]["svc:E"].pop("requestTags"), "its own action takes no tags of the request"),
+    (lambda d: d["operations"]["svc:C"].update(tagging="svc:TagResource"), "no usable tagging"),
     (lambda d: d["operations"].update({"other:E": {"tagging": ["other:TagResource"], "notRead": "x"}}),
      "namespace the file reads"),
     (lambda d: d["operations"]["svc:D"]["tags"][0].update(resourceType="ResourceType"), "no list of tag specifications"),
@@ -459,6 +1273,52 @@ def test_a_malformed_document_is_rejected(change, problem):
     assert any(problem in p for p in r.validate(document)), r.validate(document)
 
 
+def with_tag_keys(*lists: dict, **fields) -> dict:
+    """The good document with svc:F reading `lists`, its fields as `fields` give them, one given as None left out."""
+    document = good_document()
+    entry = {"tagging": [], "requestTags": True, "tagKeys": list(lists), **fields}
+    document["operations"]["svc:F"] = {key: value for key, value in entry.items() if value is not None}
+    return document
+
+
+def test_a_document_reading_lists_of_tag_keys_validates():
+    assert r.validate(with_tag_keys({"member": "TagKeys[]", "query": "TagKey[]"},
+                                    {"member": "tagKeys[]", "location": "querystring"})) == []
+    # Beside the tags it adds.
+    assert r.validate(with_tag_keys({"member": "TagsToRemove[]"},
+                                    tags=[{"member": "TagsToAdd[]", "key": "Key", "value": "Value"}])) == []
+
+
+@pytest.mark.parametrize("document, problem", [
+    (with_tag_keys({"member": "TagKeys[]"}, requestTags=None), "its own action takes no tags of the request"),
+    (with_tag_keys({"member": "TagKeys[]"}, tagging=["svc:TagResource"], requestTags=None),
+     "though its own action takes no tags of the request"),
+    (with_tag_keys({"member": "TagKeys"}), "no path to a top-level list of tag keys"),
+    (with_tag_keys({"member": "Specs[].TagKeys[]"}), "no path to a top-level list of tag keys"),
+    (with_tag_keys({"member": "TagKeys{}"}), "no path to a top-level list of tag keys"),
+    (with_tag_keys({"member": "TagKeys[]", "query": "TagKey{}"}), "in the Query protocol"),
+    (with_tag_keys({"member": "TagKeys[]", "location": "header"}), "which this file does not read"),
+    (with_tag_keys({"member": "TagKeys[]", "key": "Key"}), "unknown field"),
+    (with_tag_keys(), "reads no list of tag keys"),
+    (with_tag_keys({"member": "TagKeys[]"}, notRead="x"), "or is both"),
+])
+def test_a_malformed_list_of_tag_keys_is_rejected(document, problem):
+    assert any(problem in p for p in r.validate(document)), r.validate(document)
+
+
+def test_a_document_lets_tags_through_on_either_action_only_where_its_api_reference_says_so(corrections, tmp_path):
+    document = good_document()
+    document["operations"]["svc:B"] = {"tagging": ["svc:TagResource", "svc:TagThing"], "anyTagging": True,
+                                       "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+    assert ("svc:B is let through on any one of its tagging actions, while its API reference "
+            "(tag-member-descriptions.json) does not give them as either of them") in r.validate(document)
+    descriptions(corrections, tmp_path, tagging={"svc:B": ("Tags", ["svc:TagResource", "svc:TagThing"])})
+    assert r.validate(document) == []
+    del document["operations"]["svc:B"]["anyTagging"]
+    assert r.validate(document) == ["svc:B is not let through on any one of its tagging actions, while its API "
+                                    "reference (tag-member-descriptions.json) gives them as either of them"]
+
+
 def test_verify_fails_on_a_claim_aws_does_not_make_and_reports_an_added_operation():
     def found(tagging, create_action=False, request_tags=False, clients=("svc",)):
         return {"tagging": tagging, "createAction": create_action, "requestTags": request_tags,
@@ -468,6 +1328,7 @@ def test_verify_fails_on_a_claim_aws_does_not_make_and_reports_an_added_operatio
         "svc:A": found(["svc:CreateTags"], create_action=True),
         "svc:B": found(["svc:TagResource"]),
         "svc:D": found(["svc:TagResource"], create_action=True),
+        "svc:E": found([], request_tags=True),
         "svc:F": found(["svc:TagResource"]),
         "elsewhere:E": found(["elsewhere:TagResource"], clients=("elsewhere",))}
     untrue, added = r.verify_against(good_document(), upstream_operations)
@@ -495,7 +1356,8 @@ def test_verify_fails_when_aws_lists_an_operation_for_a_client_the_file_does_not
         "svc:B": {"tagging": ["svc:TagResource", "svc:TagThing"], "createAction": False, "requestTags": False,
                   "clients": ["svc"]},
         "svc:C": {"tagging": ["svc:TagResource"], "createAction": False, "requestTags": False, "clients": ["svc"]},
-        "svc:D": {"tagging": ["svc:TagResource"], "createAction": False, "requestTags": False, "clients": ["svc"]}})
+        "svc:D": {"tagging": ["svc:TagResource"], "createAction": False, "requestTags": False, "clients": ["svc"]},
+        "svc:E": {"tagging": [], "createAction": False, "requestTags": True, "clients": ["svc"]}})
     assert untrue == ["AWS lists svc:A for ['svc', 'svcv2'], which the file does not read"]
 
 
@@ -513,15 +1375,65 @@ def test_the_vendored_file_is_well_formed():
     assert document["resourceArns"]["ec2"]["instance"] == "arn:${Partition}:ec2:${Region}:${Account}:instance/*"
     assert document["resourceArns"]["ec2"]["image"] == "arn:${Partition}:ec2:${Region}::image/*"
     assert operations["budgets:CreateBudget"]["requestTags"] is True
+    # A tagging operation and a create the reference lists no tagging action for need none beside their own.
+    assert operations["sqs:TagQueue"] == {"tagging": [], "requestTags": True,
+                                          "tags": [{"member": "Tags{}", "query": "Tag{}"}]}
+    assert operations["elasticbeanstalk:CreateApplication"] == {
+        "tagging": [], "requestTags": True, "tags": [{"member": "Tags[]", "key": "Key", "value": "Value"}]}
+    assert operations["cloudwatch:TagResource"]["tagging"] == []
+    # Glue's TagsToAdd, "Tags to add to this resource."
+    assert operations["glue:TagResource"]["tags"] == [{"member": "TagsToAdd{}"}]
+    # An operation removing tags is read for their keys: SQS's UntagQueue by its Query name, TagKey.N, Lambda's in
+    # its query string, and Glue's TagsToRemove, "Tags to remove from this resource."
+    assert operations["sqs:UntagQueue"] == {"tagging": [], "requestTags": True,
+                                            "tagKeys": [{"member": "TagKeys[]", "query": "TagKey[]"}]}
+    assert operations["lambda:UntagResource"]["tagKeys"] == [{"member": "tagKeys[]", "location": "querystring"}]
+    assert operations["glue:UntagResource"]["tagKeys"] == [{"member": "TagsToRemove[]"}]
+    assert operations["iam:UntagRole"]["tagKeys"] == [{"member": "TagKeys[]"}]
+    assert operations["elasticbeanstalk:UpdateTagsForResource"] == {
+        "tagging": [], "requestTags": True, "tags": [{"member": "TagsToAdd[]", "key": "Key", "value": "Value"}],
+        "tagKeys": [{"member": "TagsToRemove[]"}]}
     assert operations["ecs:CreateGateway"]["tags"] == [
         {"member": "tags[]", "key": "key", "value": "value"}]
     assert operations["rds:CreateDBCapacityReservation"]["tags"] == [
         {"member": "Tags[Tag]", "key": "Key", "value": "Value"}]
     assert operations["network-firewall:CreateFirewallPolicyV2"]["tags"] == [{"member": "Tags[]", "key": "Key", "value": "Value"}]
-    assert operations["ec2:RequestSpotFleet"]["notRead"] == r.NOT_READ["ec2:RequestSpotFleet"]
+    assert operations["ec2:RequestSpotFleet"]["notRead"] == r.NESTED_TAGS
     # The opensearch client's CreateDomain, which the reference does not list, as es's CreateElasticsearchDomain.
     assert document["namespaces"]["es"] == ["es", "opensearch"]
     for operation in ("es:CreateDomain", "es:CreateElasticsearchDomain"):
         assert operations[operation] == {"tagging": ["es:AddTags"], "requestTags": True,
                                          "tags": [{"member": "TagList[]", "key": "Key", "value": "Value"}]}
-    assert operations["logs:CreateLogGroup"].get("byHand")
+    # "To assign tags when you create a log group, you must have either the logs:TagResource or logs:TagLogGroup
+    # permission."
+    assert operations["logs:CreateLogGroup"] == {"tagging": ["logs:TagResource", "logs:TagLogGroup"],
+                                                 "requestTags": True, "anyTagging": True,
+                                                 "tags": [{"member": "tags{}"}]}
+    # A security profile's AllowedAccessControlTags are "The list of tags that a security profile uses to restrict
+    # access to resources", and an IPAM pool's AllocationResourceTag "Tags that are required for resources that use
+    # CIDRs from this IPAM pool": neither is the tags of what the operation makes.
+    assert operations["connect:CreateSecurityProfile"]["tags"] == [{"member": "Tags{}"}]
+    assert [member["member"] for member in operations["ec2:CreateIpamPool"]["tags"]] == [
+        "TagSpecification[item].Tag[item]"]
+    # Named otherwise, and the tags of what the operation makes: "The tags to assign to the backup plan."
+    assert operations["backup:CreateBackupPlan"]["tags"] == [{"member": "BackupPlanTags{}"}]
+    # The Aurora User Guide: "To add tags when you create a data group, grant rds:AddTagsToResource and
+    # rds:AddTagsToDataGroup on *".
+    assert operations["rds:CreateDataGroup"]["tagging"] == ["rds:AddTagsToDataGroup", "rds:AddTagsToResource"]
+    assert operations["rds:CreateDataGroup"]["anyResource"] is True
+    assert operations["rds:CreateDataGroup"]["tags"] == [{"member": "Tags[Tag]", "key": "Key", "value": "Value"}]
+
+
+def test_cloudfront_xml_emits_wrapped_tags_in_operation_entry(corrections):
+    m = model({"CreateKeyValueStore": "In"}, {
+        "In": structure(Tags="Tags"),
+        "Tags": structure(Items="XmlTags"),
+        "XmlTags": {"type": "list", "member": {"shape": "Tag", "locationName": "Tag"}},
+        **TAG_SHAPES,
+    }, protocol="rest-xml")
+    m["metadata"]["endpointPrefix"] = "cloudfront"
+    emitted = r.entry_for("cloudfront:CreateKeyValueStore", {
+        "tagging": ["cloudfront:TagResource"], "createAction": False, "requestTags": True,
+    }, {"cloudfront": m})
+    assert emitted == {"tagging": ["cloudfront:TagResource"], "requestTags": True,
+                       "tags": [{"member": "Tags.Items[Tag]", "key": "Key", "value": "Value"}]}

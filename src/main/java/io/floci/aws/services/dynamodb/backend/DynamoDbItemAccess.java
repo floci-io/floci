@@ -1,7 +1,7 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 

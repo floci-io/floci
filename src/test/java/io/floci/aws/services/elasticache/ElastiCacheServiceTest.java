@@ -1,12 +1,10 @@
 package io.floci.aws.services.elasticache;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -30,10 +28,13 @@ import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.core.storage.InMemoryStorage;
+import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.type.TypeReference;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
@@ -89,6 +90,7 @@ class ElastiCacheServiceTest {
     private ElastiCacheMemcachedContainerManager memcachedContainerManager;
     private Ec2Service ec2Service;
     private ElastiCacheProvisioningIds provisioningIds;
+    private Event<ReplicationGroupDeleted> groupDeleted;
 
     @BeforeEach
     void setUp() {
@@ -124,9 +126,21 @@ class ElastiCacheServiceTest {
         when(kmsService.describeKey(any(), any())).thenThrow(
                 new AwsException("NotFoundException", "Key not found", 404));
         clusterFormation = mock(ValkeyClusterFormation.class);
+        groupDeleted = mock(Event.class);
         service = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
                 storageFactory, config, ec2Service, new RegionResolver("us-east-1", "000000000000"),
-                kmsService, mock(CloudWatchLogsService.class), provisioningIds);
+                kmsService, mock(CloudWatchLogsService.class), provisioningIds, groupDeleted);
+    }
+
+    @Test
+    void deletingAReplicationGroupAnnouncesItsArn() {
+        ReplicationGroup group = service.createReplicationGroup("grp", "test", AuthMode.PASSWORD, null, "us-east-1");
+
+        service.deleteReplicationGroup("grp");
+
+        verify(groupDeleted).fire(new ReplicationGroupDeleted(group.getArn()));
+        assertThrows(AwsException.class, () -> service.deleteReplicationGroup("grp"));
+        verify(groupDeleted, times(1)).fire(any());
     }
 
     @Test
@@ -154,7 +168,7 @@ class ElastiCacheServiceTest {
         ElastiCacheService svc = new ElastiCacheService(cm, pm, mock(ValkeyClusterFormation.class),
                 sf, cfg, mock(Ec2Service.class),
                 new RegionResolver("us-east-1", "000000000000"),
-                mock(KmsService.class), mock(CloudWatchLogsService.class), provisioningIds);
+                mock(KmsService.class), mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
 
         svc.createReplicationGroup("g1", "d", AuthMode.PASSWORD, null, "us-east-1");
 
@@ -239,7 +253,7 @@ class ElastiCacheServiceTest {
                 .thenAnswer(inv -> legacyUsers);
         ElastiCacheService withLegacy = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
                 legacyStorage, config, ec2Service, new RegionResolver("us-east-1", "000000000000"),
-                kmsService, mock(CloudWatchLogsService.class), provisioningIds);
+                kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
 
         assertEquals(Map.of("team", "blue"), withLegacy.storedTags(legacy.getArn()));
         assertEquals(Set.of("legacy-user"), raw.keys());
@@ -1270,7 +1284,7 @@ class ElastiCacheServiceTest {
         when(config.hostname()).thenReturn(Optional.of("localhost"));
         return new ElastiCacheService(containerManager, proxyManager, clusterFormation,
                 storageFactory, config, mock(Ec2Service.class),
-                new RegionResolver("us-east-1", "000000000000"), mock(KmsService.class), mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds());
+                new RegionResolver("us-east-1", "000000000000"), mock(KmsService.class), mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds(), mock(Event.class));
     }
 
     private static void stubPerNodeContainers(ElastiCacheContainerManager containerManager) {
@@ -1512,6 +1526,35 @@ class ElastiCacheServiceTest {
         assertEquals("111111111111", validator.getValue().ownerAccountId());
     }
 
+    /**
+     * "The IAM identity needs an associated policy to grant the elasticache:Connect action to the ElastiCache cache and
+     * ElastiCache user": a token signing in as a member connects to the group and that member, read in the group's own
+     * account outside any request, by the ARN the member is reported with, and to nothing for a name the group holds no
+     * user of.
+     */
+    @Test
+    void anIamTokenConnectsToTheGroupAndTheMemberItSignsInAs() {
+        AtomicReference<String> account = new AtomicReference<>("111111111111");
+        ElastiCacheService svc = serviceWith(storageFollowing(account), containerManager, proxyManager,
+                clusterFormation);
+        ReplicationGroup group = svc.createReplicationGroup("grp", "test", AuthMode.PASSWORD, null, "us-east-1");
+        svc.createUser("default-user-id", "default", AuthMode.PASSWORD, List.of("default-pass"),
+                "on ~* +@all", null);
+        ElastiCacheUser member = svc.createUser("iam-app", "iam-app", AuthMode.IAM, List.of(), "on ~* +@all", null);
+        svc.createUserGroup("app-group", "redis", List.of("default-user-id", "iam-app"), "us-east-1");
+        svc.modifyReplicationGroup("grp", List.of("app-group"), null);
+        ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
+                ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
+        verify(proxyManager).startProxy(eq("grp"), any(), anyInt(), anyString(), anyInt(), validator.capture());
+
+        account.set("000000000000");
+        assertEquals(List.of(group.getArn(), member.getArn()), validator.getValue().connectResources("iam-app"));
+        assertEquals(List.of(), validator.getValue().connectResources("anyone"));
+        member.setArn(null);
+        assertEquals(List.of(group.getArn(), "arn:aws:elasticache:us-east-1:111111111111:user:iam-app"),
+                validator.getValue().connectResources("iam-app"));
+    }
+
     @Test
     void userGroupMemberOfAnotherAccountAuthenticatesOutsideTheRequest() {
         AtomicReference<String> account = new AtomicReference<>("111111111111");
@@ -1615,6 +1658,25 @@ class ElastiCacheServiceTest {
         service.modifyUser("app-user-id", null, null, "on ~allowed:* -@all +get", null, null);
 
         verify(proxyManager).refreshUser("serverless-backing", "app");
+    }
+
+    /** A token signing in to a serverless cache connects to the cache, by the ARN its serverless cache has, and the user. */
+    @Test
+    void anIamTokenConnectsToTheServerlessCacheAndTheMemberItSignsInAs() {
+        ElastiCacheService.CreateCacheClusterRequest req = new ElastiCacheService.CreateCacheClusterRequest(
+                "serverless-backing", "valkey", null, null, 1, null, AuthMode.NO_AUTH, null, null, null,
+                0, null, null, null, null, null, null, false, "us-east-1", Map.of());
+        service.createServerlessBacking(req, "my-serverless", "000000000000", "app-group");
+        service.createUser("iam-app", "iam-app", AuthMode.IAM, List.of(), "on ~* +@all", null);
+        service.createUserGroup("app-group", "valkey", List.of("iam-app"), "us-east-1");
+        ArgumentCaptor<ElastiCacheAuthProxy.PasswordValidator> validator =
+                ArgumentCaptor.forClass(ElastiCacheAuthProxy.PasswordValidator.class);
+        verify(proxyManager).startProxy(eq("serverless-backing"), eq(AuthMode.NO_AUTH), anyInt(), anyString(),
+                anyInt(), validator.capture(), eq("my-serverless"));
+
+        assertEquals(List.of("arn:aws:elasticache:us-east-1:000000000000:serverlesscache:my-serverless",
+                        "arn:aws:elasticache:us-east-1:000000000000:user:iam-app"),
+                validator.getValue().connectResources("iam-app"));
     }
 
     @Test
@@ -2022,7 +2084,7 @@ class ElastiCacheServiceTest {
                 .thenAnswer(inv -> AccountAwareStorageBackend.inMemory("000000000000"));
         ElastiCacheService svc = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
                 factory, config, mock(Ec2Service.class),
-                new RegionResolver("us-east-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class), provisioningIds);
+                new RegionResolver("us-east-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
         svc.createReplicationGroup("g1", "d", AuthMode.NO_AUTH, null, "us-east-1");
 
         pausing.pauseOn(PausingStorageBackend.Call.PUT, "g1");
@@ -2141,7 +2203,7 @@ class ElastiCacheServiceTest {
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), requestContextInstance, "000000000000"));
         ElastiCacheService svc = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
                 factory, config, mock(Ec2Service.class),
-                new RegionResolver("us-east-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class), provisioningIds);
+                new RegionResolver("us-east-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
 
         CountDownLatch startedLatch = new CountDownLatch(1);
         CountDownLatch releaseLatch = new CountDownLatch(1);
@@ -2191,7 +2253,7 @@ class ElastiCacheServiceTest {
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), requestContextInstance, "000000000000"));
         ElastiCacheService svc = new ElastiCacheService(containerManager, proxyManager, clusterFormation,
                 factory, config, mock(Ec2Service.class),
-                new RegionResolver("us-east-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class), provisioningIds);
+                new RegionResolver("us-east-1", "000000000000"), kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
 
         CountDownLatch startedLatch = new CountDownLatch(1);
         CountDownLatch releaseLatch = new CountDownLatch(1);
@@ -2533,7 +2595,7 @@ class ElastiCacheServiceTest {
     private ElastiCacheService serviceAfterRestart() {
         return new ElastiCacheService(containerManager, proxyManager, clusterFormation,
                 storageFactory, config, ec2Service, new RegionResolver("us-east-1", "000000000000"),
-                kmsService, mock(CloudWatchLogsService.class), provisioningIds);
+                kmsService, mock(CloudWatchLogsService.class), provisioningIds, mock(Event.class));
     }
 
     private ElastiCacheMemcachedService memcachedService() {

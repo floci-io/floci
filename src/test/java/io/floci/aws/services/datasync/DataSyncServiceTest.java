@@ -1,20 +1,21 @@
 package io.floci.aws.services.datasync;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.datasync.model.DataSyncAgent;
 import io.floci.aws.services.datasync.model.DataSyncLocation;
 import io.floci.aws.services.datasync.model.DataSyncLocationType;
 import io.floci.aws.services.datasync.model.DataSyncTask;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -35,7 +36,7 @@ class DataSyncServiceTest {
     private static final String STORAGE_VIRTUAL_MACHINE_ARN =
             "arn:aws:fsx:us-east-1:000000000000:storage-virtual-machine/fs-0123456789abcdef0/svm-0123456789abcdef0";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private DataSyncService service;
 
     @BeforeEach
@@ -142,7 +143,7 @@ class DataSyncServiceTest {
                 """);
 
         assertEquals("s3://floci-bucket/backups", location.getLocationUri());
-        assertEquals("STANDARD", location.getConfiguration().path("S3StorageClass").asText());
+        assertEquals("STANDARD", location.getConfiguration().path("S3StorageClass").asString());
     }
 
     @Test
@@ -164,7 +165,7 @@ class DataSyncServiceTest {
 
         assertEquals("fsxn://us-east-1.fs-0123456789abcdef0.svm-0123456789abcdef0/vol1",
                 location.getLocationUri());
-        assertEquals(FSX_FILESYSTEM_ARN, location.getConfiguration().path("FsxFilesystemArn").asText());
+        assertEquals(FSX_FILESYSTEM_ARN, location.getConfiguration().path("FsxFilesystemArn").asString());
     }
 
     @Test
@@ -175,7 +176,7 @@ class DataSyncServiceTest {
                 """.formatted(STORAGE_VIRTUAL_MACHINE_ARN));
 
         JsonNode smb = location.getConfiguration().path("Protocol").path("SMB");
-        assertEquals("floci", smb.path("User").asText());
+        assertEquals("floci", smb.path("User").asString());
         assertFalse(smb.has("Password"));
     }
 
@@ -186,7 +187,7 @@ class DataSyncServiceTest {
                  "AccessKey": "AKIAFLOCI", "SecretKey": "sup3rs3cret"}
                 """);
 
-        assertEquals("AKIAFLOCI", location.getConfiguration().path("AccessKey").asText());
+        assertEquals("AKIAFLOCI", location.getConfiguration().path("AccessKey").asString());
         assertFalse(location.getConfiguration().has("SecretKey"));
     }
 
@@ -197,7 +198,7 @@ class DataSyncServiceTest {
                 """);
 
         assertEquals("object-storage://objects.example.com/floci-bucket/incoming", location.getLocationUri());
-        assertEquals("HTTPS", location.getConfiguration().path("ServerProtocol").asText());
+        assertEquals("HTTPS", location.getConfiguration().path("ServerProtocol").asString());
         assertEquals(443, location.getConfiguration().path("ServerPort").asInt());
     }
 
@@ -221,8 +222,8 @@ class DataSyncServiceTest {
         JsonNode configuration = location.getConfiguration();
         assertEquals(134217728, configuration.path("BlockSize").asInt());
         assertEquals(3, configuration.path("ReplicationFactor").asInt());
-        assertEquals("PRIVACY", configuration.path("QopConfiguration").path("RpcProtection").asText());
-        assertEquals("PRIVACY", configuration.path("QopConfiguration").path("DataTransferProtection").asText());
+        assertEquals("PRIVACY", configuration.path("QopConfiguration").path("RpcProtection").asString());
+        assertEquals("PRIVACY", configuration.path("QopConfiguration").path("DataTransferProtection").asString());
     }
 
     @Test
@@ -257,9 +258,9 @@ class DataSyncServiceTest {
                 """.formatted(location.getLocationArn())));
 
         assertEquals("s3://floci-bucket/archive", updated.getLocationUri());
-        assertEquals("GLACIER", updated.getConfiguration().path("S3StorageClass").asText());
+        assertEquals("GLACIER", updated.getConfiguration().path("S3StorageClass").asString());
         assertEquals("arn:aws:iam::000000000000:role/datasync",
-                updated.getConfiguration().path("S3Config").path("BucketAccessRoleArn").asText());
+                updated.getConfiguration().path("S3Config").path("BucketAccessRoleArn").asString());
     }
 
     @Test
@@ -293,9 +294,9 @@ class DataSyncServiceTest {
 
         assertEquals(DataSyncService.TASK_STATUS_AVAILABLE, task.getStatus());
         assertEquals(DataSyncService.DEFAULT_TASK_MODE, task.getTaskMode());
-        assertEquals("TRANSFER", task.getOptions().path("LogLevel").asText());
-        assertEquals("NONE", task.getOptions().path("VerifyMode").asText());
-        assertEquals("ALWAYS", task.getOptions().path("OverwriteMode").asText());
+        assertEquals("TRANSFER", task.getOptions().path("LogLevel").asString());
+        assertEquals("NONE", task.getOptions().path("VerifyMode").asString());
+        assertEquals("ALWAYS", task.getOptions().path("OverwriteMode").asString());
         assertEquals(-1L, task.getOptions().path("BytesPerSecond").asLong());
     }
 
@@ -329,7 +330,7 @@ class DataSyncServiceTest {
 
         assertEquals(DataSyncService.DEFAULT_TASK_MODE, task.getTaskMode());
         assertEquals(DataSyncService.VERIFY_MODE_POINT_IN_TIME_CONSISTENT,
-                task.getOptions().path("VerifyMode").asText());
+                task.getOptions().path("VerifyMode").asString());
     }
 
     @Test
@@ -338,7 +339,7 @@ class DataSyncServiceTest {
 
         assertEquals("BASIC", task.getTaskMode());
         assertEquals(DataSyncService.VERIFY_MODE_POINT_IN_TIME_CONSISTENT,
-                task.getOptions().path("VerifyMode").asText());
+                task.getOptions().path("VerifyMode").asString());
     }
 
     @Test
@@ -347,7 +348,7 @@ class DataSyncServiceTest {
 
         assertEquals(DataSyncService.TASK_MODE_ENHANCED, task.getTaskMode());
         assertEquals(DataSyncService.VERIFY_MODE_ONLY_FILES_TRANSFERRED,
-                task.getOptions().path("VerifyMode").asText());
+                task.getOptions().path("VerifyMode").asString());
     }
 
     @Test
@@ -356,7 +357,7 @@ class DataSyncServiceTest {
                 taskRequest(", \"Options\": {\"VerifyMode\": \"ONLY_FILES_TRANSFERRED\"}"), REGION);
 
         assertEquals(DataSyncService.VERIFY_MODE_ONLY_FILES_TRANSFERRED,
-                task.getOptions().path("VerifyMode").asText());
+                task.getOptions().path("VerifyMode").asString());
     }
 
     @Test
@@ -364,7 +365,7 @@ class DataSyncServiceTest {
         DataSyncTask task = service.createTask(taskRequest(
                 ", \"TaskMode\": \"ENHANCED\", \"Options\": {\"VerifyMode\": \"NONE\"}"), REGION);
 
-        assertEquals("NONE", task.getOptions().path("VerifyMode").asText());
+        assertEquals("NONE", task.getOptions().path("VerifyMode").asString());
     }
 
     @Test
@@ -397,7 +398,7 @@ class DataSyncServiceTest {
 
         assertEquals(DataSyncService.TASK_MODE_ENHANCED, updated.getTaskMode());
         assertEquals(DataSyncService.VERIFY_MODE_ONLY_FILES_TRANSFERRED,
-                updated.getOptions().path("VerifyMode").asText());
+                updated.getOptions().path("VerifyMode").asString());
     }
 
     @Test

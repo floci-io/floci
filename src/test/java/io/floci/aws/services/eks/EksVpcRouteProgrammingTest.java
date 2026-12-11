@@ -9,13 +9,13 @@ import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.model.Route;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.RouteTableAssociation;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.eks.model.Cluster;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -31,51 +31,15 @@ import static org.mockito.Mockito.when;
 
 class EksVpcRouteProgrammingTest {
 
-    @Test
-    void buildRoutingCommandReturnsEmptyWhenNoRoutes() {
-        Optional<String[]> cmdNull = EksVpcRouteProgramming.buildRoutingCommand(null);
-        assertTrue(cmdNull.isEmpty());
-
-        Optional<String[]> cmdEmpty = EksVpcRouteProgramming.buildRoutingCommand(List.of());
-        assertTrue(cmdEmpty.isEmpty());
-    }
+    private static final List<String> FLOCI_HOSTS = List.of("floci.test");
 
     @Test
-    void buildRoutingCommandGeneratesIdempotentScript() {
-        List<EksVpcRouteProgramming.VpcRouteEntry> entries = List.of(
-                new EksVpcRouteProgramming.VpcRouteEntry("10.20.0.0/16", "172.18.0.5"),
-                new EksVpcRouteProgramming.VpcRouteEntry("10.30.0.0/16", "172.18.0.6")
-        );
-
-        Optional<String[]> cmdOpt = EksVpcRouteProgramming.buildRoutingCommand(entries);
-        assertTrue(cmdOpt.isPresent());
-        String[] cmd = cmdOpt.get();
-        assertEquals(3, cmd.length);
-        assertEquals("sh", cmd[0]);
-        assertEquals("-c", cmd[1]);
-
-        String script = cmd[2];
-        assertTrue(script.contains("command -v ip"));
-        assertTrue(script.contains("$IP route replace \"10.20.0.0/16\" via \"172.18.0.5\""));
-        assertTrue(script.contains("$IP route replace \"10.30.0.0/16\" via \"172.18.0.6\""));
-        assertTrue(script.contains("/run/floci-vpc-routes.txt"));
-    }
-
-    @Test
-    void buildRoutingCommandGeneratesDeleteForStaleRoutes() {
-        List<EksVpcRouteProgramming.VpcRouteEntry> entries = List.of(
-                new EksVpcRouteProgramming.VpcRouteEntry("10.20.0.0/16", "172.18.0.5")
-        );
-        Set<String> staleRoutes = Set.of("10.99.0.0/16", "10.88.0.0/24");
-
-        Optional<String[]> cmdOpt = EksVpcRouteProgramming.buildRoutingCommand(entries, staleRoutes);
-        assertTrue(cmdOpt.isPresent());
-        String script = cmdOpt.get()[2];
-
-        assertTrue(script.contains("$IP route del \"10.99.0.0/16\""));
-        assertTrue(script.contains("$IP route del \"10.88.0.0/24\""));
-        assertTrue(script.contains("$IP route replace \"10.20.0.0/16\" via \"172.18.0.5\""));
-        assertTrue(script.contains("/run/floci-vpc-routes.txt"));
+    void theScriptDeletesTheRoutesAnEarlierFlociRecordedThenBringsTheNamespaceToItsRoutes() {
+        assertEquals("ip route del 10.99.0.0/16 proto boot 2>/dev/null || true\n"
+                        + "ip route del 10.88.0.0/24 proto boot 2>/dev/null || true\n"
+                        + VpcRoutes.script(List.of(new VpcRoutes.Entry("10.20.0.0/16", "172.18.0.5", null)), FLOCI_HOSTS),
+                EksVpcRouteProgramming.script(List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.20.0.0/16", "172.18.0.5")),
+                        List.of("10.99.0.0/16", "10.88.0.0/24"), FLOCI_HOSTS));
     }
 
     @Test
@@ -89,13 +53,62 @@ class EksVpcRouteProgrammingTest {
         assertFalse(EksVpcRouteProgramming.isValidIpv4Address("172.18.0.256"));
         assertTrue(EksVpcRouteProgramming.isValidIpv4Address("172.18.0.5"));
 
-        // When passed into buildRoutingCommand, invalid entries are skipped
-        List<EksVpcRouteProgramming.VpcRouteEntry> maliciousEntries = List.of(
+        // In the script, invalid entries and recorded routes are skipped
+        assertEquals(VpcRoutes.script(List.of(), FLOCI_HOSTS), EksVpcRouteProgramming.script(List.of(
                 new EksVpcRouteProgramming.VpcRouteEntry("10.123.0.0/16; id >/tmp/proof; #", "172.18.0.5"),
-                new EksVpcRouteProgramming.VpcRouteEntry("10.20.0.0/16", "172.18.0.5; cat /etc/passwd")
-        );
-        Optional<String[]> cmdOpt = EksVpcRouteProgramming.buildRoutingCommand(maliciousEntries);
-        assertTrue(cmdOpt.isEmpty());
+                new EksVpcRouteProgramming.VpcRouteEntry("10.20.0.0/16", "172.18.0.5; cat /etc/passwd")),
+                List.of("10.77.0.0/16; id >/tmp/proof"), FLOCI_HOSTS));
+    }
+
+    @Test
+    void resolveProgrammableRoutesLeavesOutLinkLocalDestinations() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        Cluster cluster = new Cluster();
+        cluster.setName("test-cluster");
+        cluster.setArn("arn:aws:eks:us-east-1:123456789012:cluster/test-cluster");
+        Instance instance = new Instance();
+        instance.setInstanceId("i-11111111");
+        instance.setContainerBridgeIp("172.18.0.10");
+        when(ec2.findInstanceById(eq("123456789012"), eq("i-11111111"))).thenReturn(instance);
+        Route metadata = new Route("169.254.169.254/32", null, "CreateRoute");
+        metadata.setInstanceId("i-11111111");
+        Route linkLocal = new Route("169.254.0.0/16", null, "CreateRoute");
+        linkLocal.setInstanceId("i-11111111");
+        Route other = new Route("10.100.0.0/16", null, "CreateRoute");
+        other.setInstanceId("i-11111111");
+        RouteTable rt = new RouteTable();
+        rt.setRouteTableId("rtb-1");
+        rt.setRoutes(List.of(metadata, linkLocal, other));
+
+        assertEquals(List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.100.0.0/16", "172.18.0.10")),
+                EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, "us-east-1", List.of(rt), ec2));
+    }
+
+    /** Over IP-in-IP to the connection's router; left out while it has none, as a route to a gone instance is. */
+    @Test
+    void resolveProgrammableRoutesGoesThroughAPeeringConnectionsRouter() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        Cluster cluster = new Cluster();
+        cluster.setName("test-cluster");
+        cluster.setArn("arn:aws:eks:us-east-1:123456789012:cluster/test-cluster");
+        Route toPeer = new Route("10.98.0.0/16", null, "CreateRoute");
+        toPeer.setVpcPeeringConnectionId("pcx-1");
+        RouteTable rt = new RouteTable();
+        rt.setRouteTableId("rtb-1");
+        rt.setVpcId("vpc-1");
+        rt.setRoutes(List.of(toPeer));
+        when(ec2.vpcPeeringRouterAddress("pcx-1", "123456789012", "us-east-1", "vpc-1"))
+                .thenReturn(Optional.of("172.18.0.3"));
+
+        List<EksVpcRouteProgramming.VpcRouteEntry> routes =
+                EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, "us-east-1", List.of(rt), ec2);
+        assertEquals(List.of(new EksVpcRouteProgramming.VpcRouteEntry("10.98.0.0/16", "172.18.0.3", true)), routes);
+        assertEquals(VpcRoutes.script(List.of(new VpcRoutes.Entry("10.98.0.0/16", "172.18.0.3", null, true)),
+                List.of("floci")), EksVpcRouteProgramming.script(routes, List.of(), List.of("floci")));
+
+        when(ec2.vpcPeeringRouterAddress("pcx-1", "123456789012", "us-east-1", "vpc-1")).thenReturn(Optional.empty());
+
+        assertEquals(List.of(), EksVpcRouteProgramming.resolveProgrammableRoutes(cluster, "us-east-1", List.of(rt), ec2));
     }
 
     @Test

@@ -7,9 +7,12 @@ import io.floci.aws.services.configservice.model.ConfigRule;
 import io.floci.aws.services.configservice.model.ConfigRuleSource;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
 import io.floci.aws.services.configservice.model.ConfigurationRecorderStatus;
+import io.floci.aws.services.configservice.model.ConformancePack;
+import io.floci.aws.services.configservice.model.ConformancePackInputParameter;
 import io.floci.aws.services.configservice.model.DeliveryChannel;
 import io.floci.aws.services.configservice.model.RecordingGroup;
 import io.floci.aws.testing.StorageFactories;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -35,6 +38,16 @@ class AwsConfigServicePersistenceTest {
 
     @TempDir
     Path storageDir;
+
+    /** The factory the last {@link #restartedService} opened. */
+    private StorageFactory running;
+
+    @AfterEach
+    void stopTheRunningFactory() {
+        if (running != null) {
+            running.shutdownAll();
+        }
+    }
 
     @Test
     void durableResourcesAndTagsSurviveRestart() {
@@ -63,6 +76,19 @@ class AwsConfigServicePersistenceTest {
         assertEquals("config-bucket",
                 reloaded.describeDeliveryChannels(REGION, null).getFirst().s3BucketName());
         assertEquals("prod", reloaded.listTagsForResource(REGION, rule.configRuleArn()).getFirst().get("Value"));
+    }
+
+    @Test
+    void aConformancePacksDeliveryBucketAndInputParametersSurviveRestart() {
+        ConformancePack pack = new ConformancePack("ops-pack", null, null, "s3://bucket/template.yaml", null,
+                "delivery-bucket", "packs/", List.of(new ConformancePackInputParameter("MaxAgeDays", "90")));
+        restartedService().putConformancePack(REGION, pack, null);
+
+        ConformancePack reloaded = restartedService().describeConformancePacks(REGION, null).getFirst();
+
+        assertEquals("delivery-bucket", reloaded.deliveryS3Bucket());
+        assertEquals("packs/", reloaded.deliveryS3KeyPrefix());
+        assertEquals(pack.conformancePackInputParameters(), reloaded.conformancePackInputParameters());
     }
 
     @Test
@@ -189,10 +215,16 @@ class AwsConfigServicePersistenceTest {
         assertNull(status.lastStartTime());
     }
 
-    /** A service over a fresh factory and fresh backends that load whatever is on disk. */
+    /**
+     * A service over a fresh factory and fresh backends that load whatever is on disk. The previous instance's
+     * factory is stopped first, as a restarted emulator stops before it starts again.
+     */
     private AwsConfigService restartedService() {
-        AwsConfigService service = new AwsConfigService(new RegionResolver(REGION, "000000000000"),
-                StorageFactories.open(storageDir, "persistent", "000000000000"));
+        if (running != null) {
+            running.shutdownAll();
+        }
+        running = StorageFactories.open(storageDir, "persistent", "000000000000");
+        AwsConfigService service = new AwsConfigService(new RegionResolver(REGION, "000000000000"), running);
         service.initializeStorage();
         return service;
     }

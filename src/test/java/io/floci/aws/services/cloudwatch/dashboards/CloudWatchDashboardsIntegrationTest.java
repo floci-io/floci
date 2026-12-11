@@ -202,7 +202,9 @@ class CloudWatchDashboardsIntegrationTest {
                     .when().post("/")
                     .then().statusCode(400);
         } finally {
-            dashboardsService.deleteDashboards(names, "us-east-1");
+            for (int i = 0; i < names.size(); i += 100) {
+                dashboardsService.deleteDashboards(names.subList(i, Math.min(i + 100, names.size())), "us-east-1");
+            }
         }
     }
 

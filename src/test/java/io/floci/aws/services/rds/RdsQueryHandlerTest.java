@@ -3029,7 +3029,7 @@ class RdsQueryHandlerTest {
     void restoreClusterActionsPreserveIamValuesAndOmission(String value) {
         Boolean enabled = value == null ? null : Boolean.parseBoolean(value);
         when(service.restoreDbClusterFromSnapshot(eq("restored"), eq("snapshot"), eq("aurora-postgresql"),
-                isNull(), isNull(), isNull(), isNull(), isNull(), isNull(), eq(enabled), isNull(),
+                isNull(), isNull(), isNull(), isNull(), isNull(), eq(List.of()), eq(enabled), isNull(),
                 eq(false), eq(Map.of()), isNull())).thenReturn(makeCluster("restored"));
         when(service.restoreDbClusterToPointInTime(eq("restored"), eq("source"), isNull(), isNull(),
                 isNull(), eq(true), isNull(), isNull(), isNull(), eq(enabled), isNull(),
@@ -3044,7 +3044,7 @@ class RdsQueryHandlerTest {
 
         assertEquals(200, handler.handle("RestoreDBClusterFromSnapshot", p).getStatus());
         verify(service).restoreDbClusterFromSnapshot("restored", "snapshot", "aurora-postgresql",
-                null, null, null, null, null, null, enabled, null, false, Map.of(), null);
+                null, null, null, null, null, List.of(), enabled, null, false, Map.of(), null);
         p.putSingle("SourceDBClusterIdentifier", "source");
         p.putSingle("UseLatestRestorableTime", "true");
         assertEquals(200, handler.handle("RestoreDBClusterToPointInTime", p).getStatus());
@@ -3340,6 +3340,35 @@ class RdsQueryHandlerTest {
         verify(service).modifyOptionGroup(eq("og1"), include.capture(), anyList(), isNull());
         assertEquals(1, include.getValue().size());
         assertEquals("MEMCACHED", include.getValue().getFirst().getOptionName());
+    }
+
+    /**
+     * Options and their settings are read as every Query list is, past a gap in the numbering too, which is what IAM
+     * reads the roles an option setting passes from.
+     */
+    @Test
+    void modifyOptionGroup_readsOptionsAndSettingsPastAGap() {
+        when(service.modifyOptionGroup(eq("og1"), anyList(), anyList(), isNull()))
+                .thenReturn(makeOptionGroup("og1"));
+
+        MultivaluedMap<String, String> p = params();
+        p.add("OptionGroupName", "og1");
+        p.add("OptionsToInclude.OptionConfiguration.1.OptionName", "SQLSERVER_AUDIT");
+        String settings = "OptionsToInclude.OptionConfiguration.1.OptionSettings.OptionSetting.";
+        p.add(settings + "1.Name", "ENABLE_COMPRESSION");
+        p.add(settings + "1.Value", "true");
+        p.add(settings + "3.Name", "IAM_ROLE_ARN");
+        p.add(settings + "3.Value", "arn:aws:iam::000000000000:role/audit");
+        p.add("OptionsToInclude.OptionConfiguration.3.OptionName", "MEMCACHED");
+        handler.handle("ModifyOptionGroup", p);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<OptionGroupOption>> include = ArgumentCaptor.forClass(List.class);
+        verify(service).modifyOptionGroup(eq("og1"), include.capture(), anyList(), isNull());
+        assertEquals(List.of("SQLSERVER_AUDIT", "MEMCACHED"),
+                include.getValue().stream().map(OptionGroupOption::getOptionName).toList());
+        assertEquals(Map.of("ENABLE_COMPRESSION", "true", "IAM_ROLE_ARN", "arn:aws:iam::000000000000:role/audit"),
+                include.getValue().getFirst().getOptionSettings());
     }
 
     @Test

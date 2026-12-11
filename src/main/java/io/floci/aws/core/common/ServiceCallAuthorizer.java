@@ -74,23 +74,59 @@ public class ServiceCallAuthorizer {
             return Decision.ALLOW;
         }
         String servicePrincipal = ServicePrincipals.of(service);
-        String targetService = AwsArnUtils.isArn(resourceArn) ? AwsArnUtils.parse(resourceArn).service() : null;
-        List<ResourcePolicyProvider.ResourcePolicy> policies =
-                ResourcePolicyProviders.policiesFor(resourcePolicyProviders, targetService, resourceArn);
-        String ownerAccountId = policies.isEmpty() ? null : policies.getFirst().ownerAccountId();
-        List<String> documents = policies.stream()
-                .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
-                .filter(document -> document != null && !document.isBlank())
-                .toList();
+        TargetPolicies target = targetPolicies(resourceArn);
         Map<String, List<String>> context = IamConditionContextResolver.serviceCallContext(
-                servicePrincipal, resourceArn, ownerAccountId, sourceArn, sourceAccount, action);
+                servicePrincipal, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
         context.putAll(requestKeys);
         Decision decision = evaluator.evaluateServicePrincipal(
-                documents.isEmpty() ? null : documents, servicePrincipal, action, resourceArn, context);
+                target.documents(), servicePrincipal, action, resourceArn, context);
         if (decision == Decision.DENY) {
             LOG.infov("IAM enforcement DENY: service={0} action={1} resource={2} source={3}",
                     servicePrincipal, action, resourceArn, sourceArn);
         }
         return decision;
+    }
+
+    /**
+     * Decides whether a service acting as an account of its own, {@code principalArn}, may perform {@code action} on
+     * {@code resourceArn}, as Elastic Load Balancing writes access logs as its Region's ELB account where a bucket
+     * policy grants that account. The target's resource policy decides alone, as for a service principal: an Allow
+     * that names the account, by its root ARN or its ID, allows, since the account belongs to AWS and never to the
+     * resource's owner.
+     */
+    public Decision authorizeAccount(String principalArn, String action, String resourceArn, String sourceArn,
+                                     String sourceAccount) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Decision.ALLOW;
+        }
+        TargetPolicies target = targetPolicies(resourceArn);
+        Map<String, List<String>> context = IamConditionContextResolver.accountCallContext(
+                principalArn, resourceArn, target.ownerAccountId(), sourceArn, sourceAccount, action);
+        Decision decision = switch (evaluator.evaluateResourcePolicy(
+                target.documents(), principalArn, action, resourceArn, context)) {
+            case ALLOW, ALLOW_ACCOUNT, ALLOW_DIRECT_IAM_USER -> Decision.ALLOW;
+            case EXPLICIT_DENY, NEUTRAL -> Decision.DENY;
+        };
+        if (decision == Decision.DENY) {
+            LOG.infov("IAM enforcement DENY: principal={0} action={1} resource={2} source={3}",
+                    principalArn, action, resourceArn, sourceArn);
+        }
+        return decision;
+    }
+
+    // The resource policies on the target and the account that owns it; documents is null when it has none.
+    private record TargetPolicies(String ownerAccountId, List<String> documents) {
+    }
+
+    private TargetPolicies targetPolicies(String resourceArn) {
+        String targetService = AwsArnUtils.isArn(resourceArn) ? AwsArnUtils.parse(resourceArn).service() : null;
+        List<ResourcePolicyProvider.ResourcePolicy> policies =
+                ResourcePolicyProviders.policiesFor(resourcePolicyProviders, targetService, resourceArn);
+        List<String> documents = policies.stream()
+                .map(ResourcePolicyProvider.ResourcePolicy::policyDocument)
+                .filter(document -> document != null && !document.isBlank())
+                .toList();
+        return new TargetPolicies(policies.isEmpty() ? null : policies.getFirst().ownerAccountId(),
+                documents.isEmpty() ? null : documents);
     }
 }

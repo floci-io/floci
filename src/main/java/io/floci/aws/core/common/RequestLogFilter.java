@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import jakarta.annotation.Priority;
 import jakarta.inject.Inject;
@@ -15,6 +14,7 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.ws.rs.ext.Provider;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.File;
 import java.io.InputStream;
@@ -96,20 +96,26 @@ public class RequestLogFilter implements ContainerRequestFilter, ContainerRespon
     private static final String HTTP_VERSION = "HTTP/1.1";
 
     /**
-     * Header names whose values are replayable secrets: the SigV4 signature, any session token, and session cookies.
+     * Header names whose values are replayable secrets: the SigV4 signature, any session token, session cookies, and
+     * the marker CloudFront's presign relay sends S3.
      * Redacted before anything is written, so a reader of the log cannot replay a still-valid request. Matched
      * case-insensitively.
      */
     private static final Set<String> SECRET_HEADERS = Set.of(
-            "authorization", "x-amz-security-token", "x-amz-content-sha256", "cookie", "set-cookie");
+            "authorization", "x-amz-security-token", "x-amz-content-sha256", "cookie", "set-cookie",
+            "x-floci-s3-presign-relay");
 
     /**
-     * Query parameter names carrying replayable secrets on a presigned URL, lower-cased and matched against the
-     * decoded name. The credential's access key id is captured separately as {@code callerAccessKeyId}, as it is no
-     * secret, but the signature, the security token and the full credential string are redacted here.
+     * Query parameter names carrying replayable secrets, lower-cased and matched against the decoded name: those of
+     * a presigned URL, and the OAuth 2.0 credentials the token and revocation endpoints also read from the query
+     * string. The credential's access key id is captured separately as {@code callerAccessKeyId}, as it is no secret,
+     * but the signature, the security token and the full credential string are redacted here.
      */
     private static final Set<String> SECRET_QUERY_PARAMS = Set.of(
-            "x-amz-signature", "x-amz-security-token", "x-amz-credential");
+            "x-amz-signature", "x-amz-security-token", "x-amz-credential",
+            // OAuth 2.0 reads these from the query string as well, and a token or a client secret is as
+            // replayable as a presigned signature.
+            "client_secret", "refresh_token", "access_token", "id_token", "token");
 
     private final ObjectMapper objectMapper;
     private final Supplier<EmulatorConfig> config;

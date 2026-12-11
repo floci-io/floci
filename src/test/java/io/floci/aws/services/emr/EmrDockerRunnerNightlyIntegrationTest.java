@@ -1,14 +1,14 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.github.dockerjava.api.command.TopContainerResponse;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
 import io.floci.aws.testing.DockerAvailability;
@@ -29,18 +29,25 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
+import software.amazon.awssdk.services.cloudwatch.model.Datapoint;
+import software.amazon.awssdk.services.cloudwatch.model.Statistic;
 import software.amazon.awssdk.services.glue.GlueClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.S3Object;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -72,7 +79,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @EnabledIfSystemProperty(named = "nightly.checks.enabled", matches = "true")
 class EmrDockerRunnerNightlyIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String WORDS = "a b a\nc b a\n";
     private static final Map<String, Integer> WORD_COUNTS = Map.of("a", 3, "b", 2, "c", 1);
@@ -104,6 +111,9 @@ class EmrDockerRunnerNightlyIntegrationTest {
     @Inject
     EmrService emrService;
 
+    @Inject
+    CloudWatchMetricsService metricsService;
+
     private S3Client s3;
     private String bucket;
     private String clusterId;
@@ -134,6 +144,49 @@ class EmrDockerRunnerNightlyIntegrationTest {
                 "-files", side("mapper.py", "reducer.py"), "-mapper", "python3 mapper.py",
                 "-reducer", "python3 reducer.py", "-input", s3Uri("in/"), "-output", s3Uri("out/")));
         assertEquals(WORD_COUNTS, counts("out/"));
+    }
+
+    /**
+     * The cluster's {@code AWS/ElasticMapReduce} metrics through CloudWatch's API, with what its primary node says: the
+     * streaming word count's one application, and the bytes it read from Floci's S3 and wrote there, in the five
+     * minutes it ran in. Each of those is published by a tick at its end; the application's own publisher may publish
+     * one again, with the same counts from the same window, so each period's maximum is its count. The JobHistory
+     * server may list the job only some time after it ends, so the five minutes are published again until it does.
+     */
+    @Test
+    void theClustersMetricsCountItsStepsApplicationAndTheBytesItMovedInS3() {
+        startCluster("[]");
+        long first = Math.floorDiv(Instant.now().getEpochSecond(), 300) * 300;
+
+        assertEquals("COMPLETED", runSingleTaskStreamingStep("command-runner.jar",
+                "-files", side("mapper.py", "reducer.py"), "-mapper", "python3 mapper.py",
+                "-reducer", "python3 reducer.py", "-input", s3Uri("in/"), "-output", s3Uri("metrics-out/")));
+        long last = Math.floorDiv(Instant.now().getEpochSecond(), 300) * 300;
+
+        try (CloudWatchClient cloudWatch = AwsTestClients.create(CloudWatchClient.builder(), "000000000000",
+                Region.US_EAST_1)) {
+            await().atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(10)).untilAsserted(() -> {
+                for (long period = first; period <= last; period += 300) {
+                    new EmrMetricsPublisher(emrService, metricsService, type -> Optional.empty(), Runnable::run,
+                            Runnable::run, true, 0).publish(Instant.ofEpochSecond(period + 301));
+                }
+                assertEquals(WORDS.length(), countedOver(cloudWatch, "S3BytesRead", first, last));
+            });
+            assertEquals(1, countedOver(cloudWatch, "AppsSubmitted", first, last));
+            assertEquals(1, countedOver(cloudWatch, "AppsCompleted", first, last));
+            assertEquals(0, countedOver(cloudWatch, "AppsFailed", first, last));
+            assertTrue(countedOver(cloudWatch, "S3BytesWritten", first, last) > 0);
+            assertTrue(countedOver(cloudWatch, "MemoryTotalMB", first, last) > 0);
+            assertTrue(countedOver(cloudWatch, "LiveDataNodes", first, last) > 0);
+        }
+    }
+
+    // A metric's maximum in each five minutes from first to last, in seconds since the epoch, summed.
+    private long countedOver(CloudWatchClient cloudWatch, String metric, long first, long last) {
+        return Math.round(cloudWatch.getMetricStatistics(request -> request.namespace("AWS/ElasticMapReduce")
+                .metricName(metric).dimensions(dimension -> dimension.name("JobFlowId").value(clusterId))
+                .startTime(Instant.ofEpochSecond(first)).endTime(Instant.ofEpochSecond(last + 300)).period(300)
+                .statistics(Statistic.MAXIMUM)).datapoints().stream().mapToDouble(Datapoint::maximum).sum());
     }
 
     /**

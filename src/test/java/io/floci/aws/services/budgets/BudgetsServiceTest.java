@@ -1,16 +1,17 @@
 package io.floci.aws.services.budgets;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.budgets.model.BudgetActionRecord;
 import io.floci.aws.services.budgets.model.BudgetRecord;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 import java.util.Set;
@@ -21,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BudgetsServiceTest {
     private static final String ACCOUNT = "123456789012";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private BudgetsService service;
 
     @BeforeEach
@@ -108,10 +109,10 @@ class BudgetsServiceTest {
                 .put("ActionId", record.getActionId()).put("ExecutionType", "APPROVE_BUDGET_ACTION");
         BudgetActionRecord executed = service.executeBudgetAction(execute);
 
-        assertEquals("EXECUTION_SUCCESS", executed.getAction().path("Status").asText());
+        assertEquals("EXECUTION_SUCCESS", executed.getAction().path("Status").asString());
         JsonNode history = executed.getHistories().get(executed.getHistories().size() - 1);
-        assertEquals("EXECUTE_ACTION", history.path("EventType").asText());
-        assertEquals("EXECUTION_SUCCESS", history.path("Status").asText());
+        assertEquals("EXECUTE_ACTION", history.path("EventType").asString());
+        assertEquals("EXECUTION_SUCCESS", history.path("Status").asString());
     }
 
     /**

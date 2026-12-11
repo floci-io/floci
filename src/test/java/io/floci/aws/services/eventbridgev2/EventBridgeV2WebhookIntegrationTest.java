@@ -1,8 +1,6 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -36,10 +34,12 @@ import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -66,7 +66,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class EventBridgeV2WebhookIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROLE = "arn:aws:iam::000000000000:role/WebhookRole";
     private static final String UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     private static final String HMAC_SECRET = "0123456789abcdef-hmac-key";
@@ -103,9 +103,10 @@ class EventBridgeV2WebhookIntegrationTest {
             List<ObjectNode> withMetadata = received(sqs, fixture.metadataQueue());
             assertEquals(3, withMetadata.size());
             assertEquals("{\"Data\":{\"n\":1,\"f\":100.0},\"Metadata\":{\"x-request-id\":\"r-1\"},"
-                    + system("1"), normalized(withMetadata.get(0)));
-            assertEquals("{\"Data\":{\"n\":2},\"Metadata\":{}," + system("2"), normalized(withMetadata.get(1)));
-            assertEquals("{\"Data\":{\"n\":3,\"s\":\"\u00e9/\"},\"Metadata\":{}," + system("3"),
+                    + system("10000000000000003000"), normalized(withMetadata.get(0)));
+            assertEquals("{\"Data\":{\"n\":2},\"Metadata\":{}," + system("10000000000000004000"),
+                    normalized(withMetadata.get(1)));
+            assertEquals("{\"Data\":{\"n\":3,\"s\":\"\u00e9/\"},\"Metadata\":{}," + system("10000000000000005000"),
                     normalized(withMetadata.get(2)));
 
             List<String> raw = rawBodies(sqs, fixture.rawQueue());
@@ -183,11 +184,12 @@ class EventBridgeV2WebhookIntegrationTest {
             assertEquals(3, delivered.size());
             for (ObjectNode event : delivered) {
                 JsonNode system = event.get("SystemMetadata");
-                assertTrue(system.get("EventGroupId").asText().matches("[0-9a-f]{64}"), system.toString());
+                assertTrue(system.get("EventGroupId").asString().matches("[0-9a-f]{64}"), system.toString());
                 assertEquals(system.get("EventGroupId"), system.get("DeduplicationId"));
             }
-            assertEquals(List.of("1", "2", "3"), delivered.stream()
-                    .map(event -> event.get("SystemMetadata").get("aws:SequenceNumber").asText()).toList());
+            assertEquals(List.of("10000000000000003000", "10000000000000004000", "10000000000000005000"),
+                    delivered.stream()
+                    .map(event -> event.get("SystemMetadata").get("aws:SequenceNumber").asString()).toList());
             fixture.cleanUp(events, sqs, endpoint);
         }
     }
@@ -517,7 +519,7 @@ class EventBridgeV2WebhookIntegrationTest {
             bodies.add((ObjectNode) MAPPER.readTree(message.body()));
         }
         bodies.sort(Comparator.comparingLong(event -> Long.parseLong(
-                event.get("SystemMetadata").get("aws:SequenceNumber").asText())));
+                event.get("SystemMetadata").get("aws:SequenceNumber").asString().substring(1))));
         return bodies;
     }
 
@@ -542,10 +544,10 @@ class EventBridgeV2WebhookIntegrationTest {
     /** The event with the random ids and the time replaced, after checking their shape. */
     private static String normalized(ObjectNode event) {
         ObjectNode system = (ObjectNode) event.get("SystemMetadata");
-        assertTrue(system.get("EventGroupId").asText().matches(UUID_PATTERN), system.toString());
+        assertTrue(system.get("EventGroupId").asString().matches(UUID_PATTERN), system.toString());
         assertEquals(system.get("EventGroupId"), system.get("DeduplicationId"));
-        assertTrue(system.get("aws:IngestionTime").asText().matches("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z"));
-        assertTrue(system.get("aws:EventId").asText().matches(UUID_PATTERN), system.toString());
+        assertTrue(system.get("aws:IngestionTime").asString().matches("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z"));
+        assertTrue(system.get("aws:EventId").asString().matches(UUID_PATTERN), system.toString());
         system.put("EventGroupId", "<id>");
         system.put("DeduplicationId", "<id>");
         system.put("aws:IngestionTime", "<time>");

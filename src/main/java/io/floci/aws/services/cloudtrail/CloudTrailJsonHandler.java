@@ -1,12 +1,9 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.JsonNumberCoercion;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -17,6 +14,10 @@ import io.floci.aws.services.cloudtrail.model.Trail;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -46,6 +47,7 @@ public class CloudTrailJsonHandler {
         return switch (action) {
             case "CreateTrail" -> createTrail(request, region);
             case "DescribeTrails" -> describeTrails(request, region);
+            case "GetTrail" -> getTrail(request, region);
             case "DeleteTrail" -> deleteTrail(request, region);
             case "UpdateTrail" -> updateTrail(request, region);
             case "PutEventSelectors" -> putEventSelectors(request, region);
@@ -64,15 +66,15 @@ public class CloudTrailJsonHandler {
     }
 
     private Response createTrail(JsonNode req, String region) {
-        String name = req.path("Name").asText(null);
-        String s3BucketName = req.path("S3BucketName").asText(null);
-        String s3KeyPrefix = req.has("S3KeyPrefix") ? req.path("S3KeyPrefix").asText(null) : null;
-        String snsTopicArn = req.has("SnsTopicARN") ? req.path("SnsTopicARN").asText(null)
-                : req.has("SnsTopicName") ? req.path("SnsTopicName").asText(null) : null;
-        boolean includeGlobal = req.path("IncludeGlobalServiceEvents").asBoolean(true);
-        boolean isMultiRegion = req.path("IsMultiRegionTrail").asBoolean(false);
-        boolean enableLogFileValidation = req.path("EnableLogFileValidation").asBoolean(false);
-        boolean isOrganizationTrail = req.path("IsOrganizationTrail").asBoolean(false);
+        String name = JsonNodes.asText(req.path("Name"), null);
+        String s3BucketName = JsonNodes.asText(req.path("S3BucketName"), null);
+        String s3KeyPrefix = req.has("S3KeyPrefix") ? JsonNodes.asText(req.path("S3KeyPrefix"), null) : null;
+        String snsTopicArn = req.has("SnsTopicARN") ? JsonNodes.asText(req.path("SnsTopicARN"), null)
+                : req.has("SnsTopicName") ? JsonNodes.asText(req.path("SnsTopicName"), null) : null;
+        boolean includeGlobal = JsonNodes.asBoolean(req.path("IncludeGlobalServiceEvents"), true);
+        boolean isMultiRegion = JsonNodes.asBoolean(req.path("IsMultiRegionTrail"), false);
+        boolean enableLogFileValidation = JsonNodes.asBoolean(req.path("EnableLogFileValidation"), false);
+        boolean isOrganizationTrail = JsonNodes.asBoolean(req.path("IsOrganizationTrail"), false);
 
         Map<String, String> tags = parseTagsList(req.path("TagsList"));
 
@@ -101,14 +103,14 @@ public class CloudTrailJsonHandler {
     }
 
     private Response deleteTrail(JsonNode req, String region) {
-        String name = req.path("Name").asText(null);
+        String name = JsonNodes.asText(req.path("Name"), null);
         service.deleteTrail(region, name);
         return Response.ok(mapper.createObjectNode()).build();
     }
 
     /** The member's text when present (an empty string included: UpdateTrail uses it to clear a setting). */
     private static String textOrNull(JsonNode req, String field) {
-        return req.has(field) && !req.get(field).isNull() ? req.get(field).asText() : null;
+        return req.has(field) && !req.get(field).isNull() ? JsonNodes.asText(req.get(field)) : null;
     }
 
     private static void putIfSet(ObjectNode node, String field, String value) {
@@ -118,19 +120,19 @@ public class CloudTrailJsonHandler {
     }
 
     private Response updateTrail(JsonNode req, String region) {
-        String name = req.path("Name").asText(null);
-        String s3BucketName = req.has("S3BucketName") ? req.path("S3BucketName").asText(null) : null;
-        String s3KeyPrefix = req.has("S3KeyPrefix") ? req.path("S3KeyPrefix").asText(null) : null;
-        String snsTopicName = req.has("SnsTopicARN") ? req.path("SnsTopicARN").asText(null)
-                : req.has("SnsTopicName") ? req.path("SnsTopicName").asText(null) : null;
+        String name = JsonNodes.asText(req.path("Name"), null);
+        String s3BucketName = req.has("S3BucketName") ? JsonNodes.asText(req.path("S3BucketName"), null) : null;
+        String s3KeyPrefix = req.has("S3KeyPrefix") ? JsonNodes.asText(req.path("S3KeyPrefix"), null) : null;
+        String snsTopicName = req.has("SnsTopicARN") ? JsonNodes.asText(req.path("SnsTopicARN"), null)
+                : req.has("SnsTopicName") ? JsonNodes.asText(req.path("SnsTopicName"), null) : null;
         Boolean includeGlobal = req.has("IncludeGlobalServiceEvents")
-                ? req.path("IncludeGlobalServiceEvents").asBoolean() : null;
+                ? JsonNodes.asBoolean(req.path("IncludeGlobalServiceEvents"), false) : null;
         Boolean isMultiRegion = req.has("IsMultiRegionTrail")
-                ? req.path("IsMultiRegionTrail").asBoolean() : null;
+                ? JsonNodes.asBoolean(req.path("IsMultiRegionTrail"), false) : null;
         Boolean enableLogFileValidation = req.has("EnableLogFileValidation")
-                ? req.path("EnableLogFileValidation").asBoolean() : null;
+                ? JsonNodes.asBoolean(req.path("EnableLogFileValidation"), false) : null;
         Boolean isOrganizationTrail = req.has("IsOrganizationTrail")
-                ? req.path("IsOrganizationTrail").asBoolean() : null;
+                ? JsonNodes.asBoolean(req.path("IsOrganizationTrail"), false) : null;
 
         Trail trail = service.updateTrail(region, name, s3BucketName, s3KeyPrefix, snsTopicName,
                 includeGlobal, isMultiRegion, enableLogFileValidation, isOrganizationTrail,
@@ -164,8 +166,15 @@ public class CloudTrailJsonHandler {
         return Response.ok(resp).build();
     }
 
+    private Response getTrail(JsonNode req, String region) {
+        Trail trail = service.describeTrail(region, JsonNodes.asText(req.path("Name"), null));
+        ObjectNode resp = mapper.createObjectNode();
+        resp.set("Trail", mapper.valueToTree(trail));
+        return Response.ok(resp).build();
+    }
+
     private Response putEventSelectors(JsonNode req, String region) {
-        String trailName = req.path("TrailName").asText(null);
+        String trailName = JsonNodes.asText(req.path("TrailName"), null);
         boolean hasBasic = req.has("EventSelectors") && req.path("EventSelectors").isArray()
                 && !req.path("EventSelectors").isEmpty();
         boolean hasAdvanced = req.has("AdvancedEventSelectors") && req.path("AdvancedEventSelectors").isArray()
@@ -195,7 +204,7 @@ public class CloudTrailJsonHandler {
     }
 
     private Response getEventSelectors(JsonNode req, String region) {
-        String trailName = req.path("TrailName").asText(null);
+        String trailName = JsonNodes.asText(req.path("TrailName"), null);
         List<AdvancedEventSelector> advancedSelectors = service.getAdvancedEventSelectors(region, trailName);
 
         ObjectNode resp = mapper.createObjectNode();
@@ -220,19 +229,19 @@ public class CloudTrailJsonHandler {
     }
 
     private Response startLogging(JsonNode req, String region) {
-        String trailName = req.path("Name").asText(null);
+        String trailName = JsonNodes.asText(req.path("Name"), null);
         service.startLogging(region, trailName);
         return Response.ok(mapper.createObjectNode()).build();
     }
 
     private Response stopLogging(JsonNode req, String region) {
-        String trailName = req.path("Name").asText(null);
+        String trailName = JsonNodes.asText(req.path("Name"), null);
         service.stopLogging(region, trailName);
         return Response.ok(mapper.createObjectNode()).build();
     }
 
     private Response getTrailStatus(JsonNode req, String region) {
-        String trailName = req.path("Name").asText(null);
+        String trailName = JsonNodes.asText(req.path("Name"), null);
         CloudTrailService.TrailStatus status = service.getTrailStatus(region, trailName);
 
         ObjectNode resp = mapper.createObjectNode();
@@ -273,13 +282,13 @@ public class CloudTrailJsonHandler {
         for (CloudTrailEventHistory.HistoryEvent event : page.items()) {
             ObjectNode record = event.record();
             ObjectNode out = events.addObject();
-            out.put("EventId", record.path("eventID").asText());
-            out.put("EventName", record.path("eventName").asText());
-            out.put("ReadOnly", record.path("readOnly").asText());
-            out.put("AccessKeyId", record.path("userIdentity").path("accessKeyId").asText());
+            out.put("EventId", JsonNodes.asText(record.path("eventID")));
+            out.put("EventName", JsonNodes.asText(record.path("eventName")));
+            out.put("ReadOnly", JsonNodes.asText(record.path("readOnly")));
+            out.put("AccessKeyId", JsonNodes.asText(record.path("userIdentity").path("accessKeyId")));
             out.put("EventTime", EpochSeconds.fromMillis(event.eventTime().toEpochMilli()));
-            out.put("EventSource", record.path("eventSource").asText());
-            out.put("Username", record.path("userIdentity").path("userName").asText());
+            out.put("EventSource", JsonNodes.asText(record.path("eventSource")));
+            out.put("Username", JsonNodes.asText(record.path("userIdentity").path("userName")));
             out.putArray("Resources");
             out.put("CloudTrailEvent", record.toString());
         }
@@ -304,10 +313,10 @@ public class CloudTrailJsonHandler {
         if (category.isMissingNode() || category.isNull()) {
             return false;
         }
-        if (!category.isTextual()) {
+        if (!category.isString()) {
             throw notConvertible(category, "a String");
         }
-        if (!"insight".equals(category.asText())) {
+        if (!"insight".equals(JsonNodes.asText(category))) {
             throw new AwsException("InvalidEventCategoryException", "Invalid event category specified.", 400);
         }
         return true;
@@ -334,15 +343,15 @@ public class CloudTrailJsonHandler {
         }
         JsonNode key = attribute.path("AttributeKey");
         JsonNode value = attribute.path("AttributeValue");
-        if (!key.isTextual() || !CloudTrailEventHistory.LOOKUP_ATTRIBUTE_KEYS.contains(key.asText())) {
+        if (!key.isString() || !CloudTrailEventHistory.LOOKUP_ATTRIBUTE_KEYS.contains(JsonNodes.asText(key))) {
             throw new AwsException("InvalidLookupAttributesException",
                     "Lookup attribute key cannot be null or empty.", 400);
         }
-        if (!value.isTextual() || value.asText().isEmpty()
-                || "ReadOnly".equals(key.asText()) && !READ_ONLY_VALUES.contains(value.asText())) {
+        if (!value.isString() || JsonNodes.asText(value).isEmpty()
+                || "ReadOnly".equals(JsonNodes.asText(key)) && !READ_ONLY_VALUES.contains(JsonNodes.asText(value))) {
             throw new AwsException("InvalidLookupAttributesException", "Lookup attribute key is invalid", 400);
         }
-        return new CloudTrailEventHistory.LookupAttribute(key.asText(), value.asText());
+        return new CloudTrailEventHistory.LookupAttribute(JsonNodes.asText(key), JsonNodes.asText(value));
     }
 
     /** The {@code SerializationException} AWS answers for a member of the wrong JSON type. */
@@ -353,7 +362,7 @@ public class CloudTrailJsonHandler {
         if (node.isArray()) {
             return serialization("Start of list found where not expected");
         }
-        String kind = node.isTextual() ? "STRING_VALUE" : node.isBoolean()
+        String kind = node.isString() ? "STRING_VALUE" : node.isBoolean()
                 ? (node.booleanValue() ? "TRUE_VALUE" : "FALSE_VALUE") : "NUMBER_VALUE";
         return serialization(kind + " can not be converted to " + target);
     }
@@ -383,13 +392,13 @@ public class CloudTrailJsonHandler {
     }
 
     private Response addTags(JsonNode req) {
-        String resourceId = req.path("ResourceId").asText(null);
+        String resourceId = JsonNodes.asText(req.path("ResourceId"), null);
         service.addTags(resourceId, parseTagsList(req.path("TagsList")));
         return Response.ok(mapper.createObjectNode()).build();
     }
 
     private Response removeTags(JsonNode req) {
-        String resourceId = req.path("ResourceId").asText(null);
+        String resourceId = JsonNodes.asText(req.path("ResourceId"), null);
         List<String> keys = new ArrayList<>(parseTagsList(req.path("TagsList")).keySet());
         service.removeTags(resourceId, keys);
         return Response.ok(mapper.createObjectNode()).build();
@@ -420,7 +429,7 @@ public class CloudTrailJsonHandler {
         Map<String, String> tags = new LinkedHashMap<>();
         if (tagsNode != null && tagsNode.isArray()) {
             tagsNode.forEach(t -> {
-                tags.put(t.path("Key").asText(), t.path("Value").asText(null));
+                tags.put(JsonNodes.asText(t.path("Key")), JsonNodes.asText(t.path("Value"), null));
             });
         }
         return tags;
@@ -430,14 +439,14 @@ public class CloudTrailJsonHandler {
         List<EventSelector> result = new ArrayList<>();
         if (selectorsNode == null || !selectorsNode.isArray()) return result;
         for (JsonNode sel : selectorsNode) {
-            String readWriteType = sel.has("ReadWriteType") ? sel.path("ReadWriteType").asText() : "All";
+            String readWriteType = sel.has("ReadWriteType") ? JsonNodes.asText(sel.path("ReadWriteType")) : "All";
             Boolean includeManagement = sel.has("IncludeManagementEvents")
-                    ? sel.path("IncludeManagementEvents").asBoolean() : null;
+                    ? JsonNodes.asBoolean(sel.path("IncludeManagementEvents"), false) : null;
             List<String> excludeManagement = extractStringList(sel, "ExcludeManagementEventSources");
             List<DataResource> dataResources = new ArrayList<>();
             if (sel.has("DataResources")) {
                 for (JsonNode dr : sel.path("DataResources")) {
-                    String type = dr.path("Type").asText(null);
+                    String type = JsonNodes.asText(dr.path("Type"), null);
                     List<String> values = extractStringList(dr, "Values");
                     dataResources.add(new DataResource(type, values));
                 }
@@ -455,7 +464,7 @@ public class CloudTrailJsonHandler {
     private List<String> extractStringList(JsonNode req, String fieldName) {
         List<String> result = new ArrayList<>();
         if (req != null && req.has(fieldName)) {
-            req.path(fieldName).forEach(n -> result.add(n.asText()));
+            req.path(fieldName).forEach(n -> result.add(JsonNodes.asText(n)));
         }
         return result;
     }

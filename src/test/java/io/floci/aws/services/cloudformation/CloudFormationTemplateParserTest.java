@@ -1,10 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -13,7 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** The bodies measured on CloudFormation (eu-west-1, 2026-10-21) and the words it answers for each. */
 class CloudFormationTemplateParserTest {
 
-    private final CloudFormationTemplateParser parser = new CloudFormationTemplateParser(new ObjectMapper());
+    private final CloudFormationTemplateParser parser = new CloudFormationTemplateParser(JacksonConfig.jsonMapper());
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
@@ -44,12 +44,12 @@ class CloudFormationTemplateParserTest {
         assertEquals(1, parser.parse("{a: 1}").path("a").asInt());
         assertEquals(1, parser.parse("{\"a\": 1, }").path("a").asInt());
         JsonNode trailingComma = parser.parse("{\n  \"Resources\": {\n    \"A\": {\"Type\": \"AWS::SNS::Topic\",}\n  }\n}");
-        assertEquals("AWS::SNS::Topic", trailingComma.path("Resources").path("A").path("Type").asText());
+        assertEquals("AWS::SNS::Topic", trailingComma.path("Resources").path("A").path("Type").asString());
     }
 
     @Test
     void aScalarOrAListReadsAsWhatItIs() throws Exception {
-        assertTrue(parser.parse("just a string").isTextual());
+        assertTrue(parser.parse("just a string").isString());
         assertTrue(parser.parse("42").isNumber());
         assertTrue(parser.parse("[1, 2]").isArray());
     }
@@ -57,9 +57,9 @@ class CloudFormationTemplateParserTest {
     @Test
     void duplicateKeysAreTolerated() throws Exception {
         String json = "{\"Resources\": {\"A\": {\"Type\": \"AWS::SNS::Topic\"}, \"A\": {\"Type\": \"AWS::SNS::Topic\"}}}";
-        assertEquals("AWS::SNS::Topic", parser.parse(json).path("Resources").path("A").path("Type").asText());
+        assertEquals("AWS::SNS::Topic", parser.parse(json).path("Resources").path("A").path("Type").asString());
         String yaml = "Resources:\n  A:\n    Type: AWS::SNS::Topic\n  A:\n    Type: AWS::SNS::Topic\n";
-        assertEquals("AWS::SNS::Topic", parser.parse(yaml).path("Resources").path("A").path("Type").asText());
+        assertEquals("AWS::SNS::Topic", parser.parse(yaml).path("Resources").path("A").path("Type").asString());
     }
 
     @Test

@@ -1,21 +1,22 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iot.IotCustomAuthorizer.WebSocketUpgrade;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -66,7 +67,7 @@ class IotCustomAuthorizerTest {
     private static KeyPair key2;
     private static KeyPair unregistered;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RegionResolver regionResolver = new RegionResolver(REGION, "000000000000");
     private final IotAuthorizerService authorizers = new IotAuthorizerService(new InMemoryStorage<>(), regionResolver);
     private final LambdaService lambda = mock(LambdaService.class);
@@ -137,8 +138,8 @@ class IotCustomAuthorizerTest {
         customAuthorizer.testInvoke("a", request("{\"httpContext\": {}}"), REGION);
         customAuthorizer.testInvoke("a", request("{\"httpContext\": {}}"), REGION);
 
-        String first = events.get(0).path("connectionMetadata").path("id").asText();
-        String second = events.get(1).path("connectionMetadata").path("id").asText();
+        String first = events.get(0).path("connectionMetadata").path("id").asString();
+        String second = events.get(1).path("connectionMetadata").path("id").asString();
         assertTrue(first.matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}"), first);
         assertNotEquals(first, second);
     }
@@ -182,7 +183,7 @@ class IotCustomAuthorizerTest {
 
         ObjectNode response = testInvoke();
 
-        assertEquals(mapper.writeValueAsString(mapper.readTree(POLICY)), response.path("policyDocuments").get(0).asText());
+        assertEquals(mapper.writeValueAsString(mapper.readTree(POLICY)), response.path("policyDocuments").get(0).asString());
     }
 
     @Test
@@ -192,7 +193,7 @@ class IotCustomAuthorizerTest {
         ObjectNode response = testInvoke();
 
         assertFalse(response.path("isAuthenticated").asBoolean());
-        assertEquals(POLICY, response.path("policyDocuments").get(0).asText());
+        assertEquals(POLICY, response.path("policyDocuments").get(0).asString());
     }
 
     @Test
@@ -365,9 +366,9 @@ class IotCustomAuthorizerTest {
         query.putObject("httpContext").put("queryString", "?tok=allow-me&" + SIGNATURE_PARAM + urlEncoded(signature));
 
         customAuthorizer.testInvoke("s", headers, REGION);
-        assertEquals("allow-me", events.getLast().path("token").asText());
+        assertEquals("allow-me", events.getLast().path("token").asString());
         customAuthorizer.testInvoke("s", query, REGION);
-        assertEquals("allow-me", events.getLast().path("token").asText());
+        assertEquals("allow-me", events.getLast().path("token").asString());
     }
 
     @Test
@@ -456,7 +457,7 @@ class IotCustomAuthorizerTest {
         authorizers.setDefaultAuthorizer("a", REGION);
 
         assertEquals(List.of(POLICY), customAuthorizer.connectPolicies(null, "c", "c", "secret", null));
-        assertEquals("c", events.getLast().path("protocolData").path("mqtt").path("username").asText());
+        assertEquals("c", events.getLast().path("protocolData").path("mqtt").path("username").asString());
     }
 
     @Test
@@ -483,11 +484,11 @@ class IotCustomAuthorizerTest {
 
         customAuthorizer.connectPolicies("s", "c", "c", null, new WebSocketUpgrade(Map.of(),
                 NAME_PARAM + "s&" + SIGNATURE_PARAM + urlEncoded(signature) + "&tok=allow-me", null, null, -1));
-        assertEquals("allow-me", events.getLast().path("token").asText());
+        assertEquals("allow-me", events.getLast().path("token").asString());
 
         customAuthorizer.connectPolicies("s", "c", "c", null, new WebSocketUpgrade(
                 Map.of("x-amz-customauthorizer-signature", signature, "tok", "allow-me"), "", null, null, -1));
-        assertEquals("allow-me", events.getLast().path("token").asText());
+        assertEquals("allow-me", events.getLast().path("token").asString());
     }
 
     @Test

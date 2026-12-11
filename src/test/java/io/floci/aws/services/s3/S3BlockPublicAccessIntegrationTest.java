@@ -7,6 +7,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 
 /**
  * The write-time half of Block Public Access: {@code BlockPublicPolicy} and
@@ -25,6 +26,9 @@ class S3BlockPublicAccessIntegrationTest {
             {"Version":"2012-10-17","Statement":[{"Sid":"PublicRead","Effect":"Allow",
             "Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*"}]}
             """;
+
+    private static final String SIGNED_BY_TEST_KEY =
+            "AWS4-HMAC-SHA256 Credential=test/20260215/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abc";
 
     private static final String ACCOUNT_SCOPED_POLICY = """
             {"Version":"2012-10-17","Statement":[{"Sid":"OneAccount","Effect":"Allow",
@@ -99,7 +103,22 @@ class S3BlockPublicAccessIntegrationTest {
     }
 
     @Test
-    void blockPublicPolicyAcceptsForAnyValueWithFixedPrincipalOrgPath() {
+    void blockPublicPolicyAcceptsForAnyValueWithFixedPrincipalOrgId() {
+        String bucket = createBucket();
+        putBucketPublicAccessBlock(bucket, false, false, true, false);
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*",
+                "Condition":{"ForAnyValue:StringLike":{"aws:PrincipalOrgID":["o-a1b2c3d4e5"]}}}]}
+                """.formatted(bucket);
+
+        given().body(policy)
+                .when().put("/" + bucket + "?policy")
+                .then().statusCode(200);
+    }
+
+    @Test
+    void blockPublicPolicyRefusesAPolicyPinnedOnlyByPrincipalOrgPaths() {
         String bucket = createBucket();
         putBucketPublicAccessBlock(bucket, false, false, true, false);
         String policy = """
@@ -111,7 +130,8 @@ class S3BlockPublicAccessIntegrationTest {
 
         given().body(policy)
                 .when().put("/" + bucket + "?policy")
-                .then().statusCode(200);
+                .then().statusCode(403)
+                .body(containsString("AccessDenied"));
     }
 
     @Test
@@ -158,6 +178,37 @@ class S3BlockPublicAccessIntegrationTest {
                     .when().put("/" + bucket + "?policy")
                     .then().statusCode(403)
                     .body(containsString("AccessDenied"));
+        } finally {
+            deleteAccountPublicAccessBlock();
+        }
+    }
+
+    @Test
+    void blockPublicPolicyNamesTheCallerAndTheSettingInItsRefusal() {
+        String bucket = createBucket();
+        putBucketPublicAccessBlock(bucket, false, false, true, false);
+
+        given().header("Authorization", SIGNED_BY_TEST_KEY)
+                .body(PUBLIC_POLICY.formatted(bucket))
+                .when().put("/" + bucket + "?policy")
+                .then().statusCode(403)
+                .body("Error.Code", equalTo("AccessDenied"))
+                .body("Error.Message", equalTo(blockPublicPolicyRefusal(bucket)))
+                .body("Error.Resource", equalTo("/" + bucket));
+    }
+
+    @Test
+    void theAccountLevelSettingNamesTheCallerAndTheSettingInItsRefusal() {
+        String bucket = createBucket();
+        putBucketPublicAccessBlock(bucket, false, false, false, false);
+        putAccountPublicAccessBlock(false, false, true, false);
+        try {
+            given().header("Authorization", SIGNED_BY_TEST_KEY)
+                    .body(PUBLIC_POLICY.formatted(bucket))
+                    .when().put("/" + bucket + "?policy")
+                    .then().statusCode(403)
+                    .body("Error.Code", equalTo("AccessDenied"))
+                    .body("Error.Message", equalTo(blockPublicPolicyRefusal(bucket)));
         } finally {
             deleteAccountPublicAccessBlock();
         }
@@ -226,6 +277,19 @@ class S3BlockPublicAccessIntegrationTest {
                 .when().put("/" + bucket + "?acl")
                 .then().statusCode(403)
                 .body(containsString("AccessDenied"));
+    }
+
+    /**
+     * The refusal AWS words for a public policy under {@code BlockPublicPolicy}, the same whether the
+     * bucket's or the account's setting blocks it (aws-emulator-evaluation-suite,
+     * {@code behavioral/s3/check_public_access_block_rejects_public_policy.py} and
+     * {@code behavioral/s3control/check_account_public_access_block_blocks_public_bucket_policy_rejected.py}).
+     * The {@code test} key is the account's root here.
+     */
+    private static String blockPublicPolicyRefusal(String bucket) {
+        return "User: arn:aws:iam::000000000000:root is not authorized to perform: s3:PutBucketPolicy"
+                + " on resource: \"arn:aws:s3:::" + bucket + "\" because public policies are prevented by the"
+                + " BlockPublicPolicy setting in S3 Block Public Access.";
     }
 
     private static String createBucket() {

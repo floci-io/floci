@@ -271,6 +271,7 @@ class DockerClientProducerTest {
         when(config.docker()).thenReturn(docker);
         when(docker.dockerHost()).thenReturn(dockerHost);
         when(docker.dockerConfigPath()).thenReturn(Optional.ofNullable(dockerConfigDir).map(Path::toString));
+        when(docker.connectTimeout()).thenReturn(Duration.ofSeconds(30));
         return config;
     }
 
@@ -701,6 +702,26 @@ class DockerClientProducerTest {
         assertThat(e.getMessage(), containsString("floci.docker.api-timeout-seconds"));
     }
 
+    // Catches: a zero, negative or sub-millisecond connect timeout reaching httpclient5, which hands
+    // the socket whole milliseconds and reads 0 as no limit, so an unreachable daemon could hold a
+    // call forever.
+    @ParameterizedTest
+    @ValueSource(strings = {"PT0S", "PT-1S", "PT-0.001S", "PT0.0005S"})
+    void validateConnectTimeout_belowOneMillisecond_throwsNamingTheSetting(String timeout) {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> DockerClientProducer.validateConnectTimeout(Duration.parse(timeout)));
+
+        assertThat(e.getMessage(), containsString("floci.docker.connect-timeout"));
+        assertThat(e.getMessage(), containsString("FLOCI_DOCKER_CONNECT_TIMEOUT"));
+    }
+
+    @Test
+    void validateConnectTimeout_positive_returnsItUnchanged() {
+        assertEquals(Duration.ofMillis(1), DockerClientProducer.validateConnectTimeout(Duration.ofMillis(1)));
+        assertEquals(Duration.ofMillis(500), DockerClientProducer.validateConnectTimeout(Duration.ofMillis(500)));
+        assertEquals(Duration.ofSeconds(30), DockerClientProducer.validateConnectTimeout(Duration.ofSeconds(30)));
+    }
+
     @Test
     void validateApiTimeoutSeconds_positive_returnsItUnchanged() {
         assertEquals(1, DockerClientProducer.validateApiTimeoutSeconds(1));
@@ -845,7 +866,8 @@ class DockerClientProducerTest {
         // An HTTP client that actually uses the SSL config must read the certificates, so
         // unreadable ones fail the build; one that ignores the config builds silently.
         assertThrows(RuntimeException.class,
-                () -> DockerClientProducer.newHttpClient(tlsConfig, 10, Duration.ofMinutes(5), Duration.ofSeconds(30)));
+                () -> DockerClientProducer.newHttpClient(tlsConfig, 10, Duration.ofSeconds(30), Duration.ofMinutes(5),
+                        Duration.ofSeconds(30)));
     }
 
     @Test
@@ -858,7 +880,8 @@ class DockerClientProducerTest {
                         .build();
 
         try (FlociDockerHttpClient client =
-                DockerClientProducer.newHttpClient(plainConfig, 10, Duration.ofMinutes(5), Duration.ofSeconds(30))) {
+                DockerClientProducer.newHttpClient(plainConfig, 10, Duration.ofSeconds(30), Duration.ofMinutes(5),
+                        Duration.ofSeconds(30))) {
             assertNull(plainConfig.getSSLConfig(), "a config without TLS verify carries no SSL config");
             assertEquals("tcp://127.0.0.1:2375", plainConfig.getDockerHost().toString());
         }

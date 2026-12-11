@@ -1,13 +1,14 @@
 package io.floci.aws.services.route53resolver;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Optional;
@@ -33,7 +34,7 @@ class Route53ResolverReplayFallbackTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private InMemoryStorage<String, ObjectNode> endpointIpRequests;
     private Route53ResolverService service;
 
@@ -69,7 +70,7 @@ class Route53ResolverReplayFallbackTest {
 
         // Drop the record, leaving the endpoint behind: the shape an interrupted write, or a
         // store written by a build predating the record, would leave.
-        endpointIpRequests.delete(created.get("Id").asText());
+        endpointIpRequests.delete(created.get("Id").asString());
 
         // Same count, different address. Comparing IpAddressCount alone would call this an
         // equivalent replay and hand back the original endpoint.
@@ -85,7 +86,7 @@ class Route53ResolverReplayFallbackTest {
         // refused instead of being guessed at.
         String token = "tok-fallback-identical";
         ObjectNode created = service.createResolverEndpoint(createRequest(token, "10.0.0.5"), REGION, ACCOUNT);
-        endpointIpRequests.delete(created.get("Id").asText());
+        endpointIpRequests.delete(created.get("Id").asString());
 
         AwsException conflict = assertThrows(AwsException.class,
                 () -> service.createResolverEndpoint(createRequest(token, "10.0.0.5"), REGION, ACCOUNT));
@@ -97,7 +98,7 @@ class Route53ResolverReplayFallbackTest {
         // An empty list beside IpAddressCount=2 would be a silent wrong answer; the modeled
         // InternalServiceErrorException says the state is broken.
         ObjectNode created = service.createResolverEndpoint(createRequest("tok-list", "10.0.0.5"), REGION, ACCOUNT);
-        String id = created.get("Id").asText();
+        String id = created.get("Id").asString();
         assertEquals(2, service.listResolverEndpointIpAddresses(id, REGION).size());
 
         endpointIpRequests.delete(id);
@@ -113,20 +114,20 @@ class Route53ResolverReplayFallbackTest {
         String token = "tok-fallback-intact";
         ObjectNode first = service.createResolverEndpoint(createRequest(token, "10.0.0.5"), REGION, ACCOUNT);
         ObjectNode second = service.createResolverEndpoint(createRequest(token, "10.0.0.5"), REGION, ACCOUNT);
-        assertEquals(first.get("Id").asText(), second.get("Id").asText());
+        assertEquals(first.get("Id").asString(), second.get("Id").asString());
     }
 
     @Test
     void aRecordFromBeforeEndpointsHadInterfacesStillListsAndDeletes() {
         ObjectNode created = service.createResolverEndpoint(createRequest("tok-legacy", "10.0.0.5"), REGION, ACCOUNT);
-        String id = created.get("Id").asText();
+        String id = created.get("Id").asString();
         ObjectNode legacy = objectMapper.createObjectNode();
         legacy.set("IpAddressRequests", endpointIpRequests.get(id).orElseThrow().get("IpAddressRequests"));
         endpointIpRequests.put(id, legacy);
 
         assertEquals(List.of("10.0.0.5", "10.0.0.6"), service.listResolverEndpointIpAddresses(id, REGION).stream()
-                .map(a -> a.get("Ip").asText()).sorted().toList());
-        assertEquals("DELETING", service.deleteResolverEndpoint(id, REGION).get("Status").asText());
+                .map(a -> a.get("Ip").asString()).sorted().toList());
+        assertEquals("DELETING", service.deleteResolverEndpoint(id, REGION).get("Status").asString());
         assertTrue(endpointIpRequests.get(id).isEmpty());
     }
 
@@ -149,7 +150,7 @@ class Route53ResolverReplayFallbackTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 readOnce, new InMemoryStorage<>(), objectMapper);
         ObjectNode created = racing.createResolverEndpoint(createRequest("tok-race", "10.0.0.5"), REGION, ACCOUNT);
-        String id = created.get("Id").asText();
+        String id = created.get("Id").asString();
         ObjectNode record = objectMapper.createObjectNode();
         ArrayNode requests = record.putArray("IpAddressRequests");
         requests.addObject().put("SubnetId", "subnet-aaa");
@@ -160,6 +161,6 @@ class Route53ResolverReplayFallbackTest {
         readOnce.put(id, record);
 
         assertEquals(List.of("10.0.0.20", "10.0.0.21"), racing.listResolverEndpointIpAddresses(id, REGION).stream()
-                .map(a -> a.path("Ip").asText("missing")).sorted().toList());
+                .map(a -> a.path("Ip").asString("missing")).sorted().toList());
     }
 }

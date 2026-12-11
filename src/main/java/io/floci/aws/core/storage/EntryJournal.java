@@ -1,11 +1,10 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JavaType;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.aws.core.common.JacksonConfig;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JavaType;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -82,8 +81,7 @@ final class EntryJournal<E> {
         this.path = path;
         this.entryType = entryType;
         this.entriesType = entriesType;
-        this.mapper = new ObjectMapper(new CBORFactory());
-        this.mapper.registerModule(new JavaTimeModule());
+        this.mapper = JacksonConfig.cborMapper();
     }
 
     // Each append returns whether its record reached the journal file.
@@ -168,7 +166,7 @@ final class EntryJournal<E> {
                 consumed = position[0];
                 replayed++;
             }
-        } catch (EOFException | JsonProcessingException e) {
+        } catch (EOFException | JacksonException e) {
             LOG.warnv("{0} is unreadable from offset {1}: {2}", path, consumed, e.getMessage());
         }
         if (consumed < fileSize) {
@@ -261,7 +259,7 @@ final class EntryJournal<E> {
                 }
             }
             return true;
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             LOG.errorv(e, "Failed to append to journal {0}; it takes no more records until it is compacted", path);
             return false;
         }

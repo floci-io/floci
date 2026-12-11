@@ -1,16 +1,17 @@
 package io.floci.aws.services.sagemaker;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +24,7 @@ import static org.mockito.Mockito.mock;
 class SageMakerListSortServiceTest {
     private static final String REGION = "us-east-1";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void listEndpointsHonorsDescendingNameSort() throws Exception {
@@ -138,11 +139,11 @@ class SageMakerListSortServiceTest {
 
         JsonNode firstPage = service.listTrainingJobs(request, REGION);
         assertEquals(List.of("b-job"), names(firstPage, "TrainingJobSummaries", "TrainingJobName"));
-        assertEquals("InProgress", firstPage.path("TrainingJobSummaries").get(0).path("TrainingJobStatus").asText());
+        assertEquals("InProgress", firstPage.path("TrainingJobSummaries").get(0).path("TrainingJobStatus").asString());
         assertEquals("Completed", first.trainingJobStatus);
 
         JsonNode secondPage = service.listTrainingJobs(request.deepCopy()
-                .put("NextToken", firstPage.path("NextToken").asText()), REGION);
+                .put("NextToken", firstPage.path("NextToken").asString()), REGION);
         assertEquals(List.of("a-job"), names(secondPage, "TrainingJobSummaries", "TrainingJobName"));
     }
 
@@ -160,11 +161,11 @@ class SageMakerListSortServiceTest {
 
         JsonNode firstPage = service.listEndpoints(request, REGION);
         assertEquals(List.of("b-endpoint"), names(firstPage, "Endpoints", "EndpointName"));
-        assertEquals("InService", firstPage.path("Endpoints").get(0).path("EndpointStatus").asText());
+        assertEquals("InService", firstPage.path("Endpoints").get(0).path("EndpointStatus").asString());
         assertEquals("Creating", first.endpointStatus);
 
         JsonNode secondPage = service.listEndpoints(request.deepCopy()
-                .put("NextToken", firstPage.path("NextToken").asText()), REGION);
+                .put("NextToken", firstPage.path("NextToken").asString()), REGION);
         assertEquals(List.of("a-endpoint"), names(secondPage, "Endpoints", "EndpointName"));
     }
 
@@ -179,14 +180,14 @@ class SageMakerListSortServiceTest {
         SageMakerService service = service(configs, new InMemoryStorage<>(), new InMemoryStorage<>());
         JsonNode first = service.listEndpointConfigs(mapper.readTree("{\"MaxResults\":1}"), REGION);
         assertEquals(List.of("z"), names(first, "EndpointConfigs", "EndpointConfigName"));
-        String cursor = first.path("NextToken").asText();
+        String cursor = first.path("NextToken").asString();
         configs.delete(REGION + "::z");
 
         JsonNode second = service.listEndpointConfigs(mapper.createObjectNode()
                 .put("MaxResults", 1).put("NextToken", cursor), REGION);
         assertEquals(List.of("m"), names(second, "EndpointConfigs", "EndpointConfigName"));
         JsonNode third = service.listEndpointConfigs(mapper.createObjectNode()
-                .put("MaxResults", 1).put("NextToken", second.path("NextToken").asText()), REGION);
+                .put("MaxResults", 1).put("NextToken", second.path("NextToken").asString()), REGION);
         assertEquals(List.of("a"), names(third, "EndpointConfigs", "EndpointConfigName"));
 
         AwsException changedOrder = assertThrows(AwsException.class, () -> service.listEndpointConfigs(
@@ -217,14 +218,14 @@ class SageMakerListSortServiceTest {
         assertEquals(List.of("z-endpoint"), names(endpointFirst, "Endpoints", "EndpointName"));
         endpoints.delete(REGION + "::z-endpoint");
         JsonNode endpointNext = service.listEndpoints(mapper.createObjectNode()
-                .put("MaxResults", 1).put("NextToken", endpointFirst.path("NextToken").asText()), REGION);
+                .put("MaxResults", 1).put("NextToken", endpointFirst.path("NextToken").asString()), REGION);
         assertEquals(List.of("a-endpoint"), names(endpointNext, "Endpoints", "EndpointName"));
 
         JsonNode jobFirst = service.listTrainingJobs(mapper.readTree("{\"MaxResults\":1}"), REGION);
         assertEquals(List.of("a-job"), names(jobFirst, "TrainingJobSummaries", "TrainingJobName"));
         jobs.delete(REGION + "::a-job");
         JsonNode jobNext = service.listTrainingJobs(mapper.createObjectNode()
-                .put("MaxResults", 1).put("NextToken", jobFirst.path("NextToken").asText()), REGION);
+                .put("MaxResults", 1).put("NextToken", jobFirst.path("NextToken").asString()), REGION);
         assertEquals(List.of("z-job"), names(jobNext, "TrainingJobSummaries", "TrainingJobName"));
         jobs.delete(REGION + "::z-job");
 
@@ -240,7 +241,7 @@ class SageMakerListSortServiceTest {
         endpoints.delete(REGION + "::a-status");
         JsonNode statusEndpointNext = service.listEndpoints(mapper.createObjectNode()
                 .put("MaxResults", 1).put("SortBy", "Status").put("SortOrder", "Ascending")
-                .put("NextToken", statusEndpointFirst.path("NextToken").asText()), REGION);
+                .put("NextToken", statusEndpointFirst.path("NextToken").asString()), REGION);
         assertEquals(List.of("z-status"), names(statusEndpointNext, "Endpoints", "EndpointName"));
 
         TrainingJobResource firstStatusJob = trainingJob("a-status-job");
@@ -255,7 +256,7 @@ class SageMakerListSortServiceTest {
         jobs.delete(REGION + "::a-status-job");
         JsonNode statusJobNext = service.listTrainingJobs(mapper.createObjectNode()
                 .put("MaxResults", 1).put("SortBy", "Status").put("SortOrder", "Ascending")
-                .put("NextToken", statusJobFirst.path("NextToken").asText()), REGION);
+                .put("NextToken", statusJobFirst.path("NextToken").asString()), REGION);
         assertEquals(List.of("z-status-job"), names(statusJobNext, "TrainingJobSummaries", "TrainingJobName"));
     }
 
@@ -273,7 +274,7 @@ class SageMakerListSortServiceTest {
         endpoints.put(REGION + "::endpoint", endpoint("endpoint"));
         SageMakerService service = service(configs, endpoints, new InMemoryStorage<>());
         JsonNode first = service.listEndpointConfigs(mapper.createObjectNode().put("MaxResults", 1), REGION);
-        String cursor = first.path("NextToken").asText();
+        String cursor = first.path("NextToken").asString();
         JsonNode next = mapper.createObjectNode().put("NextToken", cursor);
 
         AwsException otherRegion = assertThrows(AwsException.class,
@@ -296,7 +297,7 @@ class SageMakerListSortServiceTest {
         SageMakerService service = service(new InMemoryStorage<>(), new InMemoryStorage<>(), jobs);
         JsonNode first = service.listTrainingJobs(mapper.createObjectNode()
                 .put("NameContains", "alpha").put("StatusEquals", "Completed").put("MaxResults", 1), REGION);
-        String cursor = first.path("NextToken").asText();
+        String cursor = first.path("NextToken").asString();
         JsonNode sameFilters = service.listTrainingJobs(mapper.createObjectNode()
                 .put("NameContains", "alpha").put("StatusEquals", "Completed").put("NextToken", cursor), REGION);
         assertEquals(List.of("alpha-second"), names(sameFilters, "TrainingJobSummaries", "TrainingJobName"));
@@ -316,7 +317,7 @@ class SageMakerListSortServiceTest {
         SageMakerService service = modelService(model("older", 1000), model("newer", 3000));
         JsonNode first = service.listModels(mapper.createObjectNode()
                 .put("CreationTimeAfter", 0.5).put("MaxResults", 1), REGION);
-        String cursor = first.path("NextToken").asText();
+        String cursor = first.path("NextToken").asString();
 
         JsonNode sameFilter = service.listModels(mapper.createObjectNode()
                 .put("CreationTimeAfter", 0.5).put("NextToken", cursor), REGION);
@@ -464,7 +465,7 @@ class SageMakerListSortServiceTest {
 
     private static List<String> names(JsonNode response, String itemsField, String nameField) {
         List<String> names = new ArrayList<>();
-        response.path(itemsField).forEach(item -> names.add(item.path(nameField).asText()));
+        response.path(itemsField).forEach(item -> names.add(item.path(nameField).asString()));
         return names;
     }
 }

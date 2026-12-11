@@ -1,22 +1,23 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.StreamDescription;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -32,6 +33,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongPredicate;
 
 @ApplicationScoped
 public class DynamoDbStreamService {
@@ -507,6 +509,31 @@ public class DynamoDbStreamService {
     }
 
     /**
+     * Whether a record written at {@code createdSeconds}, epoch seconds, is past the 24 hours a stream keeps a record at
+     * {@code now}: AWS has trimmed it by then, and so does Floci with retention on.
+     */
+    public static boolean pastRetention(long createdSeconds, Instant now) {
+        return createdSeconds < now.minus(RETENTION).getEpochSecond();
+    }
+
+    /**
+     * How many records at the head of a batch, stream records or the events made from them, have an
+     * {@code ApproximateCreationDateTime}, in epoch seconds, that {@code old} accepts. A shard's records come in the
+     * order they were written, so the old ones lead the batch; a record without a creation time ends the count.
+     */
+    public static int leadingRecordsWritten(List<JsonNode> records, LongPredicate old) {
+        int count = 0;
+        for (JsonNode record : records) {
+            long created = JsonNodes.asLong(record.path("dynamodb").path("ApproximateCreationDateTime"), 0L);
+            if (created <= 0 || !old.test(created)) {
+                break;
+            }
+            count++;
+        }
+        return count;
+    }
+
+    /**
      * Applies the passage of time to a stream: with retention on, records past 24 hours are trimmed and shards closed
      * longer ago are dropped; with a rollover, each open shard that has been open that long closes and a child takes
      * its keys. Done on every use of the stream rather than on a timer, so it costs nothing while idle. A closed shard
@@ -516,9 +543,8 @@ public class DynamoDbStreamService {
      */
     private void maintain(StreamState state, Instant now) {
         if (settings.retention()) {
-            long oldestKept = now.minus(RETENTION).getEpochSecond();
             for (Shard shard : state.shards) {
-                while (!shard.records.isEmpty() && shard.records.getFirst().getApproximateCreationDateTime() < oldestKept) {
+                while (!shard.records.isEmpty() && pastRetention(shard.records.getFirst().getApproximateCreationDateTime(), now)) {
                     state.trimFirst(shard);
                 }
             }

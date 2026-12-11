@@ -109,7 +109,7 @@ jobs:
 
       - name: Check IAM condition key request members
         run: make iam-condition-keys-check
-      - name: Check S3 Control tag condition request members
+      - name: Check the S3 s3:ResourceAccount action table
         run: make s3control-tag-condition-keys-check
 
       - name: Check request condition key members

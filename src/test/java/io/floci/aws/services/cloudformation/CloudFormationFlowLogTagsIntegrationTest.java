@@ -82,7 +82,7 @@ class CloudFormationFlowLogTagsIntegrationTest {
                 .parameters(parameter -> parameter.parameterKey("TagKey").parameterValue("owner")));
         CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
 
-        // Re-resolving the previous template would read owner too and leave team behind.
+        // The stack wrote team, so the update removes it though the template now reads owner.
         assertEquals(Map.of("owner", "core"), tags(flowLogId));
     }
 

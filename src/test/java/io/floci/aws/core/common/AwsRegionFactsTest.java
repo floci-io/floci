@@ -48,6 +48,7 @@ class AwsRegionFactsTest {
     void cloudFrontZoneAndSamlUrlArePerPartition() {
         assertEquals(Optional.of("Z2FDTNDATAQYW2"), AwsRegionFacts.cloudFrontHostedZoneId("aws"));
         assertEquals(Optional.of("Z3RFFRIM2A3IF5"), AwsRegionFacts.cloudFrontHostedZoneId("aws-cn"));
+        assertEquals(Optional.of("Z02010231DDS20FNRTLEC"), AwsRegionFacts.cloudFrontHostedZoneId("aws-eusc"));
         assertTrue(AwsRegionFacts.cloudFrontHostedZoneId("aws-us-gov").isEmpty());
         assertEquals(Optional.of("https://signin.aws.amazon.com/saml"), AwsRegionFacts.samlSignOnUrl("aws"));
         assertEquals(Optional.of("https://signin.amazonaws.cn/saml"), AwsRegionFacts.samlSignOnUrl("aws-cn"));

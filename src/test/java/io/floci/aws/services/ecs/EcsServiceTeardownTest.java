@@ -1,11 +1,8 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.container.EcsTaskHandle;
@@ -15,11 +12,15 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.Closeable;
 import java.time.Duration;
@@ -291,12 +292,8 @@ class EcsServiceTeardownTest {
             Thread starter = startingThread.get();
             synchronized (startingTask.get()) {
                 finishStart.countDown();
-                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (starter.getState() != Thread.State.BLOCKED) {
-                    assertTrue(starter.isAlive(), "startup finished without acquiring the task lock");
-                    assertTrue(System.nanoTime() < deadline, "startup did not wait for the task lock");
-                    Thread.onSpinWait();
-                }
+                Thread.State state = ThreadStates.awaitBlockedOrTerminated(starter, Duration.ofSeconds(5), "task startup");
+                assertEquals(Thread.State.BLOCKED, state, "startup finished without waiting for the task lock");
             }
             starter.join(5000);
             assertFalse(starter.isAlive());

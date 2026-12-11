@@ -1,8 +1,8 @@
 package io.floci.aws.services.verifiedpermissions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.testing.ParallelLocks;
@@ -125,7 +125,7 @@ class CedarSidecarManagerTest {
     }
 
     private CedarSidecarManager manager() {
-        return new CedarSidecarManager(containerBuilder, lifecycleManager, config, new ObjectMapper());
+        return new CedarSidecarManager(containerBuilder, lifecycleManager, config, JacksonConfig.jsonMapper());
     }
 
     private static EmulatorConfig config(EmulatorConfig.VerifiedPermissionsServiceConfig verifiedPermissions) {

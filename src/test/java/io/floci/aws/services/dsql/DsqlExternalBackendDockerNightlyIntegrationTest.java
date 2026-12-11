@@ -1,6 +1,7 @@
 package io.floci.aws.services.dsql;
 
 import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.dataplane.DsqlEndpoint;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.SidecarServiceSettingsProfile;
@@ -18,7 +19,6 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.postgresql.util.PSQLException;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -224,11 +224,11 @@ class DsqlExternalBackendDockerNightlyIntegrationTest {
         // A password of the test's own, so the refusal below is the database's, not the login's.
         String adminA = backendAdmin(a);
         postgres.execute("ALTER ROLE \"" + adminA + "\" PASSWORD 'probe-password'");
-        try (Connection own = DriverManager.getConnection(postgres.url("dsql_" + a.identifier()), adminA,
+        try (Connection own = JdbcConnections.open(postgres.url("dsql_" + a.identifier()), adminA,
                 "probe-password")) {
             assertTrue(own.isValid(5));
         }
-        PSQLException refused = assertThrows(PSQLException.class, () -> DriverManager.getConnection(
+        PSQLException refused = assertThrows(PSQLException.class, () -> JdbcConnections.open(
                 postgres.url("dsql_" + b.identifier()), adminA, "probe-password").close());
         assertTrue(List.of("42501", "28000").contains(refused.getSQLState()), refused.getSQLState() + ": "
                 + refused.getMessage());

@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
@@ -58,7 +59,7 @@ class ElbV2TlsCohortTest {
         String region = "us-west-2";
         String certificateArn = "arn:aws:acm:us-west-2:000000000000:certificate/shared";
         String alias = "replacement.example.test";
-        ElbV2DataPlane dataPlane = new ElbV2DataPlane();
+        ElbV2DataPlane dataPlane = new ElbV2DataPlane(new ProxyPeerAddresses());
         dataPlane.config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.ElbV2ServiceConfig elb = mock(EmulatorConfig.ElbV2ServiceConfig.class);
@@ -167,7 +168,7 @@ class ElbV2TlsCohortTest {
             secondPublication.get(5, TimeUnit.SECONDS);
             HttpServerRequest request = mock(HttpServerRequest.class);
             HttpServerResponse response = mock(HttpServerResponse.class);
-            when(request.host()).thenReturn(alias);
+            when(request.getHeader("Host")).thenReturn(alias);
             when(request.response()).thenReturn(response);
             when(response.setStatusCode(anyInt())).thenReturn(response);
             handler.getValue().handle(request);
@@ -178,7 +179,7 @@ class ElbV2TlsCohortTest {
             removeRuntime(dataPlane, right.getListenerArn(), right.getPort());
             HttpServerRequest survivingRequest = mock(HttpServerRequest.class);
             HttpServerResponse survivingResponse = mock(HttpServerResponse.class);
-            when(survivingRequest.host()).thenReturn(alias);
+            when(survivingRequest.getHeader("Host")).thenReturn(alias);
             when(survivingRequest.response()).thenReturn(survivingResponse);
             when(survivingResponse.setStatusCode(anyInt())).thenReturn(survivingResponse);
             handler.getValue().handle(survivingRequest);

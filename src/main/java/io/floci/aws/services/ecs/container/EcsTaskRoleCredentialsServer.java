@@ -65,7 +65,7 @@ public class EcsTaskRoleCredentialsServer {
         router.get("/v2/credentials/:id").blockingHandler(this::handleCredentials);
 
         HttpServer server = vertx.createHttpServer();
-        server.requestHandler(router).listen(port, result -> {
+        server.requestHandler(router).listen(port).onComplete(result -> {
             if (result.succeeded()) {
                 LOG.infof("ECS task-role credentials server listening on port %d", port);
                 future.complete(null);

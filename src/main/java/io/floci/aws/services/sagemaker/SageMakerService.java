@@ -1,29 +1,31 @@
 package io.floci.aws.services.sagemaker;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -46,7 +48,7 @@ public class SageMakerService {
     private static final Logger LOG = Logger.getLogger(SageMakerService.class);
     static final int DEFAULT_LIMIT = 100;
     static final int MAX_RESULTS_CEILING = 100;
-    private static final ObjectMapper STATIC_MAPPER = new ObjectMapper();
+    private static final ObjectMapper STATIC_MAPPER = JacksonConfig.jsonMapper();
 
     private final StorageBackend<String, ModelResource> modelStore;
     private final StorageBackend<String, EndpointConfigResource> endpointConfigStore;
@@ -462,6 +464,33 @@ public class SageMakerService {
         return mapper.createObjectNode();
     }
 
+    /**
+     * The tags of the caller's model, endpoint configuration, endpoint or training job the ARN names, in the ARN's
+     * Region, the ones {@code ListTags} reads, read in place and copied under the monitor {@code AddTags} and
+     * {@code DeleteTags} change them under; empty for an ARN of another kind, account or Region, or naming nothing
+     * this service holds. The kind is the resource part the ARN starts with, as its format names it.
+     */
+    public synchronized Map<String, String> storedTags(String arn) {
+        String account = regionResolver.getAccountId();
+        Optional<Named> named = named(arn).filter(resource -> account.equals(resource.account())
+                && !resource.region().isBlank());
+        if (named.isEmpty()) {
+            return Map.of();
+        }
+        String key = regionKey(named.get().region(), named.get().name());
+        Optional<Map<String, String>> tags = switch (named.get().kind()) {
+            case "model" -> AccountAwareStorageBackend.readInAccount(modelStore, account, key).map(model -> model.tags);
+            case "endpoint-config" -> AccountAwareStorageBackend.readInAccount(endpointConfigStore, account, key)
+                    .map(config -> config.tags);
+            case "endpoint" -> AccountAwareStorageBackend.readInAccount(endpointStore, account, key)
+                    .map(endpoint -> endpoint.tags);
+            case "training-job" -> AccountAwareStorageBackend.readInAccount(trainingJobStore, account, key)
+                    .map(job -> job.tags);
+            default -> Optional.empty();
+        };
+        return tags.<Map<String, String>>map(LinkedHashMap::new).orElse(Map.of());
+    }
+
     public synchronized ObjectNode addTags(JsonNode request) {
         String arn = required(request, "ResourceArn");
         Map<String, String> tags = tagsFromList(request.path("Tags"));
@@ -482,7 +511,7 @@ public class SageMakerService {
     public synchronized ObjectNode deleteTags(JsonNode request) {
         String arn = required(request, "ResourceArn");
         Map<String, String> tags = resourceTags(arn);
-        request.path("TagKeys").forEach(k -> tags.remove(k.asText()));
+        request.path("TagKeys").forEach(k -> tags.remove(JsonNodes.asText(k)));
         persistByArn(arn);
         return mapper.createObjectNode();
     }
@@ -642,31 +671,67 @@ public class SageMakerService {
     }
 
     private Map<String, String> resourceTags(String arn) {
-        String region = arnRegion(arn);
-        String name = arn.substring(arn.lastIndexOf('/') + 1);
-        if (arn.contains(":model/")) return model(region, name).orElseThrow(() -> validation("Could not find model \"" + name + "\".")).tags;
-        if (arn.contains(":endpoint-config/")) return endpointConfig(region, name).orElseThrow(() -> validation("Could not find endpoint configuration \"" + name + "\".")).tags;
-        if (arn.contains(":endpoint/")) return endpoint(region, name).orElseThrow(() -> validation("Could not find endpoint \"" + name + "\".")).tags;
-        if (arn.contains(":training-job/")) return trainingJob(region, name).orElseThrow(() -> validation("Could not find training job \"" + name + "\".")).tags;
-        throw validation("ResourceArn is invalid");
+        Named resource = taggable(arn);
+        String region = resource.region();
+        String name = resource.name();
+        return switch (resource.kind()) {
+            case "model" -> model(region, name)
+                    .orElseThrow(() -> validation("Could not find model \"" + name + "\".")).tags;
+            case "endpoint-config" -> endpointConfig(region, name)
+                    .orElseThrow(() -> validation("Could not find endpoint configuration \"" + name + "\".")).tags;
+            case "endpoint" -> endpoint(region, name)
+                    .orElseThrow(() -> validation("Could not find endpoint \"" + name + "\".")).tags;
+            case "training-job" -> trainingJob(region, name)
+                    .orElseThrow(() -> validation("Could not find training job \"" + name + "\".")).tags;
+            default -> throw validation("ResourceArn is invalid");
+        };
     }
 
     private void persistByArn(String arn) {
-        String region = arnRegion(arn);
-        String name = arn.substring(arn.lastIndexOf('/') + 1);
-        if (arn.contains(":model/")) model(region, name).ifPresent(v -> modelStore.put(regionKey(region, name), v));
-        else if (arn.contains(":endpoint-config/")) endpointConfig(region, name).ifPresent(v -> endpointConfigStore.put(regionKey(region, name), v));
-        else if (arn.contains(":endpoint/")) endpoint(region, name).ifPresent(v -> endpointStore.put(regionKey(region, name), v));
-        else if (arn.contains(":training-job/")) trainingJob(region, name).ifPresent(v -> trainingJobStore.put(regionKey(region, name), v));
+        Named resource = taggable(arn);
+        String region = resource.region();
+        String name = resource.name();
+        String key = regionKey(region, name);
+        switch (resource.kind()) {
+            case "model" -> model(region, name).ifPresent(v -> modelStore.put(key, v));
+            case "endpoint-config" -> endpointConfig(region, name).ifPresent(v -> endpointConfigStore.put(key, v));
+            case "endpoint" -> endpoint(region, name).ifPresent(v -> endpointStore.put(key, v));
+            case "training-job" -> trainingJob(region, name).ifPresent(v -> trainingJobStore.put(key, v));
+            default -> {
+                // resourceTags refused any other kind before the tags changed.
+            }
+        }
     }
 
-    /** ARN shape: {@code arn:aws:sagemaker:<region>:<account>:<type>/<name>}. */
-    private static String arnRegion(String arn) {
-        String region = AwsArnUtils.regionOrDefault(arn, "");
-        if (region.isBlank()) {
-            throw validation("ResourceArn is invalid");
+    /** The resource a tag operation's ARN names, refused when it names none in a Region. */
+    private static Named taggable(String arn) {
+        return named(arn).filter(resource -> !resource.region().isBlank())
+                .orElseThrow(() -> validation("ResourceArn is invalid"));
+    }
+
+    /**
+     * The SageMaker resource an ARN names ({@code arn:aws:sagemaker:<region>:<account>:<kind>/<name>}): its kind, the
+     * resource part before its first {@code /}, and its name, all after it, as each store keys it, so IAM's read of its
+     * tags and the tag operations' change of them reach the same resource; empty for no SageMaker ARN or no kind.
+     */
+    private static Optional<Named> named(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no SageMaker resource.
+            return Optional.empty();
         }
-        return region;
+        String resource = parsed.resource();
+        int slash = resource.indexOf('/');
+        if (!"sagemaker".equals(parsed.service()) || slash < 0) {
+            return Optional.empty();
+        }
+        return Optional.of(new Named(parsed.accountId(), parsed.region(), resource.substring(0, slash),
+                resource.substring(slash + 1)));
+    }
+
+    private record Named(String account, String region, String kind, String name) {
     }
 
     private static String regionKey(String region, String name) {
@@ -703,7 +768,7 @@ public class SageMakerService {
 
     static String text(JsonNode node, String field) {
         JsonNode v = node.path(field);
-        return v.isMissingNode() || v.isNull() ? null : v.asText();
+        return v.isMissingNode() || v.isNull() ? null : JsonNodes.asText(v);
     }
 
     static Map<String, Object> map(JsonNode node) {
@@ -716,7 +781,7 @@ public class SageMakerService {
     static Map<String, String> stringMap(JsonNode node) {
         Map<String, String> out = new LinkedHashMap<>();
         if (node.isObject()) {
-            node.fields().forEachRemaining(e -> out.put(e.getKey(), e.getValue().asText()));
+            node.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
         }
         return out;
     }
@@ -955,21 +1020,21 @@ public class SageMakerService {
         }
         try {
             JsonNode cursor = STATIC_MAPPER.readTree(Base64Url.decode(token));
-            if (cursor == null || cursor.path("version").asInt() != 1
-                    || !scope.operation().equals(cursor.path("operation").asText(null))
-                    || !scope.region().equals(cursor.path("region").asText(null))
-                    || !sortBy.equals(cursor.path("sortBy").asText(null))
-                    || !sortOrder.equals(cursor.path("sortOrder").asText(null))
-                    || !scope.nameContains().equals(cursor.path("nameContains").asText(null))
-                    || !scope.statusEquals().equals(cursor.path("statusEquals").asText(null))
-                    || !scope.creationTimes().equals(cursor.path("creationTimes").asText(""))
-                    || !cursor.path("value").isTextual()
-                    || !cursor.path("name").isTextual()
-                    || cursor.path("name").asText().isBlank()) {
+            if (cursor == null || JsonNodes.asInt(cursor.path("version"), 0) != 1
+                    || !scope.operation().equals(JsonNodes.asText(cursor.path("operation"), null))
+                    || !scope.region().equals(JsonNodes.asText(cursor.path("region"), null))
+                    || !sortBy.equals(JsonNodes.asText(cursor.path("sortBy"), null))
+                    || !sortOrder.equals(JsonNodes.asText(cursor.path("sortOrder"), null))
+                    || !scope.nameContains().equals(JsonNodes.asText(cursor.path("nameContains"), null))
+                    || !scope.statusEquals().equals(JsonNodes.asText(cursor.path("statusEquals"), null))
+                    || !scope.creationTimes().equals(JsonNodes.asText(cursor.path("creationTimes"), ""))
+                    || !cursor.path("value").isString()
+                    || !cursor.path("name").isString()
+                    || JsonNodes.asText(cursor.path("name")).isBlank()) {
                 throw validation("Invalid NextToken.");
             }
-            return new SortCursor(sortBy, sortOrder, cursor.path("value").asText(), cursor.path("name").asText());
-        } catch (IllegalArgumentException | JsonProcessingException e) {
+            return new SortCursor(sortBy, sortOrder, JsonNodes.asText(cursor.path("value")), JsonNodes.asText(cursor.path("name")));
+        } catch (IllegalArgumentException | JacksonException e) {
             throw validation("Invalid NextToken.");
         }
     }
@@ -1007,7 +1072,7 @@ public class SageMakerService {
         if (node.isMissingNode() || node.isNull()) {
             return DEFAULT_LIMIT;
         }
-        int max = node.asInt();
+        int max = JsonNodes.asInt(node, 0);
         if (max < 1 || max > MAX_RESULTS_CEILING) {
             throw validation("MaxResults must be between 1 and " + MAX_RESULTS_CEILING + ".");
         }

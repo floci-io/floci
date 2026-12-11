@@ -1,19 +1,20 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
 import io.floci.aws.services.cloudwatch.metrics.model.AlarmHistoryItem;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -215,7 +216,7 @@ class CompositeAlarmServiceTest {
 
     @Test
     void mixedPersistenceLoadsLegacyMetricsAndRoundTripsComposites() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         TypeReference<Map<String, Alarm>> type = new TypeReference<>() {};
         Map<String, Alarm> legacy = mapper.readValue(
                 "{\"legacy\":{\"alarmName\":\"old\",\"metricName\":\"CPU\",\"stateValue\":\"OK\"}}", type);
@@ -344,15 +345,15 @@ class CompositeAlarmServiceTest {
         assertEquals(List.of("parent:Alarm updated from OK to ALARM", "child:Alarm updated from INSUFFICIENT_DATA to ALARM",
                 "parent:Alarm updated from INSUFFICIENT_DATA to OK"),
                 items.stream().map(item -> item.alarmName() + ":" + item.historySummary()).toList());
-        JsonNode data = new ObjectMapper().readTree(items.getFirst().historyData());
+        JsonNode data = JacksonConfig.jsonMapper().readTree(items.getFirst().historyData());
         assertEquals(arn("child") + " transitioned to ALARM at " + reasonTime("child"),
-                data.path("newState").path("stateReason").asText());
+                data.path("newState").path("stateReason").asString());
         assertEquals(arn("child"), data.path("newState").path("stateReasonData")
-                .path("triggeringAlarms").path(0).path("arn").asText());
+                .path("triggeringAlarms").path(0).path("arn").asString());
         assertEquals(arn("parent") + " was created and its alarm rule evaluates to OK",
-                data.path("oldState").path("stateReason").asText());
+                data.path("oldState").path("stateReason").asString());
         assertEquals("INSUFFICIENT_DATA", data.path("oldState").path("stateReasonData")
-                .path("triggeringAlarms").path(0).path("state").path("value").asText());
+                .path("triggeringAlarms").path(0).path("state").path("value").asString());
     }
 
     /**
@@ -731,17 +732,17 @@ class CompositeAlarmServiceTest {
     private List<String> triggering(String name) {
         JsonNode data;
         try {
-            data = new ObjectMapper().readTree(alarm(name).getStateReasonData());
+            data = JacksonConfig.jsonMapper().readTree(alarm(name).getStateReasonData());
         } catch (Exception e) {
             throw new AssertionError("StateReasonData of " + name + " is not JSON", e);
         }
         List<String> children = new ArrayList<>();
         for (JsonNode child : data.path("triggeringAlarms")) {
-            String childArn = child.path("arn").asText();
+            String childArn = child.path("arn").asString();
             String childName = childArn.substring(childArn.lastIndexOf(':') + 1);
             assertEquals(DATA_TIME.format(Instant.ofEpochSecond(alarm(childName).getStateTransitionedTimestamp())),
-                    child.path("state").path("timestamp").asText(), data.toString());
-            children.add(childName + " " + child.path("state").path("value").asText());
+                    child.path("state").path("timestamp").asString(), data.toString());
+            children.add(childName + " " + child.path("state").path("value").asString());
         }
         return children;
     }

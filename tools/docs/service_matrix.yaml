@@ -269,6 +269,10 @@ action_count_sources:
       - { path: services/iot/IotDomainConfigurationController.java, mode: rest }
       - { path: services/iot/IotFleetIndexingController.java, mode: rest }
       - { path: services/iot/IotLoggingController.java, mode: rest }
+      - { path: services/iot/IotPackageController.java, mode: rest }
+      - { path: services/iot/IotDynamicThingGroupController.java, mode: rest }
+      - { path: services/iot/IotJobTemplateController.java, mode: rest }
+      - { path: services/iot/IotCommandController.java, mode: rest }
       - { path: services/iot/IotTagHandler.java, mode: tag_handler }
     rename_actions:
       RegisterCertificateWithoutCa: RegisterCertificateWithoutCA
@@ -276,6 +280,7 @@ action_count_sources:
       ListTargetsForPolicyPost: ListTargetsForPolicy
       CreateTopicRulePost: CreateTopicRule
       ListJobExecutionsForThing: [ListJobExecutionsForThing, GetPendingJobExecutions]   # one answer carries both
+      CommandExecutions: [ListCommandExecutions, StartCommandExecution]   # told apart by signing name
   iot#iot-data:
     sources:
       - { path: services/iot/IotDataController.java, mode: rest }

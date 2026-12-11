@@ -153,12 +153,52 @@ Supported subscription protocols:
 
 For `FilterPolicyScope=MessageBody`, nested policy objects descend into JSON objects and arrays.
 An object inside an array matches when one array element satisfies the complete nested policy.
+As on AWS, a policy is matched on dot-joined paths, so a dot in a policy key names a nested path:
+`{"store.city": ["seattle"]}` is the same rule as `{"store": {"city": ["seattle"]}}`. Keys under one
+array still have to match within one element, however the policy spells them; a key inside an
+`$or` clause can match a different element than the keys outside it. Floci also reads a dot in a
+body key as a nested path, which follows the same dot-joined matching but was not measured against
+SNS: `{"store.city": "seattle"}` matches the rule above, a `store` object's own `city` wins over it,
+beside a `store` array it counts as one more element, and it never changes the value of `store`
+itself.
 
 For SQS subscriptions, Floci retries a failed delivery up to three times total, with two immediate
 retries. If all attempts fail and the subscription has a `RedrivePolicy` containing a valid
 `deadLetterTargetArn` for an SQS queue, Floci sends the original notification to that queue. SNS
 `Publish` still returns its message ID after downstream delivery fails. This is a bounded local
 policy; it does not reproduce AWS delivery retry timing or scale.
+
+## HTTP and HTTPS delivery retries
+
+Floci retries an `http`/`https` notification the way AWS does: a `5xx` or `429` answer, or an
+endpoint that cannot be reached (connection refused, timeout), is retried by the subscription's
+effective delivery policy, and any other answer, such as `400` or `404`, is a permanent failure
+that is not retried. Retries are scheduled, so a slow or failing endpoint never holds up `Publish`
+or other subscribers.
+
+The policy is the subscription's `DeliveryPolicy` `healthyRetryPolicy`, unless the topic's
+`DeliveryPolicy` sets `http.disableSubscriptionOverrides`, then the topic's
+`http.defaultHealthyRetryPolicy`, then the AWS default advertised in `EffectiveDeliveryPolicy`:
+3 retries, 20 seconds apart. Floci honors `numRetries`, the no-delay (`numNoDelayRetries`),
+pre-backoff (`numMinDelayRetries`), backoff and post-backoff (`numMaxDelayRetries`) phases,
+`minDelayTarget`, `maxDelayTarget` and `backoffFunction`. AWS publishes the shape of each backoff
+function but not its formula, so the backoff delays between the two targets are close to AWS's,
+not identical, and Floci adds no jitter. Throttle and request policies are not applied.
+
+When a notification fails permanently or runs out of retries and the subscription has a
+`RedrivePolicy` naming an SQS queue, Floci sends the notification body to that queue, as AWS does.
+Otherwise it is dropped with a warning in the log. The `SubscriptionConfirmation` is posted once.
+
+Pending retries are held in memory and, as on AWS, bounded only per message by the delivery policy.
+Deleting the subscription or its topic cancels its pending retries, and a state reset
+(`POST /_floci/state/reset`) or shutdown cancels them all.
+
+```bash
+aws sns set-subscription-attributes --subscription-arn "$SUB_ARN" \
+  --attribute-name DeliveryPolicy \
+  --attribute-value '{"healthyRetryPolicy":{"numRetries":5,"numNoDelayRetries":1,"minDelayTarget":1,"maxDelayTarget":10,"backoffFunction":"exponential"}}' \
+  --endpoint-url http://localhost:4566
+```
 
 ## HTTP and HTTPS endpoint addresses
 
@@ -249,6 +289,8 @@ unwrapped.
 A topic whose name ends in `.fifo` is a FIFO topic. `Publish` and `PublishBatch` require a
 `MessageGroupId`, and a message is deduplicated against its `MessageDeduplicationId` for five
 minutes. Set `ContentBasedDeduplication` on the topic to derive that id from the message body.
+`PublishBatch` refuses the whole request for a bad message attribute. For another error in an entry, such as a
+bad `Subject`, it refuses the whole request on a FIFO topic and only that entry on a standard topic.
 
 The `FifoThroughputScope` attribute decides how wide that deduplication reaches:
 

@@ -1,15 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.Archive;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -42,7 +43,7 @@ import static org.mockito.Mockito.when;
  */
 class EventsArchiveCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final String STACK = "my-stack";
@@ -54,6 +55,7 @@ class EventsArchiveCfnProvisionerTest {
     private EventBridgeService events;
     private CloudFormationTemplateEngine engine;
     private EventsArchiveCfnProvisioner provisioner;
+    private JsonNode previousProperties;
     /** What the mocked service holds, so a describe answers what an earlier create stored. */
     private final Map<String, Archive> archives = new HashMap<>();
 
@@ -67,7 +69,7 @@ class EventsArchiveCfnProvisionerTest {
             if (node == null || node.isMissingNode() || node.isNull()) {
                 return null;
             }
-            return isNoValue(node) ? "" : node.asText();
+            return isNoValue(node) ? "" : node.asString();
         });
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         when(engine.resolveJsonAttribute(any())).thenAnswer(i -> {
@@ -78,7 +80,7 @@ class EventsArchiveCfnProvisionerTest {
             if (isNoValue(node)) {
                 return "";
             }
-            return node.isTextual() ? node.asText() : node.toString();
+            return node.isString() ? node.asString() : node.toString();
         });
         when(events.createArchive(anyString(), anyString(), any(), any(), anyInt(), eq(REGION))).thenAnswer(i -> {
             Archive archive = archive(i.getArgument(0), i.getArgument(1), i.getArgument(2), i.getArgument(3),
@@ -112,7 +114,7 @@ class EventsArchiveCfnProvisionerTest {
 
         verify(events).createArchive("orders-archive", BUS_ARN, "orders", PATTERN, 7, REGION);
         assertEquals("orders-archive", resource.getPhysicalId());
-        assertEquals(arn("orders-archive"), resource.getAttributes().get("Arn"));
+        assertEquals(Map.of("Arn", arn("orders-archive")), resource.getAttributes());
     }
 
     @Test
@@ -246,6 +248,7 @@ class EventsArchiveCfnProvisionerTest {
     void inPlaceUpdateKeepsAGeneratedName() {
         StackResource resource = create(props(null, BUS_ARN));
         String generated = resource.getPhysicalId();
+        resource.getAttributes().keySet().retainAll(Set.of("Arn"));
         clearInvocations(events);
 
         update(resource, props(null, BUS_ARN).put("Description", "orders"));
@@ -254,6 +257,8 @@ class EventsArchiveCfnProvisionerTest {
         verify(events).updateArchive(generated, "orders", null, null, REGION);
         verify(events, never()).createArchive(anyString(), anyString(), any(), any(), anyInt(), anyString());
         assertFalse(provisioner.hasReplacementUpdate(resource));
+        assertFalse(resource.getAttributes().containsKey("FlociArchiveNameMode"));
+        assertTrue(resource.getAttributes().containsKey(CfnRollback.ARCHIVE_UPDATE_SNAPSHOT_ATTR));
     }
 
     @Test
@@ -328,6 +333,22 @@ class EventsArchiveCfnProvisionerTest {
     }
 
     @Test
+    void changingTheTemplateSourceReplacesEvenWhenTheLiveArchiveAlreadyReportsIt() {
+        StackResource resource = create(props(null, BUS_ARN));
+        String original = resource.getPhysicalId();
+        archives.get(original).setEventSourceArn(OTHER_BUS_ARN);
+        clearInvocations(events);
+
+        update(resource, props(null, OTHER_BUS_ARN));
+
+        String replacement = resource.getPhysicalId();
+        assertNotEquals(original, replacement);
+        verify(events).createArchive(replacement, OTHER_BUS_ARN, null, null, 0, REGION);
+        verify(events, never()).updateArchive(anyString(), any(), any(), any(), anyString());
+        assertEquals(original, provisioner.updateCleanupPhysicalId(resource));
+    }
+
+    @Test
     void changingTheSourceOfAnExplicitNameIsRefusedBeforeAnyMutation() {
         StackResource resource = create(props("orders-archive", BUS_ARN));
         clearInvocations(events);
@@ -355,10 +376,34 @@ class EventsArchiveCfnProvisionerTest {
         String generated = resource.getPhysicalId();
         assertTrue(generated.startsWith(STACK + "-Archive-"), generated);
         verify(events).createArchive(generated, BUS_ARN, null, null, 0, REGION);
+        verify(events, never()).updateArchive(anyString(), any(), any(), any(), anyString());
+        verify(events, never()).deleteArchive(anyString(), anyString());
+        assertTrue(provisioner.hasReplacementUpdate(resource));
         assertEquals("orders-archive", provisioner.updateCleanupPhysicalId(resource));
 
         commit(resource);
         verify(events).deleteArchive("orders-archive", REGION);
+        verify(events, never()).deleteArchive(generated, REGION);
+    }
+
+    @Test
+    void updatingAnUnnamedStubCreatesTheArchiveWithoutDeletingTheStub() {
+        StackResource resource = resource();
+        String stubId = "Archive-01234567";
+        resource.setPhysicalId(stubId);
+        resource.getAttributes().put("Arn", "arn:aws:stub:::Archive");
+        ObjectNode properties = props(null, BUS_ARN);
+
+        provisioner.provision(resource, properties, context(stubId, properties));
+
+        String generated = resource.getPhysicalId();
+        assertTrue(generated.startsWith(STACK + "-Archive-"), generated);
+        assertEquals(arn(generated), resource.getAttributes().get("Arn"));
+        verify(events).createArchive(generated, BUS_ARN, null, null, 0, REGION);
+        verify(events, never()).describeArchive(anyString(), anyString());
+        verify(events, never()).updateArchive(anyString(), any(), any(), any(), anyString());
+        commit(resource);
+        verify(events, never()).deleteArchive(anyString(), anyString());
     }
 
     @Test
@@ -427,12 +472,14 @@ class EventsArchiveCfnProvisionerTest {
 
     private StackResource create(ObjectNode properties) {
         StackResource resource = resource();
-        provisioner.provision(resource, properties, context(null));
+        provisioner.provision(resource, properties, context(null, null));
+        previousProperties = properties;
         return resource;
     }
 
     private void update(StackResource resource, ObjectNode properties) {
-        provisioner.provision(resource, properties, context(resource.getPhysicalId()));
+        provisioner.provision(resource, properties, context(resource.getPhysicalId(), previousProperties));
+        previousProperties = properties;
     }
 
     private void commit(StackResource resource) {
@@ -440,8 +487,8 @@ class EventsArchiveCfnProvisionerTest {
         provisioner.clearUpdate(resource);
     }
 
-    private ProvisionContext context(String prior) {
-        return new ProvisionContext(engine, REGION, ACCOUNT, STACK, prior);
+    private ProvisionContext context(String prior, JsonNode priorProperties) {
+        return new ProvisionContext(engine, REGION, ACCOUNT, STACK, prior, event -> {}, priorProperties);
     }
 
     private static StackResource resource() {
@@ -476,7 +523,7 @@ class EventsArchiveCfnProvisionerTest {
     }
 
     private static boolean isNoValue(JsonNode node) {
-        return node.isObject() && "AWS::NoValue".equals(node.path("Ref").asText());
+        return node.isObject() && "AWS::NoValue".equals(node.path("Ref").asString());
     }
 
     private static Archive archive(String name, String sourceArn, String description, String eventPattern,

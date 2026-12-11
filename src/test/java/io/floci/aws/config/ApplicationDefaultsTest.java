@@ -1,15 +1,17 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
+import io.quarkus.runtime.configuration.DurationConverter;
 import io.smallrye.config.WithDefault;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
+import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -20,14 +22,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ApplicationDefaultsTest {
 
     private static JsonNode productionConfig() throws IOException {
-        return new YAMLMapper().readTree(Path.of("src/main/resources/application.yml").toFile());
+        return JacksonConfig.yamlMapper().readTree(Path.of("src/main/resources/application.yml").toFile());
     }
 
     @Test
     void productionConfigEnablesCloudTrailByDefault() throws IOException {
         try (InputStream configStream = getClass().getClassLoader().getResourceAsStream("application.yml")) {
             assertNotNull(configStream, "application.yml should be available on the test classpath");
-            JsonNode config = new YAMLMapper().readTree(configStream);
+            JsonNode config = JacksonConfig.yamlMapper().readTree(configStream);
 
             assertTrue(config.path("floci")
                             .path("services")
@@ -64,10 +66,25 @@ class ApplicationDefaultsTest {
     }
 
     @Test
+    void productionConfigStoresInMemoryByDefault() throws IOException, NoSuchMethodException {
+        JsonNode config = productionConfig();
+
+        assertEquals("memory", config.path("floci").path("storage").path("mode").asString(),
+                "production application.yml should store in memory by default");
+
+        WithDefault fallback = EmulatorConfig.StorageConfig.class
+                .getMethod("mode")
+                .getAnnotation(WithDefault.class);
+        assertNotNull(fallback, "storage mode should declare a fallback default");
+        assertEquals("memory", fallback.value(),
+                "the EmulatorConfig fallback should match the shipped storage mode");
+    }
+
+    @Test
     void productionConfigListensOnLoopbackWithoutNetworkExposureConsent() throws IOException, NoSuchMethodException {
         JsonNode config = productionConfig();
 
-        assertEquals("127.0.0.1", config.path("quarkus").path("http").path("host").asText(),
+        assertEquals("127.0.0.1", config.path("quarkus").path("http").path("host").asString(),
                 "production application.yml should listen on loopback by default");
         assertFalse(config.path("floci").path("security").path("allow-unsafe-network-exposure").asBoolean(true),
                 "production application.yml should not allow a non-loopback listener by default");
@@ -185,6 +202,25 @@ class ApplicationDefaultsTest {
                 .getAnnotation(WithDefault.class);
         assertNotNull(fallback, "connectionRequestTimeoutSeconds should declare a fallback default");
         assertEquals("30", fallback.value(),
+                "the @WithDefault must match application.yml, which wins over it");
+    }
+
+    // Catches: connect-timeout missing from the shipped application.yml, a value that is not a
+    // duration Quarkus can read, or a default that differs from the 30 seconds the Docker transports
+    // were built with when it was hard-coded.
+    @Test
+    void productionConfigDeclaresTheDockerConnectTimeoutAtItsDefault() throws IOException, NoSuchMethodException {
+        JsonNode connectTimeout = productionConfig()
+                .path("floci").path("docker").path("connect-timeout");
+
+        assertFalse(connectTimeout.isMissingNode(), "connect-timeout should be declared in application.yml");
+        assertEquals(Duration.ofSeconds(30), DurationConverter.parseDuration(connectTimeout.asString()));
+
+        WithDefault fallback = EmulatorConfig.DockerConfig.class
+                .getMethod("connectTimeout")
+                .getAnnotation(WithDefault.class);
+        assertNotNull(fallback, "connectTimeout should declare a fallback default");
+        assertEquals(Duration.ofSeconds(30), DurationConverter.parseDuration(fallback.value()),
                 "the @WithDefault must match application.yml, which wins over it");
     }
 

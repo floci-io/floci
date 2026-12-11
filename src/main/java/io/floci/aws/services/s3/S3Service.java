@@ -1,10 +1,5 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
@@ -17,6 +12,8 @@ import io.floci.aws.core.common.BoundedMaps;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -30,10 +27,10 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.iam.AccessDeniedMessages;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamService;
@@ -45,12 +42,18 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.s3.model.*;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -147,6 +150,8 @@ public class S3Service implements Resettable, ResourceProvider {
             "BucketOwnerEnforced", "BucketOwnerPreferred", "ObjectWriter");
     private static final Set<String> SUPPORTED_SERVER_SIDE_ENCRYPTION_VALUES = Set.of("AES256", "aws:kms", "aws:kms:dsse", "aws:fsx");
     private static final String SSE_C_ALGORITHM = "AES256";
+    private static final String PUBLIC_POLICY_BLOCKED =
+            "because public policies are prevented by the BlockPublicPolicy setting in S3 Block Public Access.";
     private static final int SSE_C_KEY_BYTES = 32;
     private static final int DELETE_PREFIX_PAGE_SIZE = 1000;
 
@@ -411,7 +416,7 @@ public class S3Service implements Resettable, ResourceProvider {
               Path dataRoot, boolean inMemory) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new ObjectMapper(), false, false, null, false);
+                null, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, false);
     }
 
     S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -419,7 +424,7 @@ public class S3Service implements Resettable, ResourceProvider {
               Path dataRoot, boolean inMemory, Clock clock, long restoreCompletionDelaySeconds) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new ObjectMapper(), false, false, null, false,
+                null, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, false,
                 clock, restoreCompletionDelaySeconds);
     }
 
@@ -429,7 +434,7 @@ public class S3Service implements Resettable, ResourceProvider {
               boolean enforceAuth, IamService iamService) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new ObjectMapper(), enforceAuth, false, iamService, false);
+                null, "http://localhost:4566", JacksonConfig.jsonMapper(), enforceAuth, false, iamService, false);
     }
 
     /** Package-private constructor for testing account-level Block Public Access persistence. */
@@ -439,7 +444,7 @@ public class S3Service implements Resettable, ResourceProvider {
               Path dataRoot, boolean inMemory) {
         this(bucketStore, objectStore, defaultAnnotationStore(), accountPublicAccessBlockStore,
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new ObjectMapper(), false, false, null, false);
+                null, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, false);
     }
 
     /** Package-private constructor for testing the global-bucket-namespace resolution flag. */
@@ -448,7 +453,7 @@ public class S3Service implements Resettable, ResourceProvider {
               Path dataRoot, boolean inMemory, boolean globalBucketNamespace) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, null, null, null,
-                null, "http://localhost:4566", new ObjectMapper(), false, false, null, globalBucketNamespace);
+                null, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, globalBucketNamespace);
     }
 
     S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -458,7 +463,7 @@ public class S3Service implements Resettable, ResourceProvider {
               RegionResolver regionResolver) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, lambdaService, null, null, null, null,
-                regionResolver, "http://localhost:4566", new ObjectMapper(), false, false, null, false);
+                regionResolver, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, false);
     }
 
     S3Service(StorageBackend<String, Bucket> bucketStore,
@@ -468,7 +473,7 @@ public class S3Service implements Resettable, ResourceProvider {
               RegionResolver regionResolver) {
         this(bucketStore, objectStore, defaultAnnotationStore(), defaultAccountPublicAccessBlockStore(),
                 dataRoot, inMemory, null, null, null, null, lambdaInvoker, null, null,
-                regionResolver, "http://localhost:4566", new ObjectMapper(), false, false, null, false);
+                regionResolver, "http://localhost:4566", JacksonConfig.jsonMapper(), false, false, null, false);
     }
 
     /** In-memory account-level Block Public Access store for the package-private test constructors. */
@@ -611,23 +616,36 @@ public class S3Service implements Resettable, ResourceProvider {
                                String cannedAcl, String grantRead, String grantWrite,
                                String grantFullControl, String grantReadAcp, String grantWriteAcp) {
         return createBucket(bucketName, region, requestedOwnership, cannedAcl, grantRead, grantWrite,
-                grantFullControl, grantReadAcp, grantWriteAcp, false, false);
+                grantFullControl, grantReadAcp, grantWriteAcp, Map.of());
+    }
+
+    /**
+     * CreateBucket with the tags its {@code CreateBucketConfiguration} carries, set on the new bucket before it is
+     * stored, so no other request sees it untagged; a repeated create of a bucket the caller already owns, which the
+     * default Region answers as done, leaves that bucket's tags as they are, ABAC or not.
+     */
+    public Bucket createBucket(String bucketName, String region, String requestedOwnership,
+                               String cannedAcl, String grantRead, String grantWrite,
+                               String grantFullControl, String grantReadAcp, String grantWriteAcp,
+                               Map<String, String> tags) {
+        return createBucket(bucketName, region, requestedOwnership, cannedAcl, grantRead, grantWrite,
+                grantFullControl, grantReadAcp, grantWriteAcp, false, false, tags);
     }
 
     /** Creates an account-scoped Floci staging bucket, independently of the public bucket namespace. */
     public Bucket createInternalBucket(String bucketName, String region) {
-        return createBucket(bucketName, region, null, null, null, null, null, null, null, true, false);
+        return createBucket(bucketName, region, null, null, null, null, null, null, null, true, false, Map.of());
     }
 
     /** Creates service-owned S3 state without adding a bucket to the customer's ListBuckets result. */
     public Bucket createServiceOwnedBucket(String bucketName, String region) {
-        return createBucket(bucketName, region, null, null, null, null, null, null, null, true, true);
+        return createBucket(bucketName, region, null, null, null, null, null, null, null, true, true, Map.of());
     }
 
     private Bucket createBucket(String bucketName, String region, String requestedOwnership,
                                 String cannedAcl, String grantRead, String grantWrite,
                                 String grantFullControl, String grantReadAcp, String grantWriteAcp,
-                                boolean internal, boolean serviceOwned) {
+                                boolean internal, boolean serviceOwned, Map<String, String> tags) {
         requirePathSafeBucketName(bucketName);
         String ownership = requestedOwnership == null ? "BucketOwnerEnforced" : requestedOwnership;
         if (!OBJECT_OWNERSHIP_VALUES.contains(ownership)) {
@@ -649,11 +667,11 @@ public class S3Service implements Resettable, ResourceProvider {
         }
         // Share deletion's name lock so checking availability and publishing an owner are atomic.
         return withLock(multipartBucketLock(bucketName).writeLock(),
-                () -> createBucketLocked(bucketName, region, ownership, requestedAcl, internal, serviceOwned));
+                () -> createBucketLocked(bucketName, region, ownership, requestedAcl, internal, serviceOwned, tags));
     }
 
     private Bucket createBucketLocked(String bucketName, String region, String ownership, String requestedAcl,
-                                      boolean internal, boolean serviceOwned) {
+                                      boolean internal, boolean serviceOwned, Map<String, String> tags) {
         Optional<Bucket> existing = bucketStore.get(bucketName);
         if (existing.isPresent()) {
             Bucket bucket = existing.get();
@@ -676,6 +694,9 @@ public class S3Service implements Resettable, ResourceProvider {
         bucket.setServiceOwned(serviceOwned);
         bucket.setOwnershipControlsConfiguration(ownershipControlsXml(ownership));
         bucket.setAcl(requestedAcl);
+        if (!tags.isEmpty()) {
+            bucket.setTags(new HashMap<>(tags));
+        }
         bucketStore.put(bucketName, bucket);
         LOG.infov("Created bucket: {0} in region: {1}", bucketName, region);
         return bucket;
@@ -754,15 +775,35 @@ public class S3Service implements Resettable, ResourceProvider {
                 .toList();
     }
 
-    public PaginatedResult<Bucket> listBuckets(Integer maxBuckets, String continuationToken) {
+    public PaginatedResult<Bucket> listBuckets(Integer maxBuckets, String continuationToken,
+                                               String prefix, String bucketRegion) {
         if (maxBuckets != null && (maxBuckets < 1 || maxBuckets > MAX_LIST_BUCKETS)) {
             throw new AwsException("InvalidArgument",
                     "max-buckets must be between 1 and " + MAX_LIST_BUCKETS + ".", 400);
         }
-        return Pagination.paginate(listBuckets(), Bucket::getName,
+        List<Bucket> buckets = listBuckets().stream()
+                .filter(bucket -> prefix == null || bucket.getName().startsWith(prefix))
+                .filter(bucket -> bucketRegion == null || bucketRegion.isBlank()
+                        || bucketRegion.equals(listedBucketRegion(bucket)))
+                .toList();
+        return Pagination.paginate(buckets, Bucket::getName,
                 maxBuckets == null ? Integer.MAX_VALUE : maxBuckets, continuationToken,
                 "buckets:" + ownerId(),
                 token -> new AwsException("InvalidArgument", "The continuation token provided is incorrect.", 400));
+    }
+
+    /**
+     * The Region {@code ListBuckets} reports for a bucket, and the one its {@code bucket-region} filter
+     * matches against: the Region the bucket records, or the configured default for a bucket stored before
+     * buckets recorded their Region. Reporting and filtering have to agree, or a filtered page lists a
+     * bucket under a Region the caller did not ask for.
+     */
+    String listedBucketRegion(Bucket bucket) {
+        String region = bucket.getRegion();
+        if (region != null && !region.isBlank()) {
+            return region;
+        }
+        return regionResolver == null ? null : regionResolver.getDefaultRegion();
     }
 
     private static boolean isScratchBucket(Bucket bucket) {
@@ -829,6 +870,17 @@ public class S3Service implements Resettable, ResourceProvider {
         }
 
         return bucket.getLoggingConfiguration();
+    }
+
+    /**
+     * The bucket's server access log, in the account that owns it, which a request from another account reaches with
+     * {@code globalBucketNamespace} as it reaches the bucket; empty when the bucket logs nothing, or there is none.
+     */
+    Optional<S3AccessLogs.Log> accessLog(String bucketName) {
+        return resolveBucketEntry(bucketName).flatMap(owned -> S3AccessLogTarget.parse(
+                        owned.value().getLoggingConfiguration())
+                .map(target -> new S3AccessLogs.Log(owned.account(), findBucketRegion(bucketName).orElse(null),
+                        bucketName, target)));
     }
 
     public S3Object putObject(String bucketName, String key, byte[] data,
@@ -1362,6 +1414,32 @@ public class S3Service implements Resettable, ResourceProvider {
         authorizeObjectRead(bucketName, key, versionId, action, authorization);
     }
 
+    /**
+     * Authorizes a read of an object's data or metadata: GetObject, HeadObject, GetObjectAttributes and
+     * SelectObjectContent. A key that does not exist, or whose current version is a delete marker, is
+     * answered {@code NoSuchKey} only when the caller may also list the bucket, and {@code AccessDenied}
+     * otherwise, signed or not, as AWS answers those four. A signed caller needs the read itself first.
+     * A version a request names is not covered. Other reads of an object, such as the one a conditional
+     * write makes, go through {@link #authorizeGetObject}, as AWS answers them {@code NoSuchKey} either way.
+     */
+    public void authorizeObjectDataRead(String bucketName, String key, String versionId,
+                                        RequestAuthorization authorization) {
+        if (enforceAuth && versionId == null && !isUnsignedRequest(authorization)) {
+            // The read first, which refuses an unknown key before the bucket's existence is told.
+            authorizeObjectRead(bucketName, key, null, "s3:GetObject", authorization);
+            if (!readableObjectExists(bucketName, key)) {
+                authorizeMissingObjectRead(bucketName, authorization);
+            }
+            return;
+        }
+        authorizeGetObject(bucketName, key, versionId, authorization);
+    }
+
+    /** Whether {@code key} has no current version in the bucket, or only a delete marker. */
+    public boolean currentObjectMissing(String bucketName, String key) {
+        return !readableObjectExists(bucketName, key);
+    }
+
     public void authorizeAnonymousGetObject(String bucketName, String key) {
         authorizeGetObject(bucketName, key, null, RequestAuthorization.unsigned());
     }
@@ -1444,7 +1522,7 @@ public class S3Service implements Resettable, ResourceProvider {
         RequestAuthorization authorization =
                 S3RequestAuthorizationParser.parseIfRequired(
                         enforceAuth, viewerAuthorization, new MultivaluedHashMap<>());
-        authorizeGetObject(bucketName, key, null, authorization);
+        authorizeObjectDataRead(bucketName, key, null, authorization);
     }
 
     private void authorizeCloudFrontGetObject(
@@ -1470,14 +1548,31 @@ public class S3Service implements Resettable, ResourceProvider {
                         "s3:GetObject",
                         resourceArn,
                         context);
-        if (decision == S3PublicAccessEvaluator.PublicAccessDecision.DENY) {
+        if (decision == S3PublicAccessEvaluator.PublicAccessDecision.DENY
+                || (decision != S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
+                        && !canonicalUserObjectAclAllowsRead(bucket, bucketName, key, canonicalUserId))) {
             throw new AwsException("AccessDenied", "Access Denied", 403);
         }
-        if (decision == S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
-                || canonicalUserObjectAclAllowsRead(bucket, bucketName, key, canonicalUserId)) {
-            return;
+        // S3 answers a key that does not exist, or whose current version is a delete marker, with
+        // NoSuchKey only when the requester may also list the bucket, and with AccessDenied otherwise.
+        if (!readableObjectExists(bucketName, key)) {
+            S3PublicAccessEvaluator.PublicAccessDecision listDecision =
+                    S3PublicAccessEvaluator.principalPolicyDecision(
+                            objectMapper,
+                            bucket.getPolicy(),
+                            principalType,
+                            principalValue,
+                            "s3:ListBucket",
+                            S3ResourceArns.bucket(bucketPartition(bucketName), bucketName),
+                            context);
+            boolean listGranted = listDecision == S3PublicAccessEvaluator.PublicAccessDecision.ALLOW
+                    || canonicalUserBucketAclAllowsRead(bucket, canonicalUserId)
+                    || (!effectiveBlockPublicAccess(bucketName).ignorePublicAcls()
+                            && publicBucketAclAllowsRead(bucket));
+            if (listDecision == S3PublicAccessEvaluator.PublicAccessDecision.DENY || !listGranted) {
+                throw new AwsException("AccessDenied", "Access Denied", 403);
+            }
         }
-        throw new AwsException("AccessDenied", "Access Denied", 403);
     }
 
     void authorizeBucketRead(String bucketName, String action, RequestAuthorization authorization) {
@@ -1771,7 +1866,7 @@ public class S3Service implements Resettable, ResourceProvider {
                 RequestPrincipal.caller(caller),
                 action,
                 resourceArn,
-                bucketPolicyContext(caller, requestConditions));
+                withBucketTags(bucketPolicyContext(caller, requestConditions), resourceArn, bucket));
 
         if (decision == ResourcePolicyDecision.EXPLICIT_DENY) {
             throw accessDeniedException(bucketName, key);
@@ -1877,7 +1972,7 @@ public class S3Service implements Resettable, ResourceProvider {
                         RequestPrincipal.caller(caller.get()),
                         action,
                         resourceArn,
-                        bucketPolicyContext(caller.get(), null));
+                        withBucketTags(bucketPolicyContext(caller.get(), null), resourceArn, ownedBucket.value()));
         return new SignedPrincipalResourcePolicyEvaluation(decision, ownedBucket.account());
     }
 
@@ -1947,40 +2042,55 @@ public class S3Service implements Resettable, ResourceProvider {
                 .orElse(false);
     }
 
+    /** Whether the bucket ACL lets {@code canonicalUserId} read the bucket, which lets it list the objects. */
+    private boolean canonicalUserBucketAclAllowsRead(Bucket bucket, String canonicalUserId) {
+        if (ownershipIsEnforced(bucket)) {
+            return false;
+        }
+        return aclAllowsCanonicalUserRead(bucket.getAcl(), canonicalUserId);
+    }
+
     private boolean canonicalUserObjectAclAllowsRead(
             Bucket bucket, String bucketName, String key, String canonicalUserId) {
-        if (ownershipIsEnforced(bucket) || canonicalUserId == null || canonicalUserId.isBlank()) {
+        if (ownershipIsEnforced(bucket)) {
             return false;
         }
         return objectStore.get(objectKey(bucketName, key))
                 .filter(object -> !object.isDeleteMarker())
-                .map(S3Object::getAcl)
-                .map(acl -> {
-                    try {
-                        return S3AclPolicy.parse(acl).grants().stream()
-                                .anyMatch(grant ->
-                                        grant.allowsCanonicalUserRead(canonicalUserId));
-                    } catch (S3AclPolicy.AclParseException e) {
-                        LOG.debugv(e, "Failed to parse S3 ACL for CloudFront OAI access");
-                        return false;
-                    }
-                })
+                .map(object -> aclAllowsCanonicalUserRead(object.getAcl(), canonicalUserId))
                 .orElse(false);
+    }
+
+    private static boolean aclAllowsCanonicalUserRead(String acl, String canonicalUserId) {
+        if (acl == null || canonicalUserId == null || canonicalUserId.isBlank()) {
+            return false;
+        }
+        try {
+            return S3AclPolicy.parse(acl).grants().stream()
+                    .anyMatch(grant -> grant.allowsCanonicalUserRead(canonicalUserId));
+        } catch (S3AclPolicy.AclParseException e) {
+            LOG.debugv(e, "Failed to parse S3 ACL for CloudFront OAI access");
+            return false;
+        }
     }
 
     private void applyObjectLock(S3Object object, Bucket bucket,
                                  String objectLockMode, Instant retainUntilDate, String legalHoldStatus) {
+        Instant now = Instant.now();
         if (objectLockMode != null) {
             object.setObjectLockMode(objectLockMode);
             object.setRetainUntilDate(retainUntilDate);
+            object.setRetentionModifiedAt(now);
         } else if (bucket.isObjectLockEnabled() && bucket.getDefaultRetention() != null) {
             ObjectLockRetention def = bucket.getDefaultRetention();
             object.setObjectLockMode(def.mode());
             long days = "Years".equals(def.unit()) ? (long) def.value() * 365 : def.value();
-            object.setRetainUntilDate(Instant.now().plusSeconds(days * 86400L));
+            object.setRetainUntilDate(now.plusSeconds(days * 86400L));
+            object.setRetentionModifiedAt(now);
         }
         if (legalHoldStatus != null) {
             object.setLegalHoldStatus(legalHoldStatus);
+            object.setLegalHoldModifiedAt(now);
         }
     }
 
@@ -2024,16 +2134,19 @@ public class S3Service implements Resettable, ResourceProvider {
                 .isPresent();
     }
 
+    /** The message S3 sends beside the 403 AccessDenied of any call an Object Lock retention or legal hold bars. */
+    private static final String OBJECT_LOCK_DENIED = "Access Denied because object protected by object lock.";
+
     private void checkLockProtection(S3Object obj, boolean bypassGovernance) {
         if ("ON".equals(obj.getLegalHoldStatus())) {
-            throw new AwsException("AccessDenied", "Object has an active legal hold", 403);
+            throw new AwsException("AccessDenied", OBJECT_LOCK_DENIED, 403);
         }
         if (obj.getRetainUntilDate() != null && Instant.now().isBefore(obj.getRetainUntilDate())) {
             if ("COMPLIANCE".equals(obj.getObjectLockMode())) {
-                throw new AwsException("AccessDenied", "Object is protected by COMPLIANCE retention", 403);
+                throw new AwsException("AccessDenied", OBJECT_LOCK_DENIED, 403);
             }
             if ("GOVERNANCE".equals(obj.getObjectLockMode()) && !bypassGovernance) {
-                throw new AwsException("AccessDenied", "Object is protected by GOVERNANCE retention", 403);
+                throw new AwsException("AccessDenied", OBJECT_LOCK_DENIED, 403);
             }
         }
     }
@@ -2871,19 +2984,20 @@ public class S3Service implements Resettable, ResourceProvider {
     /** The current versions under {@code fullPrefix}: no version history entries and no archived null versions. */
     private List<S3Object> scanCurrentObjects(String bucketOwnerAccount, String bucketName, String fullPrefix) {
         String nullPrefix = nullVersionPrefix(bucketName);
+        String historyPrefix = versionPrefix(bucketName);
         if (objectStore instanceof AccountAwareStorageBackend<?> aware) {
             @SuppressWarnings("unchecked")
             AccountAwareStorageBackend<S3Object> typed = (AccountAwareStorageBackend<S3Object>) aware;
             String account = globalBucketNamespace ? bucketOwnerAccount : typed.accountId();
             String rawPrefix = AccountAwareStorageBackend.rawKey(account, fullPrefix);
             String rawNullPrefix = AccountAwareStorageBackend.rawKey(account, nullPrefix);
-            int keyStart = account.length() + 1;
+            String rawHistoryPrefix = AccountAwareStorageBackend.rawKey(account, historyPrefix);
             return typed.scanRaw(raw -> raw.startsWith(rawPrefix)
-                    && raw.indexOf("#v#", keyStart) < 0
+                    && !raw.startsWith(rawHistoryPrefix)
                     && !raw.startsWith(rawNullPrefix));
         }
         return objectStore.scan(key -> key.startsWith(fullPrefix)
-                && !key.contains("#v#")
+                && !key.startsWith(historyPrefix)
                 && !key.startsWith(nullPrefix));
     }
 
@@ -2968,9 +3082,19 @@ public class S3Service implements Resettable, ResourceProvider {
     public S3Object copyObject(String sourceBucket, String sourceKey,
                                String destBucket, String destKey, String versionId, CopyObjectOptions options)
     {
+        return copyObjectVersion(sourceBucket, sourceKey, destBucket, destKey, versionId, options).object();
+    }
+
+    /** A copy and the version id of the source object it was copied from, null when the source has none. */
+    public record CopiedObject(S3Object object, String sourceVersionId) { }
+
+    public CopiedObject copyObjectVersion(String sourceBucket, String sourceKey,
+                                          String destBucket, String destKey, String versionId,
+                                          CopyObjectOptions options) {
         CopyObjectOptions effectiveOptions = options != null ? options : new CopyObjectOptions();
-        return copyPinnedSource(sourceBucket, sourceKey, destBucket, destKey,
-                pinCopySource(sourceBucket, sourceKey, versionId), effectiveOptions);
+        CopySource source = pinCopySource(sourceBucket, sourceKey, versionId);
+        S3Object copy = copyPinnedSource(sourceBucket, sourceKey, destBucket, destKey, source, effectiveOptions);
+        return new CopiedObject(copy, source.object().getVersionId());
     }
 
     public S3Object copyObject(String sourceBucket, String sourceKey,
@@ -3256,7 +3380,7 @@ public class S3Service implements Resettable, ResourceProvider {
         Map<String, String> tags;
         try {
             snapshot = objectMapper.readTree(rawSnapshot);
-            if (snapshot == null || !snapshot.isObject() || !bucketName.equals(snapshot.path("bucketName").asText())
+            if (snapshot == null || !snapshot.isObject() || !bucketName.equals(JsonNodes.asText(snapshot.path("bucketName")))
                     || !snapshot.has("notificationConfiguration") || !snapshot.path("tags").isObject()) {
                 throw new IllegalArgumentException("Invalid bucket configuration snapshot for " + bucketName);
             }
@@ -3264,7 +3388,7 @@ public class S3Service implements Resettable, ResourceProvider {
             notifications = notificationNode.isNull() ? null
                     : objectMapper.treeToValue(notificationNode, NotificationConfiguration.class);
             tags = objectMapper.convertValue(snapshot.get("tags"), new TypeReference<Map<String, String>>() {});
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read bucket configuration snapshot for " + bucketName, e);
         }
         String versioning = snapshotText(snapshot, "versioningStatus");
@@ -3282,7 +3406,7 @@ public class S3Service implements Resettable, ResourceProvider {
         bucket.setVersioningStatus(versioning);
         bucket.setCorsConfiguration(cors);
         bucket.setPublicAccessBlockConfiguration(publicAccessBlock);
-        bucket.setPublicAccessBlockDeleted(snapshot.path("publicAccessBlockDeleted").asBoolean());
+        bucket.setPublicAccessBlockDeleted(JsonNodes.asBoolean(snapshot.path("publicAccessBlockDeleted"), false));
         bucket.setEncryptionConfiguration(encryption);
         bucket.setLifecycleConfiguration(lifecycle);
         bucket.setTransitionDefaultMinimumObjectSize(transitionSize);
@@ -3303,12 +3427,12 @@ public class S3Service implements Resettable, ResourceProvider {
         if (enabled == null || !enabled.isBoolean()) {
             return;
         }
-        bucket.setObjectLockEnabled(enabled.asBoolean());
+        bucket.setObjectLockEnabled(JsonNodes.asBoolean(enabled, false));
         JsonNode retention = snapshot.get("objectLockDefaultRetention");
         if (retention != null && !retention.isNull()) {
-            String mode = retention.path("mode").asText(null);
-            String unit = retention.path("unit").asText(null);
-            int value = retention.path("value").asInt(0);
+            String mode = JsonNodes.asText(retention.path("mode"), null);
+            String unit = JsonNodes.asText(retention.path("unit"), null);
+            int value = JsonNodes.asInt(retention.path("value"), 0);
             if (mode != null && unit != null && value > 0) {
                 bucket.setDefaultRetention(new ObjectLockRetention(mode, unit, value));
             }
@@ -3322,7 +3446,7 @@ public class S3Service implements Resettable, ResourceProvider {
         if (value == null) {
             throw new IllegalArgumentException("Missing bucket configuration snapshot field: " + field);
         }
-        return value.isNull() ? null : value.asText();
+        return value.isNull() ? null : JsonNodes.asText(value);
     }
 
     public record ListVersionsResult(List<S3Object> versions, List<String> commonPrefixes, boolean isTruncated,
@@ -3351,24 +3475,30 @@ public class S3Service implements Resettable, ResourceProvider {
                                                  String keyMarker, String versionIdMarker) {
         ensureBucketExists(bucketName);
 
-        String versionPrefix = bucketName + "/";
-        String fullPrefix = prefix != null ? versionPrefix + prefix : versionPrefix;
+        String keyPrefix = bucketName + "/";
+        String fullPrefix = prefix != null ? keyPrefix + prefix : keyPrefix;
 
-        // Scan for versioned entries (contain #v#)
-        List<S3Object> versions = new ArrayList<>(objectStore.scan(key ->
-                key.startsWith(fullPrefix)
-                        && key.contains("#v#")
-                        && !key.startsWith(nullVersionPrefix(bucketName))));
-        objectStore.scan(key -> key.startsWith(nullVersionPrefix(bucketName)))
+        // The version history: every version under the version namespace, and archived null versions. A store key
+        // there starts with the namespace and the object's key, so the prefix narrows the scan and the object's own
+        // key settles it, since a prefix running into the separator would also match a shorter key's versions.
+        String historyPrefix = versionPrefix(bucketName);
+        String nullPrefix = nullVersionPrefix(bucketName);
+        List<S3Object> versions = new ArrayList<>();
+        objectStore.scan(key -> key.startsWith(historyPrefix + (prefix != null ? prefix : "")))
+                .stream()
+                .filter(object -> prefix == null || object.getKey().startsWith(prefix))
+                .forEach(versions::add);
+        objectStore.scan(key -> key.startsWith(nullPrefix))
                 .stream()
                 .filter(object -> prefix == null || object.getKey().startsWith(prefix))
                 .forEach(versions::add);
 
-        // Also include non-versioned objects (no #v# in storage key, versionId == null).
+        // Also include non-versioned objects (stored only at their object key, versionId == null).
         // These are objects uploaded when versioning was disabled or before versioning was enabled.
         // Versioned latest-pointer entries (also stored at the plain key) are excluded because
-        // they have a non-null versionId; their #v# entry is already captured above.
-        objectStore.scan(key -> key.startsWith(fullPrefix) && !key.contains("#v#"))
+        // they have a non-null versionId; their history entry is already captured above.
+        objectStore.scan(key -> key.startsWith(fullPrefix) && !key.startsWith(historyPrefix)
+                        && !key.startsWith(nullPrefix))
                 .stream()
                 .filter(obj -> obj.getVersionId() == null)
                 // A promoted null version is indexed under both the plain latest key and its
@@ -3623,15 +3753,21 @@ public class S3Service implements Resettable, ResourceProvider {
                                        Map<String, String> tags) {
         Bucket bucket = resolveBucket(bucketName)
                 .orElseThrow(() -> noSuchBucket());
+        S3Object obj;
+        String sequencer;
         synchronized (bucket) {
             AccountAwareStorageBackend.OwnedEntry<S3Object> ownedObject =
                     getTaggingTargetEntry(bucketName, key, versionId, method);
-            S3Object obj = ownedObject.value();
+            obj = ownedObject.value();
             obj.setTags(tags);
             putObjectMetadataForAccount(ownedObject.account(), bucketName, key, obj);
             LOG.debugv("{0} tags of object: {1}/{2} version {3}", method, bucketName, key, obj.getVersionId());
-            return obj.getVersionId();
+            sequencer = nextEventSequencer();
         }
+        // Fired outside the bucket monitor, like the annotation events.
+        String eventName = "PUT".equals(method) ? "ObjectTagging:Put" : "ObjectTagging:Delete";
+        fireNotifications(bucketName, key, eventName, obj, sequencer);
+        return obj.getVersionId();
     }
 
     /**
@@ -4097,11 +4233,12 @@ public class S3Service implements Resettable, ResourceProvider {
 
     /** Replaces the tags of the bucket a control-plane tagging ARN names, in the partition it names. */
     public void putBucketTaggingForAccount(String accountId, String bucketName, Map<String, String> tags) {
-        updateBucketTaggingForAccount(accountId, bucketName, existing -> tags != null ? tags : new HashMap<>());
+        updateBucketTaggingForAccount(accountId, bucketName, false,
+                existing -> tags != null ? tags : new HashMap<>());
     }
 
     public void mergeBucketTaggingForAccount(String accountId, String bucketName, Map<String, String> tags) {
-        updateBucketTaggingForAccount(accountId, bucketName, existing -> {
+        updateBucketTaggingForAccount(accountId, bucketName, false, existing -> {
             Map<String, String> updated = new HashMap<>(existing);
             updated.putAll(tags);
             return updated;
@@ -4109,17 +4246,24 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     public void removeBucketTagsForAccount(String accountId, String bucketName, List<String> tagKeys) {
-        updateBucketTaggingForAccount(accountId, bucketName, existing -> {
+        updateBucketTaggingForAccount(accountId, bucketName, false, existing -> {
             Map<String, String> updated = new HashMap<>(existing);
             tagKeys.forEach(updated::remove);
             return updated;
         });
     }
 
-    private void updateBucketTaggingForAccount(String accountId, String bucketName,
+    /**
+     * Applies {@code update} to the bucket's tags under its lock; {@code refusedUnderAbac} refuses the change, the tags
+     * left as they were, when the bucket has ABAC enabled, as PutBucketTagging and DeleteBucketTagging are then.
+     */
+    private void updateBucketTaggingForAccount(String accountId, String bucketName, boolean refusedUnderAbac,
                                                UnaryOperator<Map<String, String>> update) {
         Bucket bucket = bucketForAccount(accountId, bucketName);
         synchronized (bucket) {
+            if (refusedUnderAbac && ABAC_ENABLED.equals(bucket.getAbacStatus())) {
+                throw taggingRefusedUnderAbac();
+            }
             Map<String, String> existing = bucket.getTags() != null ? bucket.getTags() : Map.of();
             bucket.setTags(update.apply(existing));
             writeBucketForAccount(namedAccount(accountId), bucketName, bucket);
@@ -4325,8 +4469,125 @@ public class S3Service implements Resettable, ResourceProvider {
         putBucketTagging(bucketName, Map.of());
     }
 
+    /**
+     * PutBucketTagging, which a bucket with ABAC enabled refuses: its tags then change only by TagResource and
+     * UntagResource, and the refused request leaves them as they were.
+     */
+    public void putBucketTaggingOutsideAbac(String bucketName, Map<String, String> tags) {
+        updateBucketTaggingForAccount(null, bucketName, true, existing -> tags != null ? tags : new HashMap<>());
+    }
+
+    /** DeleteBucketTagging, which a bucket with ABAC enabled refuses as it does PutBucketTagging. */
+    public void deleteBucketTaggingOutsideAbac(String bucketName) {
+        updateBucketTaggingForAccount(null, bucketName, true, existing -> Map.of());
+    }
+
+    // --- ABAC ---
+
+    /**
+     * Sets whether the bucket's tags control access to it (PutBucketAbac): {@code Enabled} or {@code Disabled}, spelled
+     * so; any other status is refused, the bucket's left as it was. Written to the bucket's owner, as its other
+     * configurations are.
+     */
+    public void putBucketAbac(String bucketName, String status) {
+        if (!ABAC_ENABLED.equals(status) && !ABAC_DISABLED.equals(status)) {
+            throw malformedAbacXml();
+        }
+        // Under the lock the tag writes hold: a PutBucketTagging that saw ABAC disabled finishes before it is set.
+        mutateBucket(bucketName, bucket -> {
+            synchronized (bucket) {
+                bucket.setAbacStatus(status);
+            }
+        });
+        LOG.infov("Set ABAC for bucket {0}: {1}", bucketName, status);
+    }
+
+    /**
+     * The bucket's ABAC status (GetBucketAbac): {@code Disabled} until PutBucketAbac sets another. Read from the
+     * bucket's owner, as {@link #putBucketAbac} writes it.
+     */
+    public String getBucketAbac(String bucketName) {
+        String status = resolveBucket(bucketName).orElseThrow(S3Service::noSuchBucket).getAbacStatus();
+        return status != null ? status : ABAC_DISABLED;
+    }
+
+    /**
+     * The tags of the general purpose bucket the ARN names, as {@code aws:ResourceTag} reads them: only once ABAC is
+     * enabled on it, S3 evaluating the key "only after you enable ABAC on your bucket", and none before; none for an
+     * ARN of an object, whose tag conditions read its bucket's (the request-resources table gives an object its bucket
+     * as its tag parent), or naming no bucket. Bucket names are one namespace here, a request signed for any partition
+     * reaching the same bucket, so the ARN's partition is not matched against the bucket's. Read in place, no legacy
+     * entry moved: the caller's bucket or, with {@code globalBucketNamespace}, the one of that name another account
+     * owns; copied under the lock its tag writes hold.
+     */
+    public Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no bucket.
+            return Map.of();
+        }
+        String name = parsed.resource();
+        if (!"s3".equals(parsed.service()) || !parsed.region().isEmpty() || !parsed.accountId().isEmpty()
+                || name.isEmpty() || name.contains("/")) {
+            return Map.of();
+        }
+        return storedBucket(name).map(S3Service::abacTags).orElse(Map.of());
+    }
+
+    /** The bucket of that name, read in place: the caller's, or with the global namespace any account's. */
+    private Optional<Bucket> storedBucket(String bucketName) {
+        Optional<Bucket> own = AccountAwareStorageBackend.readInAccount(bucketStore, ownerId(), bucketName);
+        if (own.isPresent() || !globalBucketNamespace) {
+            return own;
+        }
+        if (!(bucketStore instanceof AccountAwareStorageBackend<?> aware)) {
+            return Optional.empty();
+        }
+        @SuppressWarnings("unchecked")
+        AccountAwareStorageBackend<Bucket> typed = (AccountAwareStorageBackend<Bucket>) aware;
+        return typed.findAllAccountEntries(bucketName).stream()
+                .map(AccountAwareStorageBackend.AccountEntry::value)
+                .findFirst();
+    }
+
+    /**
+     * {@code context} with the keys the bucket's tags give the resource {@code resourceArn} names once ABAC is enabled
+     * on the bucket, as IAM reads them: {@code aws:ResourceTag} and {@code s3:BucketTag}, an object's being those of
+     * the bucket the policy is the bucket's.
+     */
+    private static Map<String, List<String>> withBucketTags(Map<String, List<String>> context, String resourceArn,
+                                                            Bucket bucket) {
+        Map<String, String> tags = abacTags(bucket);
+        return IamConditionContextResolver.withResourceTags(
+                IamConditionContextResolver.withResourceTags(context,
+                        IamConditionContextResolver.resourceTagKeys(resourceArn, tags)),
+                IamConditionContextResolver.containerTagKeys(resourceArn, container -> tags));
+    }
+
+    private static Map<String, String> abacTags(Bucket bucket) {
+        synchronized (bucket) {
+            return ABAC_ENABLED.equals(bucket.getAbacStatus()) && bucket.getTags() != null
+                    ? new LinkedHashMap<>(bucket.getTags()) : Map.of();
+        }
+    }
+
+    static AwsException malformedAbacXml() {
+        return new AwsException("MalformedXML",
+                "The XML you provided was not well-formed or did not validate against our published schema", 400);
+    }
+
+    private static AwsException taggingRefusedUnderAbac() {
+        return new AwsException("BadRequest", "This S3 general purpose bucket has attribute-based access control "
+                + "(ABAC) enabled. To add tags to this bucket, initiate a TagResource request. To delete tags from "
+                + "this bucket, initiate an UntagResource request.", 400);
+    }
+
     // --- Metrics Configurations ---
 
+    private static final String ABAC_ENABLED = "Enabled";
+    private static final String ABAC_DISABLED = "Disabled";
     private static final String S3_XML_DECLARATION = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 
     /**
@@ -4788,7 +5049,7 @@ public class S3Service implements Resettable, ResourceProvider {
             // retention date is unchanged or extended.
             if (activeComplianceRetention && !"COMPLIANCE".equals(mode)) {
                 throw new AwsException("AccessDenied",
-                        "COMPLIANCE retention mode cannot be changed", 403);
+                        OBJECT_LOCK_DENIED, 403);
             }
 
             // Active COMPLIANCE mode: retainUntil cannot be shortened.
@@ -4796,7 +5057,7 @@ public class S3Service implements Resettable, ResourceProvider {
                     && retainUntil != null
                     && retainUntil.isBefore(obj.getRetainUntilDate())) {
                 throw new AwsException("AccessDenied",
-                        "COMPLIANCE retention period cannot be shortened", 403);
+                        OBJECT_LOCK_DENIED, 403);
             }
 
             // Check bypass permission for existing governance lock when shortening/removing
@@ -4806,15 +5067,21 @@ public class S3Service implements Resettable, ResourceProvider {
                     && !bypassGovernance) {
                 if (retainUntil == null || retainUntil.isBefore(obj.getRetainUntilDate())) {
                     throw new AwsException("AccessDenied",
-                            "Object is protected by GOVERNANCE retention", 403);
+                            OBJECT_LOCK_DENIED, 403);
                 }
             }
 
             obj.setObjectLockMode(mode);
             obj.setRetainUntilDate(retainUntil);
+            obj.setRetentionModifiedAt(Instant.now());
             putObjectMetadataForAccount(ownedObject.account(), bucketName, key, obj);
             LOG.debugv("Set retention on {0}/{1}: mode={2}, until={3}", bucketName, key, mode, retainUntil);
         }
+    }
+
+    /** The object version's retention and legal hold as they stand, whether or not it has either. */
+    public S3Object getObjectLockState(String bucketName, String key, String versionId) {
+        return getLockableObjectEntry(bucketName, key, versionId).value();
     }
 
     public S3Object getObjectRetention(String bucketName, String key, String versionId) {
@@ -4839,6 +5106,7 @@ public class S3Service implements Resettable, ResourceProvider {
                     getLockableObjectEntry(bucketName, key, versionId);
             S3Object obj = ownedObject.value();
             obj.setLegalHoldStatus(status);
+            obj.setLegalHoldModifiedAt(Instant.now());
             putObjectMetadataForAccount(ownedObject.account(), bucketName, key, obj);
             LOG.debugv("Set legal hold on {0}/{1}: {2}", bucketName, key, status);
         }
@@ -5317,10 +5585,13 @@ public class S3Service implements Resettable, ResourceProvider {
                                   SseCustomerHeaders sseCustomerHeaders) {
         return uploadPartCopy(destBucket, destKey, uploadId, partNumber, sourceBucket, sourceKey,
                 sourceVersionId, copySourceRange, copySourceSseCustomerHeaders, sseCustomerHeaders,
-                CopySourceConditions.NONE).getETag();
+                CopySourceConditions.NONE).part().getETag();
     }
 
-    public Part uploadPartCopy(String destBucket, String destKey, String uploadId, int partNumber,
+    /** A copied part and the version id of the source object it was copied from, null when the source has none. */
+    public record CopiedPart(Part part, String sourceVersionId) { }
+
+    public CopiedPart uploadPartCopy(String destBucket, String destKey, String uploadId, int partNumber,
                                   String sourceBucket, String sourceKey, String sourceVersionId,
                                   String copySourceRange,
                                   SseCustomerHeaders copySourceSseCustomerHeaders,
@@ -5340,9 +5611,10 @@ public class S3Service implements Resettable, ResourceProvider {
             if (range.length() > MAX_PART_SIZE) {
                 throw entityTooLarge(range.length(), MAX_PART_SIZE);
             }
-            return storePart(destBucket, destKey, uploadId, partNumber,
+            Part part = storePart(destBucket, destKey, uploadId, partNumber,
                     new ByteRangeInputStream(read.body(), range.first(), range.length()), UploadChecksums.NONE,
                     sseCustomerHeaders.algorithm(), sseCustomerHeaders.key(), sseCustomerHeaders.keyMd5());
+            return new CopiedPart(part, source.getVersionId());
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to close the copy source", e);
         }
@@ -6043,12 +6315,32 @@ public class S3Service implements Resettable, ResourceProvider {
      * leaves an already-stored public policy alone: the setting blocks the write, not the read.
      */
     public void putBucketPolicy(String bucketName, String policy) {
+        putBucketPolicy(bucketName, policy, null);
+    }
+
+    /**
+     * As {@link #putBucketPolicy(String, String)}, naming the caller of {@code callerAccessKeyId} in the
+     * refusal as AWS does. Without a key there is no caller to name, and the refusal stays the bare
+     * {@code Access Denied}.
+     */
+    public void putBucketPolicy(String bucketName, String policy, String callerAccessKeyId) {
         if (effectiveBlockPublicAccess(bucketName).blockPublicPolicy()
                 && S3PublicAccessEvaluator.policyIsPublic(objectMapper, policy)) {
             LOG.debugv("BlockPublicPolicy rejected a public bucket policy on bucket {0}", bucketName);
-            throw accessDeniedException(bucketName, null);
+            throw publicPolicyBlocked(bucketName, callerAccessKeyId);
         }
         mutateBucket(bucketName, bucket -> bucket.setPolicy(policy));
+    }
+
+    private AwsException publicPolicyBlocked(String bucketName, String callerAccessKeyId) {
+        CallerArns caller = resolveCaller(callerAccessKeyId).orElse(null);
+        if (caller == null) {
+            return accessDeniedException(bucketName, null);
+        }
+        String bucketArn = S3ResourceArns.bucket(bucketPartition(bucketName), bucketName);
+        return new AwsException("AccessDenied", AccessDeniedMessages.notAuthorized(caller.callerArn(),
+                "s3:PutBucketPolicy", "\"" + bucketArn + "\"", PUBLIC_POLICY_BLOCKED), 403,
+                Map.of("Resource", "/" + bucketName));
     }
 
     public void deleteBucketPolicy(String bucketName) {
@@ -7675,10 +7967,11 @@ public class S3Service implements Resettable, ResourceProvider {
                 && lambdaServiceProvider == null && lambdaInvoker == null && eventBridgeService == null) {
             return;
         }
-        Bucket bucket = bucketStore.get(bucketName).orElse(null);
-        if (bucket == null) {
+        AccountAwareStorageBackend.OwnedEntry<Bucket> ownedBucket = resolveBucketEntry(bucketName).orElse(null);
+        if (ownedBucket == null) {
             return;
         }
+        Bucket bucket = ownedBucket.value();
         NotificationConfiguration config = bucket.getNotificationConfiguration();
         if (config == null || config.isEmpty()) {
             return;
@@ -7741,12 +8034,15 @@ public class S3Service implements Resettable, ResourceProvider {
                 String detailType = switch (eventName) {
                     case "ObjectAnnotation:Put" -> "Object Annotation Created";
                     case "ObjectAnnotation:Delete" -> "Object Annotation Removed";
+                    case "ObjectTagging:Put" -> "Object Tags Added";
+                    case "ObjectTagging:Delete" -> "Object Tags Deleted";
                     default -> eventName.startsWith("ObjectCreated") ? "Object Created" : "Object Deleted";
                 };
                 Map<String, Object> entry = EventBridgeService.serviceEventEntry("aws.s3", detailType,
                         buildS3EventBridgeDetail(bucketName, key, eventName, obj, region),
                         S3ResourceArns.bucket(bucketPartition(bucketName), bucketName));
-                eventBridgeService.putEvents(List.of(entry), region);
+                String busAccount = ownedBucket.account().equals(ownerId()) ? null : ownedBucket.account();
+                eventBridgeService.putEvents(List.of(entry), region, busAccount);
                 LOG.debugv("Fired S3 event {0} to EventBridge default bus", eventName);
             } catch (Exception e) {
                 LOG.warnv("Failed to deliver S3 event to EventBridge: {0}", e.getMessage());
@@ -7779,7 +8075,10 @@ public class S3Service implements Resettable, ResourceProvider {
                 detail.put("requester", "aws:emulator");
                 detail.put("source-ip-address", "127.0.0.1");
             }
-            detail.put("reason", eventBridgeReason(eventName));
+            String reason = eventBridgeReason(eventName);
+            if (reason != null) {
+                detail.put("reason", reason);
+            }
             String deletionType = eventBridgeDeletionType(eventName);
             if (deletionType != null) {
                 detail.put("deletion-type", deletionType);
@@ -7790,9 +8089,13 @@ public class S3Service implements Resettable, ResourceProvider {
         }
     }
 
-    /** EventBridge names the API rather than the classic notification event. */
+    /**
+     * EventBridge names the API rather than the classic notification event. Object Tags Added
+     * and Object Tags Deleted carry no reason, so tagging events return null.
+     */
     private static String eventBridgeReason(String eventName) {
         return switch (eventName) {
+            case "ObjectTagging:Put", "ObjectTagging:Delete" -> null;
             case "ObjectCreated:Put" -> "PutObject";
             case "ObjectCreated:Post" -> "POST Object";
             case "ObjectCreated:Copy" -> "CopyObject";
@@ -7923,7 +8226,7 @@ public class S3Service implements Resettable, ResourceProvider {
         }
     }
 
-    private String notificationEventJson(ObjectNode event, String configurationId) throws JsonProcessingException {
+    private String notificationEventJson(ObjectNode event, String configurationId) {
         ObjectNode copy = event.deepCopy();
         if (copy.path("Records").path(0).path("s3") instanceof ObjectNode s3) {
             s3.put("configurationId",
@@ -8079,6 +8382,14 @@ public class S3Service implements Resettable, ResourceProvider {
 
     public boolean bucketExists(String bucketName) {
         return resolveBucket(bucketName).isPresent();
+    }
+
+    /**
+     * The server-side encryption S3 applies to an object written to the bucket without encryption headers, such as
+     * {@code AES256} or {@code aws:kms}, or empty when there is no such bucket.
+     */
+    public Optional<String> defaultEncryptionAlgorithm(String bucketName) {
+        return resolveBucket(bucketName).map(bucket -> defaultEncryption(bucket).algorithm());
     }
 
     /**
@@ -8285,27 +8596,136 @@ public class S3Service implements Resettable, ResourceProvider {
         return bucketName + "/" + key;
     }
 
-    // S3 object keys can contain "#v#", so the legacy version-key suffix can collide with a
-    // plain object. Null-version history is new and needs no migration; keep it in a namespace
-    // that no path-safe bucket/object key can reach instead of widening that collision surface.
+    // An object is stored at "<bucket>/<key>", and S3 object keys can contain any text, so version history kept
+    // beside the objects would share their namespace: a version once stored at "<bucket>/<key>#v#<versionId>" was
+    // also the store key of the object named "<key>#v#<versionId>". History lives in two namespaces no object key
+    // reaches, the null version in one and every other version in the other, and requirePublicObjectKey keeps
+    // them out of reach. Within the version namespace the version id, which never contains '#', follows the last
+    // "#v#", so no two versions share a store key either.
     private static final String NULL_VERSION_STORAGE_PREFIX = "\0null-version/";
+    private static final String VERSION_STORAGE_PREFIX = "\0version/";
+    private static final String VERSION_SEPARATOR = "#v#";
 
     private static void requirePublicObjectKey(String key) {
-        if (key.startsWith(NULL_VERSION_STORAGE_PREFIX)) {
+        if (key.startsWith(NULL_VERSION_STORAGE_PREFIX) || key.startsWith(VERSION_STORAGE_PREFIX)) {
             throw new AwsException("InvalidArgument", "The specified object key is not valid.", 400);
         }
     }
 
-    private String nullVersionPrefix(String bucketName) {
+    private static String nullVersionPrefix(String bucketName) {
         return bucketName + "/" + NULL_VERSION_STORAGE_PREFIX;
     }
 
-    private String versionedKey(String bucketName, String key, String versionId) {
+    private static String versionPrefix(String bucketName) {
+        return bucketName + "/" + VERSION_STORAGE_PREFIX;
+    }
+
+    /** The store key of one version of an object; package-private so tests name stored versions as the service does. */
+    static String versionedKey(String bucketName, String key, String versionId) {
         requirePublicObjectKey(key);
         if ("null".equals(versionId)) {
             return nullVersionPrefix(bucketName) + key;
         }
-        return bucketName + "/" + key + "#v#" + versionId;
+        return versionPrefix(bucketName) + key + VERSION_SEPARATOR + versionId;
+    }
+
+    /**
+     * Moves the version history stored before it had a namespace of its own, at {@code <bucket>/<key>#v#<versionId>}
+     * beside the objects, to the store key {@link #versionedKey} gives it now. An entry there is a version rather
+     * than an object when its store key is not its own object's, which also finds a version that a later object
+     * named like it displaced. Each entry stays in the account that owns it: an unprefixed entry from before
+     * accounts is the default account's, as reads treat it, even when its bucket's name looks like an account id.
+     * An entry whose new store key already holds something other than that version stays where it is, so the move
+     * never discards one of two entries; an entry there that is the version is one a move cut short wrote, and the
+     * old copy goes. Runs at startup, after the stores load and before any request.
+     */
+    public void migrateLegacyVersionHistory() {
+        int moved = 0;
+        int kept = 0;
+        if (objectStore instanceof AccountAwareStorageBackend<?> aware) {
+            @SuppressWarnings("unchecked")
+            AccountAwareStorageBackend<S3Object> typed = (AccountAwareStorageBackend<S3Object>) aware;
+            for (Map.Entry<String, S3Object> entry : typed.scanAllAccountsWithRawKeys().entrySet()) {
+                String rawKey = entry.getKey();
+                if (!rawKey.contains(VERSION_SEPARATOR)) {
+                    continue;
+                }
+                S3Object stored = entry.getValue();
+                String bucketPrefix = stored.getBucketName() + "/";
+                boolean scoped = AccountAwareStorageBackend.hasAccountPrefix(rawKey)
+                        && rawKey.startsWith(bucketPrefix, 13);
+                String storeKey = scoped ? rawKey.substring(13) : rawKey;
+                String destination = legacyVersionDestination(storeKey, stored);
+                if (destination == null) {
+                    continue;
+                }
+                String accountId = scoped ? rawKey.substring(0, 12) : typed.defaultAccountId();
+                Optional<S3Object> occupant = typed.getForAccount(accountId, destination);
+                if (occupant.isPresent() && !sameVersion(occupant.get(), stored)) {
+                    keepLegacyVersion(rawKey, destination);
+                    kept++;
+                    continue;
+                }
+                if (occupant.isEmpty()) {
+                    typed.putForAccount(accountId, destination, stored);
+                }
+                typed.deleteRaw(rawKey);
+                moved++;
+            }
+        } else {
+            for (String storeKey : new ArrayList<>(objectStore.keys())) {
+                if (!storeKey.contains(VERSION_SEPARATOR)) {
+                    continue;
+                }
+                S3Object stored = objectStore.get(storeKey).orElse(null);
+                String destination = stored == null ? null : legacyVersionDestination(storeKey, stored);
+                if (destination == null) {
+                    continue;
+                }
+                Optional<S3Object> occupant = objectStore.get(destination);
+                if (occupant.isPresent() && !sameVersion(occupant.get(), stored)) {
+                    keepLegacyVersion(storeKey, destination);
+                    kept++;
+                    continue;
+                }
+                if (occupant.isEmpty()) {
+                    objectStore.put(destination, stored);
+                }
+                objectStore.delete(storeKey);
+                moved++;
+            }
+        }
+        if (moved > 0 || kept > 0) {
+            LOG.infov("Moved {0} S3 version history entries into the version namespace; kept {1} in place", moved,
+                    kept);
+        }
+    }
+
+    private static void keepLegacyVersion(String storeKey, String destination) {
+        LOG.warnv("Kept the S3 version history entry at {0} in place: {1} already holds another entry",
+                storeKey, destination);
+    }
+
+    private static boolean sameVersion(S3Object occupant, S3Object version) {
+        return Objects.equals(occupant.getBucketName(), version.getBucketName())
+                && Objects.equals(occupant.getKey(), version.getKey())
+                && storedVersionId(occupant).equals(storedVersionId(version));
+    }
+
+    /** Where a version stored at {@code storeKey} under the old layout belongs now, or null for any other entry. */
+    private String legacyVersionDestination(String storeKey, S3Object stored) {
+        String bucketName = stored.getBucketName();
+        String key = stored.getKey();
+        if (bucketName == null || key == null || !storeKey.startsWith(bucketName + "/")
+                || key.startsWith(NULL_VERSION_STORAGE_PREFIX) || key.startsWith(VERSION_STORAGE_PREFIX)) {
+            return null;
+        }
+        String inBucket = storeKey.substring(bucketName.length() + 1);
+        if (inBucket.equals(key) || !inBucket.contains(VERSION_SEPARATOR)
+                || inBucket.startsWith(NULL_VERSION_STORAGE_PREFIX) || inBucket.startsWith(VERSION_STORAGE_PREFIX)) {
+            return null;
+        }
+        return versionedKey(bucketName, key, storedVersionId(stored));
     }
 
     private static String storedVersionId(S3Object object) {

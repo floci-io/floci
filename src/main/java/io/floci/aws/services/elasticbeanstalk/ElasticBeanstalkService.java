@@ -1,18 +1,20 @@
 package io.floci.aws.services.elasticbeanstalk;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
-import io.floci.aws.core.storage.StorageBackedMap;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplication;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkApplicationVersion;
 import io.floci.aws.services.elasticbeanstalk.model.BeanstalkEnvironment;
 import io.floci.aws.services.elasticbeanstalk.model.ConfigurationOptionSetting;
+import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -23,8 +25,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+
+import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
 
 @ApplicationScoped
 public class ElasticBeanstalkService implements Resettable {
@@ -36,9 +41,16 @@ public class ElasticBeanstalkService implements Resettable {
 
     private final RegionResolver regionResolver;
     private final StorageFactory storageFactory;
+    /** How the request resources table renders a variable no member of the request fills. */
+    private static final String OPEN = "*";
+
     private Map<String, BeanstalkApplication> applications = new ConcurrentHashMap<>();
     private Map<String, BeanstalkApplicationVersion> versions = new ConcurrentHashMap<>();
     private Map<String, BeanstalkEnvironment> environments = new ConcurrentHashMap<>();
+    // The stores behind the maps, which IAM reads in place in the account an ARN names; null without storage.
+    private AccountAwareStorageBackend<BeanstalkApplication> applicationsStore;
+    private AccountAwareStorageBackend<BeanstalkApplicationVersion> versionsStore;
+    private AccountAwareStorageBackend<BeanstalkEnvironment> environmentsStore;
 
     @Inject
     ElasticBeanstalkService(RegionResolver regionResolver, StorageFactory storageFactory) {
@@ -51,15 +63,15 @@ public class ElasticBeanstalkService implements Resettable {
         if (storageFactory == null) {
             return; // keeps non-CDI unit tests working
         }
-        this.applications = new StorageBackedMap<>(storageFactory.create("elasticbeanstalk",
-                "elasticbeanstalk-applications.json",
-                new TypeReference<Map<String, BeanstalkApplication>>() {}));
-        this.versions = new StorageBackedMap<>(storageFactory.create("elasticbeanstalk",
-                "elasticbeanstalk-versions.json",
-                new TypeReference<Map<String, BeanstalkApplicationVersion>>() {}));
-        this.environments = new StorageBackedMap<>(storageFactory.create("elasticbeanstalk",
-                "elasticbeanstalk-environments.json",
-                new TypeReference<Map<String, BeanstalkEnvironment>>() {}));
+        this.applicationsStore = storageFactory.create("elasticbeanstalk", "elasticbeanstalk-applications.json",
+                new TypeReference<Map<String, BeanstalkApplication>>() {});
+        this.versionsStore = storageFactory.create("elasticbeanstalk", "elasticbeanstalk-versions.json",
+                new TypeReference<Map<String, BeanstalkApplicationVersion>>() {});
+        this.environmentsStore = storageFactory.create("elasticbeanstalk", "elasticbeanstalk-environments.json",
+                new TypeReference<Map<String, BeanstalkEnvironment>>() {});
+        this.applications = new StorageBackedMap<>(applicationsStore);
+        this.versions = new StorageBackedMap<>(versionsStore);
+        this.environments = new StorageBackedMap<>(environmentsStore);
     }
 
     @Override
@@ -331,7 +343,12 @@ public class ElasticBeanstalkService implements Resettable {
                     "EnvironmentName and TemplateName cannot both be specified.", 400);
         }
         if (environmentName != null) {
-            return List.copyOf(requireEnvironment(region, environmentName, null).getOptionSettings());
+            BeanstalkEnvironment env = requireEnvironment(region, environmentName, null);
+            if (!applicationName.equals(env.getApplicationName())) {
+                throw new AwsException("InvalidParameterValue",
+                        "No Environment named " + environmentName + " found.", 400);
+            }
+            return List.copyOf(env.getOptionSettings());
         }
         return List.of();
     }
@@ -369,11 +386,19 @@ public class ElasticBeanstalkService implements Resettable {
             throw new AwsException("MissingParameter",
                     "Either EnvironmentName or EnvironmentId must be specified.", 400);
         }
+        // A name given names the environment, and an id given beside it must be that environment's: IAM checks the
+        // environment the name names, so the id never selects another.
         if (environmentName != null && !environmentName.isBlank()) {
             BeanstalkEnvironment env = environments.get(envKey(region, environmentName));
-            if (env != null && (environmentId == null || environmentId.equals(env.getEnvironmentId()))) {
-                return env;
+            if (env == null) {
+                throw new AwsException("InvalidParameterValue",
+                        "No Environment named " + environmentName + " found.", 400);
             }
+            if (environmentId != null && !environmentId.isBlank() && !environmentId.equals(env.getEnvironmentId())) {
+                throw new AwsException("InvalidParameterValue",
+                        "No Environment found for id " + environmentId + ".", 400);
+            }
+            return env;
         }
         if (environmentId != null && !environmentId.isBlank()) {
             return environments.entrySet().stream()
@@ -384,8 +409,72 @@ public class ElasticBeanstalkService implements Resettable {
                     .orElseThrow(() -> new AwsException("InvalidParameterValue",
                             "No Environment found for id " + environmentId + ".", 400));
         }
-        throw new AwsException("InvalidParameterValue",
-                "No Environment named " + environmentName + " found.", 400);
+        throw new AwsException("MissingParameter", "Either EnvironmentName or EnvironmentId must be specified.", 400);
+    }
+
+    /**
+     * The ARN Elastic Beanstalk stores for the environment an ARN names by its name alone, with {@code *} for its
+     * application's name as the request resources table renders a variable no member fills: the environment of that
+     * name in the ARN's account and Region, whose ARN carries its application's name, as {@link #requireEnvironment}
+     * finds one a request names by its name alone. Read in place; empty for an ARN that gives its application, leaves
+     * its name open or names no environment.
+     */
+    public Optional<String> storedEnvironmentArn(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "elasticbeanstalk")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] parts = parsed.resource().split("/", -1);
+        if (parts.length != 3 || !"environment".equals(parts[0]) || !OPEN.equals(parts[1]) || OPEN.equals(parts[2])) {
+            return Optional.empty();
+        }
+        return readInAccount(environmentsStore, environments, parsed.accountId(), envKey(parsed.region(), parts[2]))
+                .map(BeanstalkEnvironment::getEnvironmentArn)
+                .filter(stored -> !stored.isBlank() && AwsArnUtils.isArn(stored)
+                        && AwsArnUtils.parse(stored).partition().equals(parsed.partition()));
+    }
+
+    /**
+     * The tags Elastic Beanstalk keeps on the application, application version or environment an ARN names, read in
+     * place in the ARN's account and Region; none for an ARN of another type or partition, or one no stored resource
+     * has.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "elasticbeanstalk")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        String region = parsed.region();
+        String resource = parsed.resource();
+        int slash = resource.indexOf('/');
+        if (slash < 0) {
+            return Map.of();
+        }
+        // An application's name may hold a `/`, so an application is all after its word, and an environment, whose
+        // name holds only letters, digits and hyphens, the last part after its application's name.
+        String named = resource.substring(slash + 1);
+        int first = named.indexOf('/');
+        int last = named.lastIndexOf('/');
+        Optional<Map<String, String>> tags = switch (resource.substring(0, slash)) {
+            case "application" -> readInAccount(applicationsStore, applications, account, appKey(region, named))
+                    .filter(app -> arn.equals(app.getApplicationArn()))
+                    .map(BeanstalkApplication::getTags);
+            // A version keeps no ARN, so its own is the one its Region's partition, application and label give; a
+            // label may hold a `/` too, and the ARN does not say which `/` ends the application's name, so it is read
+            // at the first.
+            case "applicationversion" -> first < 0
+                    || !parsed.partition().equals(regionResolver.partitionForRegion(region)) ? Optional.empty()
+                    : readInAccount(versionsStore, versions, account,
+                            versionKey(region, named.substring(0, first), named.substring(first + 1)))
+                            .map(BeanstalkApplicationVersion::getTags);
+            case "environment" -> last < 0 ? Optional.empty()
+                    : readInAccount(environmentsStore, environments, account, envKey(region, named.substring(last + 1)))
+                            .filter(env -> arn.equals(env.getEnvironmentArn()))
+                            .map(BeanstalkEnvironment::getTags);
+            default -> Optional.empty();
+        };
+        return new LinkedHashMap<>(tags.orElse(Map.of()));
     }
 
     private void mergeOptionSettings(List<ConfigurationOptionSetting> existing,

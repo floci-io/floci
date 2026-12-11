@@ -1,12 +1,8 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
@@ -19,9 +15,14 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import io.floci.aws.testing.StartGate;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -62,7 +63,7 @@ class DynamoDbConcurrencyIntegrationTest {
 
     @BeforeEach
     void setUp() {
-        mapper = new ObjectMapper();
+        mapper = JacksonConfig.jsonMapper();
         StorageBackend<String, TableDefinition> tableStore = new InMemoryStorage<>();
         streamService = new DynamoDbStreamService(mapper, tableStore);
         service = new DynamoDbService(
@@ -129,7 +130,7 @@ class DynamoDbConcurrencyIntegrationTest {
                     "SET cnt = if_not_exists(cnt, :start) + :inc",
                     null, exprValues, "ALL_NEW", region);
             JsonNode newItem = result.newItem();
-            int value = Integer.parseInt(newItem.get("cnt").get("N").asText());
+            int value = Integer.parseInt(newItem.get("cnt").get("N").asString());
             observedValues.add(value);
         });
 
@@ -137,7 +138,7 @@ class DynamoDbConcurrencyIntegrationTest {
 
         JsonNode stored = service.getItem("Counters", key, region);
         assertNotNull(stored, "counter item must exist after updates");
-        assertEquals(String.valueOf(OPS_PER_SCENARIO), stored.get("cnt").get("N").asText(),
+        assertEquals(String.valueOf(OPS_PER_SCENARIO), stored.get("cnt").get("N").asString(),
                 "final counter must equal number of increments");
 
         Set<Integer> distinct = new HashSet<>(observedValues);
@@ -169,7 +170,7 @@ class DynamoDbConcurrencyIntegrationTest {
 
         JsonNode stored = service.getItem("Counters", key, region);
         assertNotNull(stored);
-        assertEquals(String.valueOf(OPS_PER_SCENARIO), stored.get("cnt").get("N").asText(),
+        assertEquals(String.valueOf(OPS_PER_SCENARIO), stored.get("cnt").get("N").asString(),
                 "ADD :inc with N=1 run 50 times must yield 50");
     }
 
@@ -252,11 +253,11 @@ class DynamoDbConcurrencyIntegrationTest {
         JsonNode stored = service.getItem("Counters", key, "us-east-1");
         assertNotNull(stored, "item must still exist");
         // Must be a well-formed single record; no half-updated state.
-        assertEquals("S", stored.get("pk").fieldNames().next());
-        assertEquals(pk, stored.get("pk").get("S").asText());
+        assertEquals("S", stored.get("pk").propertyNames().iterator().next());
+        assertEquals(pk, stored.get("pk").get("S").asString());
         // Exactly one of writer/cnt must be the 'last write' — we can't assert which
         // without a happens-before record; just require no null DynamoDB attribute values.
-        stored.fields().forEachRemaining(entry ->
+        stored.properties().iterator().forEachRemaining(entry ->
                 assertNotNull(entry.getValue(), "attribute " + entry.getKey() + " must not be null"));
     }
 
@@ -314,7 +315,7 @@ class DynamoDbConcurrencyIntegrationTest {
         // sets version = :v1. Concurrent attempts must serialise: one wins, others cancel.
         List<Throwable> errors = runConcurrently(OPS_PER_SCENARIO, () -> {
             JsonNode versionBefore = service.getItem("Counters", pkKey(pkA), "us-east-1").get("version");
-            int currentVersion = Integer.parseInt(versionBefore.get("N").asText());
+            int currentVersion = Integer.parseInt(versionBefore.get("N").asString());
             int nextVersion = currentVersion + 1;
 
             ObjectNode exprValues = mapper.createObjectNode();
@@ -336,8 +337,8 @@ class DynamoDbConcurrencyIntegrationTest {
 
         JsonNode finalA = service.getItem("Counters", pkKey(pkA), "us-east-1");
         JsonNode finalB = service.getItem("Counters", pkKey(pkB), "us-east-1");
-        int versionA = Integer.parseInt(finalA.get("version").get("N").asText());
-        int versionB = Integer.parseInt(finalB.get("version").get("N").asText());
+        int versionA = Integer.parseInt(finalA.get("version").get("N").asString());
+        int versionB = Integer.parseInt(finalB.get("version").get("N").asString());
         assertEquals(versionA, versionB,
                 "both keys must end on the same version — proves transactional atomicity");
         assertEquals(committed.get(), versionA,
@@ -390,7 +391,7 @@ class DynamoDbConcurrencyIntegrationTest {
 
         for (int i = 0; i < OPS_PER_SCENARIO * 2; i++) {
             JsonNode stored = service.getItem("Counters", pkKey("disjoint-" + i), "us-east-1");
-            assertEquals("1", stored.get("version").get("N").asText(),
+            assertEquals("1", stored.get("version").get("N").asString(),
                     "disjoint-" + i + " should be committed");
         }
     }
@@ -461,7 +462,7 @@ class DynamoDbConcurrencyIntegrationTest {
         for (DynamoDbStreamRecord record : pulled.records()) {
             JsonNode newImage = record.getNewImage();
             assertNotNull(newImage, "NEW_IMAGE view type must populate newImage");
-            int current = Integer.parseInt(newImage.get("cnt").get("N").asText());
+            int current = Integer.parseInt(newImage.get("cnt").get("N").asString());
             assertEquals(previous + 1, current,
                     "stream events must be emitted in the order the mutations landed");
             previous = current;
@@ -543,7 +544,7 @@ class DynamoDbConcurrencyIntegrationTest {
         long previousSeq = Long.MIN_VALUE;
         for (KinesisRecord record : drained) {
             JsonNode payload = mapper.readTree(record.getData());
-            sortKeys.add(payload.get("dynamodb").get("Keys").get("sk").get("S").asText());
+            sortKeys.add(payload.get("dynamodb").get("Keys").get("sk").get("S").asString());
             long seq = Long.parseLong(record.getSequenceNumber());
             assertTrue(seq > previousSeq, "per-shard sequence numbers must be strictly increasing");
             previousSeq = seq;
@@ -575,6 +576,6 @@ class DynamoDbConcurrencyIntegrationTest {
 
         JsonNode stored = service.getItem("Counters", key, region);
         assertNotNull(stored);
-        assertEquals("10", stored.get("cnt").get("N").asText());
+        assertEquals("10", stored.get("cnt").get("N").asString());
     }
 }

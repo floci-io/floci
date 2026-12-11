@@ -1,11 +1,12 @@
 package io.floci.aws.services.ce;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.UsageLine;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -114,8 +115,8 @@ final class GroupAggregator {
             return out;
         }
         for (JsonNode entry : node) {
-            String type = entry.path("Type").asText("DIMENSION");
-            String key = entry.path("Key").asText(null);
+            String type = JsonNodes.asText(entry.path("Type"), "DIMENSION");
+            String key = JsonNodes.asText(entry.path("Key"), null);
             if (key == null || key.isEmpty()) {
                 throw new AwsException("ValidationException",
                         "GroupBy entries must include a Key.", 400);
@@ -129,8 +130,8 @@ final class GroupAggregator {
         Set<String> out = new LinkedHashSet<>();
         if (node.isArray()) {
             for (JsonNode v : node) {
-                if (!v.isNull() && !v.asText().isEmpty()) {
-                    out.add(v.asText());
+                if (!v.isNull() && !JsonNodes.asText(v).isEmpty()) {
+                    out.add(JsonNodes.asText(v));
                 }
             }
         }

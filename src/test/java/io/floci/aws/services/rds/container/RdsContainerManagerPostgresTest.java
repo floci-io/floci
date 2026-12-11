@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.mock;
@@ -46,10 +47,15 @@ class RdsContainerManagerPostgresTest {
     private static final String MASTER_PASSWORD = "secret";
     private static final String DB_NAME = "appdb";
     private static final int PG_PORT = 5432;
+    private static final String WRAPPED = "SELECT prolang <> 12 FROM pg_proc "
+            + "WHERE proname = 'pg_create_logical_replication_slot' AND pronamespace = 'pg_catalog'::regnamespace";
+    private static final String SLOT_REFUSAL = "ERROR:  permission denied to use replication slots";
 
     private DockerClient dockerClient;
     private String sourceContainerId;
     private String targetContainerId;
+    private String slotContainerId;
+    private String extensionContainerId;
 
     @BeforeAll
     void setUp() {
@@ -71,6 +77,8 @@ class RdsContainerManagerPostgresTest {
     void tearDown() {
         removeContainer(sourceContainerId);
         removeContainer(targetContainerId);
+        removeContainer(slotContainerId);
+        removeContainer(extensionContainerId);
         if (dockerClient != null) {
             try {
                 dockerClient.close();
@@ -117,6 +125,141 @@ class RdsContainerManagerPostgresTest {
                 "A dump without the predefined roles should restore with them");
     }
 
+    @Test
+    void slotFunctionsInEveryDatabaseLetAMemberUseLogicalSlotsWhileItMayExecuteThem() throws Exception {
+        slotContainerId = startPostgresContainer("floci-test-pg-slots");
+        waitForPostgresReady(slotContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(slotContainerId, MASTER_USER, DB_NAME, RdsContainerManager.postgresIamRoleInitSql());
+        String oddName = "odd\nname ";
+        execPsql(slotContainerId, MASTER_USER, "postgres", "CREATE DATABASE \"" + oddName + "\"");
+        execPsql(slotContainerId, MASTER_USER, DB_NAME,
+                "REVOKE EXECUTE ON FUNCTION pg_drop_replication_slot(name) FROM PUBLIC");
+
+        String[] install = {"sh", "-c", RdsContainerManager.postgresDatabaseFunctionsScript(), "sh", MASTER_USER};
+        for (int run = 0; run < 2; run++) {
+            ContainerExec.Result result = exec(slotContainerId, install, 60);
+            assertEquals(0, result.exitCode(), result.stderr());
+        }
+        for (String database : List.of("postgres", "template1", DB_NAME, oddName)) {
+            assertEquals("t", queryPsql(slotContainerId, MASTER_USER, database, WRAPPED).trim(), database);
+        }
+
+        execPsql(slotContainerId, MASTER_USER, DB_NAME, "CREATE ROLE member LOGIN;"
+                + "GRANT rds_replication TO member; CREATE ROLE outsider LOGIN;");
+        assertEquals("member_slot", queryPsql(slotContainerId, "member", DB_NAME,
+                "SELECT slot_name FROM pg_create_logical_replication_slot('member_slot', 'test_decoding', true)")
+                .trim());
+        assertRefused("member", "SELECT pg_drop_replication_slot('member_slot')",
+                "ERROR:  permission denied for function pg_drop_replication_slot");
+        assertRefused("member", "SELECT pg_create_physical_replication_slot('member_physical')", SLOT_REFUSAL);
+        assertRefused("outsider", "SELECT pg_create_logical_replication_slot('outsider_slot', 'test_decoding')",
+                SLOT_REFUSAL);
+
+        execPsql(slotContainerId, MASTER_USER, DB_NAME, "REVOKE EXECUTE ON FUNCTION "
+                + "pg_create_logical_replication_slot(name, name, boolean, boolean) FROM PUBLIC");
+        assertRefused("member", "SELECT pg_create_logical_replication_slot('revoked', 'test_decoding')",
+                "ERROR:  permission denied for function pg_create_logical_replication_slot");
+        assertRefused("member",
+                "SELECT floci_member_pg_create_logical_replication_slot('revoked', 'test_decoding')", SLOT_REFUSAL);
+    }
+
+    /**
+     * A member of rds_superuser creates and updates a trusted extension in a database another role owns, holding
+     * CREATE on it for that command only, through an update script that runs ALTER EXTENSION itself, and a dump
+     * of the database leaves the triggers out.
+     */
+    @Test
+    void extensionPrivilegeLetsAnRdsSuperuserMemberCreateATrustedExtensionInADatabaseItDoesNotOwn()
+            throws Exception {
+        extensionContainerId = startPostgresContainer("floci-test-pg-extensions");
+        waitForPostgresReady(extensionContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(extensionContainerId, MASTER_USER, "postgres", "CREATE ROLE rds_superuser; CREATE ROLE member LOGIN;"
+                + "GRANT rds_superuser TO member; CREATE ROLE outsider LOGIN; CREATE ROLE owner_role;"
+                + "CREATE ROLE switched; GRANT rds_superuser TO switched; GRANT switched TO member");
+        execPsql(extensionContainerId, MASTER_USER, "postgres", "CREATE DATABASE owned OWNER owner_role");
+
+        String[] install = {"sh", "-c", RdsContainerManager.postgresDatabaseFunctionsScript(), "sh", MASTER_USER};
+        for (int run = 0; run < 2; run++) {
+            ContainerExec.Result result = exec(extensionContainerId, install, 60);
+            assertEquals(0, result.exitCode(), result.stderr());
+        }
+
+        String privilege = "SELECT has_database_privilege(current_database(), 'CREATE')";
+        assertEquals("f", queryPsql(extensionContainerId, "member", "owned", privilege).trim());
+        execPsql(extensionContainerId, "member", "owned", "CREATE EXTENSION pg_trgm");
+        execPsql(extensionContainerId, "member", "owned", "CREATE EXTENSION cube VERSION '1.2'");
+        execPsql(extensionContainerId, "member", "owned", "ALTER EXTENSION cube UPDATE");
+        assertEquals("cube:member:true|pg_trgm:member:true", queryPsql(extensionContainerId, "member", "owned",
+                "SELECT string_agg(e.extname || ':' || e.extowner::regrole || ':'"
+                        + " || (e.extversion = a.default_version), '|' ORDER BY e.extname)"
+                        + " FROM pg_extension e JOIN pg_available_extensions a"
+                        + " ON a.name = e.extname WHERE e.extname IN ('cube', 'pg_trgm')").trim());
+        assertEquals("f", queryPsql(extensionContainerId, "member", "owned", privilege).trim());
+
+        assertRefused(extensionContainerId, "member", "owned", "CREATE EXTENSION file_fdw",
+                "ERROR:  permission denied to create extension \"file_fdw\"");
+        assertRefused(extensionContainerId, "member", "owned", "CREATE SCHEMA reporting",
+                "ERROR:  permission denied for database owned");
+        assertRefused(extensionContainerId, "outsider", "owned", "CREATE EXTENSION btree_gin",
+                "ERROR:  permission denied to create extension \"btree_gin\"");
+        assertEquals("f", queryPsql(extensionContainerId, "member", "owned", privilege).trim());
+
+        // After SET ROLE the role it names runs the command: PostgreSQL checks its privilege and makes it the owner.
+        execPsql(extensionContainerId, "member", "owned", "SET ROLE switched; CREATE EXTENSION citext");
+        assertEquals("switched|false|false", queryPsql(extensionContainerId, "member", "owned",
+                "SELECT extowner::regrole || '|' || has_database_privilege('switched', current_database(), 'CREATE')"
+                        + " || '|' || has_database_privilege('member', current_database(), 'CREATE')"
+                        + " FROM pg_extension WHERE extname = 'citext'").trim());
+        // A session that holds the grant's lock fails the command after a while instead of stalling it.
+        assertTrue(queryPsql(extensionContainerId, MASTER_USER, "owned", "SELECT array_to_string(proconfig, ',')"
+                + " FROM pg_proc WHERE proname = 'floci_extension_privilege_grant'").contains("lock_timeout=30s"));
+
+        ContainerExec.Result dump = exec(extensionContainerId,
+                new String[]{"pg_dump", "-U", MASTER_USER, "-d", "owned"}, 60);
+        assertEquals(0, dump.exitCode(), dump.stderr());
+        assertTrue(dump.stdout().contains("CREATE EXTENSION IF NOT EXISTS pg_trgm"), dump.stdout());
+        assertFalse(dump.stdout().contains("floci_extension_privilege"), dump.stdout());
+
+        // A second member's CREATE EXTENSION starts while the first one's transaction holds its grant, and goes
+        // ahead once that commits.
+        ContainerExec.Result concurrent = exec(extensionContainerId, new String[]{"sh", "-c", """
+                set -e
+                count() { psql -X -tAq -U admin -d owned -c "SELECT count(*) FROM $1"; }
+                mkfifo /tmp/first
+                psql -X -q -v ON_ERROR_STOP=1 -U member -d owned < /tmp/first > /tmp/first.out 2>&1 &
+                first=$!
+                exec 3> /tmp/first
+                echo "BEGIN; CREATE EXTENSION hstore;" >&3
+                until [ "$(count "pg_stat_activity WHERE usename = 'member' AND state = 'idle in transaction'")" = 1 ]
+                do :; done
+                psql -X -q -v ON_ERROR_STOP=1 -U member -d owned -c "CREATE EXTENSION fuzzystrmatch" \
+                  > /tmp/second.out 2>&1 &
+                second=$!
+                until [ "$(count "pg_stat_activity WHERE wait_event_type = 'Lock'
+                  AND query = 'CREATE EXTENSION fuzzystrmatch'")" = 1 ]; do :; done
+                echo "COMMIT;" >&3
+                exec 3>&-
+                wait "$first" || { cat /tmp/first.out; exit 1; }
+                wait "$second" || { cat /tmp/second.out; exit 1; }
+                """}, 60);
+        assertEquals(0, concurrent.exitCode(), concurrent.stdout() + concurrent.stderr());
+        assertEquals("fuzzystrmatch:member|hstore:member", queryPsql(extensionContainerId, "member", "owned",
+                "SELECT string_agg(extname || ':' || extowner::regrole, '|' ORDER BY extname) FROM pg_extension"
+                        + " WHERE extname IN ('fuzzystrmatch', 'hstore')").trim());
+        assertEquals("f", queryPsql(extensionContainerId, "member", "owned", privilege).trim());
+    }
+
+    private void assertRefused(String user, String sql, String error) {
+        assertRefused(slotContainerId, user, DB_NAME, sql, error);
+    }
+
+    private void assertRefused(String containerId, String user, String database, String sql, String error) {
+        ContainerExec.Result result = exec(containerId,
+                new String[]{"psql", "-v", "ON_ERROR_STOP=1", "-U", user, "-d", database, "-c", sql}, 30);
+        assertEquals(1, result.exitCode(), result.stdout());
+        assertTrue(result.stderr().startsWith(error), result.stderr());
+    }
+
     private String startPostgresContainer(String name) {
         removeContainerByName(name);
 
@@ -132,6 +275,7 @@ class RdsContainerManagerPostgresTest {
                         "POSTGRES_DB=" + DB_NAME,
                         "POSTGRES_HOST_AUTH_METHOD=md5"
                 )
+                .withCmd("postgres", "-c", "wal_level=logical")
                 .exec();
 
         dockerClient.startContainerCmd(container.getId()).exec();

@@ -1,12 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CidrCanonicalizer;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Address;
@@ -23,6 +20,11 @@ import io.floci.aws.services.ec2.model.Tag;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -73,7 +75,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      * Internal, like the other {@code __Floci} attributes.
      */
     static final String IN_PLACE_PRIOR_ATTR = "__FlociEc2NetworkPrior";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final Ec2Service ec2Service;
 
@@ -159,22 +161,22 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         ObjectNode prior;
         try {
             prior = (ObjectNode) MAPPER.readTree(snapshot);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable in-place snapshot on " + resource.getLogicalId(), e);
         }
-        String region = prior.path("region").asText();
-        String entityId = prior.path("entityId").asText();
+        String region = JsonNodes.asText(prior.path("region"));
+        String entityId = JsonNodes.asText(prior.path("entityId"));
         if (prior.has("tags")) {
             Map<String, String> priorTags = new LinkedHashMap<>();
-            prior.get("tags").fields().forEachRemaining(f -> {
+            prior.get("tags").properties().iterator().forEachRemaining(f -> {
                 if (!Ec2Service.isAwsTagKey(f.getKey())) {
-                    priorTags.put(f.getKey(), f.getValue().asText());
+                    priorTags.put(f.getKey(), JsonNodes.asText(f.getValue()));
                 }
             });
             List<Tag> added = new ArrayList<>();
             prior.path("appliedKeys").forEach(key -> {
-                if (!Ec2Service.isAwsTagKey(key.asText()) && !priorTags.containsKey(key.asText())) {
-                    added.add(new Tag(key.asText(), null));
+                if (!Ec2Service.isAwsTagKey(JsonNodes.asText(key)) && !priorTags.containsKey(JsonNodes.asText(key))) {
+                    added.add(new Tag(JsonNodes.asText(key), null));
                 }
             });
             if (!added.isEmpty()) {
@@ -188,12 +190,12 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             JsonNode before = prior.get("natSecondaries");
             List<String> eips = new ArrayList<>();
             List<String> ips = new ArrayList<>();
-            before.path("allocationIds").forEach(id -> eips.add(id.asText()));
-            before.path("privateIps").forEach(ip -> ips.add(ip.asText()));
+            before.path("allocationIds").forEach(id -> eips.add(JsonNodes.asText(id)));
+            before.path("privateIps").forEach(ip -> ips.add(JsonNodes.asText(ip)));
             ec2Service.updateNatGatewaySecondaryAddresses(region, entityId, eips, ips, null);
         }
         if (prior.has("mapPublicIpOnLaunch")) {
-            ec2Service.modifySubnetAttribute(region, entityId, "mapPublicIpOnLaunch", prior.get("mapPublicIpOnLaunch").asText());
+            ec2Service.modifySubnetAttribute(region, entityId, "mapPublicIpOnLaunch", JsonNodes.asText(prior.get("mapPublicIpOnLaunch")));
         }
         if (prior.has("prefixList")) {
             // Putting the entries back is a modification like any other, so the list moves on to a
@@ -201,16 +203,16 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             JsonNode before = prior.get("prefixList");
             List<PrefixListEntry> entries = new ArrayList<>();
             before.path("entries").forEach(entry -> entries.add(
-                    new PrefixListEntry(entry.path("cidr").asText(), entry.path("description").asText(null))));
+                    new PrefixListEntry(JsonNodes.asText(entry.path("cidr")), JsonNodes.asText(entry.path("description"), null))));
             ManagedPrefixList current = ec2Service.describeManagedPrefixLists(region, List.of(entityId), Map.of())
                     .getFirst();
-            ManagedPrefixList restored = modifyPrefixList(region, current, before.path("name").asText(),
-                    before.path("maxEntries").asInt(), EntryChanges.between(current.currentEntries(), entries));
+            ManagedPrefixList restored = modifyPrefixList(region, current, JsonNodes.asText(before.path("name")),
+                    JsonNodes.asInt(before.path("maxEntries"), 0), EntryChanges.between(current.currentEntries(), entries));
             resource.getAttributes().put("Version", Long.toString(restored.getVersion()));
         }
         if (prior.has("route")) {
             ObjectNode target = (ObjectNode) prior.get("route");
-            String routeTableId = target.path("routeTableId").asText();
+            String routeTableId = JsonNodes.asText(target.path("routeTableId"));
             String cidr = text(target, "destinationCidrBlock");
             String ipv6 = text(target, "destinationIpv6CidrBlock");
             String prefixList = text(target, "destinationPrefixListId");
@@ -218,16 +220,19 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             if (egressOnly != null) {
                 CfnDeletes.safeDelete("route", routeTableId, () -> ec2Service.deleteRoute(region, routeTableId, cidr,
                         ipv6, prefixList), "InvalidRoute.NotFound");
-                ec2Service.createRoute(region, routeTableId, cidr, ipv6, prefixList, null, null, egressOnly, null);
+                ec2Service.createRoute(region, routeTableId, cidr, ipv6, prefixList, null, null, egressOnly, null,
+                        null, null, null);
             } else {
                 ec2Service.replaceRoute(region, routeTableId, cidr, ipv6, prefixList,
-                        text(target, "gatewayId"), text(target, "natGatewayId"), text(target, "vpcPeeringConnectionId"));
+                        text(target, "gatewayId"), text(target, "natGatewayId"), text(target, "vpcPeeringConnectionId"),
+                        text(target, "instanceId"), text(target, "networkInterfaceId"), text(target, "transitGatewayId"),
+                        false);
             }
         }
     }
 
     private static String text(ObjectNode node, String field) {
-        return node.hasNonNull(field) ? node.get(field).asText() : null;
+        return node.hasNonNull(field) ? JsonNodes.asText(node.get(field)) : null;
     }
 
     /** The snapshot for this resource, created on first use so the fields of several changes accumulate. */
@@ -238,7 +243,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             node.put("region", ctx.region());
             node.put("entityId", entityId);
             return node;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable in-place snapshot on " + r.getLogicalId(), e);
         }
     }
@@ -318,7 +323,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      */
     private void applyTags(StackResource r, boolean reused, String resourceId, List<Tag> current, JsonNode props, ProvisionContext ctx) {
         boolean declared = props != null && props.has("Tags");
-        if (!declared && !ctx.droppedProperties(props).contains("Tags")) {
+        if (!declared && !ctx.changes(r.getResourceType(), props).dropped().contains("Tags")) {
             return;
         }
         Map<String, String> desired = ctx.resolveTags(props, "Tags");
@@ -516,7 +521,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 () -> undoInPlace(r), () -> {
             applyTags(r, reuse, subnet.getSubnetId(), reuse ? existing.getTags() : List.of(), props, ctx);
             // A flag the previous template declared and this one drops goes back to false, the launch default.
-            String desiredMapPublicIp = mapPublicIpOnLaunch == null && reuse && ctx.droppedProperties(props).contains("MapPublicIpOnLaunch")
+            String desiredMapPublicIp = mapPublicIpOnLaunch == null && reuse && ctx.changes(SUBNET, props).dropped().contains("MapPublicIpOnLaunch")
                     ? "false" : mapPublicIpOnLaunch;
             if (desiredMapPublicIp != null) {
                 if (reuse && ctx.isUpdate() && existing.isMapPublicIpOnLaunch() != Boolean.parseBoolean(desiredMapPublicIp)) {
@@ -590,6 +595,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String natGatewayId = ctx.resolveOptional(props, "NatGatewayId");
         String egressOnlyInternetGatewayId = ctx.resolveOptional(props, "EgressOnlyInternetGatewayId");
         String vpcPeeringConnectionId = ctx.resolveOptional(props, "VpcPeeringConnectionId");
+        String instanceId = ctx.resolveOptional(props, "InstanceId");
+        String networkInterfaceId = ctx.resolveOptional(props, "NetworkInterfaceId");
+        String transitGatewayId = ctx.resolveOptional(props, "TransitGatewayId");
         require(ROUTE, "RouteTableId", routeTableId);
         long destinations = Stream.of(destinationCidr, destinationIpv6Cidr, destinationPrefixListId)
                 .filter(value -> value != null && !value.isBlank()).count();
@@ -611,7 +619,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         Supplier<Void> create = () -> {
             ec2Service.createRoute(ctx.region(), routeTableId, destinationCidr, destinationIpv6Cidr,
                     destinationPrefixListId, gatewayId, natGatewayId, egressOnlyInternetGatewayId,
-                    vpcPeeringConnectionId);
+                    vpcPeeringConnectionId, instanceId, networkInterfaceId, transitGatewayId);
             return null;
         };
         // The table and destination are createOnly: the same pair changes the target in place,
@@ -629,15 +637,22 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             target.put("natGatewayId", current.getNatGatewayId());
             target.put("egressOnlyInternetGatewayId", current.getEgressOnlyInternetGatewayId());
             target.put("vpcPeeringConnectionId", current.getVpcPeeringConnectionId());
+            target.put("instanceId", current.getInstanceId());
+            target.put("networkInterfaceId", current.getNetworkInterfaceId());
+            target.put("transitGatewayId", current.getTransitGatewayId());
             writeInPlacePrior(r, prior);
             CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
                 if (egressOnlyInternetGatewayId != null) {
-                    // ReplaceRoute has no egress-only target; re-creating the route is the same outcome.
+                    // ReplaceRoute has no egress-only target; re-creating the route is the same outcome. The targets
+                    // are checked first, as CreateRoute checks them, so a refused combination leaves the route.
+                    Ec2Service.requireOneTarget(gatewayId, natGatewayId, egressOnlyInternetGatewayId,
+                            vpcPeeringConnectionId, instanceId, networkInterfaceId, transitGatewayId);
                     ec2Service.deleteRoute(ctx.region(), routeTableId, destinationCidr, destinationIpv6Cidr, destinationPrefixListId);
                     create.get();
                 } else {
                     ec2Service.replaceRoute(ctx.region(), routeTableId, destinationCidr, destinationIpv6Cidr,
-                            destinationPrefixListId, gatewayId, natGatewayId, vpcPeeringConnectionId);
+                            destinationPrefixListId, gatewayId, natGatewayId, vpcPeeringConnectionId, instanceId,
+                            networkInterfaceId, transitGatewayId, false);
                 }
             });
         } else {
@@ -891,9 +906,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         }
         List<PrefixListEntry> entries = new ArrayList<>();
         for (JsonNode row : rows) {
-            String cidr = row.path("Cidr").asText(null);
+            String cidr = JsonNodes.asText(row.path("Cidr"), null);
             require(PREFIX_LIST, "Entries.Cidr", cidr);
-            entries.add(new PrefixListEntry(cidr, row.path("Description").asText(null)));
+            entries.add(new PrefixListEntry(cidr, JsonNodes.asText(row.path("Description"), null)));
         }
         return entries;
     }

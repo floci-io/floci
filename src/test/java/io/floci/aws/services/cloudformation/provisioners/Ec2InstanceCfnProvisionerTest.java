@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -14,10 +13,15 @@ import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -60,8 +64,10 @@ class Ec2InstanceCfnProvisionerTest {
     private static final String PROFILE_B = "arn:aws:iam::000000000000:instance-profile/web-v2";
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
-    private final Ec2InstanceCfnProvisioner provisioner = new Ec2InstanceCfnProvisioner(ec2);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final TestTime time = TestTime.create();
+    private final Ec2InstanceCfnProvisioner provisioner =
+            new Ec2InstanceCfnProvisioner(ec2, time::nanoTime, time::sleepAdvancing);
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void launchPublishesTheInstanceAttributes() throws Exception {
@@ -250,8 +256,7 @@ class Ec2InstanceCfnProvisionerTest {
     }
 
     @Test
-    void deleteWaitsUntilTheInstanceIsTerminated() {
-        provisioner.terminatePollMillis = 1L;
+    void deletePollsEveryQuarterSecondUntilTheInstanceIsTerminated() {
         Instance shuttingDown = new Instance();
         shuttingDown.setInstanceId("i-1");
         shuttingDown.setState(InstanceState.shuttingDown());
@@ -268,6 +273,7 @@ class Ec2InstanceCfnProvisionerTest {
         InOrder order = inOrder(ec2);
         order.verify(ec2).terminateInstances("us-east-1", List.of("i-1"));
         order.verify(ec2, times(3)).describeInstances("us-east-1", List.of("i-1"), null);
+        assertEquals(TestTime.DEFAULT_START.plusMillis(500), time.now());
     }
 
     @Test
@@ -279,18 +285,31 @@ class Ec2InstanceCfnProvisionerTest {
     }
 
     @Test
-    void deleteFailsWhenTheInstanceNeverReachesTerminated() {
-        provisioner.terminateTimeoutMillis = 20L;
-        provisioner.terminatePollMillis = 1L;
-        Instance shuttingDown = new Instance();
-        shuttingDown.setInstanceId("i-1");
-        shuttingDown.setState(InstanceState.shuttingDown());
-        when(ec2.describeInstances("us-east-1", List.of("i-1"), null))
-                .thenReturn(List.of(reservationOf(shuttingDown)));
+    void deleteStillSeesAnInstanceThatTerminatesAtTheNinetySecondDeadline() {
+        stubTerminationAt(TestTime.DEFAULT_START.plusSeconds(90));
+
+        assertDoesNotThrow(() -> provisioner.delete(TYPE, "i-1", "us-east-1"));
+        assertEquals(TestTime.DEFAULT_START.plusSeconds(90), time.now());
+    }
+
+    @Test
+    void deleteTimesOutIfTheInstanceIsStillShuttingDownAtTheDeadline() {
+        stubTerminationAt(TestTime.DEFAULT_START.plusSeconds(90).plusNanos(1));
 
         AwsException failure = assertThrows(AwsException.class,
                 () -> provisioner.delete(TYPE, "i-1", "us-east-1"));
-        assertTrue(failure.getMessage().contains("Instance i-1 did not reach terminated"), failure.getMessage());
+        assertEquals("ValidationError", failure.getErrorCode());
+        assertEquals("Instance i-1 did not reach terminated within 90s", failure.getMessage());
+        assertEquals(TestTime.DEFAULT_START.plusSeconds(90), time.now());
+    }
+
+    private void stubTerminationAt(Instant instant) {
+        Instance instance = new Instance();
+        instance.setInstanceId("i-1");
+        when(ec2.describeInstances("us-east-1", List.of("i-1"), null)).thenAnswer(call -> {
+            instance.setState(time.now().isBefore(instant) ? InstanceState.shuttingDown() : InstanceState.terminated());
+            return List.of(reservationOf(instance));
+        });
     }
 
     @Test
@@ -1138,7 +1157,6 @@ class Ec2InstanceCfnProvisionerTest {
         List<Instance> instances = stubLaunches("i-1", "i-2");
         StackResource r = launchRequiringTokensThenReplace(instances.get(0));
         instances.get(1).setState(InstanceState.terminated());
-        provisioner.terminateTimeoutMillis = 20L;
 
         assertTrue(provisioner.rollbackUpdate(r));
 
@@ -1191,7 +1209,6 @@ class Ec2InstanceCfnProvisionerTest {
         assertEquals(declared, declarations(r));
 
         instances.get(1).setState(InstanceState.terminated());
-        provisioner.terminateTimeoutMillis = 20L;
         assertTrue(provisioner.rollbackUpdate(r));
         assertEquals("i-1", r.getPhysicalId());
         assertEquals(declared, declarations(r));
@@ -1441,7 +1458,6 @@ class Ec2InstanceCfnProvisionerTest {
         StackResource committed = launchRequiringTokensThenReplace(instances.get(0));
         assertTrue(committed.getAttributes().containsKey("__FlociPriorDeclarations"));
         instances.get(0).setState(InstanceState.terminated());
-        provisioner.terminateTimeoutMillis = 20L;
         provisioner.completeUpdate(committed);
         assertFalse(committed.getAttributes().containsKey("__FlociPriorDeclarations"));
 
@@ -1726,7 +1742,7 @@ class Ec2InstanceCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         when(engine.omitNoValue(any())).thenAnswer(inv -> inv.getArgument(0));

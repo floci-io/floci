@@ -1,10 +1,8 @@
 package io.floci.aws.services.pipes;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.kafka.KafkaHeaderDto;
 import io.floci.aws.core.common.kafka.KafkaOffsetDto;
@@ -29,8 +27,12 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -72,13 +74,16 @@ import static org.mockito.Mockito.when;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class PipesPollerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String STREAM_ARN =
             "arn:aws:dynamodb:us-east-1:000000000000:table/orders/stream/2026-09-01T00:00:00.000";
     private static final String SHARD_ID = "shardId-0000000001-00000000001";
+    private static final String OTHER_SHARD_ID = "shardId-0000000001-00000000002";
     private static final String DLQ_ARN = "arn:aws:sqs:us-east-1:000000000000:pipe-dlq";
     private static final String BUS_ARN = "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus";
     private static final String ENRICHMENT_ARN = "arn:aws:lambda:us-east-1:000000000000:function:enrich";
+    /** How long a DynamoDB stream keeps a record on AWS. */
+    private static final long STREAM_RETENTION_SECONDS = Duration.ofHours(24).toSeconds();
 
     @Mock private Vertx vertx;
     @Mock private SqsService sqsService;
@@ -89,6 +94,7 @@ class PipesPollerTest {
 
     private FakeStreamReader streams;
     private PipesPoller poller;
+    private final AtomicLong clock = new AtomicLong(1_796_000_000_000L);
 
     @BeforeEach
     void setUp() {
@@ -96,6 +102,7 @@ class PipesPollerTest {
         lenient().when(kafkaConsumerManager.resolveBatchSize(any(), anyInt())).thenReturn(10);
         streams = new FakeStreamReader();
         poller = pollerOver(streams);
+        poller.setClockForTest(clock::get);
     }
 
     private PipesPoller pollerOver(DynamoDbStreamReader streamReader) {
@@ -115,10 +122,15 @@ class PipesPollerTest {
     static class FakeStreamReader implements DynamoDbStreamReader {
 
         final List<Record> shard = new CopyOnWriteArrayList<>();
+        /** A second shard, listed while {@link #listOtherShard} is set. */
+        final List<Record> otherShard = new CopyOnWriteArrayList<>();
+        volatile boolean listOtherShard;
 
         @Override
         public ShardsPage describeStream(Stream stream, String exclusiveStartShardId, Integer limit) {
-            return new ShardsPage(stream, List.of(new Shard(SHARD_ID, null, null, null)), null);
+            return new ShardsPage(stream, listOtherShard
+                    ? List.of(new Shard(SHARD_ID, null, null, null), new Shard(OTHER_SHARD_ID, null, null, null))
+                    : List.of(new Shard(SHARD_ID, null, null, null)), null);
         }
 
         @Override
@@ -129,6 +141,7 @@ class PipesPollerTest {
         @Override
         public RecordsPage getRecords(Cursor cursor, int limit) {
             String after = cursor.token();
+            List<Record> shard = OTHER_SHARD_ID.equals(cursor.shardId()) ? otherShard : this.shard;
             if (!after.isEmpty() && !shard.isEmpty() && after.compareTo(shard.get(0).sequenceNumber()) < 0) {
                 throw new AwsException("TrimmedDataAccessException",
                         "The requested sequence number has been trimmed", 400);
@@ -145,6 +158,33 @@ class PipesPollerTest {
         public CheckpointLifetime checkpointLifetime() {
             return CheckpointLifetime.PROCESS;
         }
+    }
+
+    @Test
+    void stoppingOnePipePreservesTheOtherTimerUntilReset() throws Exception {
+        Pipe stream = dynamoDbPipe("{}");
+        Pipe kafka = selfManagedKafkaPipe();
+        long streamTimer = 11L;
+        long kafkaTimer = 22L;
+        long restartedStreamTimer = 33L;
+        when(vertx.setPeriodic(eq(PipesPoller.POLL_INTERVAL_MS), any()))
+                .thenReturn(streamTimer, kafkaTimer, restartedStreamTimer);
+        poller.startPolling(stream);
+        poller.startPolling(kafka);
+
+        poller.stopPolling(stream);
+        verify(vertx).cancelTimer(streamTimer);
+        verify(vertx, never()).cancelTimer(kafkaTimer);
+        assertFalse(poller.isPolling(stream));
+        assertTrue(poller.isPolling(kafka));
+
+        poller.startPolling(stream);
+        poller.clear();
+        verify(vertx).cancelTimer(kafkaTimer);
+        verify(vertx).cancelTimer(restartedStreamTimer);
+        verify(vertx).cancelTimer(streamTimer);
+        assertFalse(poller.isPolling(stream));
+        assertFalse(poller.isPolling(kafka));
     }
 
     @Test
@@ -173,7 +213,7 @@ class PipesPollerTest {
         JsonNode node = MAPPER.readTree(wrapped);
         assertTrue(node.isArray());
         assertEquals(1, node.size());
-        assertEquals("S1", node.get(0).path("systemId").asText());
+        assertEquals("S1", node.get(0).path("systemId").asString());
     }
 
     @Test
@@ -191,7 +231,7 @@ class PipesPollerTest {
         JsonNode node = MAPPER.readTree(out);
         assertTrue(node.isArray());
         assertEquals(1, node.size());
-        assertEquals("not-json", node.get(0).asText());
+        assertEquals("not-json", node.get(0).asString());
     }
 
     @Test
@@ -215,12 +255,12 @@ class PipesPollerTest {
 
         JsonNode record = deliveredSqsRecord(message);
 
-        assertEquals("27", record.at("/attributes/SequenceNumber").asText());
-        assertEquals("orders", record.at("/attributes/MessageGroupId").asText());
-        assertEquals("order-42", record.at("/attributes/MessageDeduplicationId").asText());
-        assertEquals("fifo-body", record.path("body").asText());
-        assertEquals("aws:sqs", record.path("eventSource").asText());
-        assertEquals("us-east-1", record.path("awsRegion").asText());
+        assertEquals("27", record.at("/attributes/SequenceNumber").asString());
+        assertEquals("orders", record.at("/attributes/MessageGroupId").asString());
+        assertEquals("order-42", record.at("/attributes/MessageDeduplicationId").asString());
+        assertEquals("fifo-body", record.path("body").asString());
+        assertEquals("aws:sqs", record.path("eventSource").asString());
+        assertEquals("us-east-1", record.path("awsRegion").asString());
     }
 
     @Test
@@ -247,9 +287,9 @@ class PipesPollerTest {
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
         verify(targetInvoker, times(2)).invoke(eq(pipe), payload.capture(), eq("us-east-1"));
         assertEquals("1000", MAPPER.readTree(payload.getAllValues().get(0))
-                .at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asText());
+                .at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asString());
         assertEquals("1010", MAPPER.readTree(payload.getAllValues().get(1))
-                .at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asText());
+                .at("/Records/0/attributes/ApproximateFirstReceiveTimestamp").asString());
         assertNull(message.getFirstReceiveTimestamp());
     }
 
@@ -263,8 +303,25 @@ class PipesPollerTest {
 
         JsonNode record = deliveredSqsRecord(message);
 
-        assertEquals("7", record.at("/attributes/ApproximateFirstReceiveTimestamp").asText());
+        assertEquals("7", record.at("/attributes/ApproximateFirstReceiveTimestamp").asString());
         assertEquals(Instant.ofEpochMilli(7), message.getFirstReceiveTimestamp());
+    }
+
+    @Test
+    void pollSqs_aRecordTheTargetRefusesGoesToADeadLetterTopic() throws Exception {
+        String topic = "arn:aws:sns:us-east-1:000000000000:pipe-dlq-topic";
+        Message message = new Message("{\"n\":1}");
+        message.setMessageId("m1");
+        message.setReceiptHandle("rh1");
+        Pipe pipe = sqsDeliveryPipe(message);
+        pipe.setSourceParameters(MAPPER.readTree("{\"SqsQueueParameters\":{\"DeadLetterConfig\":{\"Arn\":\"" + topic + "\"}}}"));
+        doThrow(new RuntimeException("target gone")).when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.pollSqs(pipe, "us-east-1");
+
+        verify(targetInvoker).publishDeadLetter(eq(topic), contains("\"messageId\":\"m1\""), eq("us-east-1"));
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(sqsService).deleteMessage(anyString(), eq("rh1"), eq("us-east-1"));
     }
 
     private Pipe sqsDeliveryPipe(Message message) {
@@ -310,7 +367,7 @@ class PipesPollerTest {
         JsonNode delivered = MAPPER.readTree(payload.getValue());
         assertFalse(delivered.isArray(),
                 "non-Lambda target must receive the raw enrichment response, not a batch array");
-        assertEquals("S1", delivered.path("systemId").asText());
+        assertEquals("S1", delivered.path("systemId").asString());
     }
 
     @Test
@@ -338,7 +395,7 @@ class PipesPollerTest {
         JsonNode delivered = MAPPER.readTree(payload.getValue());
         assertTrue(delivered.isArray(), "Lambda target must receive the batch array shape");
         assertEquals(1, delivered.size());
-        assertEquals("S1", delivered.get(0).path("systemId").asText());
+        assertEquals("S1", delivered.get(0).path("systemId").asString());
     }
 
     @Test
@@ -412,16 +469,16 @@ class PipesPollerTest {
         verify(kafkaConsumerManager).commit(eq(pipe), anyList());
 
         JsonNode delivered = MAPPER.readTree(payloadCaptor.getValue());
-        assertEquals("orders", delivered.path("topic").asText());
+        assertEquals("orders", delivered.path("topic").asString());
         assertTrue(delivered.path("partition").isInt());
-        assertEquals("broker-1:9092", delivered.path("bootstrapServers").asText());
-        assertEquals("Y3VzdG9tZXItMTIz", delivered.path("key").asText());
-        assertEquals("eyJzdGF0dXMiOiJhY3RpdmUiLCJpZCI6Im9yZGVyLTEifQ==", delivered.path("value").asText());
+        assertEquals("broker-1:9092", delivered.path("bootstrapServers").asString());
+        assertEquals("Y3VzdG9tZXItMTIz", delivered.path("key").asString());
+        assertEquals("eyJzdGF0dXMiOiJhY3RpdmUiLCJpZCI6Im9yZGVyLTEifQ==", delivered.path("value").asString());
         assertTrue(delivered.path("headers").get(0).path("traceId").isArray());
         assertEquals(List.of(97, 98, 99, 49, 50, 51),
                 MAPPER.convertValue(delivered.path("headers").get(0).path("traceId"), List.class));
         assertFalse(delivered.has("eventSourceKey"));
-        assertTrue(delivered.path("value").isTextual());
+        assertTrue(delivered.path("value").isString());
     }
 
     @Test
@@ -530,23 +587,134 @@ class PipesPollerTest {
     // ──────────────────────────── DynamoDB Streams ────────────────────────────
 
     @Test
-    void targetFailureWithoutDlqRereadsTheSameDynamoDbRecordsNextPoll() throws Exception {
+    void targetFailureWithoutDlqRereadsTheSameDynamoDbRecords() throws Exception {
         Pipe pipe = dynamoDbPipe("{\"StartingPosition\":\"TRIM_HORIZON\"}");
         streams.shard.add(ddbRecord("001", "active"));
         doThrow(new RuntimeException("target down")).doNothing()
                 .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
 
         poller.startPolling(pipe);
-        poller.pollDynamoDbStreams(pipe, "us-east-1");
-        poller.pollDynamoDbStreams(pipe, "us-east-1");
-        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        pollDynamoDbAfterBackoff(pipe);
+        pollDynamoDbAfterBackoff(pipe);
+        pollDynamoDbAfterBackoff(pipe);
 
         assertEquals(List.of(List.of("001"), List.of("001")), deliveredSequences(pipe));
     }
 
     @Test
     void dynamoDbBatchSentToTheDeadLetterQueueIsCommitted() throws Exception {
-        Pipe pipe = dynamoDbPipe("{\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":0,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        pollDynamoDbAfterBackoff(pipe);
+        streams.shard.add(ddbRecord("002", "active"));
+        pollDynamoDbAfterBackoff(pipe);
+
+        assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe));
+        verify(sqsService, times(2)).sendMessage(contains("pipe-dlq"), anyString(), eq(0), eq("us-east-1"));
+    }
+
+    @Test
+    void aBatchTheDeadLetterQueueRefusesIsDroppedAndTheShardMovesOn() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":0,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        failDeliveriesOf(pipe, "001");
+        doThrow(new RuntimeException("dlq down")).doReturn(null)
+                .when(sqsService).sendMessage(anyString(), anyString(), anyInt(), anyString());
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        streams.shard.add(ddbRecord("002", "active"));
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe),
+                "the refused batch is dropped, as the Lambda event source mapping drops one, and the next record follows");
+        verify(sqsService, times(1)).sendMessage(contains("pipe-dlq"), anyString(), eq(0), eq("us-east-1"));
+    }
+
+    @Test
+    void aRetriedBatchKeepsItsRecordsAndARecordWrittenMeanwhileWaitsBehindIt() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":1,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        failDeliveriesOf(pipe, "001");
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        streams.shard.add(ddbRecord("002", "active"));
+        pollDynamoDbAfterBackoff(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(List.of(List.of("001"), List.of("001"), List.of("002")), deliveredSequences(pipe),
+                "002 neither joins the failing batch nor takes on its retries");
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), eq(0), eq("us-east-1"));
+        verify(sqsService, never()).sendMessage(anyString(), contains("\"002\""), anyInt(), anyString());
+    }
+
+    @Test
+    void onlyTheRecordsOfABatchPastMaximumRecordAgeGoToTheDeadLetterQueue() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"BatchSize\":2,\"MaximumRecordAgeInSeconds\":60,"
+                + "\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        long nowSeconds = clock.get() / 1_000L;
+        streams.shard.add(ddbRecordCreatedAt("001", nowSeconds - 60));
+        streams.shard.add(ddbRecordCreatedAt("002", nowSeconds));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(List.of(List.of("002")), deliveredSequences(pipe));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), eq(0), eq("us-east-1"));
+        verify(sqsService, never()).sendMessage(anyString(), contains("\"002\""), anyInt(), anyString());
+    }
+
+    @Test
+    void aRetrySendsAQueueTargetTheWholeBatchAgainAndTheWholeBatchGoesToTheDeadLetterQueue() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"BatchSize\":2,\"MaximumRetryAttempts\":2,"
+                + "\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        pipe.setTarget("arn:aws:sqs:us-east-1:000000000000:orders-target");
+        streams.shard.add(ddbRecord("001", "active"));
+        streams.shard.add(ddbRecord("002", "active"));
+        refuseQueueDeliveriesOf(pipe, "001");
+
+        poller.startPolling(pipe);
+        for (int poll = 0; poll < 4; poll++) {
+            pollDynamoDbAfterBackoff(pipe);
+        }
+
+        verify(targetInvoker, times(3)).invoke(eq(pipe), contains("\"001\""), eq("us-east-1"));
+        verify(targetInvoker, times(3)).invoke(eq(pipe), contains("\"002\""), eq("us-east-1"));
+        ArgumentCaptor<String> dead = ArgumentCaptor.forClass(String.class);
+        verify(sqsService).sendMessage(contains("pipe-dlq"), dead.capture(), eq(0), eq("us-east-1"));
+        JsonNode batch = MAPPER.readTree(dead.getValue()).path("DDBStreamBatchInfo");
+        assertEquals("001", batch.path("startSequenceNumber").asString());
+        assertEquals("002", batch.path("endSequenceNumber").asString());
+        assertEquals(2, batch.path("batchSize").asInt(), "002, which the target took each time, goes there too");
+    }
+
+    @Test
+    void aFailingBatchWhoseOnlyRecordLeftTheStreamLeavesNoBackoffForTheNextRecord() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":1,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        failDeliveriesOf(pipe, "001");
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        streams.shard.remove(0);
+        pollDynamoDbAfterBackoff(pipe);
+        streams.shard.add(ddbRecord("002", "active"));
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe),
+                "002 is delivered on the poll that reads it, not a poll later");
+    }
+
+    @Test
+    void aFailingBatchWhoseFirstRecordLeftTheStreamStartsItsRetriesAgain() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":1,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
         streams.shard.add(ddbRecord("001", "active"));
         doThrow(new RuntimeException("target down"))
                 .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
@@ -554,26 +722,439 @@ class PipesPollerTest {
         poller.startPolling(pipe);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
         streams.shard.add(ddbRecord("002", "active"));
+        streams.shard.remove(0);
+        pollDynamoDbAfterBackoff(pipe);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
-        assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe));
-        verify(sqsService, times(2)).sendMessage(contains("pipe-dlq"), anyString(), eq(0), eq("us-east-1"));
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe),
+                "002 gets its own first delivery and retry, not the trimmed batch's last one");
     }
 
     @Test
-    void dynamoDbBatchTheDeadLetterQueueRejectsIsRereadNextPoll() throws Exception {
+    void withStreamRetentionOffAFailingBatchLosesItsHeadAt24HoursAndTheRestFollowsAsANewBatch() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"BatchSize\":2,\"MaximumRetryAttempts\":-1,"
+                + "\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        long written = clock.get() / 1_000L;
+        streams.shard.add(ddbRecordCreatedAt("001", written));
+        streams.shard.add(ddbRecordCreatedAt("002", written + 60));
+        failDeliveriesOf(pipe, "001");
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        clock.set((written + STREAM_RETENTION_SECONDS) * 1_000L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        clock.addAndGet(1_000L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(List.of(List.of("001", "002"), List.of("001", "002"), List.of("002")), deliveredSequences(pipe),
+                "001 is retried until it is 24 hours old, then skipped, and 002 follows as a new batch at once");
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    void aRecordAlreadyPastTheStreams24HoursOnTheFirstReadIsNeverDelivered() throws Exception {
         Pipe pipe = dynamoDbPipe("{\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
-        streams.shard.add(ddbRecord("001", "active"));
-        doThrow(new RuntimeException("target down"))
-                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
-        doThrow(new RuntimeException("dlq down"))
-                .when(sqsService).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        long nowSeconds = clock.get() / 1_000L;
+        streams.shard.add(ddbRecordCreatedAt("001", nowSeconds - STREAM_RETENTION_SECONDS - 1));
+        streams.shard.add(ddbRecordCreatedAt("002", nowSeconds));
 
         poller.startPolling(pipe);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
-        assertEquals(List.of(List.of("001"), List.of("001")), deliveredSequences(pipe));
+        assertEquals(List.of(List.of("002")), deliveredSequences(pipe));
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    void aLambdaThrottleCountsAsARetry() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":1,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        doThrow(new AwsException("TooManyRequestsException", "Rate Exceeded.", 429))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        pollDynamoDbAfterBackoff(pipe);
+        pollDynamoDbAfterBackoff(pipe);
+        pollDynamoDbAfterBackoff(pipe);
+
+        assertEquals(2, deliveredSequences(pipe).size());
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("RetryAttemptsExhausted"), eq(0), eq("us-east-1"));
+    }
+
+    @Test
+    void aStreamSourceDeadLetterQueueCanBeAnSnsTopic() throws Exception {
+        String topic = "arn:aws:sns:us-east-1:000000000000:pipe-dlq-topic";
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":0,\"DeadLetterConfig\":{\"Arn\":\"" + topic + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        failDeliveriesOf(pipe, "001");
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        verify(targetInvoker).publishDeadLetter(eq(topic), contains("\"startSequenceNumber\":\"001\""), eq("us-east-1"));
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    void aFilteredBatchWhoseHeadExpiresKeepsItsRetriesForTheRecordsAfterIt() throws Exception {
+        Pipe pipe = dynamoDbPipe("{}");
+        pipe.setSourceParameters(MAPPER.readTree("""
+                {"DynamoDBStreamParameters":{"StartingPosition":"TRIM_HORIZON","BatchSize":4,
+                   "MaximumRetryAttempts":1,"MaximumRecordAgeInSeconds":60,
+                   "DeadLetterConfig":{"Arn":"%s"}},
+                 "FilterCriteria":{"Filters":[
+                   {"Pattern":"{\\"dynamodb\\":{\\"NewImage\\":{\\"status\\":{\\"S\\":[\\"active\\"]}}}}"}]}}"""
+                .formatted(DLQ_ARN)));
+        long nowSeconds = clock.get() / 1_000L;
+        streams.shard.add(ddbRecordCreatedAt("001", nowSeconds - 30));
+        DynamoDbStreamReader.Record inactive = ddbRecord("002", "inactive");
+        ((ObjectNode) inactive.awsRecord().path("dynamodb")).put("ApproximateCreationDateTime", nowSeconds - 30);
+        streams.shard.add(inactive);
+        streams.shard.add(ddbRecordCreatedAt("003", nowSeconds));
+        streams.shard.add(ddbRecordCreatedAt("004", nowSeconds));
+        doAnswer(invocation -> {
+            String body = invocation.getArgument(1);
+            if (body.contains("\"001\"") || body.contains("\"003\"")) {
+                throw new RuntimeException("target down");
+            }
+            return null;
+        }).when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        clock.addAndGet(30_000L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        streams.shard.add(ddbRecordCreatedAt("005", clock.get() / 1_000L));
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(List.of(List.of("001", "003", "004"), List.of("003", "004"), List.of("005")),
+                deliveredSequences(pipe), "the carried batch is retried once, as its limit allows, then 005 follows");
+        ArgumentCaptor<String> dead = ArgumentCaptor.forClass(String.class);
+        verify(sqsService, times(2)).sendMessage(contains("pipe-dlq"), dead.capture(), eq(0), eq("us-east-1"));
+        assertTrue(dead.getAllValues().get(0).contains("\"001\"") && !dead.getAllValues().get(0).contains("\"003\""));
+        assertTrue(dead.getAllValues().get(1).contains("\"003\"") && dead.getAllValues().get(1).contains("\"004\""));
+    }
+
+    @Test
+    void aStoppedAndRestartedPipeRetriesAFailingBatchFromScratch() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":1,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.stopPolling(pipe);
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        pollDynamoDbAfterBackoff(pipe);
+
+        assertEquals(3, deliveredSequences(pipe).size(),
+                "the restart delivers at once, without the backoff, and the record gets a first delivery and a retry again");
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), eq(0), eq("us-east-1"));
+    }
+
+    @Test
+    void aPipeStoppedWhileItsDeliveryFailsRetriesTheBatchFromScratchWhenRestarted() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":1,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        doAnswer(invocation -> {
+            poller.stopPolling(pipe);
+            throw new RuntimeException("target down while the pipe stops");
+        }).doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        assertEquals(2, deliveredSequences(pipe).size(), "the restart delivers at once, without the old backoff");
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        pollDynamoDbAfterBackoff(pipe);
+
+        assertEquals(3, deliveredSequences(pipe).size());
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), eq(0), eq("us-east-1"));
+    }
+
+    @Test
+    void aFailureRecordedAfterTheRestartByAPollThatOutlivedTheStopIsNotKept() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":3}");
+        streams.shard.add(ddbRecord("001", "active"));
+        doAnswer(invocation -> {
+            poller.stopPolling(pipe);
+            poller.startPolling(pipe);
+            throw new RuntimeException("target down while the pipe restarts");
+        }).doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(2, deliveredSequences(pipe).size(), "the restarted pipe delivers at once, without that backoff");
+    }
+
+    @Test
+    void startingAPipeThatIsAlreadyPollingKeepsTheRetriesOfAFailingBatch() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":3}");
+        streams.shard.add(ddbRecord("001", "active"));
+        doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(1, deliveredSequences(pipe).size(),
+                "an UpdatePipe that leaves the pipe RUNNING calls startPolling; the batch still waits out its backoff");
+    }
+
+    @Test
+    void aPollThatRunsOnPastAStopLeavesTheRestartedPipeAFreshRetrySeries() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":3,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.stopPolling(pipe);
+        pollDynamoDbAfterBackoff(pipe);
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(3, deliveredSequences(pipe).size(),
+                "the failure of the poll that ran past the stop leaves no backoff for the restarted pipe");
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    void aFailingBatchStillInTheStreamKeepsItsRetriesWhenOnlyItsCheckpointIsTrimmed() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"BatchSize\":1,\"MaximumRetryAttempts\":3,"
+                + "\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        streams.shard.add(ddbRecord("002", "active"));
+        failDeliveriesOf(pipe, "002");
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        pollDynamoDbAfterBackoff(pipe);
+        streams.shard.remove(0);
+        pollDynamoDbAfterBackoff(pipe);
+        pollDynamoDbAfterBackoff(pipe);
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        pollDynamoDbAfterBackoff(pipe);
+
+        assertEquals(List.of(List.of("001"), List.of("002"), List.of("002"), List.of("002"), List.of("002")),
+                deliveredSequences(pipe), "002 gets its first attempt and 3 retries in all, the trim in between");
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"startSequenceNumber\":\"002\""),
+                eq(0), eq("us-east-1"));
+    }
+
+    @Test
+    void anExpiredRecordWithoutADeadLetterQueueIsDiscardedAndTheNextRecordFollows() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"BatchSize\":1,\"MaximumRecordAgeInSeconds\":60}");
+        long nowSeconds = clock.get() / 1_000L;
+        streams.shard.add(ddbRecordCreatedAt("001", nowSeconds - 60));
+        streams.shard.add(ddbRecordCreatedAt("002", nowSeconds));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(List.of(List.of("002")), deliveredSequences(pipe));
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        verify(targetInvoker, never()).publishDeadLetter(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void anExpiredRecordReachesAnSnsDeadLetterTopicAsRecordAgeExceeded() throws Exception {
+        String topic = "arn:aws:sns:us-east-1:000000000000:pipe-dlq-topic";
+        Pipe pipe = dynamoDbPipe("{\"MaximumRecordAgeInSeconds\":60,\"DeadLetterConfig\":{\"Arn\":\"" + topic + "\"}}");
+        streams.shard.add(ddbRecordCreatedAt("001", clock.get() / 1_000L - 60));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        verify(targetInvoker, never()).invoke(any(), anyString(), anyString());
+        verify(targetInvoker).publishDeadLetter(eq(topic), contains("\"condition\":\"RecordAgeExceeded\""), eq("us-east-1"));
+    }
+
+    @Test
+    void aFailingBatchWhoseCheckpointWasTrimmedStartsAgainAtTheTrimHorizonWithNoRetries() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"BatchSize\":1,\"MaximumRetryAttempts\":1,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        streams.shard.add(ddbRecord("002", "active"));
+        doNothing().doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        streams.shard.clear();
+        streams.shard.add(ddbRecord("003", "active"));
+        pollDynamoDbAfterBackoff(pipe);
+        pollDynamoDbAfterBackoff(pipe);
+        pollDynamoDbAfterBackoff(pipe);
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        pollDynamoDbAfterBackoff(pipe);
+
+        assertEquals(List.of(List.of("001"), List.of("002"), List.of("003"), List.of("003")), deliveredSequences(pipe),
+                "003 gets a first attempt and its own retry, not the trimmed batch's last one");
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"startSequenceNumber\":\"003\""),
+                eq(0), eq("us-east-1"));
+    }
+
+    @Test
+    void aFailingShardWaitsOutItsBackoffWithoutHoldingBackItsSiblingShard() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":3}");
+        streams.listOtherShard = true;
+        streams.shard.add(ddbRecord("001", "active"));
+        failDeliveriesOf(pipe, "001");
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        streams.otherShard.add(ddbRecord("101", "active"));
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(List.of(List.of("001"), List.of("101")), deliveredSequences(pipe),
+                "101 is delivered while 001 waits out its backoff");
+    }
+
+    @Test
+    void aShardTheStreamStopsListingTakesItsFailingBatchsRetriesWithIt() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":3}");
+        streams.listOtherShard = true;
+        streams.otherShard.add(ddbRecord("101", "active"));
+        doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        streams.listOtherShard = false;
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        streams.listOtherShard = true;
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(2, deliveredSequences(pipe).size(), "a shard listed again starts without the old backoff");
+    }
+
+    @Test
+    void aDeadLetterTopicThatRefusesTheMessageDropsTheBatchAndTheShardMovesOn() throws Exception {
+        String topic = "arn:aws:sns:us-east-1:000000000000:pipe-dlq-topic";
+        Pipe pipe = dynamoDbPipe("{\"BatchSize\":1,\"MaximumRetryAttempts\":0,\"DeadLetterConfig\":{\"Arn\":\"" + topic + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        streams.shard.add(ddbRecord("002", "active"));
+        failDeliveriesOf(pipe, "001");
+        doThrow(new RuntimeException("topic gone")).when(targetInvoker).publishDeadLetter(anyString(), anyString(), anyString());
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(List.of(List.of("001"), List.of("002")), deliveredSequences(pipe));
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    void anUpdatedTargetKeepsTheRetriesOfAFailingBatch() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":1,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        pipe.setTarget("arn:aws:lambda:us-east-1:000000000000:function:other-target");
+        pollDynamoDbAfterBackoff(pipe);
+
+        assertEquals(2, deliveredSequences(pipe).size(), "the new target's delivery is the batch's one retry");
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), eq(0), eq("us-east-1"));
+    }
+
+    @Test
+    void theDeadLetterMessageNamesTheBatchInTheShapeAwsSends() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"BatchSize\":2,\"MaximumRetryAttempts\":0,"
+                + "\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        long nowSeconds = clock.get() / 1_000L;
+        streams.shard.add(ddbRecordCreatedAt("001", nowSeconds - 2));
+        streams.shard.add(ddbRecordCreatedAt("002", nowSeconds - 1));
+        clock.addAndGet(166L);
+        failDeliveriesOf(pipe, "001");
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        ArgumentCaptor<String> dead = ArgumentCaptor.forClass(String.class);
+        verify(sqsService).sendMessage(contains("pipe-dlq"), dead.capture(), eq(0), eq("us-east-1"));
+        assertEquals("{\"context\":{\"partnerResourceArn\":\"arn:aws:pipes:us-east-1:000000000000:pipe/orders-stream-pipe\","
+                + "\"condition\":\"RetryAttemptsExhausted\"},\"version\":\"1.0\",\"timestamp\":\"2026-11-30T00:53:20.166Z\","
+                + "\"DDBStreamBatchInfo\":{\"shardId\":\"" + SHARD_ID + "\",\"startSequenceNumber\":\"001\","
+                + "\"endSequenceNumber\":\"002\",\"approximateArrivalOfFirstRecord\":\"2026-11-30T00:53:18Z\","
+                + "\"approximateArrivalOfLastRecord\":\"2026-11-30T00:53:19Z\",\"batchSize\":2,"
+                + "\"streamArn\":\"" + STREAM_ARN + "\"}}", dead.getValue());
+    }
+
+    @Test
+    void aRecordsAgeIsCheckedWhenItsRetryIsDueNotWhileItWaits() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRecordAgeInSeconds\":60,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecordCreatedAt("001", clock.get() / 1_000L - 59));
+        doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        clock.addAndGet(300L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        clock.addAndGet(600L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        clock.addAndGet(600L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        clock.addAndGet(600L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(3, deliveredSequences(pipe).size(), "no delivery once the record expired");
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("RecordAgeExceeded"), eq(0), eq("us-east-1"));
+    }
+
+    @Test
+    void withADeadLetterQueueButNoRetryLimitAFailingBatchIsNeverSentToIt() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        for (int poll = 0; poll < 10; poll++) {
+            pollDynamoDbAfterBackoff(pipe);
+        }
+
+        assertEquals(10, deliveredSequences(pipe).size());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    void aForgottenPipeKeepsNoRetryStateFromBeforeIt() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":3}");
+        streams.shard.add(ddbRecord("001", "active"));
+        doThrow(new RuntimeException("target down")).doNothing()
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.forget(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(List.of(List.of("001"), List.of("001")), deliveredSequences(pipe),
+                "delivered at once, with no backoff carried over");
     }
 
     @Test
@@ -585,11 +1166,135 @@ class PipesPollerTest {
                 .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
 
         poller.startPolling(pipe);
+        pollDynamoDbAfterBackoff(pipe);
+        pollDynamoDbAfterBackoff(pipe);
+        pollDynamoDbAfterBackoff(pipe);
+
+        assertEquals(List.of(List.of("001"), List.of("001"), List.of("002")), deliveredSequences(pipe));
+    }
+
+    @Test
+    void aStreamBatchIsRetriedMaximumRetryAttemptsTimesThenSentToTheDeadLetterQueue() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"BatchSize\":1,\"MaximumRetryAttempts\":3,"
+                + "\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        streams.shard.add(ddbRecord("002", "active"));
+        failDeliveriesOf(pipe, "001");
+
+        poller.startPolling(pipe);
+        for (int poll = 0; poll < 6; poll++) {
+            pollDynamoDbAfterBackoff(pipe);
+        }
+
+        assertEquals(List.of(List.of("001"), List.of("001"), List.of("001"), List.of("001"), List.of("002")),
+                deliveredSequences(pipe), "a first delivery and 3 retries, then the next record");
+        ArgumentCaptor<String> dead = ArgumentCaptor.forClass(String.class);
+        verify(sqsService).sendMessage(contains("pipe-dlq"), dead.capture(), eq(0), eq("us-east-1"));
+        JsonNode message = MAPPER.readTree(dead.getValue());
+        assertEquals("RetryAttemptsExhausted", message.path("context").path("condition").asString());
+        assertEquals("001", message.path("DDBStreamBatchInfo").path("startSequenceNumber").asString());
+    }
+
+    @Test
+    void aFailedStreamBatchIsNotRetriedBeforeItsBackoffEnds() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":3}");
+        streams.shard.add(ddbRecord("001", "active"));
+        doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
+        clock.addAndGet(299L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        assertEquals(1, deliveredSequences(pipe).size(), "the first retry waits 300 ms");
+
+        clock.addAndGet(1L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        clock.addAndGet(599L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        assertEquals(2, deliveredSequences(pipe).size(), "the second retry waits twice as long");
+
+        clock.addAndGet(1L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        assertEquals(3, deliveredSequences(pipe).size());
+    }
+
+    @Test
+    void theRetryBackoffDoublesFrom300MillisecondsUpToAMinute() {
+        assertEquals(List.of(300L, 600L, 1_200L, 38_400L, 60_000L, 60_000L),
+                List.of(PipesPoller.retryBackoffMs(1), PipesPoller.retryBackoffMs(2), PipesPoller.retryBackoffMs(3),
+                        PipesPoller.retryBackoffMs(8), PipesPoller.retryBackoffMs(9), PipesPoller.retryBackoffMs(200)));
+    }
+
+    @Test
+    void retriesThatRunOutWithoutADeadLetterQueueDiscardTheBatch() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"BatchSize\":1,\"MaximumRetryAttempts\":1}");
+        streams.shard.add(ddbRecord("001", "active"));
+        streams.shard.add(ddbRecord("002", "active"));
+        failDeliveriesOf(pipe, "001");
+
+        poller.startPolling(pipe);
+        for (int poll = 0; poll < 4; poll++) {
+            pollDynamoDbAfterBackoff(pipe);
+        }
+
+        assertEquals(List.of(List.of("001"), List.of("001"), List.of("002")), deliveredSequences(pipe));
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    void aRetryLimitOfMinusOneRetriesAFailingBatchWithoutEndAsAnUnsetOneDoes() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRetryAttempts\":-1,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecord("001", "active"));
+        doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        for (int poll = 0; poll < 25; poll++) {
+            pollDynamoDbAfterBackoff(pipe);
+        }
+
+        assertEquals(25, deliveredSequences(pipe).size());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+    }
+
+    @Test
+    void aStreamBatchOlderThanMaximumRecordAgeGoesToTheDeadLetterQueueUndelivered() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"BatchSize\":1,\"MaximumRecordAgeInSeconds\":60,"
+                + "\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        long nowSeconds = clock.get() / 1_000L;
+        streams.shard.add(ddbRecordCreatedAt("001", nowSeconds - 60));
+        streams.shard.add(ddbRecordCreatedAt("002", nowSeconds - 59));
+
+        poller.startPolling(pipe);
         poller.pollDynamoDbStreams(pipe, "us-east-1");
         poller.pollDynamoDbStreams(pipe, "us-east-1");
 
-        assertEquals(List.of(List.of("001"), List.of("001"), List.of("002")), deliveredSequences(pipe));
+        assertEquals(List.of(List.of("002")), deliveredSequences(pipe));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"startSequenceNumber\":\"001\""), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"condition\":\"RecordAgeExceeded\""),
+                eq(0), eq("us-east-1"));
+    }
+
+    @Test
+    void aFailingStreamBatchThatAgesPastMaximumRecordAgeGoesToTheDeadLetterQueue() throws Exception {
+        Pipe pipe = dynamoDbPipe("{\"MaximumRecordAgeInSeconds\":60,"
+                + "\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}");
+        streams.shard.add(ddbRecordCreatedAt("001", clock.get() / 1_000L));
+        doThrow(new RuntimeException("target down"))
+                .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+
+        poller.startPolling(pipe);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        clock.addAndGet(59_000L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), anyString());
+        clock.addAndGet(1_000L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
+
+        assertEquals(2, deliveredSequences(pipe).size(), "an expired batch is not delivered again");
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"001\""), eq(0), eq("us-east-1"));
     }
 
     @Test
@@ -712,7 +1417,7 @@ class PipesPollerTest {
 
         ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
         verify(targetInvoker).invoke(eq(pipe), payload.capture(), eq("us-east-1"));
-        ObjectNode expected = original.deepCopy();
+        ObjectNode expected = (ObjectNode) original.deepCopy();
         expected.put("eventSourceARN", STREAM_ARN);
         ObjectNode event = MAPPER.createObjectNode();
         event.putArray("Records").add(expected);
@@ -815,12 +1520,12 @@ class PipesPollerTest {
         assertTrue(events.isArray(), "the enrichment takes a bare array");
         assertEquals(2, events.size());
         for (JsonNode event : events) {
-            assertEquals("INSERT", event.path("eventName").asText());
-            assertEquals("order-1", event.at("/dynamodb/Keys/pk/S").asText());
-            assertEquals(STREAM_ARN, event.path("eventSourceARN").asText());
+            assertEquals("INSERT", event.path("eventName").asString());
+            assertEquals("order-1", event.at("/dynamodb/Keys/pk/S").asString());
+            assertEquals(STREAM_ARN, event.path("eventSourceARN").asString());
         }
-        assertEquals("001", events.get(0).at("/dynamodb/SequenceNumber").asText());
-        assertEquals("003", events.get(1).at("/dynamodb/SequenceNumber").asText());
+        assertEquals("001", events.get(0).at("/dynamodb/SequenceNumber").asString());
+        assertEquals("003", events.get(1).at("/dynamodb/SequenceNumber").asString());
         assertEquals(List.of("{\"n\":1}"), targetPayloads(pipe));
     }
 
@@ -880,10 +1585,10 @@ class PipesPollerTest {
                 .thenReturn(null);
 
         poller.startPolling(pipe);
-        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        pollDynamoDbAfterBackoff(pipe);
         verify(targetInvoker, never()).invoke(any(), anyString(), anyString());
-        poller.pollDynamoDbStreams(pipe, "us-east-1");
-        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        pollDynamoDbAfterBackoff(pipe);
+        pollDynamoDbAfterBackoff(pipe);
 
         List<String> inputs = enrichmentInputs(pipe);
         assertEquals(2, inputs.size(), "read once more after the error, then committed");
@@ -894,18 +1599,18 @@ class PipesPollerTest {
     void anEnrichmentFunctionErrorSendsTheBatchToTheDeadLetterQueueAndCommits() throws Exception {
         Pipe pipe = enrichedDynamoDbPipe(BUS_ARN);
         pipe.setSourceParameters(MAPPER.readTree(
-                "{\"DynamoDBStreamParameters\":{\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}}"));
+                "{\"DynamoDBStreamParameters\":{\"MaximumRetryAttempts\":0,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}}"));
         streams.shard.add(ddbRecord("001", "active"));
         when(targetInvoker.applyEnrichment(eq(pipe), anyString(), eq("us-east-1")))
                 .thenThrow(new RuntimeException("function error"));
 
         poller.startPolling(pipe);
-        poller.pollDynamoDbStreams(pipe, "us-east-1");
-        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        pollDynamoDbAfterBackoff(pipe);
+        pollDynamoDbAfterBackoff(pipe);
 
         List<String> inputs = enrichmentInputs(pipe);
         assertEquals(1, inputs.size(), "a batch the queue took is committed");
-        verify(sqsService).sendMessage(contains("pipe-dlq"), eq(inputs.get(0)), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"startSequenceNumber\":\"001\""), eq(0), eq("us-east-1"));
         verify(targetInvoker, never()).invoke(any(), anyString(), anyString());
     }
 
@@ -913,18 +1618,18 @@ class PipesPollerTest {
     void anEnrichmentArrayPastTheTargetsBatchLimitFailsTheBatchWithoutInvokingTheTarget() throws Exception {
         Pipe pipe = enrichedDynamoDbPipe(BUS_ARN);
         pipe.setSourceParameters(MAPPER.readTree(
-                "{\"DynamoDBStreamParameters\":{\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}}"));
+                "{\"DynamoDBStreamParameters\":{\"MaximumRetryAttempts\":0,\"DeadLetterConfig\":{\"Arn\":\"" + DLQ_ARN + "\"}}}"));
         streams.shard.add(ddbRecord("001", "active"));
         when(targetInvoker.applyEnrichment(eq(pipe), anyString(), eq("us-east-1"))).thenReturn(elements(11));
 
         poller.startPolling(pipe);
-        poller.pollDynamoDbStreams(pipe, "us-east-1");
-        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        pollDynamoDbAfterBackoff(pipe);
+        pollDynamoDbAfterBackoff(pipe);
 
         verify(targetInvoker, never()).invoke(any(), anyString(), anyString());
         List<String> inputs = enrichmentInputs(pipe);
         assertEquals(1, inputs.size(), "the batch the queue took is committed");
-        verify(sqsService).sendMessage(contains("pipe-dlq"), eq(inputs.get(0)), eq(0), eq("us-east-1"));
+        verify(sqsService).sendMessage(contains("pipe-dlq"), contains("\"startSequenceNumber\":\"001\""), eq(0), eq("us-east-1"));
     }
 
     @Test
@@ -937,11 +1642,17 @@ class PipesPollerTest {
                 .when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
 
         poller.startPolling(pipe);
-        poller.pollDynamoDbStreams(pipe, "us-east-1");
-        poller.pollDynamoDbStreams(pipe, "us-east-1");
+        pollDynamoDbAfterBackoff(pipe);
+        pollDynamoDbAfterBackoff(pipe);
 
         assertEquals(2, enrichmentInputs(pipe).size());
         assertEquals(List.of("{\"n\":1}", "{\"n\":2}", "{\"n\":1}", "{\"n\":2}"), targetPayloads(pipe));
+    }
+
+    /** Polls once the longest backoff between two deliveries of a failing stream batch has passed. */
+    private void pollDynamoDbAfterBackoff(Pipe pipe) {
+        clock.addAndGet(60_000L);
+        poller.pollDynamoDbStreams(pipe, "us-east-1");
     }
 
     private Pipe dynamoDbPipe(String dynamoDbStreamParameters) throws Exception {
@@ -1030,6 +1741,35 @@ class PipesPollerTest {
         return new DynamoDbStreamReader.Record(sequenceNumber, awsRecord);
     }
 
+    /** A record whose {@code ApproximateCreationDateTime} is {@code epochSeconds}. */
+    private static DynamoDbStreamReader.Record ddbRecordCreatedAt(String sequenceNumber, long epochSeconds) {
+        DynamoDbStreamReader.Record record = ddbRecord(sequenceNumber, "active");
+        ((ObjectNode) record.awsRecord().path("dynamodb")).put("ApproximateCreationDateTime", epochSeconds);
+        return record;
+    }
+
+    /** Refuses the one-record payloads a queue target is sent for {@code sequenceNumber}, and takes the rest. */
+    private void refuseQueueDeliveriesOf(Pipe pipe, String sequenceNumber) {
+        doAnswer(invocation -> {
+            if (((String) invocation.getArgument(1)).contains("\"" + sequenceNumber + "\"")) {
+                throw new RuntimeException("target refuses " + sequenceNumber);
+            }
+            return null;
+        }).when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+    }
+
+    /** Fails every delivery whose batch holds the record {@code sequenceNumber}, and lets the others through. */
+    private void failDeliveriesOf(Pipe pipe, String sequenceNumber) {
+        doAnswer(invocation -> {
+            for (JsonNode record : MAPPER.readTree((String) invocation.getArgument(1)).path("Records")) {
+                if (sequenceNumber.equals(record.path("dynamodb").path("SequenceNumber").asString())) {
+                    throw new RuntimeException("target refuses " + sequenceNumber);
+                }
+            }
+            return null;
+        }).when(targetInvoker).invoke(eq(pipe), anyString(), eq("us-east-1"));
+    }
+
     /**
      * A REMOVE record as GetRecords returns it. One that time to live made carries the DynamoDB service
      * identity with the Streams API's capitalised member names, as AWS writes it.
@@ -1054,7 +1794,7 @@ class PipesPollerTest {
         for (String payload : payloads.getAllValues()) {
             List<String> batch = new ArrayList<>();
             for (JsonNode record : MAPPER.readTree(payload).path("Records")) {
-                batch.add(record.path("dynamodb").path("SequenceNumber").asText());
+                batch.add(record.path("dynamodb").path("SequenceNumber").asString());
             }
             batches.add(batch);
         }
@@ -1147,20 +1887,20 @@ class PipesPollerTest {
         List<ObjectNode> nodes = poller.buildKinesisRecordNodes(List.of(kr), pipe, "us-east-1");
         assertEquals(1, nodes.size());
         ObjectNode node = nodes.get(0);
-        assertEquals("aws:kinesis", node.get("eventSource").asText());
-        assertEquals("1.0", node.get("eventVersion").asText());
+        assertEquals("aws:kinesis", node.get("eventSource").asString());
+        assertEquals("1.0", node.get("eventVersion").asString());
         assertEquals("shardId-000000000000:49545115243490985018280067714973144582180062593244413954",
-                node.get("eventID").asText());
-        assertEquals("aws:kinesis:record", node.get("eventName").asText());
-        assertEquals("arn:aws:iam::000000000000:role/pipe-role", node.get("invokeIdentityArn").asText());
-        assertEquals("us-east-1", node.get("awsRegion").asText());
-        assertEquals("arn:aws:kinesis:us-east-1:000000000000:stream/orders", node.get("eventSourceARN").asText());
-        assertEquals("1.0", node.get("kinesisSchemaVersion").asText());
-        assertEquals("partition-1", node.get("partitionKey").asText());
+                node.get("eventID").asString());
+        assertEquals("aws:kinesis:record", node.get("eventName").asString());
+        assertEquals("arn:aws:iam::000000000000:role/pipe-role", node.get("invokeIdentityArn").asString());
+        assertEquals("us-east-1", node.get("awsRegion").asString());
+        assertEquals("arn:aws:kinesis:us-east-1:000000000000:stream/orders", node.get("eventSourceARN").asString());
+        assertEquals("1.0", node.get("kinesisSchemaVersion").asString());
+        assertEquals("partition-1", node.get("partitionKey").asString());
         assertEquals("49545115243490985018280067714973144582180062593244413954",
-                node.get("sequenceNumber").asText());
+                node.get("sequenceNumber").asString());
         assertEquals(Base64.getEncoder().encodeToString("hello".getBytes(StandardCharsets.UTF_8)),
-                node.get("data").asText());
+                node.get("data").asString());
     }
 
 }

@@ -19,7 +19,7 @@ Auto Scaling groups over the Query protocol under the `autoscaling` signing name
 | `RegisterScalableTarget` | Registers or updates a scalable target and returns its ARN |
 | `DescribeScalableTargets` | Lists scalable targets in a namespace, optionally filtered |
 | `DeregisterScalableTarget` | Deregisters a target and deletes its policies and alarms |
-| `PutScheduledAction` | Creates or updates a one-off UTC scheduled action for ECS |
+| `PutScheduledAction` | Creates or updates a scheduled action on any registered target; only ECS `at()` actions execute |
 | `DescribeScheduledActions` | Lists scheduled actions with filters and pagination |
 | `DeleteScheduledAction` | Deletes a scheduled action and cancels its pending occurrence |
 | `PutScalingPolicy` | Creates or updates a scaling policy and its CloudWatch alarms |
@@ -105,7 +105,7 @@ dimensions real AWS attaches to the metric, so a metric you push with
 `cloudwatch:PutMetricData` using those dimensions is what the control loop below
 evaluates against.
 
-## Control loop (ECS only)
+## Control loop (ECS services and EMR instance groups)
 
 A background evaluator (ticking every ~10s) evaluates every CloudWatch alarm with
 metric-math configuration, the two alarms above, and any hand-created alarm behind a
@@ -116,8 +116,10 @@ current period is never counted, matching real CloudWatch). While an alarm is in
 its policy fires on every tick, not only the first transition. A scale-out blocked by
 cooldown on one tick is retried on a later one instead of being dropped. For
 `ScalableDimension=ecs:service:DesiredCount`, Floci calls the ECS `UpdateService` action
-to actually change `desiredCount`, respecting `MinCapacity`/`MaxCapacity` and
-`SuspendedState`.
+to actually change `desiredCount`, and for `elasticmapreduce:instancegroup:InstanceCount`,
+the dimension of the targets an EMR cluster's automatic scaling policies register (see
+[EMR](emr.md)), the EMR `ModifyInstanceGroups` action, both respecting
+`MinCapacity`/`MaxCapacity` and `SuspendedState`.
 
 - `TargetTrackingScaling` computes the new capacity as
   `ceil(current * metricValue / TargetValue)`. `DisableScaleIn` suppresses the scale-in
@@ -125,14 +127,28 @@ to actually change `desiredCount`, respecting `MinCapacity`/`MaxCapacity` and
 - `StepScaling` resolves the matching `StepAdjustment` by comparing
   `metricValue - Threshold` against each step's interval bounds, then applies
   `AdjustmentType` (`ChangeInCapacity`, `PercentChangeInCapacity` with
-  `MinAdjustmentMagnitude`, or `ExactCapacity`).
+  `MinAdjustmentMagnitude`, or `ExactCapacity`). As the user guide has it, "If the
+  metric value is above the breach threshold, the lower bound is inclusive and the upper
+  bound is exclusive. If the metric value is below the breach threshold, the lower bound
+  is exclusive and the upper bound is inclusive"; a value right at the threshold is on the
+  side the alarm's comparison breaches. A `PercentChangeInCapacity` that is not a whole
+  number is rounded as the guide lists: toward zero, except that a change between 0 and 1
+  is 1 and one between 0 and -1 is -1.
 - **Cooldown** (`ScaleInCooldown`/`ScaleOutCooldown` for target tracking, `Cooldown` for
   step scaling) defaults to AWS's documented 300s ECS default when unset, not `0`. Per
-  AWS's own cooldown semantics, a scale-out blocked by cooldown still proceeds immediately
-  if the newly computed capacity is *larger* than what the last scale-out already applied.
+  AWS's own cooldown semantics, a target tracking scale-out blocked by cooldown still
+  proceeds immediately if the newly computed capacity is *larger* than what the last
+  scale-out already applied. For step scaling, "the capacity added by the initiating
+  scale-out activity is calculated as part of the desired capacity for the next scale-out
+  activity": while the cooldown lasts, the step counts from the capacity the scale-out
+  that started it counted from, so the same step again adds nothing and a larger one only
+  the difference, as in the guide's example, where a step of 2 and then one of 3 add 2
+  and then 1.
   Cooldown exists to stop flapping on small repeated moves, not to cap a sustained
   breach's climb toward `MaxCapacity`. Scale-in has no such carve-out and is simply
-  blocked for the full cooldown window, same as AWS.
+  blocked for the full cooldown window, same as AWS. An EMR instance group's policies,
+  one per automatic scaling rule, also wait for the cooldown of whichever rule last
+  resized the group, as [EMR](emr.md) describes; one held back changes nothing.
 - When `TreatMissingData=breaching` reaches `ALARM` with no populated datapoint actually
   breaching (only missing periods pushed it there), the policy still fires: target
   tracking nudges capacity by one unit in the alarm's own direction (the only substitute
@@ -146,14 +162,18 @@ to actually change `desiredCount`, respecting `MinCapacity`/`MaxCapacity` and
   Floci does not synthesize ECS CPU/memory metrics itself, so an operator (or a compat
   test) has to push them to exercise the loop, the same way a real CloudWatch agent
   would against real AWS.
-- Scalable dimensions other than `ecs:service:DesiredCount` (MSK broker storage,
+- Scalable dimensions other than `ecs:service:DesiredCount` and
+  `elasticmapreduce:instancegroup:InstanceCount` (MSK broker storage,
   DynamoDB capacity, Lambda provisioned concurrency, ...) remain stored but inert, as
   described below.
 
-## Scheduled scaling (ECS only)
+## Scheduled scaling
 
-`PutScheduledAction` accepts `at(yyyy-MM-ddTHH:mm:ss)` in UTC for
-`ecs:service:DesiredCount`. A new action requires a schedule and a nonempty
+`PutScheduledAction` validates and stores `at()`, `rate()` and `cron()` schedules, an IANA
+`Timezone`, and `StartTime`/`EndTime` for any registered target. Only `at(yyyy-MM-ddTHH:mm:ss)`
+actions on `ecs:service:DesiredCount` execute; other stored actions are described but never fire.
+
+A new action requires a schedule and a nonempty
 `ScalableTargetAction` with `MinCapacity`, `MaxCapacity`, or both. Updating an action
 preserves omitted whole fields. Supplying `ScalableTargetAction` replaces its configured
 bounds, so a minimum-only update removes any previously configured maximum.
@@ -204,7 +224,10 @@ arn:aws:iam::<account>:role/aws-service-role/<namespace>.application-autoscaling
   evaluates its policies or adjusts its capacity. This matches the existing behavior of
   EC2 Auto Scaling's `PutScalingPolicy` in Floci for those dimensions. The control plane
   is faithful for all dimensions; the control loop is only emulated for ECS.
-- Scheduled scaling supports only one-off UTC schedules for ECS desired count. `Timezone` accepts `UTC` or omission. Recurring schedules, other timezones, `StartTime`, and `EndTime` return `ValidationException`.
+- Scheduled scaling stores `at()`, `rate()` and `cron()` schedules, `Timezone` and
+  `StartTime`/`EndTime` on every dimension, but only `at()` actions on
+  `ecs:service:DesiredCount` fire. Cron and rate expressions are checked by field shape,
+  not by full range or step arithmetic.
 - `PredictiveScalingPolicyConfiguration` is accepted only insofar as `PolicyType` is
   validated; the configuration block is not stored.
 - **The evaluation range's exact width is an approximation.** Alarm evaluation follows

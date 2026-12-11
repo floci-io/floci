@@ -17,8 +17,8 @@ import java.util.function.Consumer;
 /**
  * Runs every {@link ContainerTeardown} implementation, tolerating a failure in one so it
  * doesn't block the others or whatever cleanup the caller runs next. {@code EmulatorLifecycle}
- * (on {@code ShutdownEvent}) and {@code EmulatorInfoController} (on {@code /state/reset} and
- * {@code /state/nuke}) each independently ran this identical loop before this class existed.
+ * (on {@code ShutdownEvent}) and {@code EmulatorInfoController} (on {@code /state/reset}) each
+ * independently ran this identical loop before this class existed.
  */
 public final class ContainerTeardowns {
 

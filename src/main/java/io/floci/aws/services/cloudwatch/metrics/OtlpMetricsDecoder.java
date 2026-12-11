@@ -1,22 +1,24 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.util.JsonFormat;
+import io.floci.aws.core.common.JacksonConfig;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
 
 final class OtlpMetricsDecoder {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
     private static final List<String> METRIC_TYPES = List.of("gauge", "sum", "histogram", "exponentialHistogram");
 
     DynamicMessage decodeJson(byte[] body) throws InvalidProtocolBufferException {
@@ -31,7 +33,7 @@ final class OtlpMetricsDecoder {
             return request.build();
         } catch (InvalidProtocolBufferException e) {
             throw e;
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (JacksonException | IllegalArgumentException e) {
             throw new InvalidProtocolBufferException(e);
         }
     }
@@ -57,8 +59,8 @@ final class OtlpMetricsDecoder {
 
     private void convertHexField(ObjectNode exemplar, String field) {
         JsonNode value = exemplar.get(field);
-        if (value != null && value.isTextual()) {
-            byte[] decoded = HexFormat.of().parseHex(value.textValue());
+        if (value != null && value.isString()) {
+            byte[] decoded = HexFormat.of().parseHex(value.stringValue(null));
             exemplar.put(field, Base64.getEncoder().encodeToString(decoded));
         }
     }

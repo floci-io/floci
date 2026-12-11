@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kinesisanalytics.container.FlinkContainerManager;
 import io.floci.aws.services.kinesisanalytics.model.ApplicationStatus;
@@ -13,6 +12,7 @@ import io.floci.aws.services.kinesisanalytics.model.FlinkApplication;
 import io.floci.aws.services.kinesisanalytics.model.Snapshot;
 import io.floci.aws.services.kinesisanalytics.model.SnapshotStatus;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -737,7 +737,7 @@ class KinesisAnalyticsV2ServiceTest {
     }
 
     @Test
-    void readinessPollerPersistsFlinkJobIdAssignedBeforeReachingRunning() throws InterruptedException {
+    void readinessPollerPersistsFlinkJobIdAssignedBeforeReachingRunning() {
         // Regression test: advanceToRunning can assign flinkJobId on a tick where the Flink job has
         // been submitted but hasn't reached RUNNING yet (it returns false in that case). That
         // intermediate state must still be persisted — not just the final RUNNING transition — since
@@ -774,18 +774,65 @@ class KinesisAnalyticsV2ServiceTest {
         app.setApplicationStatus(ApplicationStatus.STARTING);
         Mockito.clearInvocations(store); // ignore createApplication's own put()
 
-        try {
-            // @PostConstruct isn't wired by a plain `new` in this unit test; start the poller manually.
-            realMode.init();
-            // The poller's first tick fires ~1s after scheduling; give it margin.
-            Thread.sleep(1500);
+        realMode.pollReadiness();
 
-            Mockito.verify(store, Mockito.atLeastOnce())
-                    .putForAccount(Mockito.eq("000000000000"), Mockito.eq("us-east-1/demo"), Mockito.any());
-            assertEquals("job-1", realMode.describeApplication("demo").getFlinkJobId());
-        } finally {
-            realMode.shutdown();
-        }
+        Mockito.verify(store).putForAccount("000000000000", "us-east-1/demo", app);
+        assertEquals("job-1", app.getFlinkJobId());
+        assertEquals(ApplicationStatus.STARTING, app.getApplicationStatus());
+    }
+
+    @Test
+    void readinessPollerWritesOnceWhenAnExistingJobBecomesRunning() {
+        String account = "000000000000";
+        String key = "us-east-1/demo";
+        FlinkApplication app = storedApplication("demo", account, "us-east-1", ApplicationStatus.STARTING);
+        AccountAwareStorageBackend<FlinkApplication> store = Mockito.spy(AccountAwareStorageBackend.inMemory(account));
+        store.putForAccount(account, key, app);
+        Mockito.clearInvocations(store);
+
+        FlinkContainerManager manager = Mockito.mock(FlinkContainerManager.class);
+        when(manager.advanceToRunning(app)).thenReturn(false, true);
+        KinesisAnalyticsV2Service realMode = buildService(false, manager, store);
+
+        realMode.pollReadiness();
+        assertEquals(ApplicationStatus.STARTING, app.getApplicationStatus());
+        Mockito.verify(store, Mockito.never()).putForAccount(Mockito.anyString(), Mockito.anyString(), Mockito.any());
+
+        realMode.pollReadiness();
+        assertEquals(ApplicationStatus.RUNNING, app.getApplicationStatus());
+        Mockito.verify(store).putForAccount(account, key, app);
+
+        realMode.pollReadiness();
+        Mockito.verify(manager, Mockito.times(2)).advanceToRunning(app);
+        Mockito.verify(store).putForAccount(account, key, app);
+    }
+
+    @Test
+    void readinessPollRetriesAStartingApplicationAfterAProbeThrows() {
+        String account = "000000000000";
+        FlinkApplication retrying = storedApplication("retrying", account, "us-east-1", ApplicationStatus.STARTING);
+        FlinkApplication healthy = storedApplication("healthy", account, "us-east-1", ApplicationStatus.STARTING);
+        AccountAwareStorageBackend<FlinkApplication> store = Mockito.spy(AccountAwareStorageBackend.inMemory(account));
+        store.putForAccount(account, "us-east-1/retrying", retrying);
+        store.putForAccount(account, "us-east-1/healthy", healthy);
+        // Put the failing probe first. The current poller catches its exception around the whole scan.
+        Mockito.doReturn(List.of(retrying, healthy)).when(store).scanAllAccounts();
+        FlinkContainerManager manager = Mockito.mock(FlinkContainerManager.class);
+        when(manager.advanceToRunning(retrying))
+                .thenThrow(new IllegalStateException("readiness probe failed"))
+                .thenReturn(true);
+        when(manager.advanceToRunning(healthy)).thenReturn(true);
+        KinesisAnalyticsV2Service realMode = buildService(false, manager, store);
+
+        realMode.pollReadiness();
+        assertEquals(ApplicationStatus.STARTING, realMode.describeApplication("retrying").getApplicationStatus());
+        Mockito.verify(manager).advanceToRunning(retrying);
+
+        realMode.pollReadiness();
+        assertEquals(ApplicationStatus.RUNNING, realMode.describeApplication("retrying").getApplicationStatus());
+        assertEquals(ApplicationStatus.RUNNING, realMode.describeApplication("healthy").getApplicationStatus());
+        Mockito.verify(manager, Mockito.times(2)).advanceToRunning(retrying);
+        Mockito.verify(manager).advanceToRunning(healthy);
     }
 
     /**

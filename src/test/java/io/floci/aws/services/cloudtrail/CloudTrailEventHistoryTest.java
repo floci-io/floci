@@ -1,8 +1,9 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -15,7 +16,7 @@ class CloudTrailEventHistoryTest {
     private static final String ACCOUNT = "111122223333";
     private static final String REGION = "us-east-1";
     private static final Instant NOW = Instant.parse("2026-11-21T12:00:00Z");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final CloudTrailEventHistory history = new CloudTrailEventHistory();
 
@@ -38,8 +39,8 @@ class CloudTrailEventHistoryTest {
         List<CloudTrailEventHistory.HistoryEvent> events = history.lookup(ACCOUNT, REGION, null, null, null, NOW);
 
         assertEquals(10_000, events.size());
-        assertEquals("event-10000", events.getFirst().record().path("eventName").asText());
-        assertEquals("event-1", events.getLast().record().path("eventName").asText());
+        assertEquals("event-10000", events.getFirst().record().path("eventName").asString());
+        assertEquals("event-1", events.getLast().record().path("eventName").asString());
     }
 
     @Test
@@ -58,6 +59,6 @@ class CloudTrailEventHistoryTest {
     }
 
     private static List<String> names(List<CloudTrailEventHistory.HistoryEvent> events) {
-        return events.stream().map(event -> event.record().path("eventName").asText()).toList();
+        return events.stream().map(event -> event.record().path("eventName").asString()).toList();
     }
 }

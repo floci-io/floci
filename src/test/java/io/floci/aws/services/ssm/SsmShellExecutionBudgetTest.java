@@ -1,8 +1,6 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ssm.model.Command;
 import io.floci.aws.testing.InMemoryStorageFactory;
@@ -10,6 +8,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -25,7 +26,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class SsmShellExecutionBudgetTest {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @ParameterizedTest
     @CsvSource({"0,3600", "5,5", "1,1", "172800,172800"})
@@ -94,7 +95,7 @@ class SsmShellExecutionBudgetTest {
             JsonNode payload = mapper.readTree((String) messages.getFirst().get("Payload"));
             assertAll("fallback retains the effective budget without changing the document default",
                     () -> assertEquals("3600", payload.at("/DocumentContent/parameters/executionTimeout/default")
-                            .asText()),
+                            .asString()),
                     () -> assertEquals(30L + expected, Duration.between(
                             command.getRequestedDateTime(), command.getExpiresAfter()).toSeconds()),
                     () -> {
@@ -105,7 +106,7 @@ class SsmShellExecutionBudgetTest {
                     () -> {
                         if (supplied != 0) {
                             assertEquals(Integer.toString(supplied),
-                                    payload.at("/Parameters/executionTimeout/0").asText());
+                                    payload.at("/Parameters/executionTimeout/0").asString());
                         }
                     });
         } finally {
@@ -132,7 +133,7 @@ class SsmShellExecutionBudgetTest {
             assertEquals(timeout, Duration.between(command.getRequestedDateTime(), command.getExpiresAfter())
                     .toSeconds());
             assertEquals(Integer.toString(timeout),
-                    payload.at("/DocumentContent/parameters/executionTimeout/default").asText());
+                    payload.at("/DocumentContent/parameters/executionTimeout/default").asString());
             verifyNoInteractions(executor);
         } finally {
             service.stop();
@@ -155,8 +156,8 @@ class SsmShellExecutionBudgetTest {
                     service.getMessages("i-budget", "other", 30).getFirst().get("Payload"));
             assertEquals(30, Duration.between(command.getRequestedDateTime(), command.getExpiresAfter())
                     .toSeconds());
-            assertEquals("30", payload.at("/DocumentContent/parameters/executionTimeout/default").asText());
-            assertEquals("5", payload.at("/Parameters/executionTimeout/0").asText());
+            assertEquals("30", payload.at("/DocumentContent/parameters/executionTimeout/default").asString());
+            assertEquals("5", payload.at("/Parameters/executionTimeout/0").asString());
         } finally {
             service.stop();
         }

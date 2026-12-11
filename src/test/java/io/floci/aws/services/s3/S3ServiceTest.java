@@ -1,13 +1,9 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.HybridStorage;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -22,6 +18,8 @@ import io.floci.aws.services.s3.model.ObjectAttributeName;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.WebsiteConfiguration;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,6 +29,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -216,7 +217,9 @@ class S3ServiceTest {
         assertEquals(List.of("awslambda-eu-west-1-tasks"),
                 s3Service.listBuckets().stream().map(Bucket::getName).toList());
 
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         Bucket restored = mapper.readValue(mapper.writeValueAsBytes(internal), Bucket.class);
         assertTrue(restored.isServiceOwned());
         assertFalse(mapper.readValue("{\"name\":\"legacy-customer\"}", Bucket.class).isServiceOwned());
@@ -510,7 +513,7 @@ class S3ServiceTest {
             bucketStore.put(name, new Bucket(name));
         }
 
-        PaginatedResult<Bucket> page = service.listBuckets(null, null);
+        PaginatedResult<Bucket> page = service.listBuckets(null, null, null, null);
 
         assertEquals(10001, page.items().size());
         assertNull(page.nextToken());
@@ -596,8 +599,8 @@ class S3ServiceTest {
                 "application/octet-stream", null);
 
         S3Object latest = objectStore.get("versioned-leak-bucket/big.bin").orElseThrow();
-        S3Object versioned = objectStore.get("versioned-leak-bucket/big.bin#v#" + put.getVersionId())
-                .orElseThrow();
+        S3Object versioned = objectStore.get(
+                S3Service.versionedKey("versioned-leak-bucket", "big.bin", put.getVersionId())).orElseThrow();
         assertNull(latest.getData(),
                 "Latest S3Object cached in objectStore must not retain byte[] after disk persistence");
         assertNull(versioned.getData(),
@@ -1075,9 +1078,9 @@ class S3ServiceTest {
         service.deleteObject("test-bucket", "k.txt", older.getVersionId());
 
         JsonNode record = onlyRecordedS3Event(lambdaInvoker);
-        assertEquals("ObjectRemoved:Delete", record.path("eventName").asText());
-        assertEquals("k.txt", record.path("s3").path("object").path("key").asText());
-        assertEquals(older.getVersionId(), record.path("s3").path("object").path("versionId").asText());
+        assertEquals("ObjectRemoved:Delete", record.path("eventName").asString());
+        assertEquals("k.txt", record.path("s3").path("object").path("key").asString());
+        assertEquals(older.getVersionId(), record.path("s3").path("object").path("versionId").asString());
     }
 
     @Test
@@ -1090,8 +1093,8 @@ class S3ServiceTest {
         service.deleteObject("test-bucket", "k.txt", marker.getVersionId());
 
         JsonNode record = onlyRecordedS3Event(lambdaInvoker);
-        assertEquals("ObjectRemoved:Delete", record.path("eventName").asText());
-        assertEquals(marker.getVersionId(), record.path("s3").path("object").path("versionId").asText());
+        assertEquals("ObjectRemoved:Delete", record.path("eventName").asString());
+        assertEquals(marker.getVersionId(), record.path("s3").path("object").path("versionId").asString());
     }
 
     @Test
@@ -1103,7 +1106,7 @@ class S3ServiceTest {
         service.deleteObject("test-bucket", "k.txt");
 
         JsonNode record = onlyRecordedS3Event(lambdaInvoker);
-        assertEquals("ObjectRemoved:DeleteMarkerCreated", record.path("eventName").asText());
+        assertEquals("ObjectRemoved:DeleteMarkerCreated", record.path("eventName").asString());
         assertTrue(record.path("s3").path("object").path("versionId").isMissingNode());
     }
 
@@ -1127,9 +1130,9 @@ class S3ServiceTest {
                 "text/plain", null);
 
         JsonNode record = onlyRecordedS3Event(lambdaInvoker);
-        assertEquals("my+folder/a%2Bb%3Dc+%281%29.txt", record.path("s3").path("object").path("key").asText());
+        assertEquals("my+folder/a%2Bb%3Dc+%281%29.txt", record.path("s3").path("object").path("key").asString());
         assertEquals("my folder/a+b=c (1).txt", URLDecoder.decode(
-                record.path("s3").path("object").path("key").asText(), StandardCharsets.UTF_8));
+                record.path("s3").path("object").path("key").asString(), StandardCharsets.UTF_8));
     }
 
     @Test
@@ -1138,9 +1141,9 @@ class S3ServiceTest {
         S3Service service = bucketNotifyingOnCreation(lambdaInvoker, "notif-s3-sequencer");
 
         service.putObject("test-bucket", "k.txt", "v1".getBytes(StandardCharsets.UTF_8), "text/plain", null);
-        String first = onlyRecordedS3Event(lambdaInvoker).path("s3").path("object").path("sequencer").asText();
+        String first = onlyRecordedS3Event(lambdaInvoker).path("s3").path("object").path("sequencer").asString();
         service.putObject("test-bucket", "k.txt", "v2".getBytes(StandardCharsets.UTF_8), "text/plain", null);
-        String second = onlyRecordedS3Event(lambdaInvoker).path("s3").path("object").path("sequencer").asText();
+        String second = onlyRecordedS3Event(lambdaInvoker).path("s3").path("object").path("sequencer").asString();
 
         assertTrue(first.matches("[0-9A-F]{18}"), first);
         assertTrue(second.matches("[0-9A-F]{18}"), second);
@@ -1157,7 +1160,7 @@ class S3ServiceTest {
 
         assertNotNull(stored.getEventSequencer());
         assertEquals(stored.getEventSequencer(),
-                onlyRecordedS3Event(lambdaInvoker).path("s3").path("object").path("sequencer").asText());
+                onlyRecordedS3Event(lambdaInvoker).path("s3").path("object").path("sequencer").asString());
     }
 
     @Test
@@ -1168,7 +1171,7 @@ class S3ServiceTest {
         S3Object stored = service.putObject("test-bucket", "k.txt", "v1".getBytes(StandardCharsets.UTF_8),
                 "text/plain", null);
         service.deleteObject("test-bucket", "k.txt", stored.getVersionId());
-        String removed = onlyRecordedS3Event(lambdaInvoker).path("s3").path("object").path("sequencer").asText();
+        String removed = onlyRecordedS3Event(lambdaInvoker).path("s3").path("object").path("sequencer").asString();
 
         assertTrue(removed.compareTo(stored.getEventSequencer()) > 0,
                 stored.getEventSequencer() + " then " + removed);
@@ -1184,9 +1187,9 @@ class S3ServiceTest {
                 "text/plain", null);
         service.putObjectAnnotation("test-bucket", "k.txt", "note", null,
                 "{}".getBytes(StandardCharsets.UTF_8), null, null);
-        String put = onlyRecordedS3Event(lambdaInvoker).path("s3").path("object").path("sequencer").asText();
+        String put = onlyRecordedS3Event(lambdaInvoker).path("s3").path("object").path("sequencer").asString();
         service.deleteObjectAnnotation("test-bucket", "k.txt", "note", null, null, false);
-        String deleted = onlyRecordedS3Event(lambdaInvoker).path("s3").path("object").path("sequencer").asText();
+        String deleted = onlyRecordedS3Event(lambdaInvoker).path("s3").path("object").path("sequencer").asString();
 
         assertTrue(put.compareTo(stored.getEventSequencer()) > 0, stored.getEventSequencer() + " then " + put);
         assertTrue(deleted.compareTo(put) > 0, put + " then " + deleted);
@@ -1200,12 +1203,12 @@ class S3ServiceTest {
                 "payload".getBytes(StandardCharsets.UTF_8), "text/plain", null);
 
         JsonNode event = onlyRecordedS3Event(invoker);
-        assertFalse(event.path("responseElements").path("x-amz-id-2").asText().isBlank());
-        assertFalse(event.path("responseElements").path("x-amz-request-id").asText().isBlank());
+        assertFalse(event.path("responseElements").path("x-amz-id-2").asString().isBlank());
+        assertFalse(event.path("responseElements").path("x-amz-request-id").asString().isBlank());
         assertEquals("000000000000", event.path("s3").path("bucket")
-                .path("ownerIdentity").path("principalId").asText());
-        assertEquals("lambda-notif", event.path("s3").path("configurationId").asText());
-        assertEquals("original/a+b%2Bc.txt", event.path("s3").path("object").path("key").asText());
+                .path("ownerIdentity").path("principalId").asString());
+        assertEquals("lambda-notif", event.path("s3").path("configurationId").asString());
+        assertEquals("original/a+b%2Bc.txt", event.path("s3").path("object").path("key").asString());
         assertEquals(7, event.path("s3").path("object").path("size").asInt());
     }
 
@@ -1223,15 +1226,15 @@ class S3ServiceTest {
         S3Object stored = service.putObject("test-bucket", "original.txt", new byte[]{1}, "text/plain", null);
 
         assertEquals(2, invoker.payloads.size());
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         assertEquals("lambda-notif", mapper.readTree(invoker.payloads.get(0))
-                .path("Records").get(0).path("s3").path("configurationId").asText());
+                .path("Records").get(0).path("s3").path("configurationId").asString());
         assertEquals("second-rule", mapper.readTree(invoker.payloads.get(1))
-                .path("Records").get(0).path("s3").path("configurationId").asText());
+                .path("Records").get(0).path("s3").path("configurationId").asString());
         JsonNode first = mapper.readTree(invoker.payloads.get(0)).path("Records").get(0);
         JsonNode second = mapper.readTree(invoker.payloads.get(1)).path("Records").get(0);
-        assertFalse(first.path("s3").path("object").path("versionId").asText().isBlank());
-        assertEquals(stored.getVersionId(), first.path("s3").path("object").path("versionId").asText());
+        assertFalse(first.path("s3").path("object").path("versionId").asString().isBlank());
+        assertEquals(stored.getVersionId(), first.path("s3").path("object").path("versionId").asString());
         assertEquals(first.path("eventTime"), second.path("eventTime"));
         assertEquals(first.path("responseElements"), second.path("responseElements"));
         assertEquals(first.path("s3").path("object"), second.path("s3").path("object"));
@@ -1251,7 +1254,7 @@ class S3ServiceTest {
 
         service.putObject("test-bucket", "original.txt", new byte[]{1}, "text/plain", null);
 
-        assertEquals("emulator", onlyRecordedS3Event(invoker).path("s3").path("configurationId").asText());
+        assertEquals("emulator", onlyRecordedS3Event(invoker).path("s3").path("configurationId").asString());
     }
 
     private S3Service bucketNotifyingOnCreation(RecordingLambdaInvoker lambdaInvoker, String dataDir) {
@@ -1289,7 +1292,7 @@ class S3ServiceTest {
 
     private static JsonNode onlyRecordedS3Event(RecordingLambdaInvoker lambdaInvoker) throws IOException {
         assertNotNull(lambdaInvoker.payload, "no S3 event reached the notification target");
-        JsonNode records = new ObjectMapper().readTree(lambdaInvoker.payload).path("Records");
+        JsonNode records = JacksonConfig.jsonMapper().readTree(lambdaInvoker.payload).path("Records");
         assertEquals(1, records.size());
         return records.get(0);
     }
@@ -1624,7 +1627,9 @@ class S3ServiceTest {
 
     @Test
     void analyticsAndInventoryConfigurationsSurviveAJacksonRoundTrip() throws Exception {
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         Bucket bucket = new Bucket("persisted-configs");
         bucket.setAnalyticsConfigurations(new LinkedHashMap<>(Map.of("a", "<Id>a</Id>")));
         bucket.setInventoryConfigurations(new LinkedHashMap<>(Map.of("i", "<Id>i</Id>")));
@@ -1638,7 +1643,9 @@ class S3ServiceTest {
     void metricsConfigurationsSurviveAJacksonRoundTrip() throws Exception {
         // Bucket records are persisted as JSON, so the configurations have to come back after a
         // restart, and a record written before the field existed has to still load.
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         Bucket bucket = new Bucket("persisted");
         bucket.setMetricsConfigurations(new LinkedHashMap<>(
                 Map.of("EntireBucket", "<Id>EntireBucket</Id>")));
@@ -1900,7 +1907,9 @@ class S3ServiceTest {
     void intelligentTieringConfigurationsSurviveAJacksonRoundTrip() throws Exception {
         // Bucket records are persisted as JSON, so the configurations have to come back after a
         // restart, and a record written before the field existed has to still load.
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         Bucket bucket = new Bucket("persisted");
         bucket.setIntelligentTieringConfigurations(new LinkedHashMap<>(
                 Map.of("EntireBucket", "<Id>EntireBucket</Id>")));

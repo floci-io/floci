@@ -1,8 +1,8 @@
 package io.floci.aws.services.appsync.graphql.resolver;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.appsync.model.Resolver;
 import jakarta.inject.Inject;
@@ -14,6 +14,9 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -57,7 +60,7 @@ public class ResolverCallbackResource {
 
     @POST
     @Consumes(MediaType.APPLICATION_JSON)
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response resolve(@HeaderParam("Authorization") String authorization, String body) {
         Optional<ResolverCallbackSessions.Session> session = sessions.find(bearerToken(authorization));
         if (session.isEmpty()) {
@@ -92,7 +95,7 @@ public class ResolverCallbackResource {
     }
 
     private Map<String, Object> answer(ResolverCallbackSessions.Session session, JsonNode node) {
-        String id = node.path("id").asText();
+        String id = JsonNodes.asText(node.path("id"));
         ResolverInvocation invocation = invocationFrom(session, node);
         Resolver resolver;
         try {
@@ -114,8 +117,8 @@ public class ResolverCallbackResource {
     private ResolverInvocation invocationFrom(ResolverCallbackSessions.Session session, JsonNode node) {
         return new ResolverInvocation(
                 session.apiId(),
-                node.path("typeName").asText(),
-                node.path("fieldName").asText(),
+                JsonNodes.asText(node.path("typeName")),
+                JsonNodes.asText(node.path("fieldName")),
                 asMap(node.get("arguments")),
                 asPlain(node.get("source")),
                 asList(node.get("path")),
@@ -173,7 +176,7 @@ public class ResolverCallbackResource {
     private List<String> asStrings(JsonNode node) {
         List<String> values = new ArrayList<>();
         if (node != null && node.isArray()) {
-            node.forEach(entry -> values.add(entry.asText()));
+            node.forEach(entry -> values.add(JsonNodes.asText(entry)));
         }
         return values;
     }
@@ -184,7 +187,7 @@ public class ResolverCallbackResource {
         }
         try {
             return objectMapper.convertValue(node, Object.class);
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             LOG.debugv(e, "Unreadable value in a resolver callback invocation");
             return null;
         }

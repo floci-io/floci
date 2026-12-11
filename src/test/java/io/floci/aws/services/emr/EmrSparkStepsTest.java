@@ -1,6 +1,6 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrStep;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -28,13 +29,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EmrSparkStepsTest {
 
+    private static final EmrQueryEngine TRINO = EmrTrino.ENGINE;
+
     // A cluster's Applications, as RunJobFlow stores them, in a case of their own.
     private static final String HIVE_AND_SPARK = "[{\"Name\": \"Spark\"}, {\"Name\": \"hive\"}]";
     private static final String RELEASE = "emr-7.5.0";
     // The pig.properties lines Floci gives every Pig after its exectype, ahead of the cluster's.
     private static final String FLOCIS_PIG_LINES = "mapreduce.job.working.dir = /user/${user.name}";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @Test
     void aCommandRunnerSparkSubmitStepRunsLocallyWithoutItsMasterOrDeployMode() {
@@ -237,6 +240,34 @@ class EmrSparkStepsTest {
     }
 
     @Test
+    void aClusterInstallsLivyWhereItsApplicationsNameItOnANumberedRelease() {
+        assertTrue(EmrSparkSteps.installsLivy(RELEASE, "[{\"Name\": \"Spark\"}, {\"Name\": \"Livy\"}]",
+                objectMapper));
+        assertTrue(EmrSparkSteps.installsLivy(RELEASE, "[{\"Name\": \"livy\"}]", objectMapper));
+        assertFalse(EmrSparkSteps.installsLivy(RELEASE, "[{\"Name\": \"Spark\"}]", objectMapper));
+        // The AWS runtime for Apache Spark, whose Spark's Scala Floci's Livy does not run on.
+        assertFalse(EmrSparkSteps.installsLivy("emr-spark-8.2.0", "[{\"Name\": \"Livy\"}]", objectMapper));
+    }
+
+    @Test
+    void livysConfEnvAndLog4jAreTheClustersLivyClassifications() {
+        String configurations = """
+                [{"Classification": "livy-conf", "Properties": {"livy.server.session.timeout": "2h"}},
+                 {"Classification": "livy-env", "Configurations": [{"Classification": "export",
+                  "Properties": {"LIVY_SERVER_JAVA_OPTS": "-Xmx1g"}}]},
+                 {"Classification": "livy-log4j", "Properties": {"log4j.rootCategory": "DEBUG, console"}},
+                 {"Classification": "spark-defaults", "Properties": {"spark.executor.memory": "1g"}}]""";
+
+        assertEquals(Map.of("livy.server.session.timeout", "2h"),
+                EmrSparkSteps.livyConf(configurations, objectMapper));
+        assertEquals(Map.of("LIVY_SERVER_JAVA_OPTS", "-Xmx1g"),
+                EmrSparkSteps.livyEnvironment(configurations, objectMapper));
+        assertEquals(Map.of("log4j.rootCategory", "DEBUG, console"),
+                EmrSparkSteps.livyLog4j(configurations, objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.livyConf(null, objectMapper));
+    }
+
+    @Test
     void aClusterInstallsTrinoWhereItsApplicationsNameItOnANumberedRelease() {
         assertTrue(EmrSparkSteps.installsTrino(RELEASE, "[{\"Name\": \"Trino\"}]", objectMapper));
         assertTrue(EmrSparkSteps.installsTrino(RELEASE, "[{\"Name\": \"Spark\"}, {\"Name\": \"trino\"}]",
@@ -279,15 +310,17 @@ class EmrSparkStepsTest {
                   "Configurations": [{"Classification": "export", "Properties": {"HADOOP_HEAPSIZE": "2048"}}]}]
                 """;
 
-        assertEquals(Map.of("node.environment", "production"), EmrSparkSteps.trinoNode(configurations, objectMapper));
-        assertEquals(Map.of("io.trino", "DEBUG"), EmrSparkSteps.trinoLog(configurations, objectMapper));
-        // "If any classification ends in env, use the export sub-classification."
-        assertEquals(Map.of("DB_PASSWORD", "s3cret"), EmrSparkSteps.trinoEnvironment(configurations, objectMapper));
-        assertEquals(Map.of(), EmrSparkSteps.trinoEnvironment(null, objectMapper));
-        // An exchange manager only where the cluster names one, one with no properties at EMR's defaults.
-        assertNull(EmrSparkSteps.trinoExchangeManager(configurations, objectMapper));
-        assertEquals(Map.of(), EmrSparkSteps.trinoExchangeManager("[{\"Classification\": \"trino-exchange-manager\"}]",
+        assertEquals(Map.of("node.environment", "production"), EmrSparkSteps.engineNode(TRINO, configurations,
                 objectMapper));
+        assertEquals(Map.of("io.trino", "DEBUG"), EmrSparkSteps.engineLog(TRINO, configurations, objectMapper));
+        // "If any classification ends in env, use the export sub-classification."
+        assertEquals(Map.of("DB_PASSWORD", "s3cret"), EmrSparkSteps.engineEnvironment(TRINO, configurations,
+                objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.engineEnvironment(TRINO, null, objectMapper));
+        // An exchange manager only where the cluster names one, one with no properties at EMR's defaults.
+        assertNull(EmrSparkSteps.engineExchangeManager(TRINO, configurations, objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.engineExchangeManager(TRINO,
+                "[{\"Classification\": \"trino-exchange-manager\"}]", objectMapper));
     }
 
     @Test
@@ -304,8 +337,8 @@ class EmrSparkStepsTest {
         assertEquals(Map.of("password-authenticator.name", "ldap", "ldap.url",
                 "ldaps://ip-xxx-xxx-xxx-xxx.ec2.internal:636", "ldap.user-bind-pattern",
                 "uid=${USER},ou=admins,dc=ec2,dc=internal"),
-                EmrSparkSteps.trinoPasswordAuthenticator(configurations, objectMapper));
-        assertEquals(Map.of(), EmrSparkSteps.trinoPasswordAuthenticator("[]", objectMapper));
+                EmrSparkSteps.enginePasswordAuthenticator(TRINO, configurations, objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.enginePasswordAuthenticator(TRINO, "[]", objectMapper));
     }
 
     @Test
@@ -322,15 +355,16 @@ class EmrSparkStepsTest {
                  {"Classification": "trino-config", "Properties": {"http-server.http.port": "8890"}}]
                 """;
 
-        Map<String, Map<String, String>> connectors = EmrSparkSteps.trinoConnectors(configurations, objectMapper);
+        Map<String, Map<String, String>> connectors = EmrSparkSteps.engineConnectors(TRINO, configurations,
+                objectMapper);
 
         assertEquals(List.of("hive", "iceberg", "tpch"), List.copyOf(connectors.keySet()));
         assertEquals(Map.of("hive.metastore", "glue", "hive.metastore.glue.catalogid", "444455556666"),
                 connectors.get("hive"));
         assertEquals(Map.of(), connectors.get("tpch"));
-        assertEquals(Map.of("http-server.http.port", "8890"), EmrSparkSteps.trinoConfig(configurations,
+        assertEquals(Map.of("http-server.http.port", "8890"), EmrSparkSteps.engineConfig(TRINO, configurations,
                 objectMapper));
-        assertEquals(Map.of(), EmrSparkSteps.trinoConnectors(null, objectMapper));
+        assertEquals(Map.of(), EmrSparkSteps.engineConnectors(TRINO, null, objectMapper));
     }
 
     @Test
@@ -351,6 +385,62 @@ class EmrSparkStepsTest {
                 "tez.am.resource.memory.mb = 1536", "pig.exec.reducers.max = 8"),
                 variables.get("FLOCI_PIG_PROPERTIES"));
         assertEquals(Set.of("FLOCI_PIG_PROPERTIES"), variables.keySet());
+    }
+
+    @Test
+    void aClustersFlinkClassificationsReachItsFlinkConfiguration() {
+        String configurations = """
+                [{"Classification": "flink-conf", "Properties": {"taskmanager.numberOfTaskSlots": "2",
+                   "parallelism.default": "4"}},
+                 {"Classification": "flink-log4j", "Properties": {"rootLogger.level": "DEBUG"}},
+                 {"Classification": "flink-log4j-session", "Properties": {"logger.yarn.level": "WARN"}},
+                 {"Classification": "flink-log4j-cli", "Properties": {"rootLogger.level": "ERROR"}},
+                 {"Classification": "pig-properties", "Properties": {"pig.exec.reducers.max": "8"}}]""";
+
+        Map<String, String> variables = EmrSparkSteps.flinkEnvironment(configurations, objectMapper);
+
+        // That the image has Flink, then flink-conf.yaml's "key: value" lines, and each Log4j file's properties.
+        assertEquals("1", variables.get("FLOCI_FLINK"));
+        assertEquals("taskmanager.numberOfTaskSlots: 2\nparallelism.default: 4", variables.get("FLOCI_FLINK_CONF"));
+        assertEquals("rootLogger.level = DEBUG", variables.get("FLOCI_FLINK_LOG4J"));
+        assertEquals("logger.yarn.level = WARN", variables.get("FLOCI_FLINK_LOG4J_SESSION"));
+        assertEquals("rootLogger.level = ERROR", variables.get("FLOCI_FLINK_LOG4J_CLI"));
+        assertEquals(Map.of("FLOCI_FLINK", "1"), EmrSparkSteps.flinkEnvironment(null, objectMapper));
+    }
+
+    @Test
+    void aFlinkStepIsOneRunningEmrsFlinkOrItsYarnSession() {
+        assertTrue(EmrSparkSteps.runsFlink(step("command-runner.jar", null, "flink", "run", "-m", "yarn-cluster")));
+        assertTrue(EmrSparkSteps.runsFlink(step("command-runner.jar", null, "flink-yarn-session", "-d")));
+        assertTrue(EmrSparkSteps.runsFlink(step("command-runner.jar", null, "/usr/bin/flink", "list")));
+        assertFalse(EmrSparkSteps.runsFlink(step("command-runner.jar", null, "spark-submit", "app.py")));
+        assertFalse(EmrSparkSteps.runsFlink(step("script-runner.jar", null, "s3://bucket/flink")));
+        assertFalse(EmrSparkSteps.runsFlink(step("command-runner.jar", null)));
+    }
+
+    @Test
+    void aSqoopStepIsOneRunningEmrsSqoop() {
+        assertTrue(EmrSparkSteps.runsSqoop(step("command-runner.jar", null, "sqoop", "import", "--table", "t")));
+        assertTrue(EmrSparkSteps.runsSqoop(step("command-runner.jar", null, "/usr/bin/sqoop", "version")));
+        assertTrue(EmrSparkSteps.runsSqoop(step("command-runner.jar", null, "/usr/lib/sqoop/bin/sqoop", "version")));
+        // A Sqoop of the step's own, as a bootstrap action may install one.
+        assertFalse(EmrSparkSteps.runsSqoop(step("command-runner.jar", null, "/opt/sqoop/bin/sqoop", "version")));
+        assertFalse(EmrSparkSteps.runsSqoop(step("command-runner.jar", null, "sqoop-import", "--table", "t")));
+        assertFalse(EmrSparkSteps.runsSqoop(step("script-runner.jar", null, "s3://bucket/sqoop")));
+        assertFalse(EmrSparkSteps.runsSqoop(step("command-runner.jar", null)));
+    }
+
+    @Test
+    void aClusterInstallsSqoopWhereItsApplicationsNameItOnAReleaseThatHasIt() {
+        String sqoop = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Sqoop\"}]";
+        assertTrue(EmrSparkSteps.installsSqoop("emr-7.4.0", sqoop, objectMapper));
+        assertTrue(EmrSparkSteps.installsSqoop("emr-5.36.2", "[{\"Name\": \"sqoop\"}]", objectMapper));
+        // "The last release to include Apache Sqoop was Amazon EMR Release 7.4.", a release Floci does not list too.
+        assertTrue(EmrSparkSteps.installsSqoop("emr-6.99.0", sqoop, objectMapper));
+        assertFalse(EmrSparkSteps.installsSqoop("emr-7.5.0", sqoop, objectMapper));
+        assertFalse(EmrSparkSteps.installsSqoop("emr-7.99.0", sqoop, objectMapper));
+        assertFalse(EmrSparkSteps.installsSqoop("emr-spark-8.1.0", sqoop, objectMapper));
+        assertFalse(EmrSparkSteps.installsSqoop("emr-7.4.0", "[{\"Name\": \"Hadoop\"}]", objectMapper));
     }
 
     @Test

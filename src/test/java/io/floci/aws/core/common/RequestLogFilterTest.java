@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RequestLogFilter.Body;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -39,7 +38,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @ResourceLock(ParallelLocks.PORTS)
 class RequestLogFilterTest {
 
-    private final RequestLogFilter filter = new RequestLogFilter(new ObjectMapper(), () -> null);
+    private final RequestLogFilter filter = new RequestLogFilter(JacksonConfig.jsonMapper(), () -> null);
 
     // ---- bodies ----
 
@@ -149,6 +148,33 @@ class RequestLogFilterTest {
         assertThat(value(logged, "X-Amz-Expires"), equalTo("300"));
     }
 
+    @Test
+    void oauthSecretsAreRedactedFromTheQueryString() {
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.add("client_secret", "client-secret");
+        params.add("refresh_token", "refresh-token");
+        params.add("access_token", "access-token");
+        params.add("id_token", "id-token");
+        params.add("token", "revoked-token");
+        params.add("client_id", "client-id");
+
+        List<Map<String, String>> logged = RequestLogFilter.queryStringList(params);
+
+        for (String secret : List.of("client_secret", "refresh_token", "access_token", "id_token", "token")) {
+            assertThat(value(logged, secret), equalTo(RequestLogFilter.REDACTED));
+        }
+        assertThat(value(logged, "client_id"), equalTo("client-id"));
+    }
+
+    @Test
+    void oauthSecretsAreRedactedInUrl() {
+        String redacted = RequestLogFilter.redactUrl(
+            "http://localhost:4566/cognito-idp/oauth2/token?grant_type=refresh_token&refresh_token=refresh-token&token=revoked");
+
+        assertThat(redacted, not(containsString("refresh-token")));
+        assertThat(redacted, not(containsString("revoked")));
+        assertThat(redacted, containsString("grant_type=refresh_token"));
+    }
     @Test
     void presignedSecretsAreRedactedInUrl() {
         String url = "http://localhost:4566/bucket/key"

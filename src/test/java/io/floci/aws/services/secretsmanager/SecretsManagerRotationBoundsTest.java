@@ -1,19 +1,20 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
-import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -28,58 +29,41 @@ class SecretsManagerRotationBoundsTest {
     @Test
     void rotationThreadCountDoesNotScaleWithConcurrentRotations() throws Exception {
         LambdaService mockLambda = Mockito.mock(LambdaService.class);
-        AtomicInteger concurrentInvocations = new AtomicInteger();
-        AtomicInteger peakConcurrentInvocations = new AtomicInteger();
+        int poolSize = SecretsManagerService.ROTATION_EXECUTOR_POOL_SIZE;
+        int secretCount = poolSize + 1;
+        Set<Thread> rotationWorkers = ConcurrentHashMap.newKeySet();
+        CountDownLatch poolOccupied = new CountDownLatch(poolSize);
         CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch invocationsReturned = new CountDownLatch(secretCount);
 
         Mockito.when(mockLambda.invoke(Mockito.anyString(), Mockito.anyString(),
                         Mockito.any(byte[].class), Mockito.any()))
                 .thenAnswer(invocation -> {
-                    int inFlight = concurrentInvocations.incrementAndGet();
-                    peakConcurrentInvocations.updateAndGet(peak -> Math.max(peak, inFlight));
-                    try {
-                        release.await(10, TimeUnit.SECONDS);
-                    } finally {
-                        concurrentInvocations.decrementAndGet();
-                    }
+                    rotationWorkers.add(Thread.currentThread());
+                    poolOccupied.countDown();
+                    release.await();
                     InvokeResult ok = new InvokeResult();
                     ok.setStatusCode(200);
+                    invocationsReturned.countDown();
                     return ok;
                 });
 
         SecretsManagerService svc = new SecretsManagerService(new InMemoryStorage<String, Secret>(), 30,
-                new RegionResolver(REGION, "000000000000"), mockLambda, new ObjectMapper());
-
-        int secretCount = 300;
-        for (int i = 0; i < secretCount; i++) {
-            String name = "thread-bound-" + i;
-            svc.createSecret(name, "v1", null, null, null, null, REGION);
-            svc.rotateSecret(name, null, LAMBDA_ARN, null, true, REGION);
-        }
-
-        // Let the pool ramp up to its cap and stay there; a run of unchanged readings means every
-        // task that is ever going to start running concurrently already has.
-        long deadline = System.currentTimeMillis() + 5000;
-        int lastSeen = -1;
-        int stableReadings = 0;
-        while (System.currentTimeMillis() < deadline && stableReadings < 5) {
-            int now = peakConcurrentInvocations.get();
-            if (now == lastSeen) {
-                stableReadings++;
-            } else {
-                stableReadings = 0;
-                lastSeen = now;
+                new RegionResolver(REGION, "000000000000"), mockLambda, JacksonConfig.jsonMapper());
+        try {
+            for (int i = 0; i < secretCount; i++) {
+                String name = "thread-bound-" + i;
+                svc.createSecret(name, "v1", null, null, null, null, REGION);
+                // A configuration check makes one testSecret call per submission on the rotation pool.
+                svc.rotateSecret(name, null, LAMBDA_ARN, null, false, REGION);
             }
-            Thread.sleep(20);
+            assertTrue(poolOccupied.await(10, TimeUnit.SECONDS), "Rotation workers did not fill the pool");
+        } finally {
+            release.countDown();
+            svc.shutdown();
         }
 
-        release.countDown();
-        svc.shutdown();
-
-        int peak = peakConcurrentInvocations.get();
-        assertTrue(peak <= SecretsManagerService.ROTATION_EXECUTOR_POOL_SIZE,
-                "rotation ran " + peak + " secrets concurrently out of " + secretCount
-                        + " submitted; the rotation executor must be bounded by its pool size of "
-                        + SecretsManagerService.ROTATION_EXECUTOR_POOL_SIZE + ", not one thread per secret");
+        assertTrue(invocationsReturned.await(10, TimeUnit.SECONDS), "Some rotation calls never ran");
+        assertEquals(poolSize, rotationWorkers.size(), "The extra rotation must reuse a worker");
     }
 }

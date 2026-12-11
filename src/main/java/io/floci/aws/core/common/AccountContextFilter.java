@@ -267,7 +267,7 @@ public class AccountContextFilter implements ContainerRequestFilter {
                 contentType = ctx.getHeaderString("Content-Type");
             }
             ctx.abortWith(CborErrorResponses.of(new AwsException("InvalidSignatureException", message, 400),
-                    CborErrorResponses.mediaTypeFor(contentType)));
+                    CborErrorResponses.mediaTypeFor(contentType), ProtocolClaim.serviceOf(ctx)));
             return;
         }
         if (protocol == WireProtocol.AWS_QUERY || isFormEncoded(ResteasyRequests.mediaType(ctx))) {
@@ -289,7 +289,13 @@ public class AccountContextFilter implements ContainerRequestFilter {
     private void rejectClosedAccount(ContainerRequestContext ctx, String signingName) {
         LOG.debugv("Refusing request from closed account {0}: {1} {2}",
                 requestContext.getAccountId(), ctx.getMethod(), ctx.getUriInfo().getPath());
-        String credentialScope = signingName == null ? null : catalog().canonicalCredentialScope(signingName);
+        String credentialScope = null;
+        if (signingName != null) {
+            // S3 answers in its own vocabulary whichever of its signing names the request carries, though s3express
+            // is an IAM namespace of its own.
+            credentialScope = S3_SIGNING_NAMES.contains(signingName) ? "s3"
+                    : catalog().canonicalCredentialScope(signingName);
+        }
         ctx.abortWith(IamEnforcementFilter.unrecognizedClientResponse(credentialScope, ctx));
     }
 

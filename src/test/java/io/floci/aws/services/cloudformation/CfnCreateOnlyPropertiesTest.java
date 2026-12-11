@@ -1,9 +1,10 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -42,7 +43,7 @@ class CfnCreateOnlyPropertiesTest {
 
     @Test
     void healthCheckEndpointTypeChangesRequireReplacement() throws IOException {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode previous = mapper.readTree("""
                 {"HealthCheckConfig":{"EndpointType":"first","Port":80}}
                 """);
@@ -203,7 +204,7 @@ class CfnCreateOnlyPropertiesTest {
         assertEquals(Set.of("ConfigurationSetName", "EventDestination/Name"),
                 CfnCreateOnlyProperties.replacementPointers(type));
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode previous = mapper.readTree("""
                 {"ConfigurationSetName":"set","EventDestination":{"Name":"old","Enabled":true}}
                 """);
@@ -220,9 +221,36 @@ class CfnCreateOnlyPropertiesTest {
 
         try (InputStream in = getClass().getClassLoader()
                 .getResourceAsStream("cloudformation/conditional-create-only-properties.json")) {
-            assertEquals(Map.of(type, Set.of("EventDestination/Name")),
+            assertEquals(Map.of(type, Set.of("EventDestination/Name"),
+                            "AWS::RDS::DBCluster", Set.of("AvailabilityZones")),
                     mapper.readValue(in, new TypeReference<Map<String, Set<String>>>() {}));
         }
+    }
+
+    @Test
+    void dbClusterAvailabilityZonesUseConditionalReplacementMetadataInOrder() throws IOException {
+        String type = "AWS::RDS::DBCluster";
+        assertFalse(CfnCreateOnlyProperties.isCreateOnly(type, "AvailabilityZones"));
+        assertTrue(CfnCreateOnlyProperties.replacementPointers(type).contains("AvailabilityZones"));
+        assertFalse(CfnCreateOnlyProperties.replacementPointers(type).contains("MasterUsername"));
+
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        JsonNode previous = mapper.readTree("""
+                {"Engine":"aurora-postgresql","AvailabilityZones":["us-east-1a","us-east-1b"]}
+                """);
+        JsonNode reordered = mapper.readTree("""
+                {"Engine":"aurora-postgresql","AvailabilityZones":["us-east-1b","us-east-1a"]}
+                """);
+        JsonNode removed = mapper.readTree("""
+                {"Engine":"aurora-postgresql"}
+                """);
+        JsonNode renamedUser = mapper.readTree("""
+                {"Engine":"aurora-postgresql","AvailabilityZones":["us-east-1a","us-east-1b"],
+                 "MasterUsername":"other"}
+                """);
+        assertTrue(CfnCreateOnlyProperties.createOnlyValueChanged(type, previous, reordered));
+        assertTrue(CfnCreateOnlyProperties.createOnlyValueChanged(type, previous, removed));
+        assertFalse(CfnCreateOnlyProperties.createOnlyValueChanged(type, previous, renamedUser));
     }
 
     /**
@@ -235,7 +263,7 @@ class CfnCreateOnlyPropertiesTest {
         Map<String, Set<String>> entries;
         try (InputStream in = getClass().getClassLoader()
                 .getResourceAsStream("cloudformation/create-only-properties.json")) {
-            entries = new ObjectMapper().readValue(in, new TypeReference<Map<String, Set<String>>>() {});
+            entries = JacksonConfig.jsonMapper().readValue(in, new TypeReference<Map<String, Set<String>>>() {});
         }
         Set<String> missing = new TreeSet<>();
         for (String line : Files.readAllLines(INVENTORY)) {

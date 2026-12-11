@@ -1,13 +1,14 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Locale;
 import java.util.UUID;
@@ -29,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** SMS and email message MFA after a password, over the JSON 1.1 wire protocol. */
 @QuarkusTest
 class CognitoMessageMfaIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String PASSWORD = "Perm1234!";
     private static final String SMS_CONFIG = """
             "SmsMfaConfiguration":{"SmsAuthenticationMessage":"Your MFA code is {####}"}""";
@@ -47,7 +48,7 @@ class CognitoMessageMfaIntegrationTest {
         String configuration = "default".equals(setting) ? ""
                 : ",\"UsernameConfiguration\":{\"CaseSensitive\":" + setting + "}";
         String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"MfaCasePool\"" + configuration + "}")
-                .path("UserPool").path("Id").asText();
+                .path("UserPool").path("Id").asString();
         try {
             cognitoJson("SetUserPoolMfaConfig", """
                     {"UserPoolId":"%s","MfaConfiguration":"ON",%s}
@@ -56,12 +57,12 @@ class CognitoMessageMfaIntegrationTest {
             User user = createUser(poolId);
             User variant = new User(user.username().toUpperCase(Locale.ROOT), user.phone(), user.email());
             JsonNode challenge = passwordLogin(clientId, "false".equals(setting) ? variant : user);
-            assertEquals("SMS_MFA", challenge.path("ChallengeName").asText());
+            assertEquals("SMS_MFA", challenge.path("ChallengeName").asString());
             String code = CognitoCodes.sixDigitCode(latestSms(user.phone()));
             cognitoAction("RespondToAuthChallenge", """
                     {"ClientId":"%s","ChallengeName":"SMS_MFA","Session":"%s",
                      "ChallengeResponses":{"SMS_MFA_CODE":"%s"}}
-                    """.formatted(clientId, challenge.path("Session").asText(), code))
+                    """.formatted(clientId, challenge.path("Session").asString(), code))
                     .then().statusCode(400).body("__type", equalTo("NotAuthorizedException"));
             cognitoAction("RespondToAuthChallenge", respond(clientId, "SMS_MFA", challenge,
                     new User("other", user.phone(), user.email()), "SMS_MFA_CODE", code))
@@ -73,7 +74,7 @@ class CognitoMessageMfaIntegrationTest {
             }
             JsonNode result = cognitoJson("RespondToAuthChallenge", respond(clientId, "SMS_MFA", challenge,
                     "false".equals(setting) ? variant : user, "SMS_MFA_CODE", code));
-            assertFalse(result.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+            assertFalse(result.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
         } finally {
             cognitoAction("DeleteUserPool", "{\"UserPoolId\":\"" + poolId + "\"}").then().statusCode(200);
         }
@@ -84,7 +85,7 @@ class CognitoMessageMfaIntegrationTest {
         String poolId = createPool("OPTIONAL", SMS_CONFIG);
         String clientId = createClient(poolId);
         User user = createUser(poolId);
-        String accessToken = passwordLogin(clientId, user).path("AuthenticationResult").path("AccessToken").asText();
+        String accessToken = passwordLogin(clientId, user).path("AuthenticationResult").path("AccessToken").asString();
         assertFalse(accessToken.isEmpty(), "MFA is optional and not turned on yet");
 
         cognitoAction("SetUserMFAPreference", """
@@ -98,9 +99,9 @@ class CognitoMessageMfaIntegrationTest {
                 .body("$", not(hasKey("PreferredMfaSetting")));
 
         JsonNode challenge = passwordLogin(clientId, user);
-        assertEquals("SMS_MFA", challenge.path("ChallengeName").asText());
-        assertEquals("SMS", challenge.path("ChallengeParameters").path("CODE_DELIVERY_DELIVERY_MEDIUM").asText());
-        assertTrue(challenge.path("ChallengeParameters").path("CODE_DELIVERY_DESTINATION").asText().startsWith("+"));
+        assertEquals("SMS_MFA", challenge.path("ChallengeName").asString());
+        assertEquals("SMS", challenge.path("ChallengeParameters").path("CODE_DELIVERY_DELIVERY_MEDIUM").asString());
+        assertTrue(challenge.path("ChallengeParameters").path("CODE_DELIVERY_DESTINATION").asString().startsWith("+"));
         String sms = latestSms(user.phone());
         assertTrue(sms.startsWith("Your MFA code is "), sms);
         String code = CognitoCodes.sixDigitCode(sms);
@@ -111,15 +112,15 @@ class CognitoMessageMfaIntegrationTest {
                 .then().statusCode(400).body("__type", equalTo("CodeMismatchException"));
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond(clientId, "SMS_MFA", challenge, user,
                 "SMS_MFA_CODE", code));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
 
         JsonNode adminUser = cognitoJson("AdminGetUser", """
                 {"UserPoolId":"%s","Username":"%s"}
                 """.formatted(poolId, user.username()));
         boolean phoneVerified = false;
         for (JsonNode attribute : adminUser.path("UserAttributes")) {
-            if ("phone_number_verified".equals(attribute.path("Name").asText())) {
-                phoneVerified = "true".equals(attribute.path("Value").asText());
+            if ("phone_number_verified".equals(attribute.path("Name").asString())) {
+                phoneVerified = "true".equals(attribute.path("Value").asString());
             }
         }
         assertTrue(phoneVerified, "a completed SMS MFA challenge verifies the phone number");
@@ -138,17 +139,17 @@ class CognitoMessageMfaIntegrationTest {
                 {"UserPoolId":"%s","ClientId":"%s","AuthFlow":"ADMIN_USER_PASSWORD_AUTH",
                  "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
                 """.formatted(poolId, clientId, user.username(), PASSWORD));
-        assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asText());
-        assertEquals("EMAIL", challenge.path("ChallengeParameters").path("CODE_DELIVERY_DELIVERY_MEDIUM").asText());
+        assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asString());
+        assertEquals("EMAIL", challenge.path("ChallengeParameters").path("CODE_DELIVERY_DELIVERY_MEDIUM").asString());
         JsonNode email = latestEmail(user.email());
-        assertEquals("Your MFA code", email.path("Subject").asText());
-        String code = CognitoCodes.sixDigitCode(email.path("Body").path("text_part").asText());
+        assertEquals("Your MFA code", email.path("Subject").asString());
+        String code = CognitoCodes.sixDigitCode(email.path("Body").path("text_part").asString());
 
         JsonNode signedIn = cognitoJson("AdminRespondToAuthChallenge", """
                 {"UserPoolId":"%s","ClientId":"%s","ChallengeName":"EMAIL_OTP","Session":"%s",
                  "ChallengeResponses":{"USERNAME":"%s","EMAIL_OTP_CODE":"%s"}}
-                """.formatted(poolId, clientId, challenge.path("Session").asText(), user.username(), code));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+                """.formatted(poolId, clientId, challenge.path("Session").asString(), user.username(), code));
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
     }
 
     @Test
@@ -162,24 +163,24 @@ class CognitoMessageMfaIntegrationTest {
                 """.formatted(poolId, user.username())).then().statusCode(200);
 
         JsonNode select = passwordLogin(clientId, user);
-        assertEquals("SELECT_MFA_TYPE", select.path("ChallengeName").asText());
+        assertEquals("SELECT_MFA_TYPE", select.path("ChallengeName").asString());
         assertEquals("[\"SMS_MFA\",\"EMAIL_OTP\"]",
-                select.path("ChallengeParameters").path("MFAS_CAN_CHOOSE").asText());
+                select.path("ChallengeParameters").path("MFAS_CAN_CHOOSE").asString());
         cognitoAction("RespondToAuthChallenge", respond(clientId, "SELECT_MFA_TYPE", select, user,
                 "ANSWER", "SOFTWARE_TOKEN_MFA"))
                 .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
         JsonNode emailChallenge = cognitoJson("RespondToAuthChallenge", respond(clientId, "SELECT_MFA_TYPE", select,
                 user, "ANSWER", "EMAIL_OTP"));
-        assertEquals("EMAIL_OTP", emailChallenge.path("ChallengeName").asText());
-        String code = CognitoCodes.sixDigitCode(latestEmail(user.email()).path("Body").path("text_part").asText());
+        assertEquals("EMAIL_OTP", emailChallenge.path("ChallengeName").asString());
+        String code = CognitoCodes.sixDigitCode(latestEmail(user.email()).path("Body").path("text_part").asString());
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond(clientId, "EMAIL_OTP", emailChallenge,
                 user, "EMAIL_OTP_CODE", code));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
 
         cognitoAction("AdminSetUserMFAPreference", """
                 {"UserPoolId":"%s","Username":"%s","SMSMfaSettings":{"PreferredMfa":true}}
                 """.formatted(poolId, user.username())).then().statusCode(200);
-        assertEquals("SMS_MFA", passwordLogin(clientId, user).path("ChallengeName").asText());
+        assertEquals("SMS_MFA", passwordLogin(clientId, user).path("ChallengeName").asString());
     }
 
     @Test
@@ -189,10 +190,10 @@ class CognitoMessageMfaIntegrationTest {
         User user = createUser(poolId);
 
         JsonNode challenge = passwordLogin(clientId, user);
-        assertEquals("SMS_MFA", challenge.path("ChallengeName").asText());
+        assertEquals("SMS_MFA", challenge.path("ChallengeName").asString());
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond(clientId, "SMS_MFA", challenge, user,
                 "SMS_MFA_CODE", CognitoCodes.sixDigitCode(latestSms(user.phone()))));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
     }
 
     @Test
@@ -201,17 +202,17 @@ class CognitoMessageMfaIntegrationTest {
                 {"PoolName":"CreatePoolSmsMfa","MfaConfiguration":"ON",
                  "SmsAuthenticationMessage":"Sign-in code {####}",
                  "SmsConfiguration":{"SnsCallerArn":"arn:aws:iam::000000000000:role/cognito-sms","ExternalId":"floci"}}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         String clientId = createClient(poolId);
         User user = createUser(poolId);
 
         JsonNode challenge = passwordLogin(clientId, user);
-        assertEquals("SMS_MFA", challenge.path("ChallengeName").asText());
+        assertEquals("SMS_MFA", challenge.path("ChallengeName").asString());
         String sms = latestSms(user.phone());
         assertTrue(sms.startsWith("Sign-in code "), sms);
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond(clientId, "SMS_MFA", challenge, user,
                 "SMS_MFA_CODE", CognitoCodes.sixDigitCode(sms)));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
     }
 
     @Test
@@ -219,7 +220,7 @@ class CognitoMessageMfaIntegrationTest {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"EmailSignInTemplatePool","UserPoolTier":"ESSENTIALS",
                  "Policies":{"SignInPolicy":{"AllowedFirstAuthFactors":["PASSWORD","EMAIL_OTP"]}}}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         cognitoJson("SetUserPoolMfaConfig", """
                 {"UserPoolId":"%s","MfaConfiguration":"OPTIONAL",%s}
                 """.formatted(poolId, EMAIL_CONFIG));
@@ -233,14 +234,14 @@ class CognitoMessageMfaIntegrationTest {
                 {"ClientId":"%s","AuthFlow":"USER_AUTH",
                  "AuthParameters":{"USERNAME":"%s","PREFERRED_CHALLENGE":"EMAIL_OTP"}}
                 """.formatted(clientId, user.username()));
-        assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asText());
+        assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asString());
         JsonNode email = latestEmail(user.email());
-        assertEquals("Your MFA code", email.path("Subject").asText());
-        String body = email.path("Body").path("text_part").asText();
+        assertEquals("Your MFA code", email.path("Subject").asString());
+        String body = email.path("Body").path("text_part").asString();
         assertTrue(body.startsWith("Your MFA code is "), body);
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond(clientId, "EMAIL_OTP", challenge, user,
                 "EMAIL_OTP_CODE", CognitoCodes.emailSignInCode(body)));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
     }
 
     @Test
@@ -248,7 +249,7 @@ class CognitoMessageMfaIntegrationTest {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"MessageMfaChoicePool","UserPoolTier":"ESSENTIALS",
                  "Policies":{"SignInPolicy":{"AllowedFirstAuthFactors":["PASSWORD","EMAIL_OTP"]}}}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         cognitoJson("SetUserPoolMfaConfig", """
                 {"UserPoolId":"%s","MfaConfiguration":"OPTIONAL",%s}
                 """.formatted(poolId, SMS_CONFIG));
@@ -306,8 +307,8 @@ class CognitoMessageMfaIntegrationTest {
 
         // Email is where password-recovery codes go, so it cannot also be the MFA factor: the user sets up TOTP.
         JsonNode challenge = passwordLogin(clientId, user);
-        assertEquals("MFA_SETUP", challenge.path("ChallengeName").asText());
-        assertEquals("[\"SOFTWARE_TOKEN_MFA\"]", challenge.path("ChallengeParameters").path("MFAS_CAN_SETUP").asText());
+        assertEquals("MFA_SETUP", challenge.path("ChallengeName").asString());
+        assertEquals("[\"SOFTWARE_TOKEN_MFA\"]", challenge.path("ChallengeParameters").path("MFAS_CAN_SETUP").asString());
     }
 
     @Test
@@ -318,11 +319,11 @@ class CognitoMessageMfaIntegrationTest {
         User user = createUser(poolId);
 
         JsonNode challenge = passwordLogin(clientId, user);
-        assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asText());
-        String code = CognitoCodes.sixDigitCode(latestEmail(user.email()).path("Body").path("text_part").asText());
+        assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asString());
+        String code = CognitoCodes.sixDigitCode(latestEmail(user.email()).path("Body").path("text_part").asString());
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond(clientId, "EMAIL_OTP", challenge, user,
                 "EMAIL_OTP_CODE", code));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
     }
 
     @Test
@@ -334,7 +335,7 @@ class CognitoMessageMfaIntegrationTest {
 
         // Both attributes are present and both factors are on, but email is the recovery destination: only SMS is left.
         JsonNode challenge = passwordLogin(clientId, user);
-        assertEquals("SMS_MFA", challenge.path("ChallengeName").asText());
+        assertEquals("SMS_MFA", challenge.path("ChallengeName").asString());
     }
 
     @Test
@@ -345,12 +346,12 @@ class CognitoMessageMfaIntegrationTest {
         User user = createUser(poolId);
 
         JsonNode challenge = passwordLogin(clientId, user);
-        assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asText());
+        assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asString());
         assertTrue(challenge.path("AuthenticationResult").isMissingNode(), "no tokens before the code");
-        String code = CognitoCodes.sixDigitCode(latestEmail(user.email()).path("Body").path("text_part").asText());
+        String code = CognitoCodes.sixDigitCode(latestEmail(user.email()).path("Body").path("text_part").asString());
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond(clientId, "EMAIL_OTP", challenge, user,
                 "EMAIL_OTP_CODE", code));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
     }
 
     @Test
@@ -360,7 +361,7 @@ class CognitoMessageMfaIntegrationTest {
         User user = createUser(poolId);
 
         JsonNode challenge = passwordLogin(clientId, user);
-        assertEquals("SMS_MFA", challenge.path("ChallengeName").asText());
+        assertEquals("SMS_MFA", challenge.path("ChallengeName").asString());
         assertTrue(challenge.path("AuthenticationResult").isMissingNode(), "no tokens before the code");
     }
 
@@ -376,7 +377,7 @@ class CognitoMessageMfaIntegrationTest {
                 """.formatted(poolId, user.username())).then().statusCode(200);
 
         JsonNode challenge = passwordLogin(clientId, user);
-        assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asText());
+        assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asString());
         assertTrue(challenge.path("AuthenticationResult").isMissingNode(), "no tokens before the code");
     }
 
@@ -390,7 +391,7 @@ class CognitoMessageMfaIntegrationTest {
                 {"UserPoolId":"%s","Username":"%s","EmailMfaSettings":{"Enabled":true,"PreferredMfa":true}}
                 """.formatted(poolId, user.username())).then().statusCode(200);
 
-        assertEquals("EMAIL_OTP", passwordLogin(clientId, user).path("ChallengeName").asText());
+        assertEquals("EMAIL_OTP", passwordLogin(clientId, user).path("ChallengeName").asString());
     }
 
     private record User(String username, String phone, String email) {}
@@ -412,7 +413,7 @@ class CognitoMessageMfaIntegrationTest {
     private static String createPool(String mfaConfiguration, String factorConfiguration) throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"MessageMfaPool"}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         cognitoJson("SetUserPoolMfaConfig", """
                 {"UserPoolId":"%s","MfaConfiguration":"%s",%s}
                 """.formatted(poolId, mfaConfiguration, factorConfiguration));
@@ -424,7 +425,7 @@ class CognitoMessageMfaIntegrationTest {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"MessageMfaRecoveryPool","AccountRecoverySetting":{"RecoveryMechanisms":[
                  {"Priority":1,"Name":"%s"},{"Priority":2,"Name":"%s"}]}}
-                """.formatted(primary, secondary)).path("UserPool").path("Id").asText();
+                """.formatted(primary, secondary)).path("UserPool").path("Id").asString();
         cognitoJson("SetUserPoolMfaConfig", """
                 {"UserPoolId":"%s","MfaConfiguration":"%s",%s}
                 """.formatted(poolId, mfaConfiguration, factorConfiguration));
@@ -435,7 +436,7 @@ class CognitoMessageMfaIntegrationTest {
         return cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"message-mfa-client",
                  "ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH","ALLOW_ADMIN_USER_PASSWORD_AUTH","ALLOW_USER_AUTH"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
     }
 
     private static JsonNode passwordLogin(String clientId, User user) throws Exception {
@@ -450,7 +451,7 @@ class CognitoMessageMfaIntegrationTest {
         return """
                 {"ClientId":"%s","ChallengeName":"%s","Session":"%s",
                  "ChallengeResponses":{"USERNAME":"%s","%s":"%s"}}
-                """.formatted(clientId, challengeName, challenge.path("Session").asText(), user.username(), key,
+                """.formatted(clientId, challengeName, challenge.path("Session").asString(), user.username(), key,
                 value);
     }
 
@@ -461,7 +462,7 @@ class CognitoMessageMfaIntegrationTest {
         JsonNode latest = null;
         for (JsonNode message : messages) {
             for (JsonNode to : message.path("Destination").path("ToAddresses")) {
-                if (recipient.equals(to.asText())) {
+                if (recipient.equals(to.asString())) {
                     latest = message;
                 }
             }

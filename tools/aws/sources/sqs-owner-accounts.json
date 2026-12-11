@@ -1,0 +1,17 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_GetQueueUrl.html"
+    ],
+    "fetcher": "tools/aws/fetch_sqs_owner_accounts.py",
+    "retrieved": "2026-12-08",
+    "note": "Queue-owner request parameters and their API reference sentences, copied as written."
+  },
+  "owners": [
+    {
+      "operation": "GetQueueUrl",
+      "parameter": "QueueOwnerAWSAccountId",
+      "sentence": "(Optional) The AWS account ID of the account that created the queue."
+    }
+  ]
+}

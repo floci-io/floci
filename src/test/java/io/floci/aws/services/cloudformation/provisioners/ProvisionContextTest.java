@@ -1,13 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.RecordComponent;
 import java.math.BigInteger;
@@ -34,7 +36,7 @@ import static org.mockito.Mockito.when;
 /** The shared helpers on {@link ProvisionContext} that extracted provisioners build on. */
 class ProvisionContextTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CloudFormationTemplateEngine engine;
 
@@ -46,7 +48,7 @@ class ProvisionContextTest {
         when(engine.resolveNode(any())).thenAnswer(i -> i.getArgument(0));
         when(engine.resolve(any())).thenAnswer(i -> {
             JsonNode node = i.getArgument(0);
-            return node == null || node.isMissingNode() || node.isNull() ? null : node.asText();
+            return node == null || node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node);
         });
     }
 
@@ -104,19 +106,19 @@ class ProvisionContextTest {
     }
 
     @Test
-    void droppedPropertiesAreTheOnesThePreviousTemplateDeclaredAndThisOneLacks() {
+    void droppedChangesAreTheOnesThePreviousTemplateDeclaredAndThisOneLacks() {
         ProvisionContext ctx = contextWithPriorProperties("""
                 {"Kept": "a", "Dropped": "b", "DroppedIf": {"Fn::If": ["C", "x", "y"]}, "ExplicitNull": null}
                 """);
 
         assertEquals(Set.of("Dropped", "DroppedIf"),
-                ctx.droppedProperties(props("{\"Kept\": \"a\", \"NewOne\": \"c\"}")),
+                ctx.changes("AWS::SQS::Queue", props("{\"Kept\": \"a\", \"NewOne\": \"c\"}")).dropped(),
                 "a property the stack never declared, or declared as null, is not dropped");
-        assertEquals(Set.of("Kept", "Dropped", "DroppedIf"), ctx.droppedProperties(props("{}")));
-        assertEquals(Set.of("Kept", "Dropped", "DroppedIf"), ctx.droppedProperties(null));
+        assertEquals(Set.of("Kept", "Dropped", "DroppedIf"), ctx.changes("AWS::SQS::Queue", props("{}")).dropped());
+        assertEquals(Set.of("Kept", "Dropped", "DroppedIf"), ctx.changes("AWS::SQS::Queue", null).dropped());
     }
 
-    /** One prior/current pair for the rule that {@code changes(...).dropped()} is {@code droppedProperties}. */
+    /** One prior/current pair for the rule that {@code changes(...).dropped()} states. */
     private record DroppedCase(String label, String priorPhysicalId, String prior, String props,
                                List<String> expected) {
         @Override
@@ -129,7 +131,7 @@ class ProvisionContextTest {
         return new DroppedCase(label, "prior-id", prior, props, List.of(expected));
     }
 
-    /** Expected lists are the result of today's droppedProperties, worked out by hand from its definition. */
+    /** Expected lists are the result of the engine's dropped statement, worked out by hand from its definition. */
     static Stream<DroppedCase> droppedCases() {
         return Stream.of(
                 dropped("one name removed", "{\"A\":1,\"B\":2}", "{\"A\":1}", "B"),
@@ -152,7 +154,7 @@ class ProvisionContextTest {
 
     @ParameterizedTest
     @MethodSource("droppedCases")
-    void changesDroppedEqualsDroppedPropertiesAndTheHandWrittenSet(DroppedCase c) {
+    void changesDroppedIsTheHandWrittenSet(DroppedCase c) {
         ProvisionContext ctx = new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack",
                 c.priorPhysicalId(), event -> { }, c.prior() == null ? null : props(c.prior()));
         JsonNode current = c.props() == null ? null : props(c.props());
@@ -161,8 +163,6 @@ class ProvisionContextTest {
 
         assertEquals(c.expected(), List.copyOf(viaChanges), c.label());
         assertEquals(Set.copyOf(c.expected()), viaChanges, c.label());
-        assertEquals(ctx.droppedProperties(current), viaChanges, c.label());
-        assertEquals(List.copyOf(ctx.droppedProperties(current)), List.copyOf(viaChanges), c.label());
     }
 
     @Test
@@ -225,9 +225,9 @@ class ProvisionContextTest {
         ProvisionContext create = new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", null,
                 event -> { }, props("{\"Declared\": \"value\"}"));
 
-        assertTrue(create.droppedProperties(props("{}")).isEmpty());
-        assertTrue(contextWithPriorProperties(null).droppedProperties(props("{}")).isEmpty());
-        assertTrue(context("prior-id").droppedProperties(props("{}")).isEmpty());
+        assertTrue(create.changes("AWS::SQS::Queue", props("{}")).dropped().isEmpty());
+        assertTrue(contextWithPriorProperties(null).changes("AWS::SQS::Queue", props("{}")).dropped().isEmpty());
+        assertTrue(context("prior-id").changes("AWS::SQS::Queue", props("{}")).dropped().isEmpty());
     }
 
     /** A resource the previous deployment never provisioned, such as one its Condition kept out, declared nothing. */

@@ -2,6 +2,7 @@ package io.floci.aws.services.rds.proxy;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -51,15 +51,6 @@ class RdsPostgresStartupParametersDockerNightlyIntegrationTest {
         assumeDocker();
     }
 
-    /**
-     * DriverManager only hands out a driver the caller's class loader can see. After a Quarkus
-     * restart the first connection would find none, so PgJDBC is loaded through this test's loader first.
-     */
-    @BeforeEach
-    void registerPostgresDriver() throws ClassNotFoundException {
-        Class.forName("org.postgresql.Driver");
-    }
-
     @Test
     void clientStartupParametersApplyToTheSession() throws Exception {
         String dbId = "startup-params-" + Long.toString(System.nanoTime(), 36);
@@ -72,7 +63,7 @@ class RdsPostgresStartupParametersDockerNightlyIntegrationTest {
             properties.setProperty("options", "-c search_path=floci_opts -c work_mem=64MB");
             properties.setProperty("ApplicationName", "floci-startup-params");
 
-            try (Connection connection = DriverManager.getConnection(
+            try (Connection connection = JdbcConnections.open(
                     "jdbc:postgresql://127.0.0.1:" + port + "/appdb", properties)) {
                 assertThat(show(connection, "search_path"), equalTo("floci_opts"));
                 assertThat(show(connection, "work_mem"), equalTo("64MB"));
@@ -100,7 +91,7 @@ class RdsPostgresStartupParametersDockerNightlyIntegrationTest {
             iam.setProperty("options", "-c search_path=floci_opts -c work_mem=64MB");
             iam.setProperty("ApplicationName", "floci's startup params");
 
-            try (Connection connection = DriverManager.getConnection(jdbcUrl(port), iam)) {
+            try (Connection connection = JdbcConnections.open(jdbcUrl(port), iam)) {
                 assertThat(show(connection, "search_path"), equalTo("floci_opts"));
                 assertThat(show(connection, "work_mem"), equalTo("64MB"));
                 assertThat(show(connection, "application_name"), equalTo("floci's startup params"));
@@ -125,7 +116,7 @@ class RdsPostgresStartupParametersDockerNightlyIntegrationTest {
                 Properties iam = iamLogin(port, "app_user");
                 iam.setProperty("options", options);
                 SQLException refused = assertThrows(SQLException.class,
-                        () -> DriverManager.getConnection(jdbcUrl(port), iam).close(), options);
+                        () -> JdbcConnections.open(jdbcUrl(port), iam).close(), options);
                 assertThat(options, refused.getSQLState(), equalTo("42501"));
             }
         } finally {
@@ -158,7 +149,7 @@ class RdsPostgresStartupParametersDockerNightlyIntegrationTest {
             Properties iam = iamLogin(port, "app_user");
             iam.setProperty("options", "-c statement_timeout=9s");
 
-            try (Connection connection = DriverManager.getConnection(jdbcUrl(port), iam)) {
+            try (Connection connection = JdbcConnections.open(jdbcUrl(port), iam)) {
                 assertThat(show(connection, "work_mem"), equalTo("48MB"));
                 assertThat(show(connection, "statement_timeout"), equalTo("9s"));
                 assertThat(show(connection, "log_min_duration_statement"), equalTo("1s"));
@@ -186,7 +177,7 @@ class RdsPostgresStartupParametersDockerNightlyIntegrationTest {
         master.setProperty("user", MASTER_USER);
         master.setProperty("password", MASTER_PASSWORD);
         master.setProperty("sslmode", "disable");
-        try (Connection connection = DriverManager.getConnection(jdbcUrl(port), master);
+        try (Connection connection = JdbcConnections.open(jdbcUrl(port), master);
              Statement statement = connection.createStatement()) {
             for (String sql : statements) {
                 statement.execute(sql);

@@ -1,14 +1,20 @@
 {
   "_source": {
     "generator": "tools/aws/regen_eventbridgev2_shapes.py",
-    "botocore": "botocore 1.44.14 (local/aws/botocore)"
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
   },
   "operations": {
     "CreateEventSource": "CreateEventSourceRequest",
     "DeleteEventSource": "DeleteEventSourceRequest",
+    "DeleteResourcePolicy": "DeleteResourcePolicyRequest",
     "DescribeEventSource": "DescribeEventSourceRequest",
+    "GetResourcePolicy": "GetResourcePolicyRequest",
     "ListEventSources": "ListEventSourcesRequest",
+    "ListResourcePolicies": "ListResourcePoliciesRequest",
     "ListTagsForResource": "ListTagsForResourceRequest",
+    "PutEvents": "PutEventsRequest",
+    "PutRawEvents": "PutRawEventsRequest",
+    "PutResourcePolicy": "PutResourcePolicyRequest",
     "RevokeResource": "RevokeResourceRequest",
     "RotateWebhookCredentials": "RotateWebhookCredentialsRequest",
     "TagResource": "TagResourceRequest",
@@ -45,6 +51,27 @@
       "max": 64,
       "pattern": "[\\u0021-\\u007E]+"
     },
+    "ConfluentPublicRegistryConfiguration": {
+      "type": "structure",
+      "required": [
+        "ConnectionArn"
+      ],
+      "members": {
+        "ConnectionArn": "ConnectionArn"
+      }
+    },
+    "ConnectionArn": {
+      "type": "string",
+      "min": 1,
+      "max": 1600,
+      "pattern": "arn:aws(-[a-z0-9]+)*:events:[a-z0-9-]+:\\d{12}:connection/.+"
+    },
+    "ContentType": {
+      "type": "string",
+      "min": 1,
+      "max": 256,
+      "pattern": "application/.*"
+    },
     "CreateEventSourceRequest": {
       "type": "structure",
       "required": [
@@ -67,6 +94,21 @@
       "max": 1600,
       "pattern": "arn:aws(-[a-z0-9]+)*:sqs:[a-z][a-z0-9]*(-[a-z0-9]+)*:[0-9]{12}:([A-Za-z0-9_-]{1,80}|[A-Za-z0-9_-]{1,75}\\.fifo)(?![\\s\\S]).*"
     },
+    "DeduplicationConfiguration": {
+      "type": "structure",
+      "required": [
+        "DeduplicationType"
+      ],
+      "members": {
+        "DeduplicationType": "DeduplicationType"
+      }
+    },
+    "DeduplicationType": {
+      "type": "string",
+      "enum": [
+        "CONTENT_BASED"
+      ]
+    },
     "DeleteEventSourceRequest": {
       "type": "structure",
       "required": [
@@ -74,6 +116,17 @@
       ],
       "members": {
         "EventSourceArn": "EventSourceArn"
+      }
+    },
+    "DeleteResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "PolicyName": "PolicyName",
+        "ExpectedRevisionId": "PolicyRevisionId",
+        "ResourceArn": "EventBusArn"
       }
     },
     "DescribeEventSourceRequest": {
@@ -91,11 +144,57 @@
       "max": 512,
       "pattern": "[^\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]*(?![\\s\\S]).*"
     },
+    "DetailType": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
     "EventBusArn": {
       "type": "string",
       "min": 1,
       "max": 1011,
       "pattern": "arn:aws(-[a-z0-9]+)*:events:[a-z][a-z0-9]*(-[a-z0-9]+)*:([0-9]{12}):event-busv2\\/[A-Za-z0-9][\\.\\-_A-Za-z0-9]{0,255}\\/[a-z0-9]{25}"
+    },
+    "EventData": {
+      "type": "blob",
+      "sensitive": true
+    },
+    "EventDeduplicationId": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[\\s\\S]*[^\\u0009-\\u000D\\u001C-\\u0020\\u1680\\u2000-\\u2006\\u2008-\\u200A\\u2028\\u2029\\u205F\\u3000][\\s\\S]*"
+    },
+    "EventDetail": {
+      "type": "string",
+      "sensitive": true
+    },
+    "EventGroupId": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "EventMetadataKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[^/]+"
+    },
+    "EventMetadataMap": {
+      "type": "map",
+      "min": 0,
+      "max": 100,
+      "key": "EventMetadataKey",
+      "value": "EventMetadataValue"
+    },
+    "EventMetadataValue": {
+      "type": "string",
+      "min": 1
+    },
+    "EventResource": {
+      "type": "string",
+      "min": 0,
+      "max": 2048
     },
     "EventSourceArn": {
       "type": "string",
@@ -117,6 +216,16 @@
       "max": 256,
       "pattern": "(?!aws\\.)[A-Za-z0-9][\\.\\-_A-Za-z0-9]*"
     },
+    "GetResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "PolicyName": "PolicyName",
+        "ResourceArn": "EventBusArn"
+      }
+    },
     "IncludePayload": {
       "type": "string",
       "enum": [
@@ -137,6 +246,17 @@
         "NextToken": "NextToken",
         "NamePrefix": "EventSourceName",
         "EventBusArn": "EventBusArn"
+      }
+    },
+    "ListResourcePoliciesRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn"
+      ],
+      "members": {
+        "MaxResults": "MaxResults",
+        "NextToken": "NextToken",
+        "ResourceArn": "EventBusArn"
       }
     },
     "ListTagsForResourceRequest": {
@@ -203,6 +323,122 @@
       "max": 3753,
       "sensitive": true
     },
+    "PolicyDocument": {
+      "type": "string",
+      "min": 1,
+      "max": 389120
+    },
+    "PolicyName": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "[A-Za-z0-9_]+"
+    },
+    "PolicyRevisionId": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "PutEventsRequest": {
+      "type": "structure",
+      "required": [
+        "EventBusArn",
+        "Entries"
+      ],
+      "members": {
+        "Entries": "PutEventsRequestEntryList",
+        "DeduplicationConfiguration": "DeduplicationConfiguration",
+        "EventBusArn": "EventBusArn"
+      }
+    },
+    "PutEventsRequestEntry": {
+      "type": "structure",
+      "required": [
+        "Source",
+        "DetailType"
+      ],
+      "members": {
+        "DetailType": "DetailType",
+        "Resources": "PutEventsResourceList",
+        "Detail": "EventDetail",
+        "Source": "Source",
+        "SystemMetadata": "PutEventsSystemMetadata"
+      }
+    },
+    "PutEventsRequestEntryList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "PutEventsRequestEntry"
+    },
+    "PutEventsResourceList": {
+      "type": "list",
+      "min": 0,
+      "max": 100,
+      "member": "EventResource"
+    },
+    "PutEventsSystemMetadata": {
+      "type": "structure",
+      "members": {
+        "EventGroupId": "EventGroupId",
+        "DeduplicationId": "EventDeduplicationId"
+      }
+    },
+    "PutRawEventsRequest": {
+      "type": "structure",
+      "required": [
+        "EventBusArn",
+        "Entries"
+      ],
+      "members": {
+        "Entries": "PutRawEventsRequestEntryList",
+        "SchemaRegistryConfiguration": "SchemaRegistryConfiguration",
+        "DeduplicationConfiguration": "DeduplicationConfiguration",
+        "EventBusArn": "EventBusArn"
+      }
+    },
+    "PutRawEventsRequestEntry": {
+      "type": "structure",
+      "required": [
+        "Data",
+        "SystemMetadata"
+      ],
+      "members": {
+        "Metadata": "EventMetadataMap",
+        "Data": "EventData",
+        "SystemMetadata": "PutRawEventsSystemMetadata"
+      }
+    },
+    "PutRawEventsRequestEntryList": {
+      "type": "list",
+      "min": 1,
+      "max": 100,
+      "member": "PutRawEventsRequestEntry"
+    },
+    "PutRawEventsSystemMetadata": {
+      "type": "structure",
+      "required": [
+        "ContentType"
+      ],
+      "members": {
+        "EventGroupId": "EventGroupId",
+        "DeduplicationId": "EventDeduplicationId",
+        "ContentType": "ContentType"
+      }
+    },
+    "PutResourcePolicyRequest": {
+      "type": "structure",
+      "required": [
+        "ResourceArn",
+        "PolicyDocument"
+      ],
+      "members": {
+        "PolicyDocument": "PolicyDocument",
+        "PolicyName": "PolicyName",
+        "ExpectedRevisionId": "PolicyRevisionId",
+        "ResourceArn": "EventBusArn"
+      }
+    },
     "RevocableResourceArn": {
       "type": "string",
       "min": 1,
@@ -234,6 +470,27 @@
         "EventSourceArn": "WebhookEventSourceArn",
         "ClientToken": "ClientToken"
       }
+    },
+    "SchemaRegistryConfiguration": {
+      "type": "structure",
+      "required": [
+        "RegistryUri"
+      ],
+      "members": {
+        "ConfluentPublicRegistryConfiguration": "ConfluentPublicRegistryConfiguration",
+        "RegistryUri": "SchemaRegistryUri"
+      }
+    },
+    "SchemaRegistryUri": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "(arn:[a-z0-9-]+:glue:[a-z0-9-]+:[0-9]{12}:registry/[-_$#A-Za-z0-9]{1,255}|https://((([A-Za-z0-9]+-)*[A-Za-z0-9]+)\\.)*([A-Za-z]([A-Za-z0-9-]*[A-Za-z0-9])?)(:[0-9]{1,5})?)(?![\\s\\S]).*"
+    },
+    "Source": {
+      "type": "string",
+      "min": 1,
+      "max": 256
     },
     "TagKey": {
       "type": "string",

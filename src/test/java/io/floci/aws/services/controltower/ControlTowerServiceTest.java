@@ -1,13 +1,14 @@
 package io.floci.aws.services.controltower;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.controltower.model.EnabledBaseline;
 import io.floci.aws.services.controltower.model.LandingZone;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,7 +27,7 @@ class ControlTowerServiceTest {
     private static final String SEEDED_ARN =
             "arn:aws:controltower:us-east-1:000000000101:landingzone/FLOCISEEDEDLZ1";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final ControlTowerService service =
             new ControlTowerService(new InMemoryStorage<>(), new InMemoryStorage<>());
 
@@ -89,10 +90,10 @@ class ControlTowerServiceTest {
         JsonNode manifest = service.getOrSeedLandingZone(ACCOUNT, REGION).getManifest();
         assertTrue(manifest.path("securityRoles").path("enabled").asBoolean(false));
         assertTrue(manifest.path("accessManagement").path("enabled").asBoolean(false));
-        assertEquals(REGION, manifest.path("governedRegions").get(0).asText());
+        assertEquals(REGION, manifest.path("governedRegions").get(0).asString());
         assertTrue(manifest.has("centralizedLogging"));
         assertTrue(manifest.has("config"));
-        assertEquals("Security", manifest.path("organizationStructure").path("security").path("name").asText());
+        assertEquals("Security", manifest.path("organizationStructure").path("security").path("name").asString());
     }
 
     @Test
@@ -386,12 +387,12 @@ class ControlTowerServiceTest {
     @Test
     void listBaselinesContainsControlTowerAndIdentityCenterBaselinesWithRegionStampedArns() {
         List<ObjectNode> baselines = service.listBaselines(REGION);
-        List<String> names = baselines.stream().map(b -> b.get("name").asText()).toList();
+        List<String> names = baselines.stream().map(b -> b.get("name").asString()).toList();
         assertTrue(names.contains("AWSControlTowerBaseline"));
         assertTrue(names.contains("IdentityCenterBaseline"));
 
         for (ObjectNode baseline : baselines) {
-            assertTrue(baseline.get("arn").asText().startsWith("arn:aws:controltower:us-east-1::baseline/"));
+            assertTrue(baseline.get("arn").asString().startsWith("arn:aws:controltower:us-east-1::baseline/"));
         }
     }
 
@@ -399,8 +400,8 @@ class ControlTowerServiceTest {
     void identityCenterBaselineAutoEnabledWhenManifestAccessManagementEnabled() {
         // Fresh service — seed manifest has accessManagement.enabled=true.
         String identityCenterArn = service.listBaselines(REGION).stream()
-                .filter(b -> "IdentityCenterBaseline".equals(b.get("name").asText()))
-                .findFirst().orElseThrow().get("arn").asText();
+                .filter(b -> "IdentityCenterBaseline".equals(b.get("name").asString()))
+                .findFirst().orElseThrow().get("arn").asString();
 
         List<EnabledBaseline> enabled = service.listEnabledBaselines(ACCOUNT, REGION);
         List<EnabledBaseline> icEntries = enabled.stream()
@@ -433,8 +434,8 @@ class ControlTowerServiceTest {
     @Test
     void enableBaselineStoresEnabledBaselineByTargetAndEchoesVersion() throws Exception {
         String ctBaselineArn = service.listBaselines(REGION).stream()
-                .filter(b -> "AWSControlTowerBaseline".equals(b.get("name").asText()))
-                .findFirst().orElseThrow().get("arn").asText();
+                .filter(b -> "AWSControlTowerBaseline".equals(b.get("name").asString()))
+                .findFirst().orElseThrow().get("arn").asString();
         String ouArn = "arn:aws:organizations::000000000101:ou/o-floci0001/ou-abcd-11111111";
 
         JsonNode request = objectMapper.readTree("""
@@ -460,8 +461,8 @@ class ControlTowerServiceTest {
     @Test
     void enableBaselineTwiceForSameTargetReturnsConflict() throws Exception {
         String ctBaselineArn = service.listBaselines(REGION).stream()
-                .filter(b -> "AWSControlTowerBaseline".equals(b.get("name").asText()))
-                .findFirst().orElseThrow().get("arn").asText();
+                .filter(b -> "AWSControlTowerBaseline".equals(b.get("name").asString()))
+                .findFirst().orElseThrow().get("arn").asString();
         String ouArn = "arn:aws:organizations::000000000101:ou/o-floci0001/ou-abcd-22222222";
 
         JsonNode request = objectMapper.readTree("""
@@ -536,8 +537,8 @@ class ControlTowerServiceTest {
     @Test
     void getEnabledBaselineFindsSyntheticIdentityCenterAndReportsMissingResource() {
         String identityCenterArn = service.listBaselines(REGION).stream()
-                .filter(b -> "IdentityCenterBaseline".equals(b.get("name").asText()))
-                .findFirst().orElseThrow().get("arn").asText();
+                .filter(b -> "IdentityCenterBaseline".equals(b.get("name").asString()))
+                .findFirst().orElseThrow().get("arn").asString();
         EnabledBaseline synthetic = service.listEnabledBaselines(ACCOUNT, REGION).stream()
                 .filter(e -> identityCenterArn.equals(e.getBaselineIdentifier()))
                 .findFirst().orElseThrow();
@@ -552,8 +553,8 @@ class ControlTowerServiceTest {
     @Test
     void listEnabledBaselinesAppliesFilterAndPagination() throws Exception {
         String baselineArn = service.listBaselines(REGION).stream()
-                .filter(b -> "AWSControlTowerBaseline".equals(b.get("name").asText()))
-                .findFirst().orElseThrow().get("arn").asText();
+                .filter(b -> "AWSControlTowerBaseline".equals(b.get("name").asString()))
+                .findFirst().orElseThrow().get("arn").asString();
         for (int i = 0; i < 6; i++) {
             JsonNode request = objectMapper.readTree("""
                     {"baselineIdentifier":"%s","baselineVersion":"5.0",
@@ -623,8 +624,8 @@ class ControlTowerServiceTest {
     @Test
     void resetEnabledBaselineReturnsOperationIdentifierForValidBaseline() throws Exception {
         String baselineArn = service.listBaselines(REGION).stream()
-                .filter(b -> "AWSControlTowerBaseline".equals(b.get("name").asText()))
-                .findFirst().orElseThrow().get("arn").asText();
+                .filter(b -> "AWSControlTowerBaseline".equals(b.get("name").asString()))
+                .findFirst().orElseThrow().get("arn").asString();
         String ouArn = "arn:aws:organizations::000000000101:ou/o-floci0001/ou-reset-00000001";
 
         JsonNode enableRequest = objectMapper.readTree("""
@@ -673,8 +674,8 @@ class ControlTowerServiceTest {
     @Test
     void updateEnabledBaselineChangesVersionAndParametersAndReturnsOperationIdentifier() throws Exception {
         String baselineArn = service.listBaselines(REGION).stream()
-                .filter(b -> "AWSControlTowerBaseline".equals(b.get("name").asText()))
-                .findFirst().orElseThrow().get("arn").asText();
+                .filter(b -> "AWSControlTowerBaseline".equals(b.get("name").asString()))
+                .findFirst().orElseThrow().get("arn").asString();
         String ouArn = "arn:aws:organizations::000000000101:ou/o-floci0001/ou-update-00000001";
         JsonNode enableRequest = objectMapper.readTree("""
                 {"baselineIdentifier":"%s","baselineVersion":"5.0","targetIdentifier":"%s"}

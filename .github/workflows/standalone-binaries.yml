@@ -3,15 +3,18 @@ name: Standalone Binaries
 # Builds and smoke-tests the macOS and Windows floci-aws binaries. The Linux release binaries are
 # the native artifacts release.yml builds for the images.
 #
-# Releases build darwin-amd64 and windows-amd64 only. darwin-arm64 cannot build on the free
-# macos-latest runner (native-image analysis needs about 6.6 GB, the runner gives it 5.68 GB), so
-# Apple Silicon Macs run the darwin-amd64 binary under Rosetta 2 until a larger runner is in place.
+# darwin-arm64 needs a native-image heap of about 7 GB for analysis. The free macos-latest runner
+# comes with either about 16 GB or about 8 GB of memory: the first builds it with a 9 GB heap in
+# about 15 minutes, the second cannot (it swaps until native-image's watchdog aborts), so the job
+# checks the memory first and, on a small runner, skips the build with a warning. publish-binaries
+# then releases without the binary; backfill it later (see release.yml), or pass
+# macos-runner: macos-latest-xlarge to avoid the lottery.
 #
 # release.yml calls this for every version tag, and publish-binaries there uploads what it built.
 # Run it by hand (Actions > Standalone Binaries > Run workflow) to try a branch, a runner or a
 # native-image setting without cutting a release: a manual run only uploads workflow artifacts,
 # it never writes to a GitHub Release. Examples:
-#   platforms: darwin-arm64     native-args: -Dquarkus.native.native-image-xmx=6g
+#   platforms: darwin-arm64     native-args: -Dquarkus.native.native-image-xmx=10g
 #   platforms: darwin-arm64     macos-runner: macos-latest-xlarge
 #   platforms: darwin-amd64     macos-amd64-runner: macos-latest   (builds under Rosetta 2)
 #
@@ -103,11 +106,25 @@ jobs:
     timeout-minutes: ${{ fromJSON(format('{0}', inputs.timeout-minutes || 0)) > 0 && fromJSON(format('{0}', inputs.timeout-minutes || 0)) || 60 }}
 
     steps:
+      - name: Check the runner's memory
+        id: memory
+        run: |
+          gib=$(( $(sysctl -n hw.memsize) / 1073741824 ))
+          echo "Runner memory: ${gib} GiB"
+          if [ "$gib" -lt 12 ]; then
+            echo "::warning::This runner has ${gib} GiB; the darwin-arm64 build needs a 16 GiB one, so it is skipped. Backfill the binary later."
+            echo "enough=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enough=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.memory.outputs.enough == 'true'
         with:
           ref: ${{ inputs.ref }}
 
-      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
+        if: steps.memory.outputs.enough == 'true'
         with:
           java-version: '25'
           distribution: 'graalvm-community'
@@ -115,19 +132,27 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build native executable
+        if: steps.memory.outputs.enough == 'true'
         env:
           NATIVE_ARGS: ${{ inputs.native-args }}
-        # NATIVE_ARGS splits on spaces into separate Maven arguments.
+        # -Ob and two threads keep analysis at 6.8 GB of the 9 GB heap and the peak RSS at 7.5 GB.
+        # NATIVE_ARGS comes last, so a manual run can override either setting, and splits on spaces
+        # into separate Maven arguments.
         run: |
           read -ra extra <<< "$NATIVE_ARGS"
-          mvn clean package -Dnative -DskipTests -B ${extra[@]+"${extra[@]}"}
+          mvn clean package -Dnative -DskipTests -B \
+            -Dquarkus.native.native-image-xmx=9g \
+            -Dquarkus.native.additional-build-args-append=-Ob,--parallelism=2 \
+            ${extra[@]+"${extra[@]}"}
 
       - name: Smoke-test the standalone binary
+        if: steps.memory.outputs.enough == 'true'
         env:
           EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
         run: .github/scripts/smoke-binary.sh "$(ls target/*-runner)" "$EXPECTED_VERSION"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.memory.outputs.enough == 'true'
         with:
           name: binary-darwin-arm64
           path: target/*-runner
@@ -209,7 +234,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - uses: graalvm/setup-graalvm@27b360dbb857524eaf0b4c4cef364d38e5b4f173 # v1
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
           distribution: 'graalvm-community'

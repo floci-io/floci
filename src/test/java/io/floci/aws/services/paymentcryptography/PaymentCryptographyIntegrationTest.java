@@ -1,5 +1,6 @@
 package io.floci.aws.services.paymentcryptography;
 
+import io.floci.aws.services.paymentcryptography.PaymentCryptographyTestFixtures.ParameterMembers;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.PartitionMatrix;
 import io.floci.aws.testing.PartitionMatrix.PartitionCase;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.nio.charset.StandardCharsets;
@@ -20,6 +22,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -180,17 +183,34 @@ class PaymentCryptographyIntegrationTest {
                     .body("WrappedKey.WrappingKeyArn", equalTo(protection));
     }
 
-    @Test
-    void theImportParametersAreServedOverTheWire() {
-        call("GetParametersForImport", """
-                {"KeyMaterialType":"KEY_CRYPTOGRAM","WrappingKeyAlgorithm":"RSA_2048"}
-                """)
+    @ParameterizedTest(name = "{index}: the parameters of {0}")
+    @MethodSource("theParametersThatAreServedOverTheWire")
+    void theParametersAreServedOverTheWire(String action, ParameterMembers parameters,
+            String body, String tokenPattern) {
+        call(action, body)
                 .then().statusCode(200)
-                    .body("ImportToken", matchesPattern("import-token-[0-9a-zA-Z]{16,64}"))
-                    .body("WrappingKeyAlgorithm", equalTo("RSA_2048"))
-                    .body("WrappingKeyCertificate", notNullValue())
-                    .body("WrappingKeyCertificateChain", notNullValue())
+                    .body(parameters.tokenMember(), matchesPattern(tokenPattern))
+                    .body(parameters.algorithmMember(), equalTo("RSA_2048"))
+                    .body(parameters.certificateMember(), notNullValue())
+                    .body(parameters.chainMember(), notNullValue())
                     .body("ParametersValidUntilTimestamp", greaterThanOrEqualTo(0));
+    }
+
+    /** The operations that serve parameters, and the members each of them fills. */
+    static Stream<Arguments> theParametersThatAreServedOverTheWire() {
+        return Stream.of(
+                Arguments.of("GetParametersForImport",
+                        PaymentCryptographyTestFixtures.IMPORT_PARAMETERS,
+                        """
+                        {"KeyMaterialType":"KEY_CRYPTOGRAM","WrappingKeyAlgorithm":"RSA_2048"}
+                        """,
+                        "import-token-[0-9a-zA-Z]{16,64}"),
+                Arguments.of("GetParametersForExport",
+                        PaymentCryptographyTestFixtures.EXPORT_PARAMETERS,
+                        """
+                        {"KeyMaterialType":"TR34_KEY_BLOCK","SigningKeyAlgorithm":"RSA_2048"}
+                        """,
+                        "export-token-[0-9a-zA-Z]{16,64}"));
     }
 
     @Test
@@ -208,19 +228,6 @@ class PaymentCryptographyIntegrationTest {
                 """)
                 .then().statusCode(200)
                     .body("ImportToken", equalTo(first));
-    }
-
-    @Test
-    void theExportParametersAreServedOverTheWire() {
-        call("GetParametersForExport", """
-                {"KeyMaterialType":"TR34_KEY_BLOCK","SigningKeyAlgorithm":"RSA_2048"}
-                """)
-                .then().statusCode(200)
-                    .body("ExportToken", matchesPattern("export-token-[0-9a-zA-Z]{16,64}"))
-                    .body("SigningKeyAlgorithm", equalTo("RSA_2048"))
-                    .body("SigningKeyCertificate", notNullValue())
-                    .body("SigningKeyCertificateChain", notNullValue())
-                    .body("ParametersValidUntilTimestamp", greaterThanOrEqualTo(0));
     }
 
     @Test
@@ -305,112 +312,6 @@ class PaymentCryptographyIntegrationTest {
     }
 
     /**
-     * The shape check settles the members the model requires, so a request missing one is
-     * refused by it, before the operation does any work. The refusal a caller sees is
-     * therefore the shape check's, and the service does not repeat the check.
-     */
-    @Test
-    void theModelCheckRefusesAnExportWithoutAWrappingKeyCertificate() {
-        String arn = keyArn();
-
-        Response answer = call("ExportKey", "{\"ExportKeyIdentifier\":\"" + arn + "\",\"KeyMaterial\":{"
-                + "\"KeyCryptogram\":{\"CertificateAuthorityPublicKeyIdentifier\":\"" + arn + "\"}}}");
-
-        assertTheModelRefused(answer, "WrappingKeyCertificate");
-    }
-
-    @Test
-    void theModelCheckRefusesAnImportWithoutItsKeyAttributes() {
-        Response answer = call("ImportKey", "{\"KeyMaterial\":{\"KeyCryptogram\":{"
-                + "\"Exportable\":true,"
-                + "\"WrappedKeyCryptogram\":\"" + "0".repeat(32) + "\","
-                + "\"ImportToken\":\"import-token-" + "0".repeat(24) + "\"}}}");
-
-        assertTheModelRefused(answer, "KeyAttributes");
-    }
-
-    @Test
-    void theModelCheckRefusesAnImportWhoseKeyAttributesHaveNoUsage() {
-        Response answer = call("ImportKey", "{\"KeyMaterial\":{\"KeyCryptogram\":{"
-                + "\"Exportable\":true,"
-                + "\"WrappedKeyCryptogram\":\"" + "0".repeat(32) + "\","
-                + "\"ImportToken\":\"import-token-" + "0".repeat(24) + "\","
-                + "\"KeyAttributes\":{\"KeyClass\":\"SYMMETRIC_KEY\","
-                + "\"KeyAlgorithm\":\"AES_128\","
-                + "\"KeyModesOfUse\":{\"Encrypt\":true,\"Decrypt\":true}}}}}");
-
-        assertTheModelRefused(answer, "KeyUsage");
-    }
-
-    @Test
-    void theModelCheckRefusesAnImportOfAPublicKeyWithoutItsKeyAttributes() {
-        Response answer = call("ImportKey", "{\"KeyMaterial\":{\"RootCertificatePublicKey\":{"
-                + "\"PublicKeyCertificate\":\"a certificate\"}}}");
-
-        assertTheModelRefused(answer, "KeyAttributes");
-    }
-
-    @Test
-    void theModelCheckRefusesAnExportWithoutItsCertificateAuthorityPublicKeyIdentifier() {
-        Response answer = call("ExportKey", "{\"ExportKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"KeyMaterial\":{\"KeyCryptogram\":{\"WrappingKeyCertificate\":\"a certificate\"}}}");
-
-        assertTheModelRefused(answer, "CertificateAuthorityPublicKeyIdentifier");
-    }
-
-    @Test
-    void theModelCheckRefusesAnImportWhoseCryptogramIsNotHexadecimal() {
-        Response answer = call("ImportKey", "{\"KeyMaterial\":{\"KeyCryptogram\":{"
-                + "\"Exportable\":true,"
-                + "\"WrappedKeyCryptogram\":\"not hexadecimal at all\","
-                + "\"ImportToken\":\"import-token-" + "0".repeat(24) + "\","
-                + "\"KeyAttributes\":" + keyAttributes() + "}}}");
-
-        assertTheModelRefused(answer, "WrappedKeyCryptogram");
-    }
-
-    @Test
-    void theModelCheckRefusesACryptogramWithAWrappingSpecItDoesNotName() {
-        Response answer = call("ExportKey", "{\"ExportKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"KeyMaterial\":{\"KeyCryptogram\":{"
-                + "\"CertificateAuthorityPublicKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"WrappingKeyCertificate\":\"a certificate\","
-                + "\"WrappingSpec\":\"RSA_OAEP_SHA_1\"}}}");
-
-        assertTheModelRefused(answer, "WrappingSpec");
-    }
-
-    @Test
-    void theModelCheckRefusesAnAgreementWithADerivationFunctionItDoesNotName() {
-        Response answer = call("ExportKey", "{\"ExportKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"KeyMaterial\":{\"DiffieHellmanTr31KeyBlock\":{"
-                + "\"PrivateKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"CertificateAuthorityPublicKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"PublicKeyCertificate\":\"a certificate\","
-                + "\"DeriveKeyAlgorithm\":\"AES_128\","
-                + "\"KeyDerivationFunction\":\"NIST_SP800_X\","
-                + "\"KeyDerivationHashAlgorithm\":\"SHA_256\","
-                + "\"DerivationData\":{\"SharedInformation\":\"00112233\"}}}}");
-
-        assertTheModelRefused(answer, "KeyDerivationFunction");
-    }
-
-    @Test
-    void theModelCheckRefusesAnAgreementWithADerivationHashItDoesNotName() {
-        Response answer = call("ExportKey", "{\"ExportKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"KeyMaterial\":{\"DiffieHellmanTr31KeyBlock\":{"
-                + "\"PrivateKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"CertificateAuthorityPublicKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"PublicKeyCertificate\":\"a certificate\","
-                + "\"DeriveKeyAlgorithm\":\"AES_128\","
-                + "\"KeyDerivationFunction\":\"NIST_SP800\","
-                + "\"KeyDerivationHashAlgorithm\":\"SHA_224\","
-                + "\"DerivationData\":{\"SharedInformation\":\"00112233\"}}}}");
-
-        assertTheModelRefused(answer, "KeyDerivationHashAlgorithm");
-    }
-
-    /**
      * The body of a request that creates a key replicated to the regions the member names.
      *
      * @param regions the member that names the regions, as the request spells it
@@ -433,78 +334,152 @@ class PaymentCryptographyIntegrationTest {
     }
 
     /**
-     * The refusal a caller sees when a request is missing a member the model requires: the
-     * shape check's, because the shape check runs before the operation does.
+     * The shape check settles what the model allows, so a request that names no member the
+     * model requires, or one whose value the model does not allow, is refused by it, before
+     * the operation does any work. The refusal a caller sees is therefore the shape check's,
+     * and the service does not repeat the check.
      */
-    @Test
-    void theModelCheckRefusesATr34ExportWithoutItsWrappingKeyCertificate() {
+    @ParameterizedTest(name = "{index}: the model refuses {2}")
+    @MethodSource("theRequestsTheModelRefuses")
+    void theModelCheckRefusesARequestItDoesNotAllow(String action, String body, String member) {
+        // A key of the request is made for it, and the body names it with the %s the
+        // source carries, so the request names a key that is there.
         String arn = keyArn();
+        cleanup.register(() -> call("DeleteKey", "{\"KeyIdentifier\":\"" + arn + "\"}"));
 
-        Response answer = call("ExportKey", "{\"ExportKeyIdentifier\":\"" + arn + "\",\"KeyMaterial\":{"
-                + "\"Tr34KeyBlock\":{\"CertificateAuthorityPublicKeyIdentifier\":\"" + arn + "\","
-                + "\"KeyBlockFormat\":\"X9_TR34_2012\"}}}");
+        Response answer = call(action, body.replace("%s", arn));
 
-        assertTheModelRefused(answer, "WrappingKeyCertificate");
+        assertTheModelRefused(answer, member);
     }
 
-    @Test
-    void theModelCheckRefusesATr34ExportWithoutItsCertificateAuthority() {
-        Response answer = call("ExportKey", "{\"ExportKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"KeyMaterial\":{\"Tr34KeyBlock\":{\"WrappingKeyCertificate\":\"x\","
-                + "\"KeyBlockFormat\":\"X9_TR34_2012\"}}}");
-
-        assertTheModelRefused(answer, "CertificateAuthorityPublicKeyIdentifier");
-    }
-
-    @Test
-    void theModelCheckRefusesATr34ImportWithoutItsSigningKeyCertificate() {
-        Response answer = call("ImportKey", "{\"KeyMaterial\":{\"Tr34KeyBlock\":{"
-                + "\"CertificateAuthorityPublicKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"WrappedKeyBlock\":\"" + "0".repeat(64) + "\","
-                + "\"KeyBlockFormat\":\"X9_TR34_2012\"}}}");
-
-        assertTheModelRefused(answer, "SigningKeyCertificate");
-    }
-
-    @Test
-    void theModelCheckRefusesATr34ImportWithoutItsWrappedKeyBlock() {
-        Response answer = call("ImportKey", "{\"KeyMaterial\":{\"Tr34KeyBlock\":{"
-                + "\"CertificateAuthorityPublicKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"SigningKeyCertificate\":\"x\","
-                + "\"KeyBlockFormat\":\"X9_TR34_2012\"}}}");
-
-        assertTheModelRefused(answer, "WrappedKeyBlock");
-    }
-
-    @Test
-    void theModelCheckRefusesAnAs2805ExportWithoutItsWrappingKey() {
-        Response answer = call("ExportKey", "{\"ExportKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"KeyMaterial\":{\"As2805KeyCryptogram\":{"
-                + "\"As2805KeyVariant\":\"PIN_ENCRYPTION_KEY_VARIANT_28\"}}}");
-
-        assertTheModelRefused(answer, "WrappingKeyIdentifier");
-    }
-
-    @Test
-    void theModelCheckRefusesAnAs2805ExportUnderAVariantItDoesNotName() {
-        Response answer = call("ExportKey", "{\"ExportKeyIdentifier\":\"" + keyArn() + "\","
-                + "\"KeyMaterial\":{\"As2805KeyCryptogram\":{"
-                + "\"As2805KeyVariant\":\"TERMINAL_MINOR_KEY_VARIANT_01\","
-                + "\"WrappingKeyIdentifier\":\"" + keyArn() + "\"}}}");
-
-        assertTheModelRefused(answer, "As2805KeyVariant");
-    }
-
-    @Test
-    void theModelCheckRefusesAnAs2805ImportWithoutItsWrappedKeyCryptogram() {
-        Response answer = call("ImportKey", "{\"KeyMaterial\":{\"As2805KeyCryptogram\":{"
-                + "\"As2805KeyVariant\":\"PIN_ENCRYPTION_KEY_VARIANT_28\","
-                + "\"KeyModesOfUse\":{\"Encrypt\":true,\"Decrypt\":true},"
-                + "\"KeyAlgorithm\":\"AES_256\","
-                + "\"Exportable\":true,"
-                + "\"WrappingKeyIdentifier\":\"" + keyArn() + "\"}}}");
-
-        assertTheModelRefused(answer, "WrappedKeyCryptogram");
+    /**
+     * The requests the model's shape check refuses, and the member each of them is refused
+     * at, whether it names no value for or a value the model does not allow.
+     *
+     * <p>The body of a request carries the key it names as the %s the source cannot fill,
+     * because the source is read before the emulator runs. A body that names a key in
+     * more than one role names the same key in each of them, which the shape check does
+     * not look at.
+     */
+    static Stream<Arguments> theRequestsTheModelRefuses() {
+        return Stream.of(
+                Arguments.of("ExportKey",
+                        "{\"ExportKeyIdentifier\":\"%s\",\"KeyMaterial\":{\"KeyCryptogram\":{"
+                                + "\"CertificateAuthorityPublicKeyIdentifier\":\"%s\"}}}",
+                        "WrappingKeyCertificate"),
+                Arguments.of("ImportKey",
+                        "{\"KeyMaterial\":{\"KeyCryptogram\":{"
+                                + "\"Exportable\":true,"
+                                + "\"WrappedKeyCryptogram\":\"" + "0".repeat(32) + "\","
+                                + "\"ImportToken\":\"import-token-" + "0".repeat(24) + "\"}}}",
+                        "KeyAttributes"),
+                Arguments.of("ImportKey",
+                        "{\"KeyMaterial\":{\"KeyCryptogram\":{"
+                                + "\"Exportable\":true,"
+                                + "\"WrappedKeyCryptogram\":\"" + "0".repeat(32) + "\","
+                                + "\"ImportToken\":\"import-token-" + "0".repeat(24) + "\","
+                                + "\"KeyAttributes\":{\"KeyClass\":\"SYMMETRIC_KEY\","
+                                + "\"KeyAlgorithm\":\"AES_128\","
+                                + "\"KeyModesOfUse\":{\"Encrypt\":true,\"Decrypt\":true}}}}}",
+                        "KeyUsage"),
+                Arguments.of("ImportKey",
+                        "{\"KeyMaterial\":{\"RootCertificatePublicKey\":{"
+                                + "\"PublicKeyCertificate\":\"a certificate\"}}}",
+                        "KeyAttributes"),
+                Arguments.of("ExportKey",
+                        "{\"ExportKeyIdentifier\":\"%s\","
+                                + "\"KeyMaterial\":{\"KeyCryptogram\":{"
+                                + "\"WrappingKeyCertificate\":\"a certificate\"}}}",
+                        "CertificateAuthorityPublicKeyIdentifier"),
+                Arguments.of("ImportKey",
+                        "{\"KeyMaterial\":{\"KeyCryptogram\":{"
+                                + "\"Exportable\":true,"
+                                + "\"WrappedKeyCryptogram\":\"not hexadecimal at all\","
+                                + "\"ImportToken\":\"import-token-" + "0".repeat(24) + "\","
+                                + "\"KeyAttributes\":" + keyAttributes() + "}}}",
+                        "WrappedKeyCryptogram"),
+                Arguments.of("ExportKey",
+                        "{\"ExportKeyIdentifier\":\"%s\","
+                                + "\"KeyMaterial\":{\"KeyCryptogram\":{"
+                                + "\"CertificateAuthorityPublicKeyIdentifier\":\"%s\","
+                                + "\"WrappingKeyCertificate\":\"a certificate\","
+                                + "\"WrappingSpec\":\"RSA_OAEP_SHA_1\"}}}",
+                        "WrappingSpec"),
+                Arguments.of("ExportKey",
+                        "{\"ExportKeyIdentifier\":\"%s\","
+                                + "\"KeyMaterial\":{\"DiffieHellmanTr31KeyBlock\":{"
+                                + "\"PrivateKeyIdentifier\":\"%s\","
+                                + "\"CertificateAuthorityPublicKeyIdentifier\":\"%s\","
+                                + "\"PublicKeyCertificate\":\"a certificate\","
+                                + "\"DeriveKeyAlgorithm\":\"AES_128\","
+                                + "\"KeyDerivationFunction\":\"NIST_SP800_X\","
+                                + "\"KeyDerivationHashAlgorithm\":\"SHA_256\","
+                                + "\"DerivationData\":{\"SharedInformation\":\"00112233\"}}}}",
+                        "KeyDerivationFunction"),
+                Arguments.of("ExportKey",
+                        "{\"ExportKeyIdentifier\":\"%s\","
+                                + "\"KeyMaterial\":{\"DiffieHellmanTr31KeyBlock\":{"
+                                + "\"PrivateKeyIdentifier\":\"%s\","
+                                + "\"CertificateAuthorityPublicKeyIdentifier\":\"%s\","
+                                + "\"PublicKeyCertificate\":\"a certificate\","
+                                + "\"DeriveKeyAlgorithm\":\"AES_128\","
+                                + "\"KeyDerivationFunction\":\"NIST_SP800\","
+                                + "\"KeyDerivationHashAlgorithm\":\"SHA_224\","
+                                + "\"DerivationData\":{\"SharedInformation\":\"00112233\"}}}}",
+                        "KeyDerivationHashAlgorithm"),
+                Arguments.of("ExportKey",
+                        "{\"ExportKeyIdentifier\":\"%s\",\"KeyMaterial\":{"
+                                + "\"Tr34KeyBlock\":{\"CertificateAuthorityPublicKeyIdentifier\":\"%s\","
+                                + "\"KeyBlockFormat\":\"X9_TR34_2012\"}}}",
+                        "WrappingKeyCertificate"),
+                Arguments.of("ExportKey",
+                        "{\"ExportKeyIdentifier\":\"%s\","
+                                + "\"KeyMaterial\":{\"Tr34KeyBlock\":{\"WrappingKeyCertificate\":\"x\","
+                                + "\"KeyBlockFormat\":\"X9_TR34_2012\"}}}",
+                        "CertificateAuthorityPublicKeyIdentifier"),
+                Arguments.of("ImportKey",
+                        "{\"KeyMaterial\":{\"Tr34KeyBlock\":{"
+                                + "\"CertificateAuthorityPublicKeyIdentifier\":\"%s\","
+                                + "\"WrappedKeyBlock\":\"" + "0".repeat(64) + "\","
+                                + "\"KeyBlockFormat\":\"X9_TR34_2012\"}}}",
+                        "SigningKeyCertificate"),
+                Arguments.of("ImportKey",
+                        "{\"KeyMaterial\":{\"Tr34KeyBlock\":{"
+                                + "\"CertificateAuthorityPublicKeyIdentifier\":\"%s\","
+                                + "\"SigningKeyCertificate\":\"x\","
+                                + "\"KeyBlockFormat\":\"X9_TR34_2012\"}}}",
+                        "WrappedKeyBlock"),
+                Arguments.of("ExportKey",
+                        "{\"ExportKeyIdentifier\":\"%s\","
+                                + "\"KeyMaterial\":{\"As2805KeyCryptogram\":{"
+                                + "\"As2805KeyVariant\":\"PIN_ENCRYPTION_KEY_VARIANT_28\"}}}",
+                        "WrappingKeyIdentifier"),
+                Arguments.of("ExportKey",
+                        "{\"ExportKeyIdentifier\":\"%s\","
+                                + "\"KeyMaterial\":{\"As2805KeyCryptogram\":{"
+                                + "\"As2805KeyVariant\":\"TERMINAL_MINOR_KEY_VARIANT_01\","
+                                + "\"WrappingKeyIdentifier\":\"%s\"}}}",
+                        "As2805KeyVariant"),
+                Arguments.of("ImportKey",
+                        "{\"KeyMaterial\":{\"As2805KeyCryptogram\":{"
+                                + "\"As2805KeyVariant\":\"PIN_ENCRYPTION_KEY_VARIANT_28\","
+                                + "\"KeyModesOfUse\":{\"Encrypt\":true,\"Decrypt\":true},"
+                                + "\"KeyAlgorithm\":\"AES_256\","
+                                + "\"Exportable\":true,"
+                                + "\"WrappingKeyIdentifier\":\"%s\"}}}",
+                        "WrappedKeyCryptogram"),
+                // The model names the digests, so the service does not check them again.
+                Arguments.of("GetCertificateSigningRequest",
+                        """
+                        {"KeyIdentifier":"%s","SigningAlgorithm":"SHA1",
+                         "CertificateSubject":{"CommonName":"floci"}}""",
+                        "SigningAlgorithm"),
+                // The model requires the common name of the subject.
+                Arguments.of("GetCertificateSigningRequest",
+                        """
+                        {"KeyIdentifier":"%s","SigningAlgorithm":"SHA256",
+                         "CertificateSubject":{"Organization":"Floci"}}""",
+                        "CommonName"));
     }
 
     private static void assertTheModelRefused(Response answer, String member) {
@@ -664,7 +639,11 @@ class PaymentCryptographyIntegrationTest {
                  "SigningAlgorithm":"SHA256",
                  "CertificateSubject":{"CommonName":"floci"}}""")
                 .then().statusCode(400)
-                    .body("__type", containsString("ResourceNotFoundException"));
+                    .body("__type", containsString("ResourceNotFoundException"))
+                    // The model names a ResourceId on the not-found, and the identifier
+                    // goes in that member, under the name the model gives it.
+                    .body("ResourceId", equalTo(
+                            "arn:aws:payment-cryptography:us-east-1:000000000000:key/abcdefghijklmnop"));
     }
 
     @Test
@@ -679,32 +658,6 @@ class PaymentCryptographyIntegrationTest {
                  "CertificateSubject":{"CommonName":"floci"}}""".formatted(arn))
                 .then().statusCode(400)
                     .body("__type", containsString("ValidationException"));
-    }
-
-    @Test
-    void theModelCheckRefusesASigningAlgorithmTheModelDoesNotName() {
-        // The model names the digests, so the service does not check them again.
-        String arn = keyArn();
-        cleanup.register(() -> call("DeleteKey", "{\"KeyIdentifier\":\"" + arn + "\"}"));
-
-        Response answer = call("GetCertificateSigningRequest", """
-                {"KeyIdentifier":"%s","SigningAlgorithm":"SHA1",
-                 "CertificateSubject":{"CommonName":"floci"}}""".formatted(arn));
-
-        assertTheModelRefused(answer, "SigningAlgorithm");
-    }
-
-    @Test
-    void theModelCheckRefusesASubjectWithoutACommonName() {
-        // The model requires the common name of the subject.
-        String arn = keyArn();
-        cleanup.register(() -> call("DeleteKey", "{\"KeyIdentifier\":\"" + arn + "\"}"));
-
-        Response answer = call("GetCertificateSigningRequest", """
-                {"KeyIdentifier":"%s","SigningAlgorithm":"SHA256",
-                 "CertificateSubject":{"Organization":"Floci"}}""".formatted(arn));
-
-        assertTheModelRefused(answer, "CommonName");
     }
 
     @Test
@@ -825,6 +778,126 @@ class PaymentCryptographyIntegrationTest {
                     .body("__type", containsString("ResourceNotFoundException"));
     }
 
+    @ParameterizedTest(name = "{index}: {0}")
+    @MethodSource("thePoliciesThatAreRefused")
+    void aPolicyThatIsNotServedIsRefused(String reason, String policy, String expected) {
+        // The reference says the resource of a policy must be every resource or the ARN of
+        // the key the policy is on, so a policy that names another key is refused. A grant
+        // to everyone is refused as a public policy, whether the wildcard is the principal
+        // itself or one among a list of them. A policy that grants nothing, names no action,
+        // no principal or no resource, or is not one document, is refused as well.
+        String arn = keyArn();
+
+        Response answer = call("PutResourcePolicy", putPolicyBody(arn, policy.replace("%s", arn)));
+
+        answer.then().statusCode(400);
+        assertThat(reason, answer.path("__type"), containsString(expected));
+    }
+
+    /**
+     * The policies the service refuses, and the error each of them is refused with.
+     *
+     * <p>A policy of this source names no key, so it carries no %s.
+     */
+    static Stream<Arguments> thePoliciesThatAreRefused() {
+        return Stream.of(
+                Arguments.of("the resource of a policy must be every resource or the ARN of the "
+                                + "key the policy is on",
+                        policyThatNamesAnotherKey(), "ValidationException"),
+                Arguments.of("a grant to everyone is a public policy",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                + "\"Principal\":\"*\",\"Action\":[\"payment-cryptography:EncryptData\"],"
+                                + "\"Resource\":\"*\"}]}", "PublicPolicyException"),
+                Arguments.of("a policy that is not a document is not a policy",
+                        "not json", "ValidationException"),
+                Arguments.of("a policy with no statement grants nothing",
+                        "{\"Version\":\"2012-10-17\"}", "ValidationException"),
+                Arguments.of("the principal may be written as a list of principals, and a "
+                                + "wildcard among them is everyone",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                + "\"Principal\":{\"AWS\":[\"arn:aws:iam::111122223333:role/ExampleRole\","
+                                + "\"*\"]},"
+                                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
+                                + "\"Resource\":\"*\"}]}", "PublicPolicyException"),
+                Arguments.of("a grant that names the principals it excludes reaches everyone "
+                                + "else, and a wildcard among them is everyone",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                + "\"NotPrincipal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
+                                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
+                                + "\"Resource\":\"*\"}]}", "PublicPolicyException"),
+                Arguments.of("a policy that grants nothing is not a policy",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[]}", "ValidationException"),
+                Arguments.of("a grant names an effect, a principal, an action and a resource, "
+                                + "and one that names no action grants nothing",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
+                                + "\"Resource\":\"*\"}]}", "ValidationException"),
+                Arguments.of("a grant names a principal too",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
+                                + "\"Resource\":\"*\"}]}", "ValidationException"),
+                Arguments.of("a grant that names no resource grants nothing",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
+                                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"]}]}",
+                        "ValidationException"),
+                Arguments.of("the whole string is what the key keeps, so a string that is not "
+                                + "one document is not a policy",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[]} "
+                                + "{\"Version\":\"2012-10-17\"}", "ValidationException"));
+    }
+
+    /** The policy that names a key other than the one it is put on. */
+    private static String policyThatNamesAnotherKey() {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
+                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
+                + "\"Resource\":\"arn:aws:payment-cryptography:us-east-1:000000000000:"
+                + "key/1234abcd1234abcd\"}]}";
+    }
+
+    @ParameterizedTest(name = "{index}: {0}")
+    @MethodSource("thePoliciesThatAreAttached")
+    void aPolicyThatIsServedIsAttached(String reason, String policy) {
+        // The resource may be the key's own ARN as well as every resource. The statement
+        // may stand alone rather than in a list. A condition narrows the grant, so the
+        // grant is not to everyone, and a grant that excludes everyone reaches nobody.
+        String arn = keyArn();
+        String named = policy.replace("%s", arn);
+
+        Response answer = call("PutResourcePolicy", putPolicyBody(arn, named));
+
+        answer.then().statusCode(200);
+        assertThat(reason, answer.path("Policy"), equalTo(named));
+    }
+
+    /** The policies the service attaches, the one that names the key carrying it with %s. */
+    static Stream<Arguments> thePoliciesThatAreAttached() {
+        return Stream.of(
+                Arguments.of("the resource may be the key's own ARN as well as every resource",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
+                                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
+                                + "\"Resource\":\"%s\"}]}"),
+                Arguments.of("the statement may stand alone rather than in a list",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":{\"Effect\":\"Allow\","
+                                + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
+                                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
+                                + "\"Resource\":\"*\"}}"),
+                Arguments.of("a condition narrows the grant, so the grant is not to everyone",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                + "\"Principal\":\"*\","
+                                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
+                                + "\"Resource\":\"*\","
+                                + "\"Condition\":{\"StringEquals\":{\"aws:PrincipalAccount\":"
+                                + "\"111122223333\"}}}]}"),
+                Arguments.of("a grant that excludes everyone reaches nobody, so it opens nothing",
+                        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                                + "\"NotPrincipal\":\"*\","
+                                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
+                                + "\"Resource\":\"*\"}]}"));
+    }
+
     @Test
     void thePolicyOfTheReferenceIsAttachedAndReadBack() {
         // The reference's own page shows this policy, and the service keeps the document as
@@ -841,200 +914,6 @@ class PaymentCryptographyIntegrationTest {
                     .body("Policy", equalTo(PaymentCryptographyTestFixtures.CROSS_ACCOUNT_POLICY));
     }
 
-    @Test
-    void aPolicyThatNamesAnotherKeyIsRefused() {
-        // The reference says the resource of a policy must be every resource or the ARN of
-        // the key the policy is on.
-        String arn = keyArn();
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
-                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
-                + "\"Resource\":\"arn:aws:payment-cryptography:us-east-1:000000000000:"
-                + "key/1234abcd1234abcd\"}]}";
-
-        call("PutResourcePolicy", putPolicyBody(arn, policy))
-                .then().statusCode(400)
-                    .body("__type", containsString("ValidationException"));
-    }
-
-    @Test
-    void aPolicyThatGrantsPublicAccessIsRefused() {
-        String arn = keyArn();
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":\"*\",\"Action\":[\"payment-cryptography:EncryptData\"],"
-                + "\"Resource\":\"*\"}]}";
-
-        call("PutResourcePolicy", putPolicyBody(arn, policy))
-                .then().statusCode(400)
-                    .body("__type", containsString("PublicPolicyException"));
-    }
-
-    @Test
-    void aPolicyThatIsNotJsonIsRefused() {
-        String arn = keyArn();
-
-        call("PutResourcePolicy", putPolicyBody(arn, "not json"))
-                .then().statusCode(400)
-                    .body("__type", containsString("ValidationException"));
-    }
-
-    @Test
-    void aPolicyThatNamesTheKeyItIsOnIsAttached() {
-        // The resource may be the key's own ARN as well as every resource.
-        String arn = keyArn();
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
-                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
-                + "\"Resource\":\"" + arn + "\"}]}";
-
-        call("PutResourcePolicy", putPolicyBody(arn, policy))
-                .then().statusCode(200)
-                    .body("Policy", equalTo(policy));
-    }
-
-    @Test
-    void aPolicyOfOneStatementIsAttached() {
-        // The statement may stand alone rather than in a list.
-        String arn = keyArn();
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
-                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
-                + "\"Resource\":\"*\"}}";
-
-        call("PutResourcePolicy", putPolicyBody(arn, policy))
-                .then().statusCode(200)
-                    .body("Policy", equalTo(policy));
-    }
-
-    @Test
-    void aPolicyThatNamesNoResourceIsRefused() {
-        String arn = keyArn();
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
-                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
-                + "\"Resource\":\"arn:aws:payment-cryptography:us-east-1:000000000000:"
-                + "key/1234abcd1234abcd\"}]}";
-
-        call("PutResourcePolicy", putPolicyBody(arn, policy))
-                .then().statusCode(400)
-                    .body("__type", containsString("ValidationException"));
-    }
-
-    @Test
-    void aPolicyThatCarriesNoStatementIsRefused() {
-        String arn = keyArn();
-
-        call("PutResourcePolicy", putPolicyBody(arn, "{\"Version\":\"2012-10-17\"}"))
-                .then().statusCode(400)
-                    .body("__type", containsString("ValidationException"));
-    }
-
-    @Test
-    void aPolicyThatGrantsEveryoneAccessThroughItsPrincipalIsRefused() {
-        // The principal may be written as a list of principals, and a wildcard among them
-        // is everyone.
-        String arn = keyArn();
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"AWS\":[\"arn:aws:iam::111122223333:role/ExampleRole\",\"*\"]},"
-                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
-                + "\"Resource\":\"*\"}]}";
-
-        call("PutResourcePolicy", putPolicyBody(arn, policy))
-                .then().statusCode(400)
-                    .body("__type", containsString("PublicPolicyException"));
-    }
-
-    @Test
-    void aPolicyThatCarriesAConditionIsAttached() {
-        // A condition narrows the grant, so the grant is not to everyone.
-        String arn = keyArn();
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":\"*\","
-                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
-                + "\"Resource\":\"*\","
-                + "\"Condition\":{\"StringEquals\":{\"aws:PrincipalAccount\":\"111122223333\"}}}]}";
-
-        call("PutResourcePolicy", putPolicyBody(arn, policy))
-                .then().statusCode(200)
-                    .body("Policy", equalTo(policy));
-    }
-
-    @Test
-    void aPolicyThatGrantsEveryoneAccessThroughThePrincipalItExcludesIsRefused() {
-        // A grant that names the principals it excludes reaches everyone else, and a
-        // wildcard among them is everyone.
-        String arn = keyArn();
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"NotPrincipal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
-                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
-                + "\"Resource\":\"*\"}]}";
-
-        call("PutResourcePolicy", putPolicyBody(arn, policy))
-                .then().statusCode(400)
-                    .body("__type", containsString("PublicPolicyException"));
-    }
-
-    @Test
-    void aPolicyThatExcludesEveryoneIsAttached() {
-        // A grant that excludes everyone reaches nobody, so it opens nothing.
-        String arn = keyArn();
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"NotPrincipal\":\"*\","
-                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
-                + "\"Resource\":\"*\"}]}";
-
-        call("PutResourcePolicy", putPolicyBody(arn, policy))
-                .then().statusCode(200)
-                    .body("Policy", equalTo(policy));
-    }
-
-    @Test
-    void aPolicyThatCarriesAnEmptyStatementIsRefused() {
-        // A policy that grants nothing is not a policy, so it is refused.
-        String arn = keyArn();
-
-        call("PutResourcePolicy", putPolicyBody(arn, "{\"Version\":\"2012-10-17\",\"Statement\":[]}"))
-                .then().statusCode(400)
-                    .body("__type", containsString("ValidationException"));
-    }
-
-    @Test
-    void aPolicyWhoseStatementNamesNoActionIsRefused() {
-        // A grant names an effect, a principal, an action and a resource, and one that
-        // names no action grants nothing.
-        String arn = keyArn();
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:role/ExampleRole\"},"
-                + "\"Resource\":\"*\"}]}";
-
-        call("PutResourcePolicy", putPolicyBody(arn, policy))
-                .then().statusCode(400)
-                    .body("__type", containsString("ValidationException"));
-    }
-
-    @Test
-    void aPolicyWhoseStatementNamesNoPrincipalIsRefused() {
-        String arn = keyArn();
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Action\":[\"payment-cryptography:GenerateCardValidationData\"],"
-                + "\"Resource\":\"*\"}]}";
-
-        call("PutResourcePolicy", putPolicyBody(arn, policy))
-                .then().statusCode(400)
-                    .body("__type", containsString("ValidationException"));
-    }
-
-    @Test
-    void aPolicyThatCarriesSomethingAfterTheDocumentIsRefused() {
-        // The whole string is what the key keeps, so a string that is not one document is
-        // not a policy.
-        String arn = keyArn();
-
-        call("PutResourcePolicy", putPolicyBody(arn,
-                "{\"Version\":\"2012-10-17\",\"Statement\":[]} {\"Version\":\"2012-10-17\"}"))
-                .then().statusCode(400)
-                    .body("__type", containsString("ValidationException"));
-    }
     @Test
     void aKeyIsStoppedAndStartedAgain() {
         String arn = call("CreateKey", CREATE_KEY).then().statusCode(200)

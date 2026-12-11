@@ -1,8 +1,8 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -26,9 +26,9 @@ import software.amazon.awssdk.services.redshiftdata.model.SessionData;
 import software.amazon.awssdk.services.redshiftdata.model.SqlParameter;
 import software.amazon.awssdk.services.redshiftdata.model.StatusString;
 import software.amazon.awssdk.services.redshiftdata.model.ValidationException;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
-import java.sql.DriverManager;
 import java.util.List;
 import java.util.UUID;
 
@@ -55,8 +55,8 @@ class RedshiftDataSessionIntegrationTest {
     void setup() throws Exception {
         Driver.load();
         String url = "jdbc:h2:mem:" + UUID.randomUUID();
-        when(factory.open(any())).thenAnswer(invocation -> DriverManager.getConnection(url));
-        when(resolver.resolve(any(), any())).thenAnswer(invocation -> {
+        when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(url));
+        when(resolver.resolve(any(), any(), any())).thenAnswer(invocation -> {
             JsonNode request = invocation.getArgument(0);
             String region = invocation.getArgument(1);
             boolean serverless = request.has("WorkgroupName");

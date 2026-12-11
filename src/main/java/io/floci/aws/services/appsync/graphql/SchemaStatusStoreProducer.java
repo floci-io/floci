@@ -1,12 +1,13 @@
 package io.floci.aws.services.appsync.graphql;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appsync.model.SchemaCreationStatus;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Produces;
 import jakarta.inject.Inject;
+import jakarta.inject.Singleton;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.Map;
 
@@ -28,8 +29,10 @@ public class SchemaStatusStoreProducer {
                 new TypeReference<Map<String, SchemaCreationStatus>>() {});
     }
 
+    // Singleton, not a normal scope: the store has no no-args constructor for a client proxy, and the producer
+    // hands out the one store it holds either way.
     @Produces
-    @ApplicationScoped
+    @Singleton
     public AccountAwareStorageBackend<SchemaCreationStatus> produce() {
         return store;
     }

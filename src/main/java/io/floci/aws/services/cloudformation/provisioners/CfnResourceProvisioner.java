@@ -1,12 +1,13 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.LongNode;
-import com.fasterxml.jackson.databind.node.TextNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackEvent;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.LongNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.Map;
 import java.util.Set;
@@ -44,11 +45,11 @@ public interface CfnResourceProvisioner {
         if (jsonAttributes().getOrDefault(resourceType, Set.of()).contains(attributeName)) {
             try {
                 return StoredJson.MAPPER.readTree(value);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw new IllegalStateException("Invalid stored " + resourceType + " attribute " + attributeName, e);
             }
         }
-        return TextNode.valueOf(value);
+        return StringNode.valueOf(value);
     }
 
     void provision(StackResource resource, JsonNode properties, ProvisionContext ctx);
@@ -84,7 +85,7 @@ public interface CfnResourceProvisioner {
      * Puts the physical entity back to the configuration it had before the failed stack update
      * that is now rolling back, and returns whether it did. Only a provisioner that snapshots
      * that configuration before it mutates can answer true; {@code CloudFormationService} reports
-     * the resource as UPDATE_FAILED with "Rollback is not implemented" on false.
+     * "Rollback is not implemented" on false unless {@link #rollsBackByPreviousProperties} applies.
      */
     default boolean rollbackUpdate(StackResource resource) {
         return false;
@@ -92,6 +93,15 @@ public interface CfnResourceProvisioner {
 
     default boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress) {
         return rollbackUpdate(resource);
+    }
+
+    /**
+     * True if an update writes every property it applies in one call and clears omitted properties.
+     * On a ContinueUpdateRollback retry, the provisioner receives no prior properties, no prior engine,
+     * and changes that list every previous property as added.
+     */
+    default boolean rollsBackByPreviousProperties(String resourceType) {
+        return false;
     }
 
     /**
@@ -194,7 +204,7 @@ public interface CfnResourceProvisioner {
 
     /** Keeps the mapper private, which an interface field cannot be. */
     final class StoredJson {
-        private static final ObjectMapper MAPPER = new ObjectMapper();
+        private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
         private StoredJson() {
         }

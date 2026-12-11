@@ -1,12 +1,11 @@
 package io.floci.aws.services.appsync;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.model.SchemaCreationStatus;
 import io.floci.aws.services.appsync.model.SchemaCreationStatusType;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
@@ -15,6 +14,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.core.JacksonException;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -101,9 +101,9 @@ class AppSyncIntegrationTest {
         String detailsJson = (String) full.get("details");
         assertThat(detailsJson, notNullValue());
         try {
-            return new ObjectMapper()
+            return JacksonConfig.jsonMapper()
                     .readValue(detailsJson, Map.class);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new RuntimeException(e);
         }
     }
@@ -219,11 +219,13 @@ class AppSyncIntegrationTest {
     void getIntrospectionSchema() {
         given()
             .header("Authorization", AUTH)
+            .queryParam("format", "SDL")
         .when()
             .get("/v1/apis/" + apiId + "/schema")
         .then()
             .statusCode(200)
-            .body("schema.definition", containsString("type Query"));
+            .contentType("application/octet-stream")
+            .body(containsString("type Query"), not(containsString("\"definition\"")));
     }
 
     // ── API Keys ─────────────────────────────────────────────────────────────

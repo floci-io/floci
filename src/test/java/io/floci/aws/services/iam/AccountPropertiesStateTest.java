@@ -1,19 +1,20 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.iam.model.OutboundWebIdentityFederation;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
+import java.time.Clock;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -38,6 +39,8 @@ class AccountPropertiesStateTest {
 
     private static final String ACCOUNT_A = "000000000000";
     private static final String ACCOUNT_B = "111111111111";
+    /** An issuer UUID of the form {@code UUID.randomUUID()} prints, which is what can be configured. */
+    private static final String FIXED_ISSUER_ID = "a1d2b0fd-1177-4468-9351-2f7a90bc1723";
 
     @SuppressWarnings("unchecked")
     private static Instance<RequestContext> requestContextFor(AtomicReference<String> accountId) {
@@ -53,6 +56,16 @@ class AccountPropertiesStateTest {
             StorageBackend<String, String> stsPreferences,
             StorageBackend<String, OutboundWebIdentityFederation> federation,
             String defaultAccount) {
+        return newService(accountProperties, stsPreferences, federation, defaultAccount, null);
+    }
+
+    /** As {@link #newService}, with the default account's issuer fixed to {@code issuerId}. */
+    private static IamService newService(
+            StorageBackend<String, String> accountProperties,
+            StorageBackend<String, String> stsPreferences,
+            StorageBackend<String, OutboundWebIdentityFederation> federation,
+            String defaultAccount,
+            String issuerId) {
         return new IamService(
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
@@ -62,7 +75,8 @@ class AccountPropertiesStateTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(),
                 accountProperties, stsPreferences, federation,
-                new RegionResolver("us-east-1", defaultAccount), false, null);
+                new RegionResolver("us-east-1", defaultAccount), false, "floci", null, issuerId,
+                Map.of(), Clock.systemUTC());
     }
 
     private static IamService inMemory(String defaultAccount) {
@@ -193,6 +207,94 @@ class AccountPropertiesStateTest {
         service.disableOutboundWebIdentityFederation();
         assertThrows(AwsException.class, service::getOutboundWebIdentityFederationInfo);
         assertEquals(first, service.enableOutboundWebIdentityFederation());
+    }
+
+    /**
+     * The configured UUID is what the default account's enable reports, which is the whole point of
+     * the setting: a stack can name the issuer, and the key set route the same UUID keys, to a
+     * relying party before a token has ever been minted.
+     */
+    @Test
+    void aConfiguredIssuerIdFixesTheDefaultAccountsIssuer() {
+        IamService service = newService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), ACCOUNT_A, FIXED_ISSUER_ID);
+
+        assertEquals("https://" + FIXED_ISSUER_ID + ".tokens.sts.global.api.aws",
+                service.enableOutboundWebIdentityFederation());
+    }
+
+    /**
+     * Another account keeps minting its own issuer while one account's is fixed. The routes a relying
+     * party fetches resolve an issuer back to its account by that UUID alone, so an issuer two
+     * accounts shared would have one's token verified against the other's keys.
+     */
+    @Test
+    void aConfiguredIssuerIdLeavesAnotherAccountsIssuerMinted() {
+        AtomicReference<String> account = new AtomicReference<>(ACCOUNT_A);
+        AccountAwareStorageBackend<OutboundWebIdentityFederation> federation =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), requestContextFor(account), ACCOUNT_A);
+        IamService service = newService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                federation, ACCOUNT_A, FIXED_ISSUER_ID);
+
+        assertEquals("https://" + FIXED_ISSUER_ID + ".tokens.sts.global.api.aws",
+                service.enableOutboundWebIdentityFederation());
+
+        account.set(ACCOUNT_B);
+        assertNotEquals("https://" + FIXED_ISSUER_ID + ".tokens.sts.global.api.aws",
+                service.enableOutboundWebIdentityFederation());
+        assertEquals(ACCOUNT_A, service.findOutboundWebIdentityIssuer(FIXED_ISSUER_ID)
+                .orElseThrow().accountId(), "the fixed issuer must belong to one account only");
+    }
+
+    /** A setting of nothing is no setting, so the issuer is minted as it was before the setting. */
+    @Test
+    void aBlankIssuerIdMintsAnIssuerOfItsOwn() {
+        String issuer = newService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), ACCOUNT_A, "  ").enableOutboundWebIdentityFederation();
+
+        assertNotEquals("https://" + FIXED_ISSUER_ID + ".tokens.sts.global.api.aws", issuer);
+        assertTrue(issuer.startsWith("https://"), issuer);
+    }
+
+    /**
+     * Startup refuses an issuer id outside the form IAM mints, since an issuer in another form has
+     * no routes: a relying party configured with it finds nothing. A value in uppercase, which is
+     * what most UUID tools print, is the likely mistake.
+     */
+    @Test
+    void seedDefaultsRefusesAnIssuerIdIAMWouldNotMint() {
+        for (String configured : new String[] {"not-an-issuer",
+                "A1D2B0FD-1177-4468-9351-2F7A90BC1723", "a1d2b0fd-1177-4468-9351-2f7a90bc172"}) {
+            IamService service = newService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                    new InMemoryStorage<>(), ACCOUNT_A, configured);
+
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, service::seedDefaults);
+
+            assertTrue(ex.getMessage().contains("outbound-federation-issuer-id"), ex.getMessage());
+            assertTrue(ex.getMessage().contains(configured), ex.getMessage());
+        }
+    }
+
+    /**
+     * A volume whose default account already enabled the feature keeps the issuer it minted, since
+     * an issuer is minted once and outlives a disable: a setting made afterwards cannot take hold,
+     * and startup has to report it rather than let an operator read it out of a discovery document
+     * that never changed. Neither the enable, which answers {@code FeatureEnabled}, nor the getter
+     * reaches the report the enable logs.
+     */
+    @Test
+    void aSettingMadeAfterTheIssuerWasMintedIsIgnoredAndReportedAtStartup() {
+        InMemoryStorage<String, OutboundWebIdentityFederation> federation = new InMemoryStorage<>();
+        String minted = newService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                federation, ACCOUNT_A).enableOutboundWebIdentityFederation();
+
+        IamService restarted = newService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                federation, ACCOUNT_A, FIXED_ISSUER_ID);
+        restarted.seedDefaults();
+
+        assertNotEquals("https://" + FIXED_ISSUER_ID + ".tokens.sts.global.api.aws", minted);
+        assertEquals(minted, restarted.getOutboundWebIdentityFederationInfo().getIssuerIdentifier(),
+                "the issuer stored before the setting stays the one the account answers with");
     }
 
     private static IamService inRegion(String region) {

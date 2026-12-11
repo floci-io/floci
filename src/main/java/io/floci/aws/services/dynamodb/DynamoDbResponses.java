@@ -1,13 +1,14 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.JsonResponseBytes;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -27,10 +28,10 @@ public final class DynamoDbResponses {
             return response;
         }
         JsonNode body = objectMapper.valueToTree(response.getEntity());
-        if (!(body instanceof ObjectNode error) || !error.path("__type").isTextual()) {
+        if (!(body instanceof ObjectNode error) || !error.path("__type").isString()) {
             return response;
         }
-        String type = error.path("__type").asText();
+        String type = JsonNodes.asText(error.path("__type"));
         if (type.startsWith("com.amazon.coral.")) {
             return response;
         }

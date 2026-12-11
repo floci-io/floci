@@ -6,17 +6,28 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
+import software.amazon.awssdk.services.apigateway.model.AccessLogSettings;
+import software.amazon.awssdk.services.apigateway.model.MethodSetting;
+import software.amazon.awssdk.services.apigateway.model.Op;
+import software.amazon.awssdk.services.apigateway.model.PatchOperation;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.services.cloudformation.CfnStackTestSupport.physicalId;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** An AWS::ApiGateway::Stage updated through a stack: in place, rolled back, moved by a new name or API, deleted. */
 @QuarkusTest
@@ -118,6 +129,107 @@ class ApiGatewayStageCfnUpdateIntegrationTest {
             CfnStackWaits.deleteStack(cf, stack);
             cf.close();
         }
+    }
+
+    @Test
+    void stackAccessLogsUpdateDropAndRollBackThroughTheSdk() {
+        String stack = "stage-logs";
+        String arn = "arn:aws:logs:us-east-1:000000000000:log-group:stage-logs";
+        String format = "$context.requestId";
+        String updated = format + " $context.status";
+        String logs = "\"AccessLogSetting\":{\"DestinationArn\":\"" + arn + "\",\"Format\":\"" + format + "\"}";
+        try (CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             ApiGatewayClient api = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1,
+                     Apache5HttpClient.builder())) {
+            CfnStackWaits.createStack(cf, stack, inStack("D1", logs, ""), "CREATE_COMPLETE");
+            try {
+                String apiId = physicalId(cf, stack, "Api");
+                assertEquals(AccessLogSettings.builder().destinationArn(arn).format(format).build(), logs(api, apiId));
+                String formatOnly = """
+                        "AccessLogSetting":{"Format":"%s","DestinationArn":{"Fn::If":["Never","%s",
+                        {"Ref":"AWS::NoValue"}]}}
+                        """.formatted(updated, arn);
+                String conditional = inStack("D1", formatOnly, "").replace("\"Resources\":",
+                        "\"Conditions\":{\"Never\":{\"Fn::Equals\":[\"yes\",\"no\"]}},\"Resources\":");
+                CfnStackWaits.updateStack(cf, stack, conditional, "UPDATE_COMPLETE");
+                assertEquals(AccessLogSettings.builder().format(updated).build(), logs(api, apiId));
+                api.updateStage(r -> r.restApiId(apiId).stageName("prod").patchOperations(PatchOperation.builder()
+                        .op(Op.REPLACE).path("/accessLogSettings/destinationArn").value(arn).build()));
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", "", CfnStackWaits.failingResourceAfter("Stage")),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals(AccessLogSettings.builder().destinationArn(arn).format(updated).build(), logs(api, apiId));
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", "", ""), "UPDATE_COMPLETE");
+                assertEquals(AccessLogSettings.builder().destinationArn(arn).build(), logs(api, apiId));
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", logs, CfnStackWaits.failingResourceAfter("Stage")),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals(AccessLogSettings.builder().destinationArn(arn).build(), logs(api, apiId));
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", logs, ""), "UPDATE_COMPLETE");
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", "", ""), "UPDATE_COMPLETE");
+                assertNull(logs(api, apiId));
+            } finally {
+                CfnStackWaits.deleteStack(cf, stack);
+            }
+        }
+    }
+
+    private static AccessLogSettings logs(ApiGatewayClient api, String apiId) {
+        return api.getStage(r -> r.restApiId(apiId).stageName("prod")).accessLogSettings();
+    }
+
+    @Test
+    void stackUpdatesAndRollsBackStageMethodSettingsThroughTheSdk() {
+        String stack = "stage-method-settings";
+        String settings = """
+                "MethodSettings":[{"ResourcePath":"/*","HttpMethod":"*",
+                    "MetricsEnabled":true,"LoggingLevel":"INFO","ThrottlingBurstLimit":999,"ThrottlingRateLimit":4.5},
+                    {"ResourcePath":"/","HttpMethod":"GET","CachingEnabled":true},
+                    {"ResourcePath":"/~1pets~1owners","HttpMethod":"GET","CacheTtlInSeconds":30}]
+                """;
+        String updated = """
+                "MethodSettings":[{"ResourcePath":"/*","HttpMethod":"*","MetricsEnabled":false}]
+                """;
+        try (CloudFormationClient cf = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             ApiGatewayClient api = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1,
+                     Apache5HttpClient.builder())) {
+            CfnStackWaits.createStack(cf, stack, inStack("D1", settings, ""), "CREATE_COMPLETE");
+            try {
+                String apiId = physicalId(cf, stack, "Api");
+                Map<String, MethodSetting> created = methodSettings(api, apiId);
+                MethodSetting setting = created.get("*/*");
+                assertNotNull(setting);
+                assertTrue(setting.metricsEnabled());
+                assertEquals("INFO", setting.loggingLevel());
+                assertEquals(999, setting.throttlingBurstLimit());
+                assertEquals(4.5, setting.throttlingRateLimit());
+                assertTrue(created.get("~1/GET").cachingEnabled());
+                assertEquals(30, created.get("~1pets~1owners/GET").cacheTtlInSeconds());
+
+                api.updateStage(r -> r.restApiId(apiId).stageName("prod").patchOperations(
+                        PatchOperation.builder().op(Op.REPLACE).path("/*/*/logging/dataTrace").value("true").build(),
+                        PatchOperation.builder().op(Op.REPLACE).path("/~1external/POST/metrics/enabled").value("true").build()));
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", updated, ""), "UPDATE_COMPLETE");
+                Map<String, MethodSetting> changed = methodSettings(api, apiId);
+                assertEquals(2, changed.size());
+                assertFalse(changed.get("*/*").metricsEnabled());
+                assertEquals("OFF", changed.get("*/*").loggingLevel());
+                assertEquals(-1.0, changed.get("*/*").throttlingRateLimit());
+                assertTrue(changed.get("*/*").dataTraceEnabled());
+                assertTrue(changed.get("~1external/POST").metricsEnabled());
+
+                CfnStackWaits.updateStack(cf, stack,
+                        inStack("D1", settings, CfnStackWaits.failingResourceAfter("Stage")),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                assertEquals(changed, methodSettings(api, apiId));
+                CfnStackWaits.updateStack(cf, stack, inStack("D1", "", ""), "UPDATE_COMPLETE");
+                assertEquals(Map.of("~1external/POST", changed.get("~1external/POST")), methodSettings(api, apiId));
+            } finally {
+                CfnStackWaits.deleteStack(cf, stack);
+            }
+        }
+    }
+
+    private static Map<String, MethodSetting> methodSettings(ApiGatewayClient api, String apiId) {
+        return api.getStage(r -> r.restApiId(apiId).stageName("prod")).methodSettings();
     }
 
     /** An API made outside any stack with a method and a deployment: its id and the deployment id. */

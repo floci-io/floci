@@ -8,7 +8,7 @@ import java.util.List;
  * The {@code healthCheck} of an ECS container definition:
  * {@code {"command": [...], "interval": ..., "timeout": ..., "retries": ..., "startPeriod": ...}}.
  *
- * <p>Modelled for RegisterTaskDefinition/DescribeTaskDefinition round-trip fidelity.
+ * <p>Stored as registered; the container it launches gets it as its Docker health check.
  */
 @RegisterForReflection
 public record HealthCheck(

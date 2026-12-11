@@ -13,6 +13,8 @@ import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
+import io.floci.aws.lifecycle.ShutdownHook;
+import io.floci.aws.lifecycle.ShutdownOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -28,7 +30,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 @ApplicationScoped
-public class DocDbContainerManager {
+public class DocDbContainerManager implements ShutdownHook {
 
     private static final Logger LOG = Logger.getLogger(DocDbContainerManager.class);
     private static final int MONGO_PORT = 27017;
@@ -226,6 +228,21 @@ public class DocDbContainerManager {
         return shuttingDown;
     }
 
+    @Override
+    public String shutdownHookName() {
+        return "DocDB container";
+    }
+
+    @Override
+    public int shutdownOrder() {
+        return ShutdownOrder.SIDECAR_CONTAINERS + 50;
+    }
+
+    @Override
+    public void onShutdown() {
+        stopAll();
+    }
+
     /**
      * Stops every container, at shutdown. No container starts after this begins, and one already starting removes
      * itself when it finishes, so none outlives it.
@@ -320,8 +337,16 @@ public class DocDbContainerManager {
             throw new RuntimeException("MongoDB did not accept writes before the restore: "
                     + (probe != null ? probe.stderr() : ""));
         }
-        String[] cmd = {"bash", "-c", "mongorestore --quiet --host 127.0.0.1 --port " + MONGO_PORT + auth
-                + " --drop --nsExclude='config.*' --archive=/tmp/floci-docdb-restore.archive.gz --gzip"
+        String restore = "mongorestore --quiet --host 127.0.0.1 --port " + MONGO_PORT + auth
+                + " --drop --archive=/tmp/floci-docdb-restore.archive.gz --gzip";
+        // Replacing users invalidates the connection used to build indexes. Load authentication
+        // last, including its schema version, while preserving custom collections in admin.
+        String[] cmd = {"bash", "-c", restore
+                + " --nsExclude='config.*' --nsExclude='admin.system.users'"
+                + " --nsExclude='admin.system.roles' --nsExclude='admin.system.version'"
+                + " && " + restore
+                + " --nsInclude='admin.system.users' --nsInclude='admin.system.roles'"
+                + " --nsInclude='admin.system.version' --noIndexRestore"
                 + " && rm -f /tmp/floci-docdb-restore.archive.gz"};
         ContainerExec.Result result = ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, 600);
         if (result.exitCode() != 0) {

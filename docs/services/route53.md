@@ -25,7 +25,7 @@ Route53 emulation supporting hosted zones, reusable delegation sets, resource re
 | `ListHostedZonesByVPC` | `GET /2013-04-01/hostedzonesbyvpc?vpcid=…&vpcregion=…`. Paginates with `maxitems` / `nexttoken`. |
 | `GetHostedZoneCount` | `GET /2013-04-01/hostedzonecount` |
 | `ChangeResourceRecordSets` | `POST /2013-04-01/hostedzone/{Id}/rrset` |
-| `ListResourceRecordSets` | `GET /2013-04-01/hostedzone/{Id}/rrset` |
+| `ListResourceRecordSets` | `GET /2013-04-01/hostedzone/{Id}/rrset`. Paginates with `maxitems` and resumes with `name` / `type` / `identifier`; a page cut inside one name and type answers with `NextRecordIdentifier`. A `type` given without a `name` is refused with `InvalidInput`. |
 | `GetChange` | `GET /2013-04-01/change/{Id}` |
 | `CreateHealthCheck` | `POST /2013-04-01/healthcheck` |
 | `GetHealthCheck` | `GET /2013-04-01/healthcheck/{HealthCheckId}` |
@@ -81,6 +81,8 @@ For a Docker host client, publish UDP separately from HTTP on loopback, for exam
 The longest matching public zone answers. Missing names return NXDOMAIN; existing names without the requested supported type return NOERROR with no answers. Both include the zone SOA with the smaller of its TTL and minimum field for negative caching. Changes and deletes affect DNS through the same stored record sets as the Route 53 API.
 
 Simple public `A` aliases to stored Application Load Balancers resolve to the receiving DNS listener's IPv4 address with a 60-second TTL, including the loopback address when only the native host listener is enabled. The target DNS name and canonical hosted-zone ID must match exactly one stored load balancer, including when the zone and balancer have different owners. Names are case-insensitive and accept the load balancer's `dualstack.` prefix. An `AAAA` alias to a valid target returns NOERROR without addresses because this listener has no IPv6 address. Deleted, ambiguous, unsupported, and mismatched targets return REFUSED without recursive DNS, except under an emulator suffix as described below.
+
+Simple public `A` aliases to a regional API Gateway custom domain resolve the same way: the target DNS name must be one stored domain's `regionalDomainName` (`<domain>.regional.local`) and the hosted-zone ID its `regionalHostedZoneId`. API Gateway then routes a request by its `Host` header, the custom domain name.
 
 A single simple ALB alias resolves with either `EvaluateTargetHealth` setting. Route 53 still answers when all records are unhealthy, so the setting does not change the answer when there is only one record.
 
@@ -220,4 +222,4 @@ the record. DELETE still requires matching record values and routing properties.
 - Query logging configs
 - DNSSEC (key signing keys, enabling/disabling)
 - `TestDNSAnswer`
-- Public authoritative record types other than simple A, AAAA, TXT, NS, and SOA; alias targets other than Application Load Balancers, alias data-plane routing, routing policies, delegation referrals, and DNS-over-TCP
+- Public authoritative record types other than simple A, AAAA, TXT, NS, and SOA; alias targets other than Application Load Balancers and regional API Gateway custom domains, alias data-plane routing, routing policies, delegation referrals, and DNS-over-TCP

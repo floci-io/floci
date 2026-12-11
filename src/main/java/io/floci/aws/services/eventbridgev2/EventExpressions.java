@@ -1,66 +1,103 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.eventbridgev2.EventBridgeV2Delivery.DeliveryFailureException;
+import io.floci.aws.services.eventbridgev2.EventBridgeV2Delivery.Failure;
+import io.floci.aws.services.stepfunctions.JsonataEvaluator;
+import io.floci.aws.services.stepfunctions.JsonataEvaluator.JsonataEvaluationException;
+import tools.jackson.databind.JsonNode;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Optional;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.time.Instant;
 
 /**
- * The JSONata a target parameter may hold, as far as Floci evaluates it: a literal value, or one expression in
- * {@code {% %}} that is a path into the event, {@code $events.SystemMetadata.EventGroupId}, whose segments are
- * names, {@code "quoted"} or {@code `backquoted`} for a name such as {@code aws:EventId} or {@code detail-type}.
+ * The JSONata a target parameter or a transformer may hold: one expression in {@code {% %}} evaluated with
+ * {@code $events} bound, or a literal.
  */
 final class EventExpressions {
 
-    private static final Pattern EXPRESSION = Pattern.compile("\\{%[\\s\\S]*%}");
-    private static final Pattern PATH = Pattern.compile("\\{%\\s*\\$events((?:\\.(?:[A-Za-z_][A-Za-z0-9_]*"
-            + "|\"[^\"]+\"|`[^`]+`))+)\\s*%}");
-    private static final Pattern SEGMENT = Pattern.compile("\\.([A-Za-z_][A-Za-z0-9_]*|\"([^\"]+)\"|`([^`]+)`)");
+    static final String NO_RESULT = "The JSONata expression evaluated successfully but produced no result. "
+            + "Check that it addresses fields this event carries.";
 
-    private EventExpressions() {
+    private static final String EVALUATION_FAILED = "JSONata expression evaluation failed. ";
+    private static final String PARAMETER_FAILED = "JSONata target parameter expression evaluation failed: ";
+
+    private final JsonataEvaluator evaluator;
+
+    EventExpressions(JsonataEvaluator evaluator) {
+        this.evaluator = evaluator;
     }
 
     static boolean isExpression(String value) {
-        return value != null && EXPRESSION.matcher(value.trim()).matches();
+        return value != null && value.length() >= 4 && value.startsWith("{%") && value.endsWith("%}");
     }
 
-    /** Whether Floci evaluates the value: a literal, or an expression that is a path into the event. */
-    static boolean isSupported(String value) {
-        return !isExpression(value) || PATH.matcher(value.trim()).matches();
+    /** Refuses a value that is meant as an expression but is not one AWS accepts. A literal and null pass. */
+    static void requireValid(String value, String name) {
+        if (value == null) {
+            return;
+        }
+        String stripped = value.strip();
+        if (!isExpression(stripped)) {
+            return;
+        }
+        if (!stripped.equals(value) || JsonataEvaluator.syntaxError(stripped).isPresent()) {
+            throw EventBridgeV2Service.invalidInput(name + " is not a valid JSONata expression. It must be wrapped in "
+                    + "{% %} delimiters with no surrounding whitespace and parse as JSONata.");
+        }
     }
 
-    /**
-     * The value for one event: a literal as given, a path's value as text (a string unquoted, anything else as
-     * JSON), or empty when the path names nothing, which fails the delivery as AWS fails it.
-     */
-    static Optional<String> resolve(String value, PublishedEvent event) {
+    /** The parameter's text, null when an expression has no value. */
+    String parameter(String value, JsonNode events, Instant now) {
         if (!isExpression(value)) {
-            return Optional.of(value);
+            return value;
         }
-        Matcher path = PATH.matcher(value.trim());
-        if (!path.matches()) {
-            return Optional.empty();
+        JsonNode result;
+        try {
+            result = evaluator.evaluateEvents(value, events, now);
+        } catch (JsonataEvaluationException e) {
+            throw parameterFailure(EVALUATION_FAILED + e.getMessage());
         }
-        JsonNode node = event.withMetadata();
-        for (String segment : segments(path.group(1))) {
-            node = node == null || !node.isObject() ? null : node.get(segment);
+        if (result.isMissingNode() || result.isNull()) {
+            return null;
         }
-        if (node == null || node.isNull()) {
-            return Optional.empty();
+        if (!result.isString()) {
+            throw parameterFailure("expression must evaluate to a string, got: " + typeName(result));
         }
-        return Optional.of(node.isTextual() ? node.textValue() : node.toString());
+        return result.stringValue(null);
     }
 
-    private static List<String> segments(String path) {
-        List<String> segments = new ArrayList<>();
-        Matcher segment = SEGMENT.matcher(path);
-        while (segment.find()) {
-            segments.add(segment.group(2) != null ? segment.group(2)
-                    : segment.group(3) != null ? segment.group(3) : segment.group(1));
+    /** The text to deliver in place of an event. */
+    String transform(String expression, JsonNode event, Instant now) {
+        JsonNode result;
+        try {
+            result = evaluator.evaluateEvents(expression, event, now);
+        } catch (JsonataEvaluationException e) {
+            throw transformationFailure(EVALUATION_FAILED + e.getMessage());
         }
-        return segments;
+        if (result.isMissingNode() || result.isNull()) {
+            throw transformationFailure(NO_RESULT);
+        }
+        return result.isString() ? result.stringValue(null) : result.toString();
+    }
+
+    private static String typeName(JsonNode result) {
+        if (result.isIntegralNumber()) {
+            return JsonNodes.canConvertToLong(result) ? "Long" : "BigInteger";
+        }
+        if (result.isNumber()) {
+            return "Double";
+        }
+        if (result.isBoolean()) {
+            return "Boolean";
+        }
+        return result.isObject() ? "LinkedHashMap" : "JArray";
+    }
+
+    private static DeliveryFailureException parameterFailure(String message) {
+        return new DeliveryFailureException(new Failure("CUSTOMER_VALIDATION", PARAMETER_FAILED + message, null));
+    }
+
+    private static DeliveryFailureException transformationFailure(String message) {
+        return new DeliveryFailureException(new Failure("INPUT_TRANSFORMATION_FAILURE", message, null));
     }
 }

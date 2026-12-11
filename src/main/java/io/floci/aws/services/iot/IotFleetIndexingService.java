@@ -1,15 +1,9 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.JsonNodeType;
-import com.fasterxml.jackson.databind.node.MissingNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.IotMqttBrokerService.Connectivity;
 import io.floci.aws.services.iot.model.IotIndexingConfiguration;
@@ -18,8 +12,15 @@ import io.floci.aws.services.iot.model.IotIndexingConfiguration.GeoLocation;
 import io.floci.aws.services.iot.model.IotIndexingConfiguration.ThingIndexing;
 import io.floci.aws.services.iot.model.IotThingGroup;
 import io.floci.aws.services.iot.model.Thing;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.JsonNodeType;
+import tools.jackson.databind.node.MissingNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -27,7 +28,9 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -48,6 +51,7 @@ public class IotFleetIndexingService {
 
     static final String THINGS_INDEX = "AWS_Things";
     static final String THING_GROUPS_INDEX = "AWS_ThingGroups";
+    static final String QUERY_VERSION = "2017-09-30";
 
     private static final int MAX_QUERY_STRING_LENGTH = 1000;
     private static final Pattern PAGE_TOKEN = Pattern.compile("([0-9a-f-]{36})([0-9a-f-]{36})(.+)", Pattern.DOTALL);
@@ -143,16 +147,48 @@ public class IotFleetIndexingService {
         }
         // Checked in either mode and never stored: AWS derives the group's managed fields from its mode.
         requireKnownManagedFields(groupManagedFields, THING_GROUP_MANAGED_FIELDS, groupPrefix);
-        synchronized (lock) {
-            IotIndexingConfiguration current = getIndexingConfiguration(region);
-            store.put(key(region), new IotIndexingConfiguration(thing == null ? current.thing() : thing,
-                    groupMode == null ? current.thingGroupIndexingMode() : groupMode));
-        }
+        ThingIndexing updatedThing = thing;
+        // Held across the dynamic group check and the write, so no group is created in between.
+        iotService.withThingGroupWritesHeld(() -> {
+            if (updatedThing != null && "OFF".equals(updatedThing.thingIndexingMode())
+                    && iotService.hasDynamicThingGroups(region)) {
+                throw invalid("Thing indexing cannot be disabled while dynamic thing groups exist");
+            }
+            synchronized (lock) {
+                IotIndexingConfiguration current = getIndexingConfiguration(region);
+                store.put(key(region), new IotIndexingConfiguration(
+                        updatedThing == null ? current.thing() : updatedThing,
+                        groupMode == null ? current.thingGroupIndexingMode() : groupMode));
+            }
+        });
     }
 
     /** The stored configuration, or the OFF one AWS reports before the first update. */
     public IotIndexingConfiguration getIndexingConfiguration(String region) {
         return store.get(key(region)).orElse(IotIndexingConfiguration.OFF);
+    }
+
+    public ObjectNode getThingConnectivityData(String thingName, JsonNode request, String accountId, String region) {
+        requireObject(request);
+        JsonNode socketInformation = request.path("includeSocketInformation");
+        if (present(socketInformation) && !socketInformation.isBoolean()) {
+            throw serializationError("includeSocketInformation", JsonNodeType.BOOLEAN);
+        }
+        if (!"STATUS".equals(getIndexingConfiguration(region).thing().thingConnectivityIndexingMode())) {
+            throw invalid("connectivity indexing has not been enabled on AWS_Things index. "
+                    + "Please update your indexing configuration and wait for the index to become active.");
+        }
+        iotService.describeThing(thingName, region);
+        ObjectNode response = JsonNodeFactory.instance.objectNode().put("thingName", thingName).put("connected", false);
+        mqttBrokerService.connectivity(accountId, region, thingName).ifPresent(state -> {
+            response.setAll(connectivity(state, thingName));
+            // The REST timestamp is epoch seconds. SearchIndex uses milliseconds.
+            response.put("timestamp", state.timestamp() / 1000.0);
+            if (state.connected()) {
+                response.put("disconnectReason", "NONE");
+            }
+        });
+        return response;
     }
 
     /** The schema of an enabled index. */
@@ -165,14 +201,15 @@ public class IotFleetIndexingService {
     }
 
     /**
-     * SearchIndex over the things of the caller's account and region, in thing name order. A
-     * request is checked in the order measured on AWS: the body and member types, member
-     * constraints, an empty index name, the query version, an unknown or disabled index, the query,
-     * then the page token. The token names the request it continues (its query string, index name
-     * and version as sent) and the last thing returned, so a page continues after that thing
-     * whatever was deleted before it. It also carries a checksum, so an edited token is invalid.
+     * SearchIndex over the things or the thing groups of the caller's account and region, in name order
+     * and under the member AWS names the hits of that index in. A request is checked in the order
+     * measured on AWS: the body and member types, member constraints, an empty index name, the query
+     * version, an unknown or disabled index, the query, then the page token. The token names the request
+     * it continues (its query string, index name and version as sent) and the last item returned, so a
+     * page continues after that item whatever was deleted before it. It also carries a checksum, so an
+     * edited token is invalid.
      */
-    public IotService.Page<ObjectNode> searchIndex(JsonNode request, String accountId, String region) {
+    public SearchPage searchIndex(JsonNode request, String accountId, String region) {
         requireObject(request);
         String queryString = text(request.path("queryString"), "queryString");
         JsonNode maxResults = request.path("maxResults");
@@ -180,7 +217,7 @@ public class IotFleetIndexingService {
             throw serializationError("maxResults", JsonNodeType.NUMBER);
         }
         // AWS truncates maxResults toward zero and saturates it at the int range, as this cast does.
-        int pageSize = present(maxResults) ? (int) maxResults.asDouble() : Integer.MAX_VALUE;
+        int pageSize = present(maxResults) ? (int) JsonNodes.asDouble(maxResults, 0.0) : Integer.MAX_VALUE;
         String requestedIndexName = text(request.path("indexName"), "indexName");
         String queryVersion = text(request.path("queryVersion"), "queryVersion");
         String nextToken = text(request.path("nextToken"), "nextToken");
@@ -203,49 +240,153 @@ public class IotFleetIndexingService {
         if (indexName.isEmpty()) {
             throw invalid("indexName cannot be empty.");
         }
-        if (queryVersion != null && !"2017-09-30".equals(queryVersion)) {
-            throw invalid("Invalid queryVersion. Expected one of: [2017-09-30]");
+        if (queryVersion != null) {
+            requireQueryVersion(queryVersion);
         }
         IotIndexingConfiguration configuration = getIndexingConfiguration(region);
         if (schema(indexName, configuration) == null) {
-            throw new AwsException("ResourceNotFoundException", "Index " + indexName
-                    + " does not exist. Please enable index by calling UpdateIndexingConfiguration", 404);
+            throw indexNotEnabled(indexName);
         }
-        if (THING_GROUPS_INDEX.equals(indexName)) {
-            // ponytail: thing group documents are not modeled; refusing beats an empty result.
-            throw invalid("Floci does not support searching AWS_ThingGroups");
-        }
-        ThingIndexing indexing = configuration.thing();
-        Predicate<JsonNode> query = IotFleetIndexQuery.parse(queryString, indexing);
+        boolean thingGroups = THING_GROUPS_INDEX.equals(indexName);
+        Predicate<JsonNode> query = thingGroups ? IotFleetIndexQuery.parseThingGroups(queryString)
+                : IotFleetIndexQuery.parse(queryString, configuration.thing());
         String parameters = pageParameters(requestedIndexName, queryVersion, queryString);
         String after = pageAfter(nextToken, parameters);
+        String nameField = thingGroups ? "thingGroupName" : "thingName";
+        String member = thingGroups ? "thingGroups" : "things";
+        Stream<ObjectNode> documents = thingGroups ? thingGroupDocuments(region, after)
+                : thingDocuments(accountId, region, configuration.thing(), after);
+        List<ObjectNode> matches = documents.filter(query).limit((long) pageSize + 1).toList();
+        if (matches.size() <= pageSize) {
+            return new SearchPage(member, matches, null);
+        }
+        matches = new ArrayList<>(matches);
+        matches.removeLast();
+        return new SearchPage(member, matches,
+                pageToken(parameters, JsonNodes.asText(matches.getLast().path(nameField))));
+    }
+
+    /** A SearchIndex page: its items, the member AWS returns them in, and the token for the next page. */
+    public record SearchPage(String member, List<ObjectNode> items, String nextToken) {
+    }
+
+    /** The AWS_Things of the page cursor onwards, in name order, with connectivity while it is indexed. */
+    private Stream<ObjectNode> thingDocuments(String accountId, String region, ThingIndexing indexing, String after) {
         boolean connectivityIndexed = "STATUS".equals(indexing.thingConnectivityIndexingMode());
         Map<String, List<String>> thingGroupNames = thingGroupNames(region);
-        List<ObjectNode> matches = new ArrayList<>();
-        for (Thing thing : iotService.listThings(region)) {
-            String thingName = thing.getThingName();
-            if (after != null && thingName.compareTo(after) <= 0) {
-                continue;
-            }
-            ObjectNode document = document(thing, thingGroupNames.getOrDefault(thingName, List.of()));
-            if (connectivityIndexed) {
-                document.set("connectivity", mqttBrokerService.connectivity(accountId, region, thingName)
-                        .map(state -> connectivity(state, thingName))
-                        .orElseGet(() -> JsonNodeFactory.instance.objectNode()
-                                .put("clientId", thingName).put("connected", false).put("timestamp", 0)));
-            }
-            if (query.test(document)) {
-                matches.add(document);
-                if (matches.size() > pageSize) {
-                    break;
-                }
-            }
+        return iotService.listThings(region).stream()
+                .filter(thing -> afterCursor(thing.getThingName(), after))
+                .map(thing -> thingDocument(thing, thingGroupNames, connectivityIndexed, accountId, region));
+    }
+
+    private ObjectNode thingDocument(Thing thing, Map<String, List<String>> thingGroupNames,
+                                     boolean connectivityIndexed, String accountId, String region) {
+        String thingName = thing.getThingName();
+        ObjectNode document = document(thing, thingGroupNames.getOrDefault(thingName, List.of()));
+        if (connectivityIndexed) {
+            document.set("connectivity", mqttBrokerService.connectivity(accountId, region, thingName)
+                    .map(state -> connectivity(state, thingName))
+                    .orElseGet(() -> JsonNodeFactory.instance.objectNode()
+                            .put("clientId", thingName).put("connected", false).put("timestamp", 0)));
         }
-        if (matches.size() <= pageSize) {
-            return new IotService.Page<>(matches, null);
+        return document;
+    }
+
+    /**
+     * The AWS_ThingGroups of the page cursor onwards, in name order, static and dynamic. Floci models
+     * no group hierarchy, so no document carries {@code parentGroupNames}.
+     */
+    private Stream<ObjectNode> thingGroupDocuments(String region, String after) {
+        return iotService.listThingGroups(region, null, null).items().stream()
+                .filter(group -> afterCursor(group.getThingGroupName(), after))
+                .map(IotFleetIndexingService::groupDocument);
+    }
+
+    /** Whether a name continues the page, so the items a token skips never cost a document. */
+    private static boolean afterCursor(String name, String after) {
+        return after == null || name.compareTo(after) > 0;
+    }
+
+    /** A group's index document; like AWS it leaves out a member the group does not have. */
+    private static ObjectNode groupDocument(IotThingGroup group) {
+        ObjectNode document = JsonNodeFactory.instance.objectNode()
+                .put("thingGroupName", group.getThingGroupName())
+                .put("thingGroupId", group.getThingGroupId());
+        if (group.getDescription() != null && !group.getDescription().isEmpty()) {
+            document.put("thingGroupDescription", group.getDescription());
         }
-        matches.removeLast();
-        return new IotService.Page<>(matches, pageToken(parameters, matches.getLast().path("thingName").asText()));
+        if (!group.getAttributes().isEmpty()) {
+            ObjectNode attributes = document.putObject("attributes");
+            group.getAttributes().forEach(attributes::put);
+        }
+        return document;
+    }
+
+    /** Refuses a dynamic thing group query that cannot be evaluated under the current indexing configuration. */
+    void validateGroupQuery(String queryString, String indexName, String queryVersion, String region) {
+        if (queryString == null || queryString.isEmpty()
+                || queryString.codePointCount(0, queryString.length()) > MAX_QUERY_STRING_LENGTH) {
+            throw invalid("queryString must be 1 to " + MAX_QUERY_STRING_LENGTH + " characters");
+        }
+        if (!THINGS_INDEX.equals(indexName)) {
+            throw invalid("A dynamic thing group can only query the " + THINGS_INDEX + " index");
+        }
+        requireQueryVersion(queryVersion);
+        IotIndexingConfiguration configuration = getIndexingConfiguration(region);
+        if (schema(indexName, configuration) == null) {
+            throw indexNotEnabled(indexName);
+        }
+        IotFleetIndexQuery.parse(queryString, configuration.thing());
+    }
+
+    /**
+     * The names of the things a dynamic thing group query matches. Their {@code thingGroupNames} are
+     * the static groups only. A query the indexing configuration no longer supports matches nothing.
+     */
+    Set<String> thingsMatching(String queryString, String accountId, String region) {
+        ThingIndexing indexing = getIndexingConfiguration(region).thing();
+        return currentQuery(queryString, indexing)
+                .map(query -> thingDocuments(accountId, region, indexing, null)
+                        .filter(query)
+                        .map(document -> JsonNodes.asText(document.path("thingName")))
+                        .collect(Collectors.toCollection(TreeSet::new)))
+                .orElseGet(TreeSet::new);
+    }
+
+    /** The dynamic groups among {@code groups} whose query matches the thing, whose document is built once. */
+    List<IotThingGroup> groupsMatching(Thing thing, List<IotThingGroup> groups, String accountId, String region) {
+        ThingIndexing indexing = getIndexingConfiguration(region).thing();
+        ObjectNode document = thingDocument(thing, thingGroupNames(region),
+                "STATUS".equals(indexing.thingConnectivityIndexingMode()), accountId, region);
+        return groups.stream()
+                .filter(group -> currentQuery(group.getQueryString(), indexing)
+                        .filter(query -> query.test(document))
+                        .isPresent())
+                .toList();
+    }
+
+    /** A saved dynamic group query, empty when the indexing configuration no longer supports it. */
+    private static Optional<Predicate<JsonNode>> currentQuery(String queryString, ThingIndexing indexing) {
+        if (thingsSchema(indexing) == null) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(IotFleetIndexQuery.parse(queryString, indexing));
+        } catch (AwsException expected) {
+            // The query was valid when the group was saved: indexing it needs has since been turned off.
+            return Optional.empty();
+        }
+    }
+
+    private static void requireQueryVersion(String queryVersion) {
+        if (!QUERY_VERSION.equals(queryVersion)) {
+            throw invalid("Invalid queryVersion. Expected one of: [" + QUERY_VERSION + "]");
+        }
+    }
+
+    private static AwsException indexNotEnabled(String indexName) {
+        return new AwsException("ResourceNotFoundException", "Index " + indexName
+                + " does not exist. Please enable index by calling UpdateIndexingConfiguration", 404);
     }
 
     /**
@@ -258,7 +399,7 @@ public class IotFleetIndexingService {
                 .getBytes(StandardCharsets.UTF_8)).toString();
     }
 
-    /** The thing name a page token continues after, null for the first page. */
+    /** The name a page token continues after, null for the first page. */
     private static String pageAfter(String nextToken, String parameters) {
         if (nextToken == null) {
             return null;
@@ -278,19 +419,22 @@ public class IotFleetIndexingService {
         return token.group(3);
     }
 
-    private static String pageToken(String parameters, String thingName) {
-        return Base64Url.encode(parameters + pageCheck(parameters, thingName) + thingName);
+    private static String pageToken(String parameters, String cursor) {
+        return Base64Url.encode(parameters + pageCheck(parameters, cursor) + cursor);
     }
 
     /** A checksum of a token's parameters and cursor, so an edited or truncated token is invalid, as on AWS. */
-    private static String pageCheck(String parameters, String thingName) {
-        return UUID.nameUUIDFromBytes((parameters + thingName).getBytes(StandardCharsets.UTF_8)).toString();
+    private static String pageCheck(String parameters, String cursor) {
+        return UUID.nameUUIDFromBytes((parameters + cursor).getBytes(StandardCharsets.UTF_8)).toString();
     }
 
-    /** The thing groups each thing of the region is a direct member of, in group name order. */
+    /** The static thing groups each thing of the region is a direct member of, in group name order. */
     private Map<String, List<String>> thingGroupNames(String region) {
         Map<String, List<String>> groups = new HashMap<>();
-        for (IotThingGroup group : iotService.listThingGroups(region, null, null).items()) {
+        List<IotThingGroup> staticGroups = iotService.listThingGroups(region, null, null).items().stream()
+                .filter(group -> !group.dynamic())
+                .toList();
+        for (IotThingGroup group : staticGroups) {
             for (String thingName : iotService.listThingsInThingGroup(group.getThingGroupName(), region)) {
                 groups.computeIfAbsent(thingName, ignored -> new ArrayList<>()).add(group.getThingGroupName());
             }
@@ -519,7 +663,7 @@ public class IotFleetIndexingService {
     private static List<String> texts(JsonNode node, String path) {
         List<String> values = new ArrayList<>();
         for (JsonNode value : list(node, path, JsonNodeType.STRING)) {
-            values.add(value.asText());
+            values.add(JsonNodes.asText(value));
         }
         return values;
     }

@@ -1,9 +1,9 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.redshift.model.Cluster;
@@ -22,6 +22,7 @@ import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -593,7 +594,7 @@ class RedshiftQueryHandlerTest {
 
     @Test
     void describeLegacySnapshotsDefaultsMissingAndNullRetention() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (String json : List.of("{\"snapshotIdentifier\":\"legacy\"}",
                 "{\"snapshotIdentifier\":\"legacy\",\"manualSnapshotRetentionPeriod\":null}")) {
             Snapshot snapshot = mapper.readValue(json, Snapshot.class);
@@ -980,14 +981,14 @@ class RedshiftQueryHandlerTest {
         params.putSingle("ScheduleIdentifier", "sched");
         params.putSingle("ScheduleDefinitions.ScheduleDefinition.10", "cron(0 1 * * ? *)");
         params.putSingle("ScheduleDefinitions.ScheduleDefinition.2", "rate(12 hours)");
-        when(service.createSnapshotSchedule(any(), any(), any(), any()))
+        when(service.createSnapshotSchedule(any(), any(), any(), any(), anyBoolean()))
                 .thenAnswer(inv -> new SnapshotSchedule(inv.getArgument(0), null, inv.getArgument(2)));
 
         Response response = handler.handle("CreateSnapshotSchedule", params);
 
         assertEquals(200, response.getStatus());
         verify(service).createSnapshotSchedule(eq("sched"), isNull(),
-                eq(List.of("rate(12 hours)", "cron(0 1 * * ? *)")), eq(Map.of()));
+                eq(List.of("rate(12 hours)", "cron(0 1 * * ? *)")), eq(Map.of()), eq(false));
         String xml = (String) response.getEntity();
         assertTrue(xml.contains("<CreateSnapshotScheduleResult><ScheduleDefinitions>"
                 + "<ScheduleDefinition>rate(12 hours)</ScheduleDefinition>"), xml);

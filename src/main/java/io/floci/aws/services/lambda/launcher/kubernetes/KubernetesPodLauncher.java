@@ -1,14 +1,12 @@
 package io.floci.aws.services.lambda.launcher.kubernetes;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaLogDestinations;
 import io.floci.aws.services.lambda.LambdaService;
@@ -28,6 +26,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Typed;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.Closeable;
 import java.nio.file.Files;
@@ -327,7 +328,7 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
         try {
             JsonNode pod = client.getPod(namespace(), handle.getContainerId()).orElse(null);
             return pod != null
-                    && "Running".equals(pod.path("status").path("phase").asText(null))
+                    && "Running".equals(JsonNodes.asText(pod.path("status").path("phase"), null))
                     && isAbsent(pod.path("metadata").path("deletionTimestamp"));
         } catch (Exception e) {
             // A missing pod comes back as empty above; reaching here means the API server
@@ -365,13 +366,13 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
             }
             try {
                 List<JsonNode> orphans = client.listPods(namespace, LambdaPodSpecFactory.managedPodSelector()).stream()
-                        .filter(pod -> !ownPodNames.contains(pod.path("metadata").path("name").asText()))
+                        .filter(pod -> !ownPodNames.contains(JsonNodes.asText(pod.path("metadata").path("name"))))
                         .toList();
                 if (!orphans.isEmpty()) {
                     LOG.infov("Deleting {0} orphaned Lambda pod(s) from a previous run in namespace {1}",
                             orphans.size(), namespace);
                     for (JsonNode orphan : orphans) {
-                        client.deletePod(namespace, orphan.path("metadata").path("name").asText());
+                        client.deletePod(namespace, JsonNodes.asText(orphan.path("metadata").path("name")));
                     }
                 }
                 orphansSwept = true;
@@ -468,11 +469,11 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
     }
 
     private static boolean isRunning(JsonNode pod) {
-        return "Running".equals(pod.path("status").path("phase").asText(null));
+        return "Running".equals(JsonNodes.asText(pod.path("status").path("phase"), null));
     }
 
     private boolean hasTerminalFailure(JsonNode pod) {
-        String phase = pod.path("status").path("phase").asText(null);
+        String phase = JsonNodes.asText(pod.path("status").path("phase"), null);
         // Succeeded means the runtime exited before serving — terminal for a server pod.
         if ("Failed".equals(phase) || "Succeeded".equals(phase)) {
             return true;
@@ -485,10 +486,10 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
             // A pod the scheduler cannot place — e.g. a memory request above every node's
             // capacity — stays Pending with no container statuses; fail the cold start
             // instead of blocking the invoker for the full startup timeout.
-            if ("PodScheduled".equals(condition.path("type").asText(null))
-                    && "False".equals(condition.path("status").asText(null))
-                    && "Unschedulable".equals(condition.path("reason").asText(null))) {
-                return "Unschedulable: " + condition.path("message").asText("");
+            if ("PodScheduled".equals(JsonNodes.asText(condition.path("type"), null))
+                    && "False".equals(JsonNodes.asText(condition.path("status"), null))
+                    && "Unschedulable".equals(JsonNodes.asText(condition.path("reason"), null))) {
+                return "Unschedulable: " + JsonNodes.asText(condition.path("message"), "");
             }
         }
         return null;
@@ -522,7 +523,7 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
     }
 
     private static String podName(JsonNode pod) {
-        return pod.path("metadata").path("name").asText();
+        return JsonNodes.asText(pod.path("metadata").path("name"));
     }
 
     private static String describeTerminalReason(JsonNode pod) {
@@ -530,16 +531,16 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
                 pod.path("status").path("containerStatuses"))) {
             for (JsonNode status : statuses) {
                 JsonNode waiting = status.path("state").path("waiting");
-                String waitingReason = waiting.path("reason").asText(null);
+                String waitingReason = JsonNodes.asText(waiting.path("reason"), null);
                 // A missing reason must never match; Set.of(...).contains(null) throws,
                 // which would abort an otherwise healthy cold start.
                 if (waitingReason != null && TERMINAL_WAITING_REASONS.contains(waitingReason)) {
-                    return status.path("name").asText() + ": " + waitingReason
-                            + " (" + waiting.path("message").asText("") + ")";
+                    return JsonNodes.asText(status.path("name")) + ": " + waitingReason
+                            + " (" + JsonNodes.asText(waiting.path("message"), "") + ")";
                 }
                 JsonNode exitCode = status.path("state").path("terminated").path("exitCode");
-                if (!exitCode.isMissingNode() && exitCode.asInt() != 0) {
-                    return status.path("name").asText() + ": exited with code " + exitCode.asInt();
+                if (!exitCode.isMissingNode() && JsonNodes.asInt(exitCode, 0) != 0) {
+                    return JsonNodes.asText(status.path("name")) + ": exited with code " + JsonNodes.asInt(exitCode, 0);
                 }
             }
         }
@@ -554,7 +555,7 @@ public class KubernetesPodLauncher implements LambdaRuntimeLauncher {
         if (reason == null) {
             reason = unschedulableReason(pod);
         }
-        return reason != null ? reason : "phase=" + pod.path("status").path("phase").asText("unknown");
+        return reason != null ? reason : "phase=" + JsonNodes.asText(pod.path("status").path("phase"), "unknown");
     }
 
     private static boolean isAbsent(JsonNode node) {

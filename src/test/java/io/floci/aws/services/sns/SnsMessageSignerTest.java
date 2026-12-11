@@ -1,21 +1,22 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.sns.model.SnsSigningKey;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -41,7 +42,7 @@ class SnsMessageSignerTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final String BASE_URL = "http://localhost:4566";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void lambdaRecord_isSignedAndVerifiesAgainstServedCertificate() throws Exception {
@@ -60,10 +61,10 @@ class SnsMessageSignerTest {
         verify(lambdaService).invoke(eq(REGION), eq(functionArn), payload.capture(), eq(InvocationType.Event));
         JsonNode sns = MAPPER.readTree(payload.getValue()).get("Records").get(0).get("Sns");
 
-        assertEquals("1", sns.get("SignatureVersion").asText());
+        assertEquals("1", sns.get("SignatureVersion").asString());
         assertTrue(sns.get("Subject").isNull());
-        assertEquals(signer.certificateUrl(), sns.get("SigningCertUrl").asText());
-        assertTrue(sns.get("UnsubscribeUrl").asText().startsWith(BASE_URL + "/?Action=Unsubscribe&SubscriptionArn="));
+        assertEquals(signer.certificateUrl(), sns.get("SigningCertUrl").asString());
+        assertTrue(sns.get("UnsubscribeUrl").asString().startsWith(BASE_URL + "/?Action=Unsubscribe&SubscriptionArn="));
         assertTrue(verifies(signer, sns, "SigningCertUrl", "SHA1withRSA"));
     }
 
@@ -141,7 +142,7 @@ class SnsMessageSignerTest {
         ObjectNode node = notification("payload");
         signer.sign(node, "2", "SigningCertURL");
 
-        assertEquals("2", node.get("SignatureVersion").asText());
+        assertEquals("2", node.get("SignatureVersion").asString());
         assertTrue(verifies(signer, node, "SigningCertURL", "SHA256withRSA"));
         assertFalse(verifies(signer, node, "SigningCertURL", "SHA1withRSA"));
 
@@ -187,11 +188,11 @@ class SnsMessageSignerTest {
 
     private static boolean verifies(SnsMessageSigner signer, JsonNode message, String certUrlField,
                                   String algorithm) throws Exception {
-        String url = message.get(certUrlField).asText();
+        String url = message.get(certUrlField).asString();
         String pem = signer.certificatePem(url.substring(url.lastIndexOf('/') + 1)).orElseThrow();
         X509Certificate certificate = (X509Certificate) CertificateFactory.getInstance("X.509")
                 .generateCertificate(new ByteArrayInputStream(pem.getBytes(StandardCharsets.US_ASCII)));
-        String type = message.get("Type").asText();
+        String type = message.get("Type").asString();
         String[] fields = "Notification".equals(type)
                 ? new String[] {"Message", "MessageId", "Subject", "Timestamp", "TopicArn", "Type"}
                 : new String[] {"Message", "MessageId", "SubscribeURL", "Timestamp", "Token", "TopicArn", "Type"};
@@ -199,12 +200,12 @@ class SnsMessageSignerTest {
         for (String field : fields) {
             JsonNode value = message.get(field);
             if (value != null && !value.isNull()) {
-                canonical.append(field).append('\n').append(value.asText()).append('\n');
+                canonical.append(field).append('\n').append(value.asString()).append('\n');
             }
         }
         Signature verifier = Signature.getInstance(algorithm);
         verifier.initVerify(certificate.getPublicKey());
         verifier.update(canonical.toString().getBytes(StandardCharsets.UTF_8));
-        return verifier.verify(Base64.getDecoder().decode(message.get("Signature").asText()));
+        return verifier.verify(Base64.getDecoder().decode(message.get("Signature").asString()));
     }
 }

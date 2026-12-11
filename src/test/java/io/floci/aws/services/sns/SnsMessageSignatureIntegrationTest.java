@@ -1,20 +1,17 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ExtractableResponse;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.Signature;
@@ -22,7 +19,8 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.Base64;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
@@ -47,64 +45,50 @@ class SnsMessageSignatureIntegrationTest {
             List.of("Message", "MessageId", "SubscribeURL", "Timestamp", "Token", "TopicArn", "Type");
     private static final String MILLIS_TIMESTAMP = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final List<String> received = new CopyOnWriteArrayList<>();
-    private static HttpServer httpServer;
-    private static int httpPort;
-
-    @BeforeAll
-    static void startHttpServer() throws IOException {
-        httpServer = HttpServer.create(new InetSocketAddress(0), 0);
-        httpPort = httpServer.getAddress().getPort();
-        httpServer.createContext("/signed", exchange -> {
-            received.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-            exchange.sendResponseHeaders(200, 0);
-            exchange.close();
-        });
-        httpServer.start();
-    }
-
-    @AfterAll
-    static void stopHttpServer() {
-        if (httpServer != null) {
-            httpServer.stop(0);
-        }
-    }
-
-    @BeforeEach
-    void clearReceived() {
-        received.clear();
-    }
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void httpConfirmationAndNotification_verifyAgainstServedCertificate() throws Exception {
-        String topicArn = createTopic("signed-http-topic");
-        subscribe(topicArn, "http", "http://localhost:" + httpPort + "/signed");
+        BlockingQueue<String> deliveries = new LinkedBlockingQueue<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/signed", exchange -> {
+            try (exchange) {
+                deliveries.add(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+                exchange.sendResponseHeaders(200, -1);
+            }
+        });
+        server.start();
+        try {
+            String topicArn = createTopic("signed-http-topic");
+            subscribe(topicArn, "http", "http://127.0.0.1:" + server.getAddress().getPort() + "/signed");
 
-        JsonNode confirmation = MAPPER.readTree(awaitMessage(0));
-        assertEquals("SubscriptionConfirmation", confirmation.get("Type").asText());
-        assertThat(confirmation.get("Timestamp").asText(), matchesPattern(MILLIS_TIMESTAMP));
-        assertEquals("1", confirmation.get("SignatureVersion").asText());
-        assertTrue(verify(confirmation, "SigningCertURL"));
+            JsonNode confirmation = nextHttpMessage(deliveries);
+            assertEquals("SubscriptionConfirmation", confirmation.get("Type").asString());
+            assertThat(confirmation.get("Timestamp").asString(), matchesPattern(MILLIS_TIMESTAMP));
+            assertEquals("1", confirmation.get("SignatureVersion").asString());
+            assertTrue(verify(confirmation, "SigningCertURL"));
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "ConfirmSubscription")
-            .formParam("TopicArn", topicArn)
-            .formParam("Token", confirmation.get("Token").asText())
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "ConfirmSubscription")
+                .formParam("TopicArn", topicArn)
+                .formParam("Token", confirmation.get("Token").asString())
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
 
-        publish(topicArn, "Hello signed HTTP", "Signed subject");
-        JsonNode notification = MAPPER.readTree(awaitMessage(1));
-        assertEquals("Notification", notification.get("Type").asText());
-        assertEquals("Signed subject", notification.get("Subject").asText());
-        assertThat(notification.get("Timestamp").asText(), matchesPattern(MILLIS_TIMESTAMP));
-        assertEquals("1", notification.get("SignatureVersion").asText());
-        assertTrue(verify(notification, "SigningCertURL"));
-        assertEquals(confirmation.get("SigningCertURL").asText(), notification.get("SigningCertURL").asText());
+            publish(topicArn, "Hello signed HTTP", "Signed subject");
+            JsonNode notification = nextHttpMessage(deliveries);
+            assertEquals("Notification", notification.get("Type").asString());
+            assertEquals("Signed subject", notification.get("Subject").asString());
+            assertThat(notification.get("Timestamp").asString(), matchesPattern(MILLIS_TIMESTAMP));
+            assertEquals("1", notification.get("SignatureVersion").asString());
+            assertTrue(verify(notification, "SigningCertURL"));
+            assertEquals(confirmation.get("SigningCertURL").asString(), notification.get("SigningCertURL").asString());
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test
@@ -116,14 +100,14 @@ class SnsMessageSignatureIntegrationTest {
         publish(topicArn, "Hello signed SQS", null);
         JsonNode envelope = MAPPER.readTree(receiveBody(queueUrl));
 
-        assertEquals("Notification", envelope.get("Type").asText());
+        assertEquals("Notification", envelope.get("Type").asString());
         assertFalse(envelope.has("Subject"));
-        assertThat(envelope.get("Timestamp").asText(), matchesPattern(MILLIS_TIMESTAMP));
-        assertEquals("1", envelope.get("SignatureVersion").asText());
-        assertTrue(envelope.get("UnsubscribeURL").asText().contains("Action=Unsubscribe"));
+        assertThat(envelope.get("Timestamp").asString(), matchesPattern(MILLIS_TIMESTAMP));
+        assertEquals("1", envelope.get("SignatureVersion").asString());
+        assertTrue(envelope.get("UnsubscribeURL").asString().contains("Action=Unsubscribe"));
         assertTrue(verify(envelope, "SigningCertURL"));
 
-        ObjectNode tampered = envelope.deepCopy();
+        ObjectNode tampered = (ObjectNode) envelope.deepCopy();
         tampered.put("Message", "Hello forged SQS");
         assertFalse(verify(tampered, "SigningCertURL"));
     }
@@ -147,7 +131,7 @@ class SnsMessageSignatureIntegrationTest {
         publish(topicArn, "Hello SHA256", "v2");
         JsonNode envelope = MAPPER.readTree(receiveBody(queueUrl));
 
-        assertEquals("2", envelope.get("SignatureVersion").asText());
+        assertEquals("2", envelope.get("SignatureVersion").asString());
         assertTrue(verify(envelope, "SigningCertURL"));
         assertFalse(verifyWith(envelope, "SigningCertURL", "SHA1withRSA"));
     }
@@ -164,10 +148,10 @@ class SnsMessageSignatureIntegrationTest {
         JsonNode first = MAPPER.readTree(receiveBody(firstQueue));
         JsonNode second = MAPPER.readTree(receiveBody(secondQueue));
 
-        assertEquals(first.get("MessageId").asText(), second.get("MessageId").asText());
-        assertEquals(first.get("Timestamp").asText(), second.get("Timestamp").asText());
-        assertEquals(first.get("Signature").asText(), second.get("Signature").asText());
-        assertNotEquals(first.get("UnsubscribeURL").asText(), second.get("UnsubscribeURL").asText());
+        assertEquals(first.get("MessageId").asString(), second.get("MessageId").asString());
+        assertEquals(first.get("Timestamp").asString(), second.get("Timestamp").asString());
+        assertEquals(first.get("Signature").asString(), second.get("Signature").asString());
+        assertNotEquals(first.get("UnsubscribeURL").asString(), second.get("UnsubscribeURL").asString());
         assertTrue(verify(first, "SigningCertURL"));
         assertTrue(verify(second, "SigningCertURL"));
     }
@@ -194,9 +178,9 @@ class SnsMessageSignatureIntegrationTest {
         JsonNode first = MAPPER.readTree(receiveBody(queueUrl));
         JsonNode second = MAPPER.readTree(receiveBody(queueUrl));
 
-        assertThat(first.get("Timestamp").asText(), matchesPattern(MILLIS_TIMESTAMP));
-        assertEquals(first.get("Timestamp").asText(), second.get("Timestamp").asText());
-        assertNotEquals(first.get("MessageId").asText(), second.get("MessageId").asText());
+        assertThat(first.get("Timestamp").asString(), matchesPattern(MILLIS_TIMESTAMP));
+        assertEquals(first.get("Timestamp").asString(), second.get("Timestamp").asString());
+        assertNotEquals(first.get("MessageId").asString(), second.get("MessageId").asString());
         assertTrue(verify(first, "SigningCertURL"));
         assertTrue(verify(second, "SigningCertURL"));
     }
@@ -211,12 +195,12 @@ class SnsMessageSignatureIntegrationTest {
     }
 
     private static boolean verify(JsonNode message, String certUrlField) throws Exception {
-        String algorithm = "2".equals(message.get("SignatureVersion").asText()) ? "SHA256withRSA" : "SHA1withRSA";
+        String algorithm = "2".equals(message.get("SignatureVersion").asString()) ? "SHA256withRSA" : "SHA1withRSA";
         return verifyWith(message, certUrlField, algorithm);
     }
 
     private static boolean verifyWith(JsonNode message, String certUrlField, String algorithm) throws Exception {
-        String certUrl = message.get(certUrlField).asText();
+        String certUrl = message.get(certUrlField).asString();
         assertTrue(certUrl.startsWith(CERT_PREFIX), certUrl);
         assertTrue(certUrl.endsWith(".pem"), certUrl);
 
@@ -230,30 +214,27 @@ class SnsMessageSignatureIntegrationTest {
         X509Certificate certificate = (X509Certificate) CertificateFactory.getInstance("X.509")
                 .generateCertificate(new ByteArrayInputStream(response.asByteArray()));
 
-        List<String> fields = "Notification".equals(message.get("Type").asText())
+        List<String> fields = "Notification".equals(message.get("Type").asString())
                 ? NOTIFICATION_FIELDS
                 : CONFIRMATION_FIELDS;
         StringBuilder canonical = new StringBuilder();
         for (String field : fields) {
             JsonNode value = message.get(field);
             if (value != null && !value.isNull()) {
-                canonical.append(field).append('\n').append(value.asText()).append('\n');
+                canonical.append(field).append('\n').append(value.asString()).append('\n');
             }
         }
 
         Signature verifier = Signature.getInstance(algorithm);
         verifier.initVerify(certificate.getPublicKey());
         verifier.update(canonical.toString().getBytes(StandardCharsets.UTF_8));
-        return verifier.verify(Base64.getDecoder().decode(message.get("Signature").asText()));
+        return verifier.verify(Base64.getDecoder().decode(message.get("Signature").asString()));
     }
 
-    private static String awaitMessage(int index) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (received.size() <= index && System.nanoTime() < deadline) {
-            Thread.sleep(50);
-        }
-        assertTrue(received.size() > index, "no HTTP delivery #" + index);
-        return received.get(index);
+    private static JsonNode nextHttpMessage(BlockingQueue<String> deliveries) throws InterruptedException {
+        String body = deliveries.poll(5, TimeUnit.SECONDS);
+        assertNotNull(body, "timed out waiting for the next signed HTTP delivery");
+        return MAPPER.readTree(body);
     }
 
     private static String createTopic(String name) {

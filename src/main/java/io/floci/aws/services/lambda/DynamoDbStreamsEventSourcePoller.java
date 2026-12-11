@@ -1,12 +1,10 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.services.dynamodb.DynamoDbStreamService;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
@@ -19,6 +17,10 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
@@ -344,6 +346,21 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
         if (now < retryNotBefore.getOrDefault(batchKey, 0L)) {
             return;
         }
+        Instant nowInstant = Instant.ofEpochMilli(now);
+        int gone = DynamoDbStreamService.leadingRecordsWritten(
+                records.stream().map(DynamoDbStreamReader.Record::awsRecord).toList(),
+                created -> DynamoDbStreamService.pastRetention(created, nowInstant));
+        if (gone > 0) {
+            // On AWS a record past the stream's 24 hours has left it. Floci's stream still holds it while its
+            // retention is off, so the mapping skips it as if the stream had trimmed it, and the next poll reads a
+            // new batch with fresh retries.
+            LOG.warnv("DynamoDB Streams ESM {0}: {1} record(s) from {2} on {3} are older than the 24 hours a "
+                            + "stream keeps a record; they were skipped undelivered",
+                    esm.getUuid(), gone, records.get(0).sequenceNumber(), shardId);
+            clearBatchState(batchKey);
+            advanceCheckpoint(esm, shardId, records.get(gone - 1).sequenceNumber());
+            return;
+        }
 
         LOG.infov("DynamoDB Streams ESM {0}: delivering {1} of {2} record(s) to {3}",
                 esm.getUuid(), matched.size(), records.size(), esm.getFunctionName());
@@ -513,12 +530,12 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
             int lowestFailedIndex = fetched.size();
             for (JsonNode item : failures) {
                 JsonNode identifier = item.get("itemIdentifier");
-                if (identifier == null || identifier.isNull() || identifier.asText().isEmpty()) {
+                if (identifier == null || identifier.isNull() || JsonNodes.asText(identifier).isEmpty()) {
                     return new CheckpointOutcome(
                             retryWholeBatch(esm, previousCheckpoint,
                                     "entry has a missing, null or empty itemIdentifier"), 0);
                 }
-                String sequenceNumber = identifier.asText();
+                String sequenceNumber = JsonNodes.asText(identifier);
                 Integer index = fetchedIndexes.get(sequenceNumber);
                 if (index == null || !deliveredSequences.contains(sequenceNumber)) {
                     return new CheckpointOutcome(
@@ -559,7 +576,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
     }
 
     private static long approximateCreationSeconds(DynamoDbStreamReader.Record rec) {
-        return rec.awsRecord().path("dynamodb").path("ApproximateCreationDateTime").asLong();
+        return JsonNodes.asLong(rec.awsRecord().path("dynamodb").path("ApproximateCreationDateTime"), 0L);
     }
 
     long retryBackoffMs(int retries) {
@@ -609,7 +626,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
         item.put("eventSourceARN", esm.getEventSourceArn());
         JsonNode created = item.path("dynamodb").path("ApproximateCreationDateTime");
         if (created.isNumber()) {
-            ((ObjectNode) item.get("dynamodb")).put("ApproximateCreationDateTime", created.asDouble());
+            ((ObjectNode) item.get("dynamodb")).put("ApproximateCreationDateTime", JsonNodes.asDouble(created, 0.0));
         }
         return item;
     }

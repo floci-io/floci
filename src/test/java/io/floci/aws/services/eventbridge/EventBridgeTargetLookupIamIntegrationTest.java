@@ -1,11 +1,8 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import io.floci.aws.services.eventbridge.model.Rule;
@@ -15,6 +12,8 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
+import io.floci.core.storage.ScopedStorageBackend;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -25,6 +24,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridge.model.EventBridgeException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Field;
 import java.net.URI;
@@ -44,7 +46,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class EventBridgeTargetLookupIamIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper().findAndRegisterModules();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+            .findAndAddModules()
+            .build();
     @Inject
     StorageFactory factory;
     @Inject
@@ -134,7 +138,7 @@ class EventBridgeTargetLookupIamIntegrationTest {
     /** Public APIs cannot create pre-account rows; only the three owned fixture keys use this seam. */
     @SuppressWarnings("unchecked")
     private static <T> StorageBackend<String, T> raw(AccountAwareStorageBackend<T> store) throws ReflectiveOperationException {
-        Field delegate = AccountAwareStorageBackend.class.getDeclaredField("delegate");
+        Field delegate = ScopedStorageBackend.class.getDeclaredField("delegate");
         delegate.setAccessible(true);
         return (StorageBackend<String, T>) delegate.get(store);
     }

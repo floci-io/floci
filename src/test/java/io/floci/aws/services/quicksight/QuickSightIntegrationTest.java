@@ -1,27 +1,45 @@
 package io.floci.aws.services.quicksight;
 
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.SignedRestRequests;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.quicksight.QuickSightClient;
 import software.amazon.awssdk.services.quicksight.model.AccessDeniedException;
 import software.amazon.awssdk.services.quicksight.model.DashboardSearchFilter;
 import software.amazon.awssdk.services.quicksight.model.GenerateEmbedUrlForRegisteredUserResponse;
+import software.amazon.awssdk.services.quicksight.model.Group;
+import software.amazon.awssdk.services.quicksight.model.GroupMember;
+import software.amazon.awssdk.services.quicksight.model.IdentityStore;
+import software.amazon.awssdk.services.quicksight.model.IdentityType;
 import software.amazon.awssdk.services.quicksight.model.InvalidNextTokenException;
 import software.amazon.awssdk.services.quicksight.model.InvalidParameterValueException;
+import software.amazon.awssdk.services.quicksight.model.ListGroupMembershipsResponse;
+import software.amazon.awssdk.services.quicksight.model.ListGroupsResponse;
 import software.amazon.awssdk.services.quicksight.model.ListIngestionsResponse;
+import software.amazon.awssdk.services.quicksight.model.ListNamespacesResponse;
+import software.amazon.awssdk.services.quicksight.model.ListUsersResponse;
+import software.amazon.awssdk.services.quicksight.model.NamespaceInfoV2;
+import software.amazon.awssdk.services.quicksight.model.NamespaceStatus;
 import software.amazon.awssdk.services.quicksight.model.PhysicalTable;
+import software.amazon.awssdk.services.quicksight.model.ResourceExistsException;
 import software.amazon.awssdk.services.quicksight.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.quicksight.model.ResourcePermission;
 import software.amazon.awssdk.services.quicksight.model.SearchDashboardsResponse;
 import software.amazon.awssdk.services.quicksight.model.SessionLifetimeInMinutesInvalidException;
+import software.amazon.awssdk.services.quicksight.model.User;
+import software.amazon.awssdk.services.quicksight.model.UserRole;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -29,6 +47,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -172,8 +191,200 @@ class QuickSightIntegrationTest {
         }
     }
 
+    @Test
+    void groupsAndTheirMembershipsRoundTripThroughTheirNamespace() {
+        String suffix = UUID.randomUUID().toString();
+        String namespace = "grp-" + suffix;
+        String otherAccount = "444455556666";
+        try (QuickSightClient client = client(Region.EU_WEST_2);
+                QuickSightClient foreign = AwsTestClients.create(QuickSightClient.builder(), otherAccount, Region.EU_WEST_2)) {
+            register(client, ACCOUNT, namespace, "zeta");
+            register(client, ACCOUNT, namespace, "alpha");
+            register(client, ACCOUNT, "elsewhere-" + namespace, "beta");
+            try {
+                Group ops = client.createGroup(request -> request.awsAccountId(ACCOUNT).namespace(namespace)
+                        .groupName("ops").description("Operations")).group();
+                assertEquals("arn:aws:quicksight:eu-west-2:" + ACCOUNT + ":group/" + namespace + "/ops", ops.arn());
+                assertEquals("ops", ops.groupName());
+                assertEquals("Operations", ops.description());
+                client.createGroup(request -> request.awsAccountId(ACCOUNT).namespace(namespace).groupName("audit"));
+                assertEquals(List.of("audit", "ops"), groupNames(client.listGroups(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace))));
+                assertTrue(client.listGroups(request -> request.awsAccountId(ACCOUNT).namespace("elsewhere-" + namespace))
+                        .groupList().isEmpty());
+                assertEquals("arn:aws:quicksight:eu-west-2:" + ACCOUNT + ":group/" + namespace + "/audit",
+                        client.describeGroup(request -> request.awsAccountId(ACCOUNT).namespace(namespace).groupName("audit"))
+                                .group().arn());
+                assertNull(client.describeGroup(request -> request.awsAccountId(ACCOUNT).namespace(namespace).groupName("audit"))
+                        .group().description());
+                assertThrows(ResourceExistsException.class, () -> client.createGroup(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).groupName("ops")));
+                GroupMember member = client.createGroupMembership(request -> request.awsAccountId(ACCOUNT).namespace(namespace)
+                        .groupName("ops").memberName("alpha")).groupMember();
+                assertEquals("arn:aws:quicksight:eu-west-2:" + ACCOUNT + ":user/" + namespace + "/alpha", member.arn());
+                assertEquals("alpha", member.memberName());
+                assertThrows(ResourceNotFoundException.class, () -> client.createGroupMembership(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).groupName("missing").memberName("alpha")));
+                assertThrows(ResourceNotFoundException.class, () -> client.createGroupMembership(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).groupName("ops").memberName("stranger")));
+                client.createGroupMembership(request -> request.awsAccountId(ACCOUNT).namespace(namespace)
+                        .groupName("ops").memberName("zeta"));
+                ListGroupMembershipsResponse memberships = client.listGroupMemberships(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).groupName("ops").maxResults(1));
+                assertEquals(List.of("alpha"), memberNames(memberships));
+                assertNotNull(memberships.nextToken());
+                assertEquals(List.of("zeta"), memberNames(client.listGroupMemberships(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).groupName("ops").maxResults(1).nextToken(memberships.nextToken()))));
+                assertThrows(InvalidNextTokenException.class, () -> client.listGroupMemberships(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).groupName("audit").nextToken(memberships.nextToken())));
+                ListGroupsResponse firstGroupPage = client.listGroups(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).maxResults(1));
+                assertEquals(List.of("audit"), groupNames(firstGroupPage));
+                assertEquals(List.of("ops"), groupNames(client.listGroups(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).maxResults(1).nextToken(firstGroupPage.nextToken()))));
+                assertThrows(InvalidNextTokenException.class, () -> client.listGroups(request -> request.awsAccountId(ACCOUNT)
+                        .namespace("elsewhere-" + namespace).nextToken(firstGroupPage.nextToken())));
+                assertThrows(InvalidParameterValueException.class, () -> client.listGroups(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).maxResults(0)));
+                assertThrows(InvalidParameterValueException.class, () -> client.listGroupMemberships(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).groupName("ops").maxResults(101)));
+                assertThrows(AccessDeniedException.class, () -> client.listGroups(request -> request.awsAccountId(otherAccount)
+                        .namespace(namespace)));
+                assertTrue(foreign.listGroups(request -> request.awsAccountId(otherAccount).namespace(namespace)).groupList().isEmpty());
+                foreign.createGroup(request -> request.awsAccountId(otherAccount).namespace(namespace).groupName("ops"));
+                // A token carries the account that made it, so the second account cannot spend it on its own group either.
+                assertThrows(InvalidNextTokenException.class, () -> foreign.listGroupMemberships(request -> request.awsAccountId(otherAccount)
+                        .namespace(namespace).groupName("ops").nextToken(memberships.nextToken())));
+                assertThrows(ResourceNotFoundException.class, () -> client.deleteGroupMembership(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).groupName("missing").memberName("alpha")));
+                client.deleteGroupMembership(request -> request.awsAccountId(ACCOUNT).namespace(namespace)
+                        .groupName("ops").memberName("zeta"));
+                assertEquals(List.of("alpha"), memberNames(client.listGroupMemberships(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).groupName("ops"))));
+                client.createGroupMembership(request -> request.awsAccountId(ACCOUNT).namespace(namespace)
+                        .groupName("ops").memberName("zeta"));
+                client.deleteUser(request -> request.awsAccountId(ACCOUNT).namespace(namespace).userName("alpha"));
+                assertEquals(List.of("zeta"), memberNames(client.listGroupMemberships(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).groupName("ops"))));
+                client.deleteGroup(request -> request.awsAccountId(ACCOUNT).namespace(namespace).groupName("ops"));
+                assertThrows(ResourceNotFoundException.class, () -> client.describeGroup(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).groupName("ops")));
+                assertThrows(ResourceNotFoundException.class, () -> client.listGroupMemberships(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).groupName("ops")));
+                assertThrows(ResourceNotFoundException.class, () -> client.deleteGroup(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).groupName("ops")));
+                client.createGroup(request -> request.awsAccountId(ACCOUNT).namespace(namespace).groupName("ops"));
+                assertTrue(client.listGroupMemberships(request -> request.awsAccountId(ACCOUNT).namespace(namespace)
+                        .groupName("ops")).groupMemberList().isEmpty());
+            } finally {
+                for (String group : List.of("ops", "audit")) {
+                    try {
+                        client.deleteGroup(request -> request.awsAccountId(ACCOUNT).namespace(namespace).groupName(group));
+                    } catch (ResourceNotFoundException expected) {
+                        // The group may already have been deleted by the round trip.
+                    }
+                }
+                client.deleteUser(request -> request.awsAccountId(ACCOUNT).namespace(namespace).userName("zeta"));
+                client.deleteUser(request -> request.awsAccountId(ACCOUNT).namespace("elsewhere-" + namespace).userName("beta"));
+                foreign.deleteGroup(request -> request.awsAccountId(otherAccount).namespace(namespace).groupName("ops"));
+            }
+        }
+    }
+
+    @Test
+    void namespacesCoverDefaultAndThoseWithMembers() {
+        String suffix = UUID.randomUUID().toString();
+        String namespace = "nsx-" + suffix;
+        String otherAccount = "444455556666";
+        try (QuickSightClient client = client(Region.EU_WEST_2);
+                QuickSightClient foreign = AwsTestClients.create(QuickSightClient.builder(), otherAccount, Region.EU_WEST_2)) {
+            client.createGroup(request -> request.awsAccountId(ACCOUNT).namespace(namespace).groupName("ops"));
+            try {
+                List<String> listed = namespaceNames(client.listNamespaces(request -> request.awsAccountId(ACCOUNT)));
+                assertTrue(listed.contains("default"));
+                assertTrue(listed.contains(namespace));
+                NamespaceInfoV2 created = client.listNamespaces(request -> request.awsAccountId(ACCOUNT)).namespaces().stream()
+                        .filter(value -> value.name().equals(namespace)).findFirst().orElseThrow();
+                assertEquals("arn:aws:quicksight:eu-west-2:" + ACCOUNT + ":namespace/" + namespace, created.arn());
+                assertEquals("eu-west-2", created.capacityRegion());
+                assertEquals(NamespaceStatus.CREATED, created.creationStatus());
+                assertEquals(IdentityStore.QUICKSIGHT, created.identityStore());
+                List<String> walked = new ArrayList<>();
+                String token = null;
+                do {
+                    String cursor = token;
+                    ListNamespacesResponse page = client.listNamespaces(request -> request.awsAccountId(ACCOUNT)
+                            .maxResults(1).nextToken(cursor));
+                    page.namespaces().forEach(value -> walked.add(value.name()));
+                    token = page.nextToken();
+                } while (token != null);
+                assertEquals(walked.stream().sorted().toList(), walked);
+                assertTrue(walked.containsAll(List.of("default", namespace)));
+                assertThrows(InvalidParameterValueException.class, () -> client.listNamespaces(request -> request.awsAccountId(ACCOUNT)
+                        .maxResults(101)));
+                assertThrows(AccessDeniedException.class, () -> client.listNamespaces(request -> request.awsAccountId(otherAccount)));
+                assertFalse(namespaceNames(foreign.listNamespaces(request -> request.awsAccountId(otherAccount)))
+                        .contains(namespace));
+            } finally {
+                client.deleteGroup(request -> request.awsAccountId(ACCOUNT).namespace(namespace).groupName("ops"));
+            }
+            assertFalse(namespaceNames(client.listNamespaces(request -> request.awsAccountId(ACCOUNT))).contains(namespace));
+        }
+    }
+
     private QuickSightClient client(Region region) {
         return AwsTestClients.create(QuickSightClient.builder(), ACCOUNT, region);
+    }
+
+    @Test
+    void usersListPerPageAndNamespaceAndDeleteRemovesThem() {
+        String suffix = UUID.randomUUID().toString();
+        String namespace = "ns-" + suffix;
+        String otherAccount = "444455556666";
+        try (QuickSightClient client = client(Region.EU_WEST_2);
+                QuickSightClient foreign = AwsTestClients.create(QuickSightClient.builder(), otherAccount, Region.EU_WEST_2)) {
+            register(client, ACCOUNT, namespace, "zeta");
+            register(client, ACCOUNT, namespace, "alpha");
+            register(client, ACCOUNT, "default", "elsewhere-" + suffix);
+            try {
+                ListUsersResponse listed = client.listUsers(request -> request.awsAccountId(ACCOUNT).namespace(namespace));
+                assertEquals(List.of("alpha", "zeta"), listed.userList().stream().map(User::userName).toList());
+                User alpha = listed.userList().getFirst();
+                assertEquals("alpha@" + namespace + ".example.com", alpha.email());
+                assertEquals(UserRole.READER, alpha.role());
+                assertEquals(IdentityType.QUICKSIGHT, alpha.identityType());
+                assertTrue(alpha.active());
+                assertNotNull(alpha.principalId());
+                assertEquals("arn:aws:quicksight:eu-west-2:" + ACCOUNT + ":user/" + namespace + "/alpha", alpha.arn());
+                ListUsersResponse page = client.listUsers(request -> request.awsAccountId(ACCOUNT).namespace(namespace).maxResults(1));
+                assertEquals(List.of("alpha"), page.userList().stream().map(User::userName).toList());
+                assertNotNull(page.nextToken());
+                assertEquals(List.of("zeta"), client.listUsers(request -> request.awsAccountId(ACCOUNT).namespace(namespace)
+                        .maxResults(1).nextToken(page.nextToken())).userList().stream().map(User::userName).toList());
+                assertThrows(InvalidNextTokenException.class, () -> client.listUsers(request -> request.awsAccountId(ACCOUNT)
+                        .namespace("other-" + suffix).nextToken(page.nextToken())));
+                assertThrows(InvalidNextTokenException.class, () -> foreign.listUsers(request -> request.awsAccountId(otherAccount)
+                        .namespace(namespace).nextToken(page.nextToken())));
+                assertThrows(InvalidParameterValueException.class, () -> client.listUsers(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).maxResults(101)));
+                assertThrows(AccessDeniedException.class, () -> client.listUsers(request -> request.awsAccountId(otherAccount)
+                        .namespace(namespace)));
+                assertTrue(foreign.listUsers(request -> request.awsAccountId(otherAccount).namespace(namespace))
+                        .userList().isEmpty());
+                client.deleteUser(request -> request.awsAccountId(ACCOUNT).namespace(namespace).userName("alpha"));
+                assertEquals(List.of("zeta"), client.listUsers(request -> request.awsAccountId(ACCOUNT).namespace(namespace))
+                        .userList().stream().map(User::userName).toList());
+                assertThrows(ResourceNotFoundException.class, () -> client.describeUser(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).userName("alpha")));
+                assertThrows(ResourceNotFoundException.class, () -> client.deleteUser(request -> request.awsAccountId(ACCOUNT)
+                        .namespace(namespace).userName("alpha")));
+                assertThrows(ResourceNotFoundException.class, () -> client.deleteUser(request -> request.awsAccountId(ACCOUNT)
+                        .namespace("default").userName("alpha")));
+            } finally {
+                client.deleteUser(request -> request.awsAccountId(ACCOUNT).namespace(namespace).userName("zeta"));
+                client.deleteUser(request -> request.awsAccountId(ACCOUNT).namespace("default").userName("elsewhere-" + suffix));
+            }
+        }
     }
 
     private String register(QuickSightClient client, String account, String name) {
@@ -181,8 +392,25 @@ class QuickSightIntegrationTest {
                 .email("reader@example.com").identityType("QUICKSIGHT").userRole("READER")).user().arn();
     }
 
+    private void register(QuickSightClient client, String account, String namespace, String name) {
+        client.registerUser(request -> request.awsAccountId(account).namespace(namespace).userName(name)
+                .email(name + "@" + namespace + ".example.com").identityType("QUICKSIGHT").userRole("READER"));
+    }
+
     private List<DashboardSearchFilter> filters(String principal) {
         return List.of(DashboardSearchFilter.builder().name("QUICKSIGHT_USER").operator("StringEquals").value(principal).build());
+    }
+
+    private static List<String> groupNames(ListGroupsResponse response) {
+        return response.groupList().stream().map(Group::groupName).toList();
+    }
+
+    private static List<String> memberNames(ListGroupMembershipsResponse response) {
+        return response.groupMemberList().stream().map(GroupMember::memberName).toList();
+    }
+
+    private static List<String> namespaceNames(ListNamespacesResponse response) {
+        return response.namespaces().stream().map(NamespaceInfoV2::name).toList();
     }
 
     @Test
@@ -250,5 +478,56 @@ class QuickSightIntegrationTest {
             client.deleteDataSet(request -> request.awsAccountId(ACCOUNT).dataSetId(dataSet));
             client.deleteDataSource(request -> request.awsAccountId(ACCOUNT).dataSourceId(source));
         }
+    }
+
+    @Test
+    void responsesSendTheStatusCodeOnlyInTheHttpLine() throws Exception {
+        AwsRequestSigner signer = AwsRequestSigner.signedAs(ACCOUNT, "test", "quicksight").inRegion("eu-west-2");
+        String id = "wire-" + UUID.randomUUID();
+        String namespace = "wire-" + id;
+        String principal = "arn:aws:quicksight:eu-west-2:" + ACCOUNT + ":user/" + namespace + "/" + id;
+        for (String name : List.of(id, "other-" + id)) {
+            assertEquals(201, SignedRestRequests.send(endpoint, signer, "POST",
+                    "/accounts/" + ACCOUNT + "/namespaces/" + namespace + "/users",
+                    "{\"UserName\":\"" + name + "\",\"Email\":\"wire@example.com\",\"IdentityType\":\"QUICKSIGHT\",\"UserRole\":\"READER\"}",
+                    "application/json").statusCode());
+        }
+        assertEquals(List.of("NextToken", "RequestId", "UserList"), members(SignedRestRequests.send(endpoint, signer, "GET",
+                "/accounts/" + ACCOUNT + "/namespaces/" + namespace + "/users?max-results=1", null, null)));
+        assertEquals(List.of("Group", "RequestId"), members(SignedRestRequests.send(endpoint, signer, "POST",
+                "/accounts/" + ACCOUNT + "/namespaces/" + namespace + "/groups", "{\"GroupName\":\"ops\"}", "application/json")));
+        assertEquals(List.of("GroupList", "RequestId"), members(SignedRestRequests.send(endpoint, signer, "GET",
+                "/accounts/" + ACCOUNT + "/namespaces/" + namespace + "/groups", null, null)));
+        assertEquals(List.of("Namespaces", "RequestId"), members(SignedRestRequests.send(endpoint, signer, "GET",
+                "/accounts/" + ACCOUNT + "/namespaces", null, null)));
+        assertEquals(List.of("GroupMember", "RequestId"), members(SignedRestRequests.send(endpoint, signer, "PUT",
+                "/accounts/" + ACCOUNT + "/namespaces/" + namespace + "/groups/ops/members/" + id, null, null)));
+        assertEquals(List.of("GroupMemberList", "RequestId"), members(SignedRestRequests.send(endpoint, signer, "GET",
+                "/accounts/" + ACCOUNT + "/namespaces/" + namespace + "/groups/ops/members", null, null)));
+        assertEquals(List.of("RequestId"), members(SignedRestRequests.send(endpoint, signer, "DELETE",
+                "/accounts/" + ACCOUNT + "/namespaces/" + namespace + "/groups/ops/members/" + id, null, null)));
+        assertEquals(List.of("RequestId"), members(SignedRestRequests.send(endpoint, signer, "DELETE",
+                "/accounts/" + ACCOUNT + "/namespaces/" + namespace + "/groups/ops", null, null)));
+        assertEquals(List.of("Arn", "CreationStatus", "DashboardId", "RequestId", "VersionArn"), members(SignedRestRequests.send(
+                endpoint, signer, "POST", "/accounts/" + ACCOUNT + "/dashboards/" + id,
+                "{\"Name\":\"Wire\",\"Definition\":{\"Sheets\":[]},\"Permissions\":[{\"Principal\":\"" + principal
+                        + "\",\"Actions\":[\"quicksight:DescribeDashboard\"]}]}", "application/json")));
+        Response described = SignedRestRequests.send(endpoint, signer, "GET",
+                "/accounts/" + ACCOUNT + "/dashboards/" + id, null, null);
+        assertEquals(200, described.statusCode());
+        assertEquals(List.of("Dashboard", "RequestId"), members(described));
+        // A nested Status is part of the resource shape and stays, unlike the request status of the operation.
+        assertEquals("CREATION_SUCCESSFUL", described.jsonPath().getString("Dashboard.Version.Status"));
+        assertEquals(List.of("RequestId"), members(SignedRestRequests.send(endpoint, signer, "DELETE",
+                "/accounts/" + ACCOUNT + "/namespaces/" + namespace + "/users/" + id, null, null)));
+        assertEquals(List.of("Arn", "DashboardId", "RequestId"), members(SignedRestRequests.send(endpoint, signer, "DELETE",
+                "/accounts/" + ACCOUNT + "/dashboards/" + id, null, null)));
+    }
+
+    private static List<String> members(Response response) {
+        Map<String, Object> body = response.jsonPath().getMap("$");
+        List<String> members = new ArrayList<>(body.keySet());
+        members.sort(Comparator.naturalOrder());
+        return members;
     }
 }

@@ -1,9 +1,5 @@
 package io.floci.aws.services.resourceexplorer2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -12,13 +8,12 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.resourceexplorer2.model.IncludedProperty;
 import io.floci.aws.services.resourceexplorer2.model.Index;
 import io.floci.aws.services.resourceexplorer2.model.IndexState;
 import io.floci.aws.services.resourceexplorer2.model.IndexType;
+import io.floci.aws.services.resourceexplorer2.model.ManagedView;
 import io.floci.aws.services.resourceexplorer2.model.SearchFilter;
 import io.floci.aws.services.resourceexplorer2.model.SetupOutcome;
 import io.floci.aws.services.resourceexplorer2.model.SetupTask;
@@ -27,12 +22,18 @@ import io.floci.aws.services.resourceexplorer2.model.View;
 import io.floci.aws.services.resourceexplorer2.query.ParsedQuery;
 import io.floci.aws.services.resourceexplorer2.query.QueryParser;
 import io.floci.aws.services.resourceexplorer2.query.ResourceFilter;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -63,6 +64,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
     private final StorageBackend<String, String> defaultViewStore;
     /** Completed setup tasks, keyed by the TaskId GetResourceExplorerSetup reads back. */
     private final StorageBackend<String, SetupTask> setupTaskStore;
+    private final StorageBackend<String, ManagedView> managedViewStore;
     private final ResourceExplorer2RequestContext requestContext;
 
     /**
@@ -116,6 +118,9 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         this.setupTaskStore = storageFactory.create("resourceexplorer2",
                 "resourceexplorer2-setup-tasks.json",
                 new TypeReference<>() {});
+        this.managedViewStore = storageFactory.create("resourceexplorer2",
+                "resourceexplorer2-managed-views.json",
+                new TypeReference<>() {});
     }
 
     /**
@@ -160,6 +165,7 @@ public class ResourceExplorer2Service implements StoredResourceArns {
         this.viewStore = viewStore;
         this.defaultViewStore = defaultViewStore;
         this.setupTaskStore = setupTaskStore;
+        this.managedViewStore = new InMemoryStorage<>();
     }
 
     void onStartup(@Observes StartupEvent event) {
@@ -230,8 +236,11 @@ public class ResourceExplorer2Service implements StoredResourceArns {
                 .findFirst();
     }
 
-    /** Creates a LOCAL index. Real AWS always creates LOCAL; promote via {@link #updateIndexType}. */
-    public Index createIndex(String region, Map<String, String> tags) {
+    /**
+     * Creates a LOCAL index. Real AWS always creates LOCAL; promote via {@link #updateIndexType}. Synchronized with
+     * {@link #createManagedView}, which creates one too, so the two never index a Region twice.
+     */
+    public synchronized Index createIndex(String region, Map<String, String> tags) {
         if (activeIndex(region).isPresent()) {
             throw new AwsException("ConflictException",
                     "An index already exists for region: " + region, 409);
@@ -737,18 +746,84 @@ public class ResourceExplorer2Service implements StoredResourceArns {
     //
     // These describe resources only AWS itself creates: views a trusted service registers
     // (managed and service views), streaming grants it holds, and indexes belonging to other
-    // accounts in an organization. floci models neither trusted services nor Organizations, so
-    // each answers with the wire-accurate empty result rather than an error — a caller
-    // enumerating them completes, and one asking for a specific ARN gets the same
+    // accounts in an organization. The managed views are those a service of floci's creates
+    // through createManagedView. floci models no service views, streaming grants or
+    // Organizations, so those answer with the wire-accurate empty result rather than an error — a
+    // caller enumerating them completes, and one asking for a specific ARN gets the same
     // ResourceNotFoundException a live account with no such view would return.
 
-    public ObjectNode listManagedViews(Integer maxResults, String nextToken) {
-        return emptyList("ManagedViews", maxResults, nextToken);
+    /**
+     * The managed view {@code name} of {@code region}, created for {@code trustedService} with the
+     * index it reads if the Region has none, as a service does when a feature of its starts reading
+     * the account's resources. A view that exists is answered as it is, so a feature started again
+     * reads the view its first start created.
+     */
+    public synchronized ManagedView createManagedView(String region, String name, String trustedService) {
+        ensureDefaultRegionProvisioned();
+        String accountId = regionResolver.getAccountId();
+        Optional<ManagedView> existing = managedViewStore.scan(_ -> true).stream()
+                .filter(v -> v.managedViewName().equals(name) && region.equals(regionOfArn(v.managedViewArn())))
+                .findFirst();
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        if (activeIndex(region).isEmpty()) {
+            createIndex(region, Map.of());
+        }
+        String arn = regionResolver.buildArn("resource-explorer-2", region,
+                "managed-view/" + name + "/" + UUID.randomUUID());
+        ManagedView view = new ManagedView(arn, name, trustedService, accountId,
+                regionResolver.buildGlobalArn("iam", accountId, "root"),
+                List.of(new IncludedProperty("tags")), Instant.now());
+        managedViewStore.put(arn, view);
+        return view;
+    }
+
+    /**
+     * The managed views of {@code region}, or only those {@code servicePrincipal} manages when it is
+     * given: the operation "Lists the Amazon resource names (ARNs) of the Amazon Web
+     * Services-managed views available in the Amazon Web Services Region in which you call this
+     * operation".
+     */
+    public ObjectNode listManagedViews(String region, String servicePrincipal, Integer maxResults,
+                                       String nextToken) {
+        List<String> all = managedViewStore.scan(_ -> true).stream()
+                .filter(v -> region.equals(regionOfArn(v.managedViewArn())))
+                .filter(v -> servicePrincipal == null || servicePrincipal.equals(v.trustedService()))
+                .map(ManagedView::managedViewArn)
+                .sorted()
+                .toList();
+        Paginated<String> page = paginate(all, maxResults, nextToken, 50);
+        ObjectNode result = objectMapper.createObjectNode();
+        result.set("ManagedViews", objectMapper.valueToTree(page.items()));
+        if (page.nextToken() != null) {
+            result.put("NextToken", page.nextToken());
+        }
+        return result;
     }
 
     public ObjectNode getManagedView(String managedViewArn) {
-        throw new AwsException("ResourceNotFoundException",
-                "Managed view not found: " + managedViewArn, 404);
+        ManagedView view = managedViewStore.get(managedViewArn)
+                .orElseThrow(() -> new AwsException("ResourceNotFoundException",
+                        "Managed view not found: " + managedViewArn, 404));
+        ObjectNode node = objectMapper.createObjectNode();
+        node.put("ManagedViewArn", view.managedViewArn());
+        node.put("ManagedViewName", view.managedViewName());
+        node.put("TrustedService", view.trustedService());
+        node.put("LastUpdatedAt", view.lastUpdatedAt().toString());
+        node.put("Owner", view.owner());
+        node.put("Scope", view.scope());
+        ArrayNode props = node.putArray("IncludedProperties");
+        for (IncludedProperty property : view.includedProperties()) {
+            props.addObject().put("Name", property.name());
+        }
+        ObjectNode result = objectMapper.createObjectNode();
+        result.set("ManagedView", node);
+        return result;
+    }
+
+    private static String regionOfArn(String arn) {
+        return AwsArnUtils.parse(arn).region();
     }
 
     public ObjectNode listServiceViews(Integer maxResults, String nextToken) {

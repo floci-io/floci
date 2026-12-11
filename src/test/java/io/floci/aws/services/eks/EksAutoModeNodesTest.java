@@ -1,22 +1,26 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.eks.EksAutoModeNodes.Launch;
 import io.floci.aws.services.eks.EksAutoModeNodes.NodePool;
 import io.floci.aws.services.eks.EksAutoModeNodes.PendingPod;
+import io.floci.aws.services.eks.EksAutoModeNodes.PoolNode;
 import io.floci.aws.services.eks.EksAutoModeNodes.Requirement;
 import io.floci.aws.services.eks.EksAutoModeNodes.Toleration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -25,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EksAutoModeNodesTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** The built-in pools as Floci installs them, with only the fields the planner reads. */
     private static final String POOLS = """
             {"items": [
@@ -89,6 +93,304 @@ class EksAutoModeNodesTest {
                 .getFirst().instanceType().instanceType);
         assertEquals(400, EksAutoModeNodes.daemonRequests(daemons,
                 EksAutoModeNodes.labels(TYPES.get(2), pools().getFirst(), null), List.of())[0]);
+    }
+
+    /**
+     * A node is sized by what it offers pods once its kubelet reserves its share, as Karpenter sizes it: a 2000m pod
+     * doesn't fit the 1930m a 2-vCPU node offers, so it gets a 4-vCPU node; a 1900m one fits a 2-vCPU node.
+     */
+    @Test
+    void aNodeIsSizedByWhatItOffersPodsNotItsWholeType() throws Exception {
+        assertEquals("c7a.xlarge", EksAutoModeNodes.plan(pools(), List.of(pod("whole", "2000m", "64Mi")), TYPES,
+                Map.of()).getFirst().instanceType().instanceType);
+        assertEquals("c7a.large", EksAutoModeNodes.plan(pools(), List.of(pod("fits", "1900m", "64Mi")), TYPES,
+                Map.of()).getFirst().instanceType().instanceType);
+    }
+
+    /**
+     * A consolidation's replacement is sized the same way: a 2-vCPU node doesn't hold a 1950m pod, which fits its
+     * whole size but not the 1930m it offers pods.
+     */
+    @Test
+    void aReplacementHoldsOnlyWhatItsNodeOffersPods() throws Exception {
+        CatalogInstanceType large = TYPES.get(2);
+        Launch launch = new Launch(pools().getFirst(), large, null, Map.of(), List.of());
+
+        assertFalse(EksAutoModeConsolidation.holds(launch, List.of(pod("web", "1950m", "64Mi")), List.of(), null));
+        assertTrue(EksAutoModeConsolidation.holds(launch, List.of(pod("web", "1900m", "64Mi")), List.of(), null));
+    }
+
+    /**
+     * A pod's zone spread constraint the scheduler enforces ({@code DoNotSchedule}, the default) is read, counting the
+     * pods its selector names in its own namespace; one that only prefers a spread, or spreads over another key, isn't.
+     */
+    @Test
+    void aPendingPodsEnforcedZoneSpreadIsRead() throws Exception {
+        String pods = """
+                {"items": [{"metadata": {"namespace": "shop", "name": "web-1", "labels": {"app": "web"}},
+                  "spec": {"containers": [{"resources": {"requests": {"cpu": "100m"}}}],
+                           "topologySpreadConstraints": [
+                             {"maxSkew": 2, "topologyKey": "topology.kubernetes.io/zone",
+                              "labelSelector": {"matchLabels": {"app": "web"}}},
+                             {"maxSkew": 1, "topologyKey": "topology.kubernetes.io/zone",
+                              "whenUnsatisfiable": "ScheduleAnyway", "labelSelector": {"matchLabels": {"app": "web"}}},
+                             {"maxSkew": 1, "topologyKey": "kubernetes.io/hostname",
+                              "whenUnsatisfiable": "DoNotSchedule", "labelSelector": {"matchLabels": {"app": "web"}}}]},
+                  "status": {"phase": "Pending", "conditions": [{"type": "PodScheduled", "status": "False",
+                             "reason": "Unschedulable"}]}}]}""";
+
+        PendingPod pod = EksAutoModeNodes.unschedulablePods(json(pods)).getFirst();
+
+        assertEquals(List.of(new EksAutoModeNodes.ZoneSpread(new EksAutoModeNodes.PodTerm(Map.of("app", "web"),
+                List.of(), Set.of("shop")), 2)), pod.zoneSpread());
+    }
+
+    /**
+     * A node in a zone a pod's spread refuses has no room for it, as the scheduler won't place it there: with a web
+     * pod in zone a already, the next goes to the node in zone b; with only zone a's node, it waits for a new one.
+     */
+    @Test
+    void aNodeInAZoneTheSpreadRefusesHasNoRoom() throws Exception {
+        NodePool pool = pools().getFirst();
+        PoolNode inA = new PoolNode("i-a", pool, TYPES.get(2), "eu-a", 0, 0);
+        PoolNode inB = new PoolNode("i-b", pool, TYPES.get(2), "eu-b", 0, 0);
+
+        EksAutoModeNodes.Room both = EksAutoModeNodes.withoutRoom(List.of(spreadingPod("web-2")), List.of(inA, inB),
+                webPodInZoneA());
+        EksAutoModeNodes.Room onlyA = EksAutoModeNodes.withoutRoom(List.of(spreadingPod("web-2")), List.of(inA),
+                webPodInZoneA());
+
+        assertEquals(Set.of("i-b"), both.counted());
+        assertEquals(List.of("web-2"), onlyA.left().stream().map(PendingPod::name).toList());
+    }
+
+    /** A spreading pod's new node goes to the pool's zone with the fewest of the pods it counts. */
+    @Test
+    void aSpreadingPodsNodeGoesToTheZoneWithTheFewest() throws Exception {
+        List<Launch> launches = EksAutoModeNodes.plan(pools(), List.of(spreadingPod("web-2")), TYPES,
+                Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(), webPodInZoneA());
+
+        assertEquals(List.of("eu-b"), launches.stream().map(Launch::zone).toList());
+    }
+
+    /**
+     * Two spreading pods with none placed yet get a node in each zone, as Karpenter spreads them, where pods without
+     * a spread share one node.
+     */
+    @Test
+    void twoSpreadingPodsGetANodeInEachZone() throws Exception {
+        List<Launch> launches = EksAutoModeNodes.plan(pools(), List.of(spreadingPod("web-1"), spreadingPod("web-2")),
+                TYPES, Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(),
+                EksAutoModeNodes.Zones.none());
+        List<Launch> unspread = EksAutoModeNodes.plan(pools(), List.of(pod("a", "100m", "64Mi"),
+                pod("b", "100m", "64Mi")), TYPES, Map.of("default", List.of("eu-a", "eu-b")));
+
+        assertEquals(List.of("eu-a", "eu-b"), launches.stream().map(Launch::zone).toList());
+        assertEquals(1, unspread.size());
+    }
+
+    /**
+     * Spreading pods join a zone's node only while one node holds them all: with zone b holding two of the pods they
+     * count, four 3-CPU pods put one in zone a, on the 4-vCPU node a pass can launch there, and the others wait for
+     * the next pass rather than count in zone a and send one to zone b for nothing.
+     */
+    @Test
+    void spreadingPodsCountInAZoneOnlyAsFarAsItsNodeHoldsThem() throws Exception {
+        String node = "{\"metadata\": {\"name\": \"%s\", \"labels\": {\"topology.kubernetes.io/zone\": \"%s\", "
+                + "\"karpenter.sh/nodepool\": \"general-purpose\"}}}";
+        String pod = "{\"metadata\": {\"namespace\": \"default\", \"name\": \"%s\", \"labels\": {\"app\": \"web\"}}, "
+                + "\"spec\": {\"nodeName\": \"n-b\"}, \"status\": {\"phase\": \"Running\"}}";
+        EksAutoModeNodes.Zones twoInB = EksAutoModeNodes.Zones.of(json("{\"items\": [" + pod.formatted("web-1") + ", "
+                + pod.formatted("web-2") + "]}"), Map.of("n-a", json(node.formatted("n-a", "eu-a")),
+                "n-b", json(node.formatted("n-b", "eu-b"))));
+        List<PendingPod> big = List.of(bigSpreadingPod("web-3"), bigSpreadingPod("web-4"), bigSpreadingPod("web-5"),
+                bigSpreadingPod("web-6"));
+
+        List<Launch> launches = EksAutoModeNodes.plan(pools(), big, TYPES, Map.of("default", List.of("eu-a", "eu-b")),
+                List.of(), null, Map.of(), twoInB);
+
+        assertEquals(List.of("eu-a"), launches.stream().map(Launch::zone).toList());
+        assertEquals(List.of("web-3"), launches.getFirst().pods().stream().map(PendingPod::name).toList());
+    }
+
+    /**
+     * A spreading pod joins a zone's group only when the node the group would get holds them all, as {@code launch}
+     * picks it: a 1500m pod would need the 4-vCPU type beside a 500m pod that selects the 2-vCPU one, which no single
+     * node is, so it waits for the next pass rather than count on a node it won't get.
+     */
+    @Test
+    void aSpreadingPodThatCantShareItsZonesNodeWaits() throws Exception {
+        PendingPod pinned = spreadingPod("web-1", Map.of("node.kubernetes.io/instance-type", "c7a.large"),
+                Map.of("app", "web"));
+        PendingPod small = new PendingPod(pinned.namespace(), "web-1", 500, pinned.memoryBytes(),
+                pinned.nodeSelector(), pinned.affinityTerms(), pinned.tolerations(), pinned.labels(),
+                pinned.antiAffinity(), pinned.zoneSpread());
+        PendingPod flexible = spreadingPod("web-2");
+        PendingPod larger = new PendingPod(flexible.namespace(), "web-2", 1500, flexible.memoryBytes(),
+                flexible.nodeSelector(), flexible.affinityTerms(), flexible.tolerations(), flexible.labels(),
+                flexible.antiAffinity(), flexible.zoneSpread());
+
+        List<Launch> launches = EksAutoModeNodes.plan(pools(), List.of(small, larger), TYPES,
+                Map.of("default", List.of("eu-a")), List.of(), null, Map.of(), EksAutoModeNodes.Zones.none());
+
+        assertEquals(List.of(List.of("web-1")), launches.stream()
+                .map(launch -> launch.pods().stream().map(PendingPod::name).toList()).toList());
+    }
+
+    /** A web pod spreading over zones, requesting 3 CPUs. */
+    private static PendingPod bigSpreadingPod(String name) {
+        PendingPod small = spreadingPod(name);
+        return new PendingPod(small.namespace(), name, 3000, small.memoryBytes(), small.nodeSelector(),
+                small.affinityTerms(), small.tolerations(), small.labels(), small.antiAffinity(), small.zoneSpread());
+    }
+
+    /** Pods that spread over zones get one node a zone, each counted against the pool's limits before the next. */
+    @Test
+    void aPoolLimitedToOneNodeGetsOneNodeForPodsThatSpread() throws Exception {
+        List<NodePool> limited = EksAutoModeNodes.nodePools(json(POOLS.replaceFirst("\"spec\": \\{\"template\"",
+                "\"spec\": {\"limits\": {\"nodes\": \"1\"}, \"template\"")));
+
+        List<Launch> launches = EksAutoModeNodes.plan(limited, List.of(spreadingPod("web-1"), spreadingPod("web-2")),
+                TYPES, Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(),
+                EksAutoModeNodes.Zones.none());
+
+        assertEquals(List.of("eu-a"), launches.stream().map(Launch::zone).toList());
+    }
+
+    /**
+     * The zones a pod's spread counts are those it could run in: a pod its node selector keeps to zone a gets a node
+     * there, though the NodeClass's zone b has none of the pods it counts.
+     */
+    @Test
+    void aPodKeptToOneZoneGetsItsNodeThereWhateverTheOtherZonesHave() throws Exception {
+        List<Launch> launches = EksAutoModeNodes.plan(pools(), List.of(spreadingPod("web-2",
+                        Map.of("topology.kubernetes.io/zone", "eu-a"), Map.of("app", "web"))), TYPES,
+                Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(), webPodInZoneA());
+
+        assertEquals(List.of("eu-a"), launches.stream().map(Launch::zone).toList());
+    }
+
+    /**
+     * The zones a spread counts are those the pool can launch in: a pool kept to zone a, whose NodeClass also has
+     * subnets in zone b and whose only node is in zone a, gets its spreading pod a node in zone a, as zone b is no
+     * domain the pod could land in.
+     */
+    @Test
+    void aSpreadCountsOnlyTheZonesThePoolAllows() throws Exception {
+        NodePool zoneA = new NodePool("general-purpose", "default",
+                List.of(new Requirement("topology.kubernetes.io/zone", "In", List.of("eu-a"))), List.of(), Map.of(),
+                0, null, List.of());
+
+        String node = "{\"metadata\": {\"name\": \"n-a\", \"labels\": {\"topology.kubernetes.io/zone\": \"eu-a\", "
+                + "\"karpenter.sh/nodepool\": \"general-purpose\"}}}";
+        EksAutoModeNodes.Zones webOnItsOnlyNode = EksAutoModeNodes.Zones.of(json("{\"items\": [{\"metadata\": "
+                + "{\"namespace\": \"default\", \"name\": \"web-1\", \"labels\": {\"app\": \"web\"}}, \"spec\": "
+                + "{\"nodeName\": \"n-a\"}, \"status\": {\"phase\": \"Running\"}}]}"), Map.of("n-a", json(node)));
+
+        List<Launch> launches = EksAutoModeNodes.plan(List.of(zoneA), List.of(spreadingPod("web-2")), TYPES,
+                Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(), webOnItsOnlyNode);
+
+        assertEquals(List.of("eu-a"), launches.stream().map(Launch::zone).toList());
+    }
+
+    /**
+     * A spread counts only pods on nodes the pod's node selector and required affinity accept, as Kubernetes's default
+     * {@code nodeAffinityPolicy: Honor} does: an amd64 pod whose peers are one on an amd64 node in zone b and three on
+     * an arm64 node in zone a gets its node in zone a, where it counts none.
+     */
+    @Test
+    void aSpreadCountsOnlyPodsOnNodesThePodCouldRunOn() throws Exception {
+        String node = "{\"metadata\": {\"name\": \"%s\", \"labels\": {\"topology.kubernetes.io/zone\": \"%s\", "
+                + "\"kubernetes.io/arch\": \"%s\", \"karpenter.sh/nodepool\": \"general-purpose\"}}}";
+        String pod = "{\"metadata\": {\"namespace\": \"default\", \"name\": \"%s\", \"labels\": {\"app\": \"web\"}}, "
+                + "\"spec\": {\"nodeName\": \"%s\"}, \"status\": {\"phase\": \"Running\"}}";
+        EksAutoModeNodes.Zones zones = EksAutoModeNodes.Zones.of(json("{\"items\": [" + String.join(", ",
+                        pod.formatted("web-b", "n-b"), pod.formatted("web-arm-1", "n-a-arm"),
+                        pod.formatted("web-arm-2", "n-a-arm"), pod.formatted("web-arm-3", "n-a-arm")) + "]}"),
+                Map.of("n-a", json(node.formatted("n-a", "eu-a", "amd64")),
+                        "n-a-arm", json(node.formatted("n-a-arm", "eu-a", "arm64")),
+                        "n-b", json(node.formatted("n-b", "eu-b", "amd64"))));
+
+        List<Launch> launches = EksAutoModeNodes.plan(pools(), List.of(spreadingPod("web-2",
+                        Map.of("kubernetes.io/arch", "amd64"), Map.of("app", "web"))), TYPES,
+                Map.of("default", List.of("eu-a", "eu-b")), List.of(), null, Map.of(), zones);
+
+        assertEquals(List.of("eu-a"), launches.stream().map(Launch::zone).toList());
+    }
+
+    /**
+     * Spreading pods count on the type of the node their zone's group gets, as it grows: two 1000m pods in zone a need
+     * a c7a.xlarge, so a pod kept to that type counts both there and goes to zone b, keeping the spread.
+     */
+    @Test
+    void aGroupsPodsCountOnTheTypeThatHoldsTheGroup() throws Exception {
+        List<PendingPod> pods = List.of(oneCpuSpreadingPod("web-1", Map.of()), oneCpuSpreadingPod("web-2", Map.of()),
+                oneCpuSpreadingPod("web-3", Map.of()),
+                oneCpuSpreadingPod("web-4", Map.of("node.kubernetes.io/instance-type", "c7a.xlarge")));
+
+        List<Launch> launches = EksAutoModeNodes.plan(pools(), pods, TYPES, Map.of("default", List.of("eu-a", "eu-b")),
+                List.of(), null, Map.of(), EksAutoModeNodes.Zones.none());
+
+        assertEquals(Map.of("eu-a", List.of("web-1", "web-3"), "eu-b", List.of("web-2", "web-4")),
+                launches.stream().collect(Collectors.toMap(Launch::zone,
+                        launch -> launch.pods().stream().map(PendingPod::name).toList())));
+    }
+
+    private static PendingPod oneCpuSpreadingPod(String name, Map<String, String> nodeSelector) {
+        PendingPod small = spreadingPod(name, nodeSelector, Map.of("app", "web"));
+        return new PendingPod(small.namespace(), name, 1000, small.memoryBytes(), small.nodeSelector(),
+                small.affinityTerms(), small.tolerations(), small.labels(), small.antiAffinity(), small.zoneSpread());
+    }
+
+    /** A pod its own spread's selector doesn't name doesn't count in a zone, as Kubernetes counts it: zone a has room. */
+    @Test
+    void aPodItsSpreadDoesntNameMayUseRoomInTheFullerZone() throws Exception {
+        PoolNode inA = new PoolNode("i-a", pools().getFirst(), TYPES.get(2), "eu-a", 0, 0);
+
+        EksAutoModeNodes.Room room = EksAutoModeNodes.withoutRoom(List.of(spreadingPod("api-1", Map.of(),
+                Map.of("app", "api"))), List.of(inA), webPodInZoneA());
+
+        assertEquals(Set.of("i-a"), room.counted());
+    }
+
+    /** Every zone spread constraint a pod lists is read, as the scheduler enforces every one. */
+    @Test
+    void everyZoneSpreadAPodListsIsRead() throws Exception {
+        StringBuilder constraints = new StringBuilder();
+        for (int i = 0; i < 20; i++) {
+            constraints.append(i == 0 ? "" : ", ").append("{\"maxSkew\": 1, \"topologyKey\": "
+                    + "\"topology.kubernetes.io/zone\", \"labelSelector\": {\"matchLabels\": {\"n\": \"" + i + "\"}}}");
+        }
+        String pods = "{\"items\": [{\"metadata\": {\"namespace\": \"default\", \"name\": \"p\"}, \"spec\": "
+                + "{\"containers\": [{\"resources\": {\"requests\": {\"cpu\": \"100m\"}}}], "
+                + "\"topologySpreadConstraints\": [" + constraints + "]}, \"status\": {\"phase\": \"Pending\", "
+                + "\"conditions\": [{\"type\": \"PodScheduled\", \"status\": \"False\", \"reason\": "
+                + "\"Unschedulable\"}]}}]}";
+
+        assertEquals(20, EksAutoModeNodes.unschedulablePods(json(pods)).getFirst().zoneSpread().size());
+    }
+
+    /** A pod labelled {@code app: web} in {@code default} that the spread of web pods over zones keeps to a skew of 1. */
+    private static PendingPod spreadingPod(String name) {
+        return spreadingPod(name, Map.of(), Map.of("app", "web"));
+    }
+
+    /** As above, with {@code nodeSelector} besides its pool's, and {@code labels} of its own. */
+    private static PendingPod spreadingPod(String name, Map<String, String> nodeSelector, Map<String, String> labels) {
+        Map<String, String> selector = new HashMap<>(nodeSelector);
+        selector.put("karpenter.sh/nodepool", "general-purpose");
+        return new PendingPod("default", name, 100, 64L << 20, selector, List.of(), List.of(), labels, List.of(),
+                List.of(new EksAutoModeNodes.ZoneSpread(new EksAutoModeNodes.PodTerm(Map.of("app", "web"), List.of(),
+                        Set.of("default")), 1)));
+    }
+
+    /** Nodes in zones eu-a and eu-b, and one web pod, on the node in eu-a. */
+    private static EksAutoModeNodes.Zones webPodInZoneA() throws Exception {
+        String node = "{\"metadata\": {\"name\": \"%s\", \"labels\": {\"topology.kubernetes.io/zone\": \"%s\", "
+                + "\"karpenter.sh/nodepool\": \"general-purpose\"}}}";
+        return EksAutoModeNodes.Zones.of(json("{\"items\": [{\"metadata\": {\"namespace\": \"default\", \"name\": \"web-1\", "
+                        + "\"labels\": {\"app\": \"web\"}}, \"spec\": {\"nodeName\": \"n-a\"}, \"status\": {\"phase\": \"Running\"}}]}"),
+                Map.of("n-a", json(node.formatted("n-a", "eu-a")), "n-b", json(node.formatted("n-b", "eu-b"))));
     }
 
     /** A DaemonSet selecting on the region, which a joined node carries, counts on a new node in that region. */
@@ -465,6 +767,81 @@ class EksAutoModeNodesTest {
         // A budget for other reasons than emptiness doesn't hold empty nodes back.
         assertEquals(List.of("50%", "2"), read.getFirst().budgets());
         assertNull(read.get(1).consolidateAfter());
+    }
+
+    /**
+     * A pool without a consolidationPolicy consolidates underutilized nodes, as Karpenter's default
+     * WhenEmptyOrUnderutilized does; WhenEmpty only empty ones. Underutilized nodes have the budgets that cover them.
+     */
+    @Test
+    void theConsolidationPolicyAndTheUnderutilizedBudgetsAreRead() throws Exception {
+        String pools = """
+                {"items": [{"metadata": {"name": "general-purpose"}, "spec": {
+                  "disruption": {"budgets": [{"nodes": "0", "reasons": ["Underutilized"]}, {"nodes": "100%"},
+                                             {"nodes": "1", "reasons": ["Empty"]}]},
+                  "template": {"spec": {}}}},
+                 {"metadata": {"name": "batch"}, "spec": {"disruption": {"consolidationPolicy": "WhenEmpty"},
+                  "template": {"spec": {}}}}]}""";
+
+        List<NodePool> read = EksAutoModeNodes.nodePools(json(pools));
+
+        assertTrue(read.getFirst().consolidatesUnderutilized());
+        assertEquals(List.of("100%", "1"), read.getFirst().budgets());
+        assertEquals(List.of("0", "100%"), read.getFirst().underutilizedBudgets());
+        assertEquals(0, read.getFirst().disruptableUnderutilized(2));
+        assertEquals(1, read.getFirst().disruptable(2));
+        assertFalse(read.get(1).consolidatesUnderutilized());
+    }
+
+    /**
+     * A node's workload pods, DaemonSet and finished pods left out, and whether one keeps it: annotated
+     * karpenter.sh/do-not-disrupt, or pinned to named nodes. A disruption budget that allows no disruption covers
+     * the pods of its namespace its selector matches.
+     */
+    @Test
+    void aNodesWorkloadPodsWhatKeepsItAndTheBudgetsThatAllowNoDisruptionAreRead() throws Exception {
+        String pods = """
+                {"items": [
+                  {"metadata": {"name": "web-1", "namespace": "default", "labels": {"app": "web"}},
+                   "spec": {"nodeName": "node-a",
+                            "containers": [{"resources": {"requests": {"cpu": "800m", "memory": "64Mi"}}}]},
+                   "status": {"phase": "Running"}},
+                  {"metadata": {"name": "agent", "namespace": "kube-system",
+                                "ownerReferences": [{"kind": "DaemonSet"}]},
+                   "spec": {"nodeName": "node-a"}, "status": {"phase": "Running"}},
+                  {"metadata": {"name": "job", "namespace": "default"}, "spec": {"nodeName": "node-a"},
+                   "status": {"phase": "Succeeded"}},
+                  {"metadata": {"name": "web-2", "namespace": "default",
+                                "annotations": {"karpenter.sh/do-not-disrupt": "true"}},
+                   "spec": {"nodeName": "node-b"}, "status": {"phase": "Running"}},
+                  {"metadata": {"name": "pinned", "namespace": "default"},
+                   "spec": {"nodeName": "node-c", "affinity": {"nodeAffinity": {
+                     "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+                       {"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["node-c"]}]}]}}}},
+                   "status": {"phase": "Running"}}]}""";
+
+        Map<String, EksAutoModeNodes.NodeWorkload> byNode = EksAutoModeNodes.workloadPods(json(pods));
+
+        assertEquals(Set.of("node-a", "node-b", "node-c"), byNode.keySet());
+        assertEquals(List.of("web-1"), byNode.get("node-a").pods().stream().map(PendingPod::name).toList());
+        assertEquals(800, byNode.get("node-a").pods().getFirst().cpuMillis());
+        assertFalse(byNode.get("node-a").kept());
+        assertTrue(byNode.get("node-b").kept());
+        assertTrue(byNode.get("node-c").kept());
+
+        List<EksAutoModeNodes.PodTerm> blocking = EksAutoModeNodes.blockingDisruptionBudgets(json("""
+                {"items": [
+                  {"metadata": {"name": "web", "namespace": "default"},
+                   "spec": {"selector": {"matchLabels": {"app": "web"}}}, "status": {"disruptionsAllowed": 0}},
+                  {"metadata": {"name": "free", "namespace": "default"},
+                   "spec": {"selector": {}}, "status": {"disruptionsAllowed": 1}},
+                  {"metadata": {"name": "all", "namespace": "batch"},
+                   "spec": {"selector": {}}, "status": {"disruptionsAllowed": 0}}]}"""));
+        assertEquals(2, blocking.size());
+        assertTrue(blocking.getFirst().matches("default", Map.of("app", "web")));
+        assertFalse(blocking.getFirst().matches("default", Map.of("app", "api")));
+        assertFalse(blocking.getFirst().matches("batch", Map.of("app", "web")));
+        assertTrue(blocking.get(1).matches("batch", Map.of()));
     }
 
     /** A pool being deleted, held by its claims, launches nothing more and its nodes go, as Karpenter treats it. */

@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.AppSyncServiceFixture;
 import io.floci.aws.services.appsync.model.ApiKey;
@@ -20,10 +19,14 @@ import io.floci.aws.services.cloudformation.CfnDropPolicyTable;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -55,10 +58,13 @@ import static org.mockito.Mockito.when;
 class AppSyncCfnProvisionerTest {
 
     private static final String API_ID = "abcd1234";
+    private static final String API_ARN = "arn:aws:appsync:eu-west-1:000000000000:apis/" + API_ID;
 
     private final AppSyncService appSync = mock(AppSyncService.class);
-    private final AppSyncCfnProvisioner provisioner = new AppSyncCfnProvisioner(appSync);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final TestTime time = TestTime.create();
+    private final AppSyncCfnProvisioner provisioner =
+            new AppSyncCfnProvisioner(appSync, time::nanoTime, time::sleepAdvancing);
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         // Identity resolution: these templates carry no intrinsics, and resolveNode's contract for
@@ -66,7 +72,7 @@ class AppSyncCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null || node.isNull() ? null : node.asText();
+            return node == null || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, "eu-west-1", "000000000000", "my-stack");
@@ -188,7 +194,7 @@ class AppSyncCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx());
 
-        assertEquals(API_ID, r.getPhysicalId());
+        assertEquals(API_ARN, r.getPhysicalId());
         assertEquals(API_ID, r.getAttributes().get("ApiId"));
         assertEquals("arn:aws:appsync:eu-west-1:000000000000:apis/" + API_ID, r.getAttributes().get("Arn"));
         assertEquals("arn:aws:appsync:eu-west-1:000000000000:endpoints/graphql-api/" + API_ID,
@@ -256,11 +262,25 @@ class AppSyncCfnProvisionerTest {
                 .put("Name", "account-api")
                 .put("AuthenticationType", "AWS_IAM");
 
-        provisioner.provision(r, props, updateCtx(API_ID));
+        provisioner.provision(r, props, updateCtx(API_ARN));
 
         verify(appSync).updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"));
         verify(appSync, never()).createGraphqlApi(any(), anyString());
-        assertEquals(API_ID, r.getPhysicalId());
+        assertEquals(API_ARN, r.getPhysicalId());
+    }
+
+    @Test
+    void graphqlApiUpdateOfAStackThatStoredTheBareIdMovesItToTheArn() {
+        when(appSync.updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"))).thenReturn(api());
+        StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
+        ObjectNode props = mapper.createObjectNode()
+                .put("Name", "account-api")
+                .put("AuthenticationType", "AWS_IAM");
+
+        provisioner.provision(r, props, updateCtx(API_ID));
+
+        verify(appSync).updateGraphqlApi(eq(API_ID), any(), eq("eu-west-1"));
+        assertEquals(API_ARN, r.getPhysicalId());
     }
 
     // ── GraphQLSchema ────────────────────────────────────────────────────────
@@ -283,8 +303,45 @@ class AppSyncCfnProvisionerTest {
         // Every AppSync call for the API is refused with a 409 while the schema is PROCESSING, so a
         // provision that returned early would fail the data sources and resolvers behind it.
         verify(appSync, Mockito.times(3)).getSchemaCreationStatus(API_ID);
+        assertEquals(TestTime.DEFAULT_START.plusMillis(50), time.now(), "two 25 ms polls");
         assertEquals(API_ID + "GraphQLSchema", r.getPhysicalId());
         assertEquals(API_ID, r.getAttributes().get("ApiId"));
+    }
+
+    @Test
+    void schemaThatCompilesAtTheTwoMinuteDeadlineStillCompletes() {
+        schemaSucceedsAt(TestTime.DEFAULT_START.plusSeconds(120));
+        StackResource r = resource("AWS::AppSync::GraphQLSchema", "GraphQlSchema");
+        ObjectNode props = mapper.createObjectNode().put("ApiId", API_ID).put("Definition", "type Query { ping: String }");
+
+        provisioner.provision(r, props, ctx());
+
+        assertEquals(TestTime.DEFAULT_START.plusSeconds(120), time.now());
+        assertEquals(API_ID + "GraphQLSchema", r.getPhysicalId());
+    }
+
+    @Test
+    void schemaStillProcessingAtTheDeadlineFailsTheResource() {
+        schemaSucceedsAt(TestTime.DEFAULT_START.plusSeconds(120).plusNanos(1));
+        StackResource r = resource("AWS::AppSync::GraphQLSchema", "GraphQlSchema");
+        ObjectNode props = mapper.createObjectNode().put("ApiId", API_ID).put("Definition", "type Query { ping: String }");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("Schema creation for API " + API_ID + " did not complete within 120s (status PROCESSING).",
+                e.getMessage());
+        assertNull(r.getPhysicalId());
+        assertEquals(TestTime.DEFAULT_START.plusSeconds(120), time.now());
+    }
+
+    private void schemaSucceedsAt(Instant instant) {
+        when(appSync.getSchemaCreationStatus(API_ID)).thenAnswer(call -> {
+            SchemaCreationStatus status = new SchemaCreationStatus();
+            status.setStatus(time.now().isBefore(instant)
+                    ? SchemaCreationStatusType.PROCESSING : SchemaCreationStatusType.SUCCESS);
+            return status;
+        });
     }
 
     @Test
@@ -621,7 +678,7 @@ class AppSyncCfnProvisionerTest {
         assertEquals(1820570400L, captor.getValue().get("expires"));
         assertEquals("qvalia", captor.getValue().get("description"));
 
-        assertEquals("da2-abcdefghijklmnopqrstuvwxyz", r.getPhysicalId());
+        assertEquals(API_ARN + "/apikeys/da2-abcdefghijklmnopqrstuvwxyz", r.getPhysicalId());
         assertEquals("da2-abcdefghijklmnopqrstuvwxyz", r.getAttributes().get("ApiKey"));
         assertEquals("da2-abcdefghijklmnopqrstuvwxyz", r.getAttributes().get("ApiKeyId"));
         assertEquals("arn:aws:appsync:eu-west-1:000000000000:apis/" + API_ID
@@ -968,6 +1025,21 @@ class AppSyncCfnProvisionerTest {
         assertNull(req.get("description"));
         // The service parses a given expiry as a date and refuses null, so a dropped one keeps its value.
         assertFalse(req.containsKey("expires"));
+    }
+
+    @Test
+    void apiKeyUpdateFindsTheKeyItsArnNames() throws Exception {
+        ApiKey key = new ApiKey();
+        key.setId("da2-key");
+        when(appSync.updateApiKey(eq(API_ID), eq("da2-key"), any())).thenReturn(key);
+        StackResource r = resource("AWS::AppSync::ApiKey", "GraphQlApiKey");
+        r.getAttributes().put("ApiId", API_ID);
+        String declared = "{\"ApiId\":\"" + API_ID + "\"}";
+
+        provisioner.provision(r, mapper.readTree(declared), updateCtx(API_ARN + "/apikeys/da2-key", declared));
+
+        verify(appSync).updateApiKey(eq(API_ID), eq("da2-key"), any());
+        assertEquals(API_ARN + "/apikeys/da2-key", r.getPhysicalId());
     }
 
     @Test
@@ -1422,7 +1494,28 @@ class AppSyncCfnProvisionerTest {
     // ── Deletes ──────────────────────────────────────────────────────────────
 
     @Test
-    void deleteApiDeletesByPhysicalId() {
+    void deleteApiDeletesTheApiItsArnNames() {
+        StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
+        r.setPhysicalId(API_ARN);
+
+        provisioner.delete(r, "eu-west-1");
+
+        verify(appSync).deleteGraphqlApi(API_ID);
+    }
+
+    @Test
+    void deleteApiKeyDeletesTheKeyItsArnNames() {
+        StackResource r = resource("AWS::AppSync::ApiKey", "GraphQlApiKey");
+        r.setPhysicalId(API_ARN + "/apikeys/da2-key");
+        r.getAttributes().put("ApiId", API_ID);
+
+        provisioner.delete(r, "eu-west-1");
+
+        verify(appSync).deleteApiKey(API_ID, "da2-key");
+    }
+
+    @Test
+    void deleteApiOfAStackThatStoredTheBareIdDeletesByThatId() {
         StackResource r = resource("AWS::AppSync::GraphQLApi", "GraphQlApi");
         r.setPhysicalId(API_ID);
 

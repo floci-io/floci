@@ -23,7 +23,6 @@ import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,6 +35,7 @@ import java.util.function.Consumer;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.services.redshift.proxy.ClientResponseAssertions.assertNoMoreClientBytes;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -1013,8 +1013,7 @@ class S3CopySimulatorTest {
         PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
         assertEquals('E', in.nextMessage().type());
         assertEquals('Z', in.nextMessage().type());
-        testClient.setSoTimeout(400);
-        assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read());
+        assertNoMoreClientBytes(simClient, testClient);
     }
 
     @Test
@@ -1131,9 +1130,7 @@ class S3CopySimulatorTest {
             PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
             assertEquals('E', in.nextMessage().type());
             assertEquals('Z', in.nextMessage().type());
-            testClient.setSoTimeout(400);
-            assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read(),
-                    "no leftover or duplicate messages should reach client");
+            assertNoMoreClientBytes(simClient, testClient);
         } finally {
             S3CopySimulator.UNLOAD_TARGET_FILE_BYTES = saved;
         }
@@ -1733,9 +1730,7 @@ class S3CopySimulatorTest {
         PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
         assertEquals('E', in.nextMessage().type());
         assertEquals('Z', in.nextMessage().type());
-        testClient.setSoTimeout(400);
-        assertThrows(SocketTimeoutException.class, () -> testClient.getInputStream().read(),
-                "no second response should follow");
+        assertNoMoreClientBytes(simClient, testClient);
     }
 
     @Test
@@ -1830,20 +1825,16 @@ class S3CopySimulatorTest {
 
         simBackend.setSoTimeout(100);
 
-        Thread backend = backendThread(() -> {
-            new PostgresWireDecoder(testBackend.getInputStream()).nextMessage();
-            try {
-                Thread.sleep(300);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        });
-
+        // Keep the peer connected without sending a CopyInResponse.
         boolean handled = S3CopySimulator.runCopyFrom(simClient, simBackend, spec, s3, null, 'I');
-        joinBackend(backend);
         assertTrue(handled);
 
         assertTrue(simBackend.isClosed(), "simBackend must be closed upon timeout");
+
+        PostgresWireDecoder.FrontendMessage query = nextFromSimulatorToBackend();
+        assertNotNull(query, "the backend must receive the COPY query before the timeout");
+        assertEquals('Q', query.type());
+        assertTrue(query.getSql().contains("FROM STDIN"));
 
         PostgresWireDecoder in = new PostgresWireDecoder(testClient.getInputStream());
         assertEquals('E', in.nextMessage().type());

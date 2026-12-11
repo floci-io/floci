@@ -1,9 +1,10 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -17,7 +18,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Function;
-import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 
 /**
  * Proper tokenizer/parser/evaluator for DynamoDB filter expressions and key condition expressions.
@@ -588,7 +589,7 @@ final class ExpressionEvaluator {
             return null;
         }
         try {
-            if (!low.fieldNames().next().equals(high.fieldNames().next())) {
+            if (!low.propertyNames().iterator().next().equals(high.propertyNames().iterator().next())) {
                 return DynamoDbPartiQLParser.betweenTypeMismatch(displayWrapped(low, display),
                         displayWrapped(high, display));
             }
@@ -603,7 +604,7 @@ final class ExpressionEvaluator {
     }
 
     private static String displayWrapped(JsonNode value, Function<JsonNode, String> display) {
-        return "AttributeValue: {" + value.fieldNames().next() + ":" + display.apply(value) + "}";
+        return "AttributeValue: {" + value.propertyNames().iterator().next() + ":" + display.apply(value) + "}";
     }
 
     // DynamoDB orders strings by their UTF-8 bytes, which differs from Java's UTF-16
@@ -611,8 +612,8 @@ final class ExpressionEvaluator {
     static int compareBoundValues(JsonNode low, JsonNode high) {
         if (low.has("S") && high.has("S")) {
             return Arrays.compareUnsigned(
-                    low.get("S").asText().getBytes(StandardCharsets.UTF_8),
-                    high.get("S").asText().getBytes(StandardCharsets.UTF_8));
+                    JsonNodes.asText(low.get("S")).getBytes(StandardCharsets.UTF_8),
+                    JsonNodes.asText(high.get("S")).getBytes(StandardCharsets.UTF_8));
         }
         if (low.has("B") && high.has("B")) {
             return Arrays.compareUnsigned(decodeBinary(low), decodeBinary(high));
@@ -624,7 +625,7 @@ final class ExpressionEvaluator {
     // on AWS: the request fails to deserialize first, with a 400 SerializationException.
     private static byte[] decodeBinary(JsonNode value) {
         try {
-            return Base64.getDecoder().decode(value.get("B").asText());
+            return Base64.getDecoder().decode(JsonNodes.asText(value.get("B")));
         } catch (IllegalArgumentException e) {
             throw new AwsException("SerializationException",
                     "Unexpected value type in payload", 400);
@@ -634,7 +635,7 @@ final class ExpressionEvaluator {
     private static JsonNode placeholderValue(Operand operand, JsonNode values) {
         if (operand instanceof PlaceholderOperand(String name) && values != null) {
             JsonNode value = values.get(name);
-            if (value != null && value.isObject() && value.fieldNames().hasNext()) {
+            if (value != null && value.isObject() && value.propertyNames().iterator().hasNext()) {
                 return value;
             }
         }
@@ -642,7 +643,7 @@ final class ExpressionEvaluator {
     }
 
     private static String displayAttributeValue(JsonNode value) {
-        return value.get(value.fieldNames().next()).asText();
+        return JsonNodes.asText(value.get(value.propertyNames().iterator().next()));
     }
 
     private static void validateFunction(FunctionCallExpr f, String exprType,
@@ -675,7 +676,7 @@ final class ExpressionEvaluator {
 
     private static boolean operandsIdentical(Operand a, Operand b, JsonNode names) {
         if (a instanceof PathOperand pa && b instanceof PathOperand pb) {
-            return resolvePathString(pa, names).equals(resolvePathString(pb, names));
+            return samePath(pa, pb, names);
         }
         if (a instanceof PlaceholderOperand xa && b instanceof PlaceholderOperand xb) {
             return xa.name().equals(xb.name());
@@ -688,8 +689,8 @@ final class ExpressionEvaluator {
     private static String operandValueType(Operand operand, JsonNode values) {
         if (operand instanceof PlaceholderOperand p && values != null) {
             JsonNode v = values.get(p.name());
-            if (v != null && v.isObject() && v.fieldNames().hasNext()) {
-                return v.fieldNames().next();
+            if (v != null && v.isObject() && v.propertyNames().iterator().hasNext()) {
+                return v.propertyNames().iterator().next();
             }
         }
         return null;
@@ -785,9 +786,6 @@ final class ExpressionEvaluator {
 
     // ── Evaluator ──
 
-    private static final String DOT_ESCAPE = "\uFF0E";
-    private static final Pattern LIST_INDEX_SEGMENT = Pattern.compile("\\[\\d+\\]");
-
     /**
      * Evaluates a parsed expression against a DynamoDB item.
      *
@@ -846,7 +844,7 @@ final class ExpressionEvaluator {
 
         JsonNode leftNode = resolveAttributeValue(cmp.left(), item, exprAttrNames, exprAttrValues);
         JsonNode rightNode = resolveAttributeValue(cmp.right(), item, exprAttrNames, exprAttrValues);
-        if (leftNode == null || rightNode == null || !sameType(leftNode, rightNode)) return false;
+        if (leftNode == null || rightNode == null || !areOrdered(leftNode, rightNode)) return false;
         int cmpResult = compareAttributeValues(leftNode, rightNode);
         return switch (cmp.op()) {
             case LT -> cmpResult < 0;
@@ -862,12 +860,13 @@ final class ExpressionEvaluator {
         JsonNode val = resolveAttributeValue(bet.value(), item, exprAttrNames, exprAttrValues);
         JsonNode low = resolveAttributeValue(bet.low(), item, exprAttrNames, exprAttrValues);
         JsonNode high = resolveAttributeValue(bet.high(), item, exprAttrNames, exprAttrValues);
-        if (val == null || low == null || high == null || !sameType(val, low) || !sameType(val, high)) return false;
+        if (val == null || low == null || high == null || !areOrdered(val, low) || !areOrdered(val, high)) return false;
         return compareAttributeValues(val, low) >= 0 && compareAttributeValues(val, high) <= 0;
     }
 
-    private static boolean sameType(JsonNode left, JsonNode right) {
-        return left.fieldNames().next().equals(right.fieldNames().next());
+    private static boolean areOrdered(JsonNode left, JsonNode right) {
+        return (left.has("S") && right.has("S")) || (left.has("N") && right.has("N"))
+                || (left.has("B") && right.has("B"));
     }
 
     private static boolean evaluateIn(InExpr in, JsonNode item,
@@ -891,18 +890,15 @@ final class ExpressionEvaluator {
         return switch (funcLower) {
             case "attribute_exists" -> {
                 if (func.args().isEmpty()) yield false;
-                String path = resolveAttributePath(func.args().getFirst(), exprAttrNames);
-                yield item != null && resolveNestedAttribute(item, path) != null;
+                yield resolveAttributeValue(func.args().getFirst(), item, exprAttrNames, exprAttrValues) != null;
             }
             case "attribute_not_exists" -> {
                 if (func.args().isEmpty()) yield false;
-                String path = resolveAttributePath(func.args().getFirst(), exprAttrNames);
-                yield item == null || resolveNestedAttribute(item, path) == null;
+                yield resolveAttributeValue(func.args().getFirst(), item, exprAttrNames, exprAttrValues) == null;
             }
             case "begins_with" -> {
                 if (func.args().size() < 2) yield false;
-                String path = resolveAttributePath(func.args().get(0), exprAttrNames);
-                JsonNode attrNode = item != null ? resolveNestedAttribute(item, path) : null;
+                JsonNode attrNode = resolveAttributeValue(func.args().get(0), item, exprAttrNames, exprAttrValues);
                 JsonNode prefixNode = resolveAttributeValue(func.args().get(1), item, exprAttrNames, exprAttrValues);
                 if (attrNode == null || prefixNode == null) yield false;
                 if (attrNode.has("B") && prefixNode.has("B")) {
@@ -914,9 +910,8 @@ final class ExpressionEvaluator {
                     }
                     yield true;
                 }
-                String actual = extractScalarValue(attrNode);
-                String prefix = extractScalarValue(prefixNode);
-                yield actual != null && prefix != null && actual.startsWith(prefix);
+                yield attrNode.has("S") && prefixNode.has("S")
+                        && JsonNodes.asText(attrNode.get("S")).startsWith(JsonNodes.asText(prefixNode.get("S")));
             }
             case "contains" -> {
                 if (func.args().size() < 2) yield false;
@@ -925,11 +920,10 @@ final class ExpressionEvaluator {
             }
             case "attribute_type" -> {
                 if (func.args().size() < 2) yield false;
-                String attrPath = resolveAttributePath(func.args().get(0), exprAttrNames);
-                JsonNode attrVal = item != null ? resolveNestedAttribute(item, attrPath) : null;
+                JsonNode attrVal = resolveAttributeValue(func.args().get(0), item, exprAttrNames, exprAttrValues);
                 JsonNode typeNode = resolveAttributeValue(func.args().get(1), item, exprAttrNames, exprAttrValues);
                 if (attrVal == null || typeNode == null) yield false;
-                String typeCode = typeNode.has("S") ? typeNode.get("S").asText() : typeNode.asText();
+                String typeCode = typeNode.has("S") ? JsonNodes.asText(typeNode.get("S")) : JsonNodes.asText(typeNode);
                 yield attrVal.has(typeCode);
             }
             default -> false;
@@ -938,9 +932,7 @@ final class ExpressionEvaluator {
 
     private static boolean evaluateContains(Operand pathOperand, Operand searchOperand,
                                              JsonNode item, JsonNode exprAttrNames, JsonNode exprAttrValues) {
-        if (item == null) return false;
-        String path = resolveAttributePath(pathOperand, exprAttrNames);
-        JsonNode attrNode = resolveNestedAttribute(item, path);
+        JsonNode attrNode = resolveAttributeValue(pathOperand, item, exprAttrNames, exprAttrValues);
         if (attrNode == null) return false;
 
         JsonNode searchAttrValue = resolveAttributeValue(searchOperand, item, exprAttrNames, exprAttrValues);
@@ -960,9 +952,9 @@ final class ExpressionEvaluator {
         // String set
         if (attrNode.has("SS")) {
             if (!searchAttrValue.has("S")) return false;
-            String target = searchAttrValue.get("S").asText();
+            String target = JsonNodes.asText(searchAttrValue.get("S"));
             for (JsonNode element : attrNode.get("SS")) {
-                if (target.equals(element.asText())) return true;
+                if (target.equals(JsonNodes.asText(element))) return true;
             }
             return false;
         }
@@ -970,9 +962,9 @@ final class ExpressionEvaluator {
         if (attrNode.has("NS")) {
             if (!searchAttrValue.has("N")) return false;
             try {
-                BigDecimal target = new BigDecimal(searchAttrValue.get("N").asText());
+                BigDecimal target = new BigDecimal(JsonNodes.asText(searchAttrValue.get("N")));
                 for (JsonNode element : attrNode.get("NS")) {
-                    if (target.compareTo(new BigDecimal(element.asText())) == 0) return true;
+                    if (target.compareTo(new BigDecimal(JsonNodes.asText(element))) == 0) return true;
                 }
             } catch (NumberFormatException ignored) {}
             return false;
@@ -980,15 +972,15 @@ final class ExpressionEvaluator {
         // Binary set
         if (attrNode.has("BS")) {
             if (!searchAttrValue.has("B")) return false;
-            String target = searchAttrValue.get("B").asText();
+            String target = JsonNodes.asText(searchAttrValue.get("B"));
             for (JsonNode element : attrNode.get("BS")) {
-                if (target.equals(element.asText())) return true;
+                if (target.equals(JsonNodes.asText(element))) return true;
             }
             return false;
         }
         // String contains (substring)
         if (attrNode.has("S") && searchAttrValue.has("S")) {
-            return attrNode.get("S").asText().contains(searchAttrValue.get("S").asText());
+            return JsonNodes.asText(attrNode.get("S")).contains(JsonNodes.asText(searchAttrValue.get("S")));
         }
         return false;
     }
@@ -996,49 +988,16 @@ final class ExpressionEvaluator {
     // ── Operand resolution ──
 
     /**
-     * Resolves an operand to a scalar string value (for comparisons and BETWEEN).
-     */
-    private static String resolveScalar(Operand operand, JsonNode item,
-                                         JsonNode exprAttrNames, JsonNode exprAttrValues) {
-        return switch (operand) {
-            case PlaceholderOperand p -> {
-                if (exprAttrValues != null) {
-                    yield extractScalarValue(exprAttrValues.get(p.name()));
-                }
-                yield null;
-            }
-            case PathOperand path -> {
-                String resolvedPath = resolvePathString(path, exprAttrNames);
-                JsonNode attrNode = item != null ? resolveNestedAttribute(item, resolvedPath) : null;
-                yield extractScalarValue(attrNode);
-            }
-            case FunctionOperand func -> {
-                // size() returns a number
-                if ("size".equalsIgnoreCase(func.functionName()) && !func.args().isEmpty()) {
-                    String path = resolveAttributePath(func.args().getFirst(), exprAttrNames);
-                    JsonNode attrNode = item != null ? resolveNestedAttribute(item, path) : null;
-                    yield attrNode != null ? String.valueOf(computeSize(attrNode)) : null;
-                }
-                yield null;
-            }
-        };
-    }
-
-    /**
-     * Resolves an operand to its raw DynamoDB attribute value node (for IN and contains).
+     * Resolves an operand to its raw DynamoDB attribute value node.
      */
     private static JsonNode resolveAttributeValue(Operand operand, JsonNode item,
                                                     JsonNode exprAttrNames, JsonNode exprAttrValues) {
         return switch (operand) {
             case PlaceholderOperand p -> exprAttrValues != null ? exprAttrValues.get(p.name()) : null;
-            case PathOperand path -> {
-                String resolvedPath = resolvePathString(path, exprAttrNames);
-                yield item != null ? resolveNestedAttribute(item, resolvedPath) : null;
-            }
+            case PathOperand path -> resolvePath(path, item, exprAttrNames);
             case FunctionOperand func -> {
                 if ("size".equalsIgnoreCase(func.functionName()) && !func.args().isEmpty()) {
-                    String path = resolveAttributePath(func.args().getFirst(), exprAttrNames);
-                    JsonNode attrNode = item != null ? resolveNestedAttribute(item, path) : null;
+                    JsonNode attrNode = resolveAttributeValue(func.args().getFirst(), item, exprAttrNames, exprAttrValues);
                     if (attrNode != null) {
                         ObjectNode numNode = JsonNodeFactory.instance.objectNode();
                         numNode.put("N", String.valueOf(computeSize(attrNode)));
@@ -1052,39 +1011,46 @@ final class ExpressionEvaluator {
 
     // ── Attribute path resolution ──
 
-    private static String resolveAttributePath(Operand operand, JsonNode exprAttrNames) {
-        if (operand instanceof PathOperand path) {
-            return resolvePathString(path, exprAttrNames);
-        }
-        return operand.toString();
-    }
-
-    private static String resolvePathString(PathOperand path, JsonNode exprAttrNames) {
-        StringBuilder sb = new StringBuilder();
+    private static JsonNode resolvePath(PathOperand path, JsonNode item, JsonNode exprAttrNames) {
+        JsonNode current = null;
         for (int i = 0; i < path.segments().size(); i++) {
             String segment = path.segments().get(i);
-            if (segment.startsWith("[")) {
-                // List index: append directly without preceding dot
-                sb.append(segment);
-            } else {
-                if (i > 0) sb.append(".");
-                String resolved = resolveAttributeName(segment, exprAttrNames);
-                if (segment.startsWith("#") && resolved != null) {
-                    resolved = resolved.replace(".", DOT_ESCAPE);
-                }
-                sb.append(resolved);
+            boolean index = isListIndex(segment);
+            JsonNode parent = i == 0 ? item : current.get(index ? "L" : "M");
+            if (parent == null) {
+                return null;
+            }
+            current = index
+                    ? parent.get(Integer.parseInt(segment.substring(1, segment.length() - 1)))
+                    : parent.get(resolveAttributeName(segment, exprAttrNames));
+            if (current == null) {
+                return null;
             }
         }
-        return sb.toString();
+        return current;
+    }
+
+    private static boolean samePath(PathOperand a, PathOperand b, JsonNode exprAttrNames) {
+        return a.segments().size() == b.segments().size()
+                && IntStream.range(0, a.segments().size()).allMatch(i -> {
+                    String left = a.segments().get(i);
+                    String right = b.segments().get(i);
+                    return isListIndex(left) == isListIndex(right)
+                            && resolveAttributeName(left, exprAttrNames).equals(resolveAttributeName(right, exprAttrNames));
+                });
+    }
+
+    private static boolean isListIndex(String segment) {
+        return segment.startsWith("[");
     }
 
     // ── Helpers (self-contained, replicated from DynamoDbService) ──
 
-    private static String resolveAttributeName(String nameOrPlaceholder, JsonNode exprAttrNames) {
+    static String resolveAttributeName(String nameOrPlaceholder, JsonNode exprAttrNames) {
         if (nameOrPlaceholder.startsWith("#") && exprAttrNames != null) {
             JsonNode resolved = exprAttrNames.get(nameOrPlaceholder);
             if (resolved != null) {
-                return resolved.asText();
+                return JsonNodes.asText(resolved);
             }
         }
         return nameOrPlaceholder;
@@ -1092,60 +1058,11 @@ final class ExpressionEvaluator {
 
     private static String extractScalarValue(JsonNode attrValue) {
         if (attrValue == null) return null;
-        if (attrValue.has("S")) return attrValue.get("S").asText();
-        if (attrValue.has("N")) return attrValue.get("N").asText();
-        if (attrValue.has("B")) return attrValue.get("B").asText();
-        if (attrValue.has("BOOL")) return attrValue.get("BOOL").asText();
-        return attrValue.asText();
-    }
-
-    // Tokenizes a resolved path string (e.g. "a.b[0].c") into segments.
-    // Each segment is either a plain attribute name or a "[n]" list index string.
-    private static List<String> parsePathSegments(String path) {
-        ArrayList<String> segs = new ArrayList<>();
-        for (String dotPart : path.split("\\.")) {
-            dotPart = dotPart.replace(DOT_ESCAPE, ".");
-            int brk = dotPart.indexOf('[');
-            if (brk < 0) {
-                if (!dotPart.isEmpty()) segs.add(dotPart);
-            } else {
-                if (brk > 0) segs.add(dotPart.substring(0, brk));
-                String rest = dotPart.substring(brk);
-                int p = 0;
-                while (p < rest.length() && rest.charAt(p) == '[') {
-                    int close = rest.indexOf(']', p);
-                    if (close < 0) break;
-                    segs.add(rest.substring(p, close + 1)); // "[n]"
-                    p = close + 1;
-                }
-            }
-        }
-        return segs;
-    }
-
-    private static JsonNode resolveNestedAttribute(JsonNode item, String path) {
-        List<String> segments = parsePathSegments(path);
-        JsonNode current = item;
-        for (int i = 0; i < segments.size(); i++) {
-            if (current == null) return null;
-            String segment = segments.get(i);
-            if (LIST_INDEX_SEGMENT.matcher(segment).matches()) {
-                // List index navigation
-                int idx = Integer.parseInt(segment.substring(1, segment.length() - 1));
-                JsonNode listNode = current.has("L") ? current.get("L") : (current.isArray() ? current : null);
-                if (listNode == null || !listNode.isArray() || idx >= listNode.size()) return null;
-                current = listNode.get(idx);
-            } else if (i == 0) {
-                current = current.get(segment);
-            } else {
-                if (current.has("M")) {
-                    current = current.get("M").get(segment);
-                } else {
-                    current = current.get(segment);
-                }
-            }
-        }
-        return current;
+        if (attrValue.has("S")) return JsonNodes.asText(attrValue.get("S"));
+        if (attrValue.has("N")) return JsonNodes.asText(attrValue.get("N"));
+        if (attrValue.has("B")) return JsonNodes.asText(attrValue.get("B"));
+        if (attrValue.has("BOOL")) return JsonNodes.asText(attrValue.get("BOOL"));
+        return JsonNodes.asText(attrValue);
     }
 
     static boolean attributeValuesEqual(JsonNode a, JsonNode b) {
@@ -1153,14 +1070,14 @@ final class ExpressionEvaluator {
         for (String type : new String[]{"S", "B", "BOOL", "NULL"}) {
             if (a.has(type) && b.has(type)) {
                 // A NULL flag can be written as a string in any case, and it is always true.
-                return "NULL".equals(type) || a.get(type).asText().equals(b.get(type).asText());
+                return "NULL".equals(type) || JsonNodes.asText(a.get(type)).equals(JsonNodes.asText(b.get(type)));
             }
             if (a.has(type) || b.has(type)) return false;
         }
         if (a.has("N") && b.has("N")) {
             try {
-                return new BigDecimal(a.get("N").asText())
-                        .compareTo(new BigDecimal(b.get("N").asText())) == 0;
+                return new BigDecimal(JsonNodes.asText(a.get("N")))
+                        .compareTo(new BigDecimal(JsonNodes.asText(b.get("N")))) == 0;
             } catch (NumberFormatException e) {
                 return false;
             }
@@ -1170,7 +1087,7 @@ final class ExpressionEvaluator {
             JsonNode aMap = a.get("M");
             JsonNode bMap = b.get("M");
             if (aMap.size() != bMap.size()) return false;
-            Iterator<Map.Entry<String, JsonNode>> fields = aMap.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = aMap.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 if (!bMap.has(entry.getKey())) return false;
@@ -1192,8 +1109,8 @@ final class ExpressionEvaluator {
             JsonNode aArr = a.get("SS"), bArr = b.get("SS");
             if (aArr.size() != bArr.size()) return false;
             HashSet<String> aSet = new HashSet<>();
-            aArr.forEach(e -> aSet.add(e.asText()));
-            for (JsonNode e : bArr) { if (!aSet.contains(e.asText())) return false; }
+            aArr.forEach(e -> aSet.add(JsonNodes.asText(e)));
+            for (JsonNode e : bArr) { if (!aSet.contains(JsonNodes.asText(e))) return false; }
             return true;
         }
         if (a.has("SS") || b.has("SS")) return false;
@@ -1201,8 +1118,8 @@ final class ExpressionEvaluator {
             JsonNode aArr = a.get("BS"), bArr = b.get("BS");
             if (aArr.size() != bArr.size()) return false;
             HashSet<String> aSet = new HashSet<>();
-            aArr.forEach(e -> aSet.add(e.asText()));
-            for (JsonNode e : bArr) { if (!aSet.contains(e.asText())) return false; }
+            aArr.forEach(e -> aSet.add(JsonNodes.asText(e)));
+            for (JsonNode e : bArr) { if (!aSet.contains(JsonNodes.asText(e))) return false; }
             return true;
         }
         if (a.has("BS") || b.has("BS")) return false;
@@ -1213,8 +1130,8 @@ final class ExpressionEvaluator {
             // BigDecimal.equals() is scale-sensitive and would treat them as different.
             TreeSet<BigDecimal> aSet = new TreeSet<>();
             try {
-                aArr.forEach(e -> aSet.add(new BigDecimal(e.asText())));
-                for (JsonNode e : bArr) { if (!aSet.contains(new BigDecimal(e.asText()))) return false; }
+                aArr.forEach(e -> aSet.add(new BigDecimal(JsonNodes.asText(e))));
+                for (JsonNode e : bArr) { if (!aSet.contains(new BigDecimal(JsonNodes.asText(e)))) return false; }
             } catch (NumberFormatException ex) { return false; }
             return true;
         }
@@ -1233,10 +1150,10 @@ final class ExpressionEvaluator {
     static int compareAttributeValues(JsonNode a, JsonNode b) {
         if (a.has("N") && b.has("N")) {
             try {
-                return new BigDecimal(a.get("N").asText())
-                        .compareTo(new BigDecimal(b.get("N").asText()));
+                return new BigDecimal(JsonNodes.asText(a.get("N")))
+                        .compareTo(new BigDecimal(JsonNodes.asText(b.get("N"))));
             } catch (NumberFormatException e) {
-                return a.get("N").asText().compareTo(b.get("N").asText());
+                return JsonNodes.asText(a.get("N")).compareTo(JsonNodes.asText(b.get("N")));
             }
         }
         if (a.has("B") && b.has("B")) {
@@ -1251,25 +1168,25 @@ final class ExpressionEvaluator {
         }
         // DynamoDB orders strings by their UTF-8 bytes, which differs from Java's UTF-16 order above U+FFFF.
         if (a.has("S") && b.has("S")) {
-            return Arrays.compareUnsigned(a.get("S").asText().getBytes(StandardCharsets.UTF_8),
-                    b.get("S").asText().getBytes(StandardCharsets.UTF_8));
+            return Arrays.compareUnsigned(JsonNodes.asText(a.get("S")).getBytes(StandardCharsets.UTF_8),
+                    JsonNodes.asText(b.get("S")).getBytes(StandardCharsets.UTF_8));
         }
-        String aStr = a.has("S") ? a.get("S").asText() : extractScalarValue(a);
-        String bStr = b.has("S") ? b.get("S").asText() : extractScalarValue(b);
+        String aStr = a.has("S") ? JsonNodes.asText(a.get("S")) : extractScalarValue(a);
+        String bStr = b.has("S") ? JsonNodes.asText(b.get("S")) : extractScalarValue(b);
         if (aStr == null) aStr = "";
         if (bStr == null) bStr = "";
         return aStr.compareTo(bStr);
     }
 
     private static int computeSize(JsonNode attrNode) {
-        if (attrNode.has("S")) return attrNode.get("S").asText().length();
+        if (attrNode.has("S")) return JsonNodes.asText(attrNode.get("S")).length();
         if (attrNode.has("B")) return decodeBinary(attrNode).length;
         if (attrNode.has("L")) return attrNode.get("L").size();
         if (attrNode.has("M")) return attrNode.get("M").size();
         if (attrNode.has("SS")) return attrNode.get("SS").size();
         if (attrNode.has("NS")) return attrNode.get("NS").size();
         if (attrNode.has("BS")) return attrNode.get("BS").size();
-        if (attrNode.has("N")) return attrNode.get("N").asText().length();
+        if (attrNode.has("N")) return JsonNodes.asText(attrNode.get("N")).length();
         return 0;
     }
 }

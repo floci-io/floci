@@ -18,7 +18,7 @@ Floci starts an **OpenSearch** Docker container per domain, choosing the image b
 
 The returned `Endpoint` contains the host and port without a scheme. Use `http://` when connecting to the local data plane.
 
-OpenSearch 2.12+ requires an initial admin password even when the security plugin is disabled; Floci sets `OPENSEARCH_INITIAL_ADMIN_PASSWORD=FlociAdmin1!` automatically for those versions. The security plugin itself stays disabled.
+OpenSearch 2.12+ requires an initial admin password even when the security plugin is disabled; Floci sets `OPENSEARCH_INITIAL_ADMIN_PASSWORD=FlociAdmin1!` automatically for those versions. The security plugin itself stays disabled, unless fine-grained access control is opted in (below).
 
 !!! note "Docker socket required"
     Real mode starts Docker containers. Mount the Docker socket and set the Docker network so containers can reach each other. For private registry authentication and other Docker settings see [Docker Configuration](../configuration/docker.md).
@@ -35,6 +35,23 @@ services:
       FLOCI_SERVICES_DOCKER_NETWORK: my_project_default
 ```
 
+### Fine-grained access control (opt-in)
+
+Set `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED=true` to run the OpenSearch Security plugin in the domains that enable fine-grained access control. It is off by default, and then a domain runs with the plugin disabled, as above, whatever its `AdvancedSecurityOptions` say.
+
+With it on, a domain created with `AdvancedSecurityOptions` `Enabled` runs the plugin when it names a master: a `MasterUserOptions` user name and password with `InternalUserDatabaseEnabled`, or a `MasterUserARN` without it.
+
+- The domain's `Endpoint` names a front Floci serves for it, on a port from `9500–9599`. A request signed with SigV4 for the `es` service in the domain's Region, by a key Floci issued, reaches the plugin as the IAM identity that signed it, as AWS maps one: an IAM user by its user ARN, and a role's session by the role's ARN, as user and as backend role. An identity the domain hasn't mapped to a role gets the plugin's `403`.
+- A domain with an internal master user also takes HTTP basic against the plugin's internal user database. A request with neither a valid signature nor valid credentials gets `401 Unauthorized`.
+- The master is the only identity the domain starts with, mapped to the `all_access` and `security_manager` roles, as AWS maps a master: an internal user or an IAM user ARN as a user, an IAM role ARN as a backend role. The image's demo `admin` user isn't created.
+- The plugin's own REST APIs manage internal users, roles and role mappings (for example `PUT /_plugins/_security/api/roles/{role}` and `/_plugins/_security/api/rolesmapping/{role}`), and the plugin enforces them. Map an IAM role by its ARN under `backend_roles`, and an IAM user by its ARN under `users`. The plugin checks the passwords of the users it creates against its own password rules.
+- The domain keeps its users, roles and role mappings across restarts, on its data volume, and its front keeps its port, so the `Endpoint` stays the same.
+- The endpoint stays plain HTTP.
+
+The front listens in Floci itself. When Floci runs in a container, publish the range for clients outside it, for example `"9500-9599:9500-9599"` under `ports:`.
+
+The plugin starts from the domain's settings at creation. A domain created while the setting was off keeps running without the plugin. A later `UpdateDomainConfig` doesn't change the master: the plugin keeps the user name and password, or the ARN, the domain was created with, even when `DescribeDomain` reports a master an update gave. A domain that runs the plugin keeps it whatever an update says of its `AdvancedSecurityOptions`, and when the setting is turned off later, as AWS doesn't let fine-grained access control be disabled once enabled. A domain created with fine-grained access control and an internal master user but no master password runs without the plugin, and Floci logs a warning. A domain created by a Floci that didn't serve the front yet keeps HTTP basic only, at its container's address. Elasticsearch domains never run the plugin, since their OSS images carry no Security plugin. Floci keeps only a bcrypt hash of the master password, and never answers it. It also keeps the key the front signs its tokens to the plugin with, which it never answers either.
+
 ## Supported Operations
 
 ### Domain Lifecycle
@@ -45,7 +62,7 @@ services:
 | `DescribeDomain` | `GET /2021-01-01/opensearch/domain/{name}` | Get domain details |
 | `DescribeDomains` | `POST /2021-01-01/opensearch/domain-info` | Batch describe domains |
 | `DescribeDomainConfig` | `GET /2021-01-01/opensearch/domain/{name}/config` | Get domain configuration |
-| `UpdateDomainConfig` | `POST /2021-01-01/opensearch/domain/{name}/config` | Update cluster config, EBS options, engine version, access policies |
+| `UpdateDomainConfig` | `POST /2021-01-01/opensearch/domain/{name}/config` | Update cluster config, EBS options, engine version, access policies; with `DryRun` (here and on `UpdateElasticsearchDomainConfig`), answers with the configuration as it is after the same checks and `DryRunResults.DeploymentType` read from the developer guide's lists: `Blue/Green` (with its message) for a change that usually causes a blue/green deployment (instance type, engine version, advanced settings, dedicated masters turned on or off, zone awareness, a smaller volume or another volume type, VPC subnets or security groups, fine-grained access control or encryption turned on), `DynamicUpdate` for any other change, `None` for none; changing nothing |
 | `DeleteDomain` | `DELETE /2021-01-01/opensearch/domain/{name}` | Delete a domain |
 | `ListDomainNames` | `GET /2021-01-01/domain` | List the caller's Region's domains (supports `?engineType=` filter) |
 
@@ -122,6 +139,9 @@ The `2015-01-01` API used by `aws es` and Terraform's `aws_elasticsearch_domain`
 | `FLOCI_SERVICES_OPENSEARCH_PROXY_BASE_PORT` | `9400` | Port range start for real mode |
 | `FLOCI_SERVICES_OPENSEARCH_PROXY_MAX_PORT` | `9499` | Port range end for real mode |
 | `FLOCI_SERVICES_OPENSEARCH_KEEP_RUNNING_ON_SHUTDOWN` | `false` | Leave containers running after Floci stops |
+| `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_ENABLED` | `false` | Run the OpenSearch Security plugin in domains created with fine-grained access control, with an internal master user or an IAM master ARN (see [Fine-grained access control](#fine-grained-access-control-opt-in)) |
+| `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_BASE_PORT` | `9500` | Port range start for the SigV4 fronts of fine-grained domains, which Floci serves itself |
+| `FLOCI_SERVICES_OPENSEARCH_FINE_GRAINED_ACCESS_CONTROL_PROXY_MAX_PORT` | `9599` | Port range end for the SigV4 fronts of fine-grained domains |
 | `FLOCI_SERVICES_DOCKER_NETWORK` | *(unset)* | Shared Docker network for all container-based services including OpenSearch |
 | `FLOCI_STORAGE_SERVICES_OPENSEARCH_FLUSH_INTERVAL_MS` | `5000` | Flush interval (ms) |
 
@@ -152,8 +172,9 @@ services:
     - A list returns every endpoint in one page, without `NextToken`. A domain name that names no domain lists nothing.
     - An unknown domain ARN on `CreateVpcEndpoint`, or the ARN of a domain in another Region, is a `ValidationException`, and an unknown id on `UpdateVpcEndpoint` or `DeleteVpcEndpoint` a `ResourceNotFoundException`, as the API reference lists for each operation. Deleting a domain does not delete its VPC endpoints.
 - **Domain ID format:** `{accountId}/{domainName}`
-- **`Created` flag:** `true` immediately in mock mode; set to `true` by the readiness poller in real mode once `/_cluster/health` reports `green` or `yellow`.
+- **`Created` flag:** `true` immediately in mock mode; set to `true` by the readiness poller in real mode once `/_cluster/health` reports `green` or `yellow`, or, for a domain running the Security plugin, once the plugin's `/_plugins/_security/health` reports `UP`.
 - **`Processing` flag:** `false` immediately in mock mode; `true` until the container is ready in real mode.
+- **`DomainProcessingStatus`:** `Creating` while `Processing` is `true`, `Active` once it is `false`, and `Deleting` for a deleted domain.
 - **Engine version default:** `OpenSearch_2.19`
 - **Supported engine versions:** `OpenSearch_3.7`, `OpenSearch_3.6`, `OpenSearch_3.5`, `OpenSearch_3.4`, `OpenSearch_3.3`, `OpenSearch_3.2`, `OpenSearch_3.1`, `OpenSearch_3.0`, `OpenSearch_2.19`, `OpenSearch_2.17`, `OpenSearch_2.15`, `OpenSearch_2.13`, `OpenSearch_2.11`, `OpenSearch_2.9`, `OpenSearch_2.7`, `OpenSearch_2.5`, `OpenSearch_2.3`, `OpenSearch_1.3`, `OpenSearch_1.2`, `OpenSearch_1.1`, `OpenSearch_1.0`, `Elasticsearch_7.10`, `Elasticsearch_7.9`, `Elasticsearch_7.8`, `Elasticsearch_7.7`, `Elasticsearch_7.4`, `Elasticsearch_7.1`
 - **Elasticsearch 7.1, 7.4 and 7.7 images:** published for amd64 only, so on arm64 hosts Docker runs them under emulation (slower; emulation must be enabled).
@@ -283,7 +304,7 @@ os_client.delete_domain(DomainName="my-search")
 
 - In mock mode, no data-plane endpoints (`/_search`, `/_index`, etc.) are served — only the management API is emulated.
 - No Elasticsearch-compatible management endpoints (`/2015-01-01/es/domain/...`).
-- `AccessPolicies`, `VPCOptions`, `AdvancedSecurityOptions`, `EncryptionAtRestOptions`, `NodeToNodeEncryptionOptions`, and `DomainEndpointOptions` round-trip on `CreateDomain` / `UpdateDomainConfig` / `DescribeDomain` / `DescribeDomainConfig`, but are not enforced by the running container — Floci serves the domain over plain HTTP with the security plugin disabled regardless, and `AccessPolicies` is stored verbatim without being evaluated. Round-tripping is enough for SDK clients (Terraform, CDK, Pulumi) to detect drift correctly.
+- `AccessPolicies`, `VPCOptions`, `AdvancedSecurityOptions`, `EncryptionAtRestOptions`, `NodeToNodeEncryptionOptions`, and `DomainEndpointOptions` round-trip on `CreateDomain` / `UpdateDomainConfig` / `DescribeDomain` / `DescribeDomainConfig`, but are not enforced by the running container. Floci serves the domain over plain HTTP with the security plugin disabled, unless [fine-grained access control](#fine-grained-access-control-opt-in) is opted in, and `AccessPolicies` is stored verbatim without being evaluated. Round-tripping is enough for SDK clients (Terraform, CDK, Pulumi) to detect drift correctly.
 - Master passwords for `AdvancedSecurityOptions.MasterUserOptions` are accepted but never echoed back, matching AWS behavior.
 - Cross-cluster connections, packages, applications, and data sources are not supported and return `UnsupportedOperationException`.
 - The legacy `2015-01-01` API serves no VPC endpoint operations.
