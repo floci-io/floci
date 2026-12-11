@@ -15,7 +15,7 @@ import org.jboss.logging.Logger;
 /**
  * Records the use of the access key a request was signed with, which {@code GetAccessKeyLastUsed} and the
  * credential report answer: the key's last use, the Region of the request, and the namespace of the service it was
- * made to, which the credential report documents as "the service's namespace—for example, s3 for Amazon S3".
+ * made to, which the credential report documents as the service's namespace (s3 for Amazon S3, for example).
  *
  * <p>A use is a request whose credentials have been authenticated: the report's column is the date the key "was most
  * recently used to sign an AWS API request". So this runs after the authentication filters, which abort a request
