@@ -769,6 +769,73 @@ class SnsIntegrationTest {
     }
 
     @Test
+    @Order(20)
+    void filterPolicy_messageBodyDottedKeyMatchesANestedPath() {
+        String queueUrl = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateQueue")
+            .formParam("QueueName", "sns-dotted-key-filter-" + UUID.randomUUID())
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+
+        String subscription = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "Subscribe")
+            .formParam("TopicArn", topicArn)
+            .formParam("Protocol", "sqs")
+            .formParam("Endpoint", queueUrl)
+            .formParam("Attributes.entry.1.key", "FilterPolicyScope")
+            .formParam("Attributes.entry.1.value", "MessageBody")
+            .formParam("Attributes.entry.2.key", "FilterPolicy")
+            .formParam("Attributes.entry.2.value",
+                    "{\"order\":{\"items\":{\"items.status\":[\"SHIPPED\",\"RETURNED\"]}}}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("SubscribeResponse.SubscribeResult.SubscriptionArn");
+
+        try {
+            for (String message : new String[] {
+                    "{\"id\":\"filtered-out\",\"order\":{\"items\":{\"items\":[{\"status\":\"PENDING\"}]}}}",
+                    "{\"id\":\"delivered\",\"order\":{\"items\":{\"items\":[{\"status\":\"PENDING\"},"
+                            + "{\"status\":\"SHIPPED\"}]}}}"}) {
+                given()
+                    .contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "Publish")
+                    .formParam("TopicArn", topicArn)
+                    .formParam("Message", message)
+                .when()
+                    .post("/")
+                .then()
+                    .statusCode(200);
+            }
+
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "ReceiveMessage")
+                .formParam("QueueUrl", queueUrl)
+                .formParam("MaxNumberOfMessages", "10")
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body(containsString("delivered"))
+                .body(not(containsString("filtered-out")));
+        } finally {
+            given().contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "Unsubscribe").formParam("SubscriptionArn", subscription)
+                .when().post("/");
+            given().contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "DeleteQueue").formParam("QueueUrl", queueUrl)
+                .when().post("/");
+        }
+    }
+
+    @Test
     @Order(50)
     void rawDelivery_createQueuesAndSubscribe() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
