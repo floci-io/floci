@@ -13341,6 +13341,25 @@ class RdsServiceTest {
     }
 
     @Test
+    void standbyAvailabilityZoneComesFromTheInstancesSubnetGroup() {
+        // A created instance always carries its subnet group's zones, and they need not be the
+        // region's first ones, so the standby has to come from the group rather than the modelling.
+        DbInstance instance = new DbInstance();
+        instance.setAvailabilityZone("us-east-1c");
+        instance.setSubnetAvailabilityZones(Map.of("subnet-c", "us-east-1c", "subnet-d", "us-east-1d"));
+
+        assertEquals("us-east-1d", rdsService.standbyAvailabilityZone(instance));
+    }
+
+    @Test
+    void standbyAvailabilityZoneFallsBackToTheRegionWithoutASubnetGroup() {
+        DbInstance instance = new DbInstance();
+        instance.setAvailabilityZone("us-east-1a");
+
+        assertEquals("us-east-1b", rdsService.standbyAvailabilityZone(instance));
+    }
+
+    @Test
     void sameRegionReplicaInheritsGroupsAndCrossRegionReplicaGetsDefaultsAndArnLinks() {
         securityGroupsIn("vpc-default", "sg-source");
         rdsService.createDbParameterGroup("primary-pg", "postgres16", "source group");

@@ -14,7 +14,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
 import io.floci.aws.services.docdb.DocDbQueryHandler;
-import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.neptune.NeptuneQueryHandler;
 import io.floci.aws.services.rds.export.RdsExportTaskService;
 import io.floci.aws.services.rds.integration.RdsIntegrationService;
@@ -3487,18 +3486,9 @@ public class RdsQueryHandler {
         return xml.end("DBClusterAutomatedBackup").build();
     }
 
-    /**
-     * The standby zone of a Multi-AZ instance. No create or modify parameter carries it: RDS joins
-     * the instance to a second zone of its DB subnet group, so the pairing follows the primary zone.
-     */
+    /** The standby zone of a Multi-AZ instance; see {@link RdsService#standbyAvailabilityZone}. */
     private String secondaryAvailabilityZone(DbInstance i) {
-        String primary = i.getAvailabilityZone() != null
-                ? i.getAvailabilityZone() : config.defaultAvailabilityZone();
-        Map<String, String> subnetZones = i.getSubnetAvailabilityZones();
-        List<String> candidates = subnetZones == null || subnetZones.isEmpty()
-                ? Ec2Service.modelledAvailabilityZones(regionResolver.regionOf(i.getDbInstanceArn()))
-                : subnetZones.values().stream().filter(zone -> zone != null).distinct().sorted().toList();
-        return candidates.stream().filter(zone -> !zone.equals(primary)).findFirst().orElse(null);
+        return service.standbyAvailabilityZone(i);
     }
 
     private String dbInstanceXml(DbInstance i) {

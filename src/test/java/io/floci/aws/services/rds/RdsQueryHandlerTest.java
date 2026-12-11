@@ -492,9 +492,9 @@ class RdsQueryHandlerTest {
         // No request field sets the standby zone: RDS picks a second zone from the DB subnet group,
         // and Terraform's aws_db_instance reads the answer back as drift when it is absent.
         DbInstance instance = makeInstance("multiaz");
-        instance.setAvailabilityZone("us-east-1a");
         instance.setMultiAz(true);
         when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+        when(service.standbyAvailabilityZone(instance)).thenReturn("us-east-1b");
 
         String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
 

@@ -3397,6 +3397,23 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
     }
 
     /**
+     * The standby zone of a Multi-AZ instance. No create or modify parameter carries it: RDS joins
+     * the instance to a second zone of its DB subnet group, so the pairing follows the primary zone.
+     * It takes the group's zone order from {@link #defaultClusterAvailabilityZones} so an instance
+     * and a cluster cannot disagree about which zone comes first.
+     */
+    public String standbyAvailabilityZone(DbInstance instance) {
+        String region = instance.getDbInstanceArn() != null
+                ? regionResolver.regionOf(instance.getDbInstanceArn()) : regionResolver.getDefaultRegion();
+        String primary = instance.getAvailabilityZone() != null
+                ? instance.getAvailabilityZone() : config.defaultAvailabilityZone();
+        return defaultClusterAvailabilityZones(instance.getSubnetAvailabilityZones(), region).stream()
+                .filter(zone -> !zone.equals(primary))
+                .findFirst()
+                .orElse(null);
+    }
+
+    /**
      * A restore, unlike a create, may name zones outside its DB subnet group, as Aurora accepts them, and
      * refuses a zone the region does not have with Aurora's capacity fault rather than the create's error.
      */
