@@ -36,6 +36,8 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
     private static IamClient iam;
     private static SqsClient sqs;
     private static EventBridgeV2Client events;
+    private static SqsClient remoteSqs;
+    private static EventBridgeV2Client remoteEvents;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -48,6 +50,8 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         iam = AwsTestClients.create(IamClient.builder(), ACCOUNT, Region.AWS_GLOBAL);
         sqs = AwsTestClients.create(SqsClient.builder(), ACCOUNT, Region.US_EAST_1);
         events = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT, Region.US_EAST_1);
+        remoteSqs = AwsTestClients.create(SqsClient.builder(), ACCOUNT, Region.AP_NORTHEAST_1);
+        remoteEvents = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT, Region.AP_NORTHEAST_1);
     }
 
     @AfterAll
@@ -55,6 +59,8 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         iam.close();
         sqs.close();
         events.close();
+        remoteSqs.close();
+        remoteEvents.close();
     }
 
     private record Scenario(String targetUrl, String targetArn, String deadUrl, String roleName, String roleArn,
@@ -152,35 +158,65 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         assertEquals("o-1", body(receive(scenario.targetUrl()).getFirst()).at("/Data/detail/id").asString());
     }
 
+    @Test
+    void roleAllowedInTheRegionOfABusInAnotherRegion_deliversTheEvent() {
+        Scenario scenario = startBusForward("events:PutRawEvents", remoteSqs, remoteEvents,
+                requestedRegion("ap-northeast-1"));
+
+        put(scenario);
+
+        assertEquals("o-1", body(receive(remoteSqs, scenario.targetUrl()).getFirst()).at("/Data/detail/id")
+                .asString());
+    }
+
+    @Test
+    void roleAllowedOnlyInTheSubscriberRegion_leavesAnAccessDeniedRecordForABusInAnotherRegion() {
+        Scenario scenario = startBusForward("events:PutRawEvents", remoteSqs, remoteEvents,
+                requestedRegion("us-east-1"));
+
+        put(scenario);
+
+        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
+        assertEquals(EventBridgeV2DeliveryFixture.accessDeniedMessage(scenario.targetArn()),
+                record.path("errorMessage").asString());
+    }
+
     private Scenario startBusForward(String action) {
+        return startBusForward(action, sqs, events, "");
+    }
+
+    /** {@code condition} goes in the statement that allows {@code action} on the target bus. */
+    private Scenario startBusForward(String action, SqsClient targetSqs, EventBridgeV2Client targetEvents,
+                                     String condition) {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
-        String targetUrl = sqs.createQueue(r -> r.queueName("v2-role-target-" + suffix)).queueUrl();
+        String targetUrl = targetSqs.createQueue(r -> r.queueName("v2-role-target-" + suffix)).queueUrl();
         String deadUrl = sqs.createQueue(r -> r.queueName("v2-role-dead-" + suffix)).queueUrl();
-        cleanup.register(() -> sqs.deleteQueue(r -> r.queueUrl(targetUrl)));
+        cleanup.register(() -> targetSqs.deleteQueue(r -> r.queueUrl(targetUrl)));
         cleanup.register(() -> sqs.deleteQueue(r -> r.queueUrl(deadUrl)));
-        String queueArn = queueArn(targetUrl);
+        String queueArn = queueArn(targetSqs, targetUrl);
         String deadArn = queueArn(deadUrl);
         String sourceBus = events.createEventBus(r -> r.name("v2-role-from-" + suffix)).eventBusArn();
         cleanup.register(() -> events.deleteEventBus(r -> r.eventBusArn(sourceBus)));
-        String targetBus = events.createEventBus(r -> r.name("v2-role-to-" + suffix)).eventBusArn();
-        cleanup.register(() -> events.deleteEventBus(r -> r.eventBusArn(targetBus)));
+        String targetBus = targetEvents.createEventBus(r -> r.name("v2-role-to-" + suffix)).eventBusArn();
+        cleanup.register(() -> targetEvents.deleteEventBus(r -> r.eventBusArn(targetBus)));
         String roleName = "v2-role-" + suffix;
         String roleArn = iam.createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trust(null))).role().arn();
         cleanup.register(() -> iam.deleteRole(r -> r.roleName(roleName)));
         iam.putRolePolicy(r -> r.roleName(roleName).policyName("forward").policyDocument("{\"Version\":"
                 + "\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"" + action
-                + "\",\"Resource\":\"" + targetBus + "\"},{\"Effect\":\"Allow\",\"Action\":\"sqs:SendMessage\","
-                + "\"Resource\":[\"" + queueArn + "\",\"" + deadArn + "\"]}]}"));
+                + "\",\"Resource\":\"" + targetBus + "\"" + condition + "},{\"Effect\":\"Allow\","
+                + "\"Action\":\"sqs:SendMessage\",\"Resource\":[\"" + queueArn + "\",\"" + deadArn + "\"]}]}"));
         cleanup.register(() -> iam.deleteRolePolicy(r -> r.roleName(roleName).policyName("forward")));
         String forwarder = events.createSubscriber(r -> r.name("forward-" + suffix).eventBusArn(sourceBus)
                 .invokeConfiguration(invoke -> invoke.targetArn(targetBus).roleArn(roleArn))
                 .retryPolicy(policy -> policy.maxRetryAttempts(0))
                 .onFailureConfiguration(failure -> failure.arn(deadArn))).subscriberArn();
         cleanup.register(() -> events.deleteSubscriber(r -> r.subscriberArn(forwarder)));
-        String writer = events.createSubscriber(r -> r.name("write-" + suffix).eventBusArn(targetBus)
+        String writer = targetEvents.createSubscriber(r -> r.name("write-" + suffix).eventBusArn(targetBus)
                 .invokeConfiguration(invoke -> invoke.targetArn(queueArn).roleArn(roleArn))
                 .transformer(transformer -> transformer.type(TransformerType.WITH_METADATA))).subscriberArn();
-        cleanup.register(() -> events.deleteSubscriber(r -> r.subscriberArn(writer)));
+        cleanup.register(() -> targetEvents.deleteSubscriber(r -> r.subscriberArn(writer)));
         return new Scenario(targetUrl, targetBus, deadUrl, roleName, roleArn, sourceBus);
     }
 
@@ -245,9 +281,17 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
     }
 
     private static List<Message> receive(String queueUrl) {
+        return receive(sqs, queueUrl);
+    }
+
+    private static List<Message> receive(SqsClient client, String queueUrl) {
         return await().atMost(Duration.ofSeconds(10)).until(
-                () -> sqs.receiveMessage(r -> r.queueUrl(queueUrl).waitTimeSeconds(0)).messages(),
+                () -> client.receiveMessage(r -> r.queueUrl(queueUrl).waitTimeSeconds(0)).messages(),
                 found -> !found.isEmpty());
+    }
+
+    private static String requestedRegion(String region) {
+        return ",\"Condition\":{\"StringEquals\":{\"aws:RequestedRegion\":\"" + region + "\"}}";
     }
 
     private static JsonNode body(Message message) {
@@ -255,7 +299,11 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
     }
 
     private static String queueArn(String queueUrl) {
-        return sqs.getQueueAttributes(r -> r.queueUrl(queueUrl).attributeNames(QueueAttributeName.QUEUE_ARN))
+        return queueArn(sqs, queueUrl);
+    }
+
+    private static String queueArn(SqsClient client, String queueUrl) {
+        return client.getQueueAttributes(r -> r.queueUrl(queueUrl).attributeNames(QueueAttributeName.QUEUE_ARN))
                 .attributes().get(QueueAttributeName.QUEUE_ARN);
     }
 }

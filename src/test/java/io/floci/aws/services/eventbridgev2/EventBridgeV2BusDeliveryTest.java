@@ -48,6 +48,8 @@ class EventBridgeV2BusDeliveryTest {
     private static final String NO_RETRIES = "{\"MaxRetryAttempts\":0}";
     private static final String CONTENT_BASED = "{\"DeduplicationConfiguration\":{\"DeduplicationType\":"
             + "\"CONTENT_BASED\"}}";
+    private static final String BODY_ONLY = "{% {'s': $events.Data.detail.s} %}";
+    private static final String PAD_METADATA = "{\"Metadata\":{\"pad\":\"{% $events.Data.detail.p %}\"}}";
     private static final String REQUEST_SUFFIX = " (Service: EventBridgeNexusInternal, Status Code: %d, Request ID: "
             + "%s) (SDK Attempt Count: 1)";
 
@@ -462,6 +464,71 @@ class EventBridgeV2BusDeliveryTest {
     }
 
     @Test
+    void busInAnotherRegion_roleIsAskedInTheBusRegion() {
+        String remote = createBus("remote", REMOTE_REGION);
+        when(role.mayCall(any(), eq("events:PutRawEvents"), any(), eq(REGION))).thenReturn(false);
+        forward(busA, remote, null, null);
+        down(remote, REMOTE_REGION);
+
+        put(busA, entry("one"));
+
+        awaitDownstream(1);
+        assertEquals(0, deadLetters.size());
+    }
+
+    @Test
+    void bodiesWithinTheSplitSize_goInOneCallThatMetadataTakesOverTheLimit() {
+        forward(busA, busB, jsonata(BODY_ONLY), PAD_METADATA);
+        down(busB, REGION);
+
+        put(busA, sized("a", 497_500, 30_000), sized("b", 497_500, 30_000));
+
+        awaitDeadLetters(1);
+        JsonNode record = deadLetter(0);
+        String requestId = record.at("/failedMessages/0/targetRequestId").asString();
+        assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
+        assertEquals("Total size of the entries in the request is over the limit."
+                + REQUEST_SUFFIX.formatted(400, requestId), record.path("errorMessage").asString());
+        assertEquals(2, record.path("failedMessages").size());
+        assertEquals(0, downstream.size());
+    }
+
+    @Test
+    void bodiesOverTheSplitSize_goInTwoCalls() {
+        forward(busA, busB, jsonata(BODY_ONLY), PAD_METADATA);
+        down(busB, REGION);
+
+        put(busA, sized("a", 498_500, 30_000), sized("b", 498_500, 30_000));
+
+        awaitDownstream(2);
+        assertEquals(0, deadLetters.size());
+    }
+
+    @Test
+    void oversizeEvent_refusedRoleComesFirst() {
+        refuse(busB);
+        SubscriberV2 subscriber = forward(busA, busB, jsonata(BODY_ONLY), PAD_METADATA);
+
+        put(busA, sized("a", 600_000, 600_000));
+
+        awaitDeadLetters(1);
+        EventBridgeV2DeliveryFixture.assertAccessDenied(deadLetter(0), subscriber, busB);
+    }
+
+    @Test
+    void oversizeEvent_failsBeforeTheBusLookup() {
+        String ghost = "arn:aws:events:us-east-1:000000000000:event-busv2/ghost/" + UNKNOWN_ID;
+        forward(busA, ghost, jsonata(BODY_ONLY), PAD_METADATA);
+
+        put(busA, sized("a", 600_000, 600_000));
+
+        awaitDeadLetters(1);
+        assertEquals("CUSTOMER_VALIDATION", deadLetter(0).path("errorCode").asString());
+        assertTrue(deadLetter(0).path("errorMessage").asString()
+                .startsWith("Total size of the entries in the request is over the limit."));
+    }
+
+    @Test
     void octetStreamRawForward_keepsTheBytes() {
         forward(busA, busB, null, null);
         down(busB, REGION);
@@ -477,7 +544,7 @@ class EventBridgeV2BusDeliveryTest {
 
     private void refuse(String targetArn) {
         when(role.mayCall(any(), eq("events:PutRawEvents"),
-                eq(MAPPER.createObjectNode().put("EventBusArn", targetArn)))).thenReturn(false);
+                eq(MAPPER.createObjectNode().put("EventBusArn", targetArn)), any())).thenReturn(false);
     }
 
     private static void assertNotFound(JsonNode record, String message) {
@@ -585,6 +652,15 @@ class EventBridgeV2BusDeliveryTest {
         entry.put("Source", "src");
         entry.put("DetailType", "dt");
         entry.put("Detail", "{\"n\":\"" + marker + "\"}");
+        return entry;
+    }
+
+    private static ObjectNode sized(String marker, int bodyChars, int padChars) {
+        ObjectNode entry = MAPPER.createObjectNode();
+        entry.put("Source", "src");
+        entry.put("DetailType", "dt");
+        entry.put("Detail", MAPPER.createObjectNode().put("n", marker).put("s", "x".repeat(bodyChars))
+                .put("p", "y".repeat(padChars)).toString());
         return entry;
     }
 

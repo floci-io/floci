@@ -830,24 +830,22 @@ public class EventBridgeV2Delivery {
         try {
             EventBridgeV2RequestShapes.check("PutRawEvents", rawEventsRequest(busArn, forwarded, contentBased));
         } catch (AwsException e) {
-            String requestId = UUID.randomUUID().toString();
-            return new Failure("CUSTOMER_VALIDATION", e.getMessage() + " (Service: EventBridgeNexusInternal, "
-                    + "Status Code: 400, Request ID: " + requestId + ") (SDK Attempt Count: 1)", requestId);
+            return busFailure("CUSTOMER_VALIDATION", e);
         }
         if (!role.mayCall(subscriber, TargetType.BUS.operation(),
-                JsonNodeFactory.instance.objectNode().put("EventBusArn", busArn))) {
+                JsonNodeFactory.instance.objectNode().put("EventBusArn", busArn),
+                AwsArnUtils.parse(busArn).region())) {
             return accessDenied(busArn);
         }
         List<EventBridgeV2Service.PutEventsResult> results;
         try {
             results = service.get().forwardEvents(busArn, forwarded, contentBased);
         } catch (AwsException e) {
-            if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
-                throw e;
-            }
-            String requestId = UUID.randomUUID().toString();
-            return new Failure("RESOURCE_NOT_FOUND", e.getMessage() + " (Service: EventBridgeNexusInternal, "
-                    + "Status Code: 404, Request ID: " + requestId + ") (SDK Attempt Count: 1)", requestId);
+            return switch (e.getErrorCode()) {
+                case "InvalidInputException" -> busFailure("CUSTOMER_VALIDATION", e);
+                case "ResourceNotFoundException" -> busFailure("RESOURCE_NOT_FOUND", e);
+                default -> throw e;
+            };
         }
         Set<String> refused = new LinkedHashSet<>();
         for (EventBridgeV2Service.PutEventsResult result : results) {
@@ -856,6 +854,12 @@ public class EventBridgeV2Delivery {
             }
         }
         return partialBatchFailure(refused);
+    }
+
+    private static Failure busFailure(String errorCode, AwsException e) {
+        String requestId = UUID.randomUUID().toString();
+        return new Failure(errorCode, e.getMessage() + " (Service: EventBridgeNexusInternal, Status Code: "
+                + e.getHttpStatus() + ", Request ID: " + requestId + ") (SDK Attempt Count: 1)", requestId);
     }
 
     private static ObjectNode rawEventsRequest(String busArn, List<ForwardedEvent> forwarded,

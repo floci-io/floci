@@ -952,10 +952,7 @@ public class EventBridgeV2Service implements Resettable {
         for (JsonNode entry : entries) {
             totalSize += RawEvents.size(entry);
         }
-        if (totalSize > RawEvents.MAX_TOTAL_BYTES) {
-            throw new AwsException("InvalidInputException",
-                    "Total size of the entries in the request is over the limit.", 400);
-        }
+        requireTotalSize(totalSize);
         boolean contentBased = contentBasedDeduplication(request);
         List<Draft> drafts = new ArrayList<>();
         for (JsonNode entry : entries) {
@@ -974,6 +971,11 @@ public class EventBridgeV2Service implements Resettable {
     /** Publishes events a subscriber forwards from another bus, as {@code PutRawEvents} publishes its entries. */
     List<PutEventsResult> forwardEvents(String eventBusArn, List<ForwardedEvent> events, boolean contentBased) {
         String region = AwsArnUtils.parse(eventBusArn).region();
+        long totalSize = 0;
+        for (ForwardedEvent forwarded : events) {
+            totalSize += RawEvents.size(forwarded.data(), forwarded.metadata());
+        }
+        requireTotalSize(totalSize);
         List<Draft> drafts = new ArrayList<>();
         for (ForwardedEvent forwarded : events) {
             RawEvents.Entry read = RawEvents.readForwarded(forwarded.contentType(), forwarded.data());
@@ -1003,6 +1005,13 @@ public class EventBridgeV2Service implements Resettable {
             EventBridgeV2EventSources.requireBus(eventBusArn, name -> buses.get(storageKey(region, name)));
         }
         return publish(eventBusArn, region, drafts);
+    }
+
+    private static void requireTotalSize(long totalSize) {
+        if (totalSize > RawEvents.MAX_TOTAL_BYTES) {
+            throw new AwsException("InvalidInputException",
+                    "Total size of the entries in the request is over the limit.", 400);
+        }
     }
 
     /** An entry ready to publish, or the refusal that stands for it in the results. */

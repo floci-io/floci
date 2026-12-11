@@ -263,8 +263,9 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   unchanged with `RAW`, the `WITH_METADATA` object, or the `JSONATA` result. A string result is read as JSON.
   The event keeps its `ContentType`. With `RAW` it also keeps `aws:Source` and `aws:DetailType`.
 - The events one publish makes for the subscriber go to the target bus in batches of up to `MaxBatchSize`, 100
-  when not set. A batch takes one block of sequence numbers there. A failed batch is retried and dead-lettered as a
-  queue's is.
+  when not set. A batch is also split so that its transformed data stays within 95% of 1048576 bytes. The
+  metadata does not count there. A batch takes one block of sequence numbers there. A failed batch is retried and
+  dead-lettered as a queue's is.
 - `EventBusV2Parameters.Metadata` replaces the event's metadata. Without it, the event keeps its own. Its keys and
   values take a literal or a JSONata expression. `SystemMetadata.EventGroupId` and `DeduplicationId` take one too,
   and fill in as they do for `PutEvents`. The original event's ids are not kept. With
@@ -274,12 +275,13 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   `InvocationTimeoutSeconds` is. An expression that does not parse fails the batch when it is delivered.
 - A metadata key or value that gives nothing, or does not give a string, fails the batch with
   `CUSTOMER_VALIDATION`. So does a forwarded event that breaks a `PutRawEvents` constraint, such as an empty
-  metadata value or a key with `/`, with a `targetRequestId`. Data that is not JSON fails with
-  `PARTIAL_BATCH_FAILURE`, and the other events of the batch are delivered. A bus that does not exist is
-  `RESOURCE_NOT_FOUND`.
+  metadata value or a key with `/`, with a `targetRequestId`. So does a batch whose data and metadata come to over
+  1048576 bytes, as `PutRawEvents` counts them. Data that is not JSON fails with `PARTIAL_BATCH_FAILURE`, and the
+  other events of the batch are delivered. A bus that does not exist is `RESOURCE_NOT_FOUND`.
 - With IAM enforcement on, the role needs `events:PutRawEvents` on the target bus, for `PutEvents` events too.
   The [AWS documentation](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-bus.html#eb-custom-bus-target-bus-role)
-  says `events:PutEvents` for those, but AWS refused a role allowed only that.
+  says `events:PutEvents` for those, but AWS refused a role allowed only that. The `aws:RequestedRegion` of the
+  check is the target bus's Region.
 - An event that already passed through the target bus, or whose original did, is dropped without a dead-letter
   record. This stops loops such as a bus forwarding back to the bus it got the event from.
 
