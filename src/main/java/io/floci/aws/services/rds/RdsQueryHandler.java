@@ -4032,7 +4032,7 @@ public class RdsQueryHandler {
 
     /** The zone a record with none reports: the default zone of the Region its ARN names. */
     private String defaultZoneOf(String arn) {
-        return AvailabilityZones.defaultFor(regionResolver.regionOf(arn), config);
+        return AvailabilityZones.defaultForArn(arn, config);
     }
 
     private DbSubnetGroup dbSubnetGroupForInstance(DbInstance instance) {

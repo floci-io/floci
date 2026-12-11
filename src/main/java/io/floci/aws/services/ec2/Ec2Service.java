@@ -2835,7 +2835,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     public static boolean isModelledAvailabilityZone(String region, String zone) {
-        return modelledAvailabilityZones(region).contains(zone);
+        return zone != null && modelledAvailabilityZones(region).contains(zone);
     }
 
     public static String defaultSecurityGroupId(String region, String ownerAccountId) {

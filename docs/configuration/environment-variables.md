@@ -15,7 +15,7 @@ Floci is configured exclusively through environment variables. Every option belo
 | `FLOCI_PARTITIONS_STRICT` | `false` | Reject requests signed for a service AWS does not publish in the request's partition (CloudFront in `aws-us-gov`, Lightsail in `aws-cn`) with a 404 `UnknownOperationException`, mirroring the host that fails to resolve on AWS. See [AWS Partitions](./partitions.md#partition-absent-services) |
 | `FLOCI_PARTITIONS_ALLOW_UNKNOWN_REGIONS` | `false` | Accept a request signed for a region no AWS partition publishes or admits by its region pattern (`polygondwanaland-west-1`), giving the label its own namespace. Off, such a request is refused with a 400, as moto and LocalStack refuse it. See [AWS Partitions](./partitions.md#which-partition-a-request-belongs-to) |
 | `FLOCI_DEFAULT_ACCOUNT_ID` | `000000000000` | Fallback account ID used in ARNs when the request's access key is not exactly 12 digits. When the access key IS 12 digits, it is used directly as the account ID — see [Multi-Account Isolation](./multi-account.md) |
-| `FLOCI_DEFAULT_AVAILABILITY_ZONE` | `us-east-1a` | Availability zone reported by EC2, RDS and other services for a resource in `FLOCI_DEFAULT_REGION` that names no zone. A resource in any other region falls back to that region's first zone (`eu-west-1a` in `eu-west-1`) |
+| `FLOCI_DEFAULT_AVAILABILITY_ZONE` | `us-east-1a` | Availability zone reported by RDS, Neptune, DocumentDB and the EC2 instance metadata for a resource in `FLOCI_DEFAULT_REGION` that has no zone of its own. EC2 launches, subnets and volumes created without a zone use the region's first zone. A resource in any other region falls back to that region's first zone (`eu-west-1a` in `eu-west-1`) |
 
 ---
 
