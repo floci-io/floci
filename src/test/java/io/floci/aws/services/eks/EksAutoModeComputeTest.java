@@ -654,23 +654,16 @@ class EksAutoModeComputeTest {
         lists.put("nodes", "{\"items\": [{\"metadata\": {\"name\": \"node-1\", \"labels\": {}}, "
                 + "\"spec\": {\"unschedulable\": true}, "
                 + "\"status\": {\"capacity\": {\"cpu\": \"2\", \"memory\": \"4194304Ki\", \"pods\": \"110\"}}}]}");
-        lists.put("nodepools", POOLS.replace("\"spec\": {\"template\"",
+        lists.put("nodepools", poolsWith(2, "{}").replace("\"spec\": {\"template\"",
                 "\"spec\": {\"limits\": {\"cpu\": \"2\"}, \"template\""));
         Cluster cluster = cluster("prod");
 
         compute.reconcile(cluster, REGION);
 
         verifyNoInstanceLaunched();
-        verify(clusterManager).execInContainerForResult("k3s-1", new String[]{"kubectl", "patch", "nodepool",
-                "general-purpose", "--subresource=status", "--type=merge", "-p",
-                "{\"status\":{\"resources\":{\"cpu\":\"2\",\"memory\":\"4194304Ki\",\"pods\":\"110\","
-                        + "\"nodes\":\"1\"},\"nodes\":1,\"conditions\":["
-                        + "{\"type\":\"ValidationSucceeded\",\"status\":\"True\",\"reason\":\"ValidationSucceeded\","
-                        + "\"message\":\"\",\"lastTransitionTime\":\"2026-01-01T00:00:00Z\"},"
-                        + "{\"type\":\"NodeClassReady\",\"status\":\"True\",\"reason\":\"NodeClassReady\","
-                        + "\"message\":\"\",\"lastTransitionTime\":\"2026-01-01T00:00:00Z\"},"
-                        + "{\"type\":\"Ready\",\"status\":\"True\",\"reason\":\"Ready\","
-                        + "\"message\":\"\",\"lastTransitionTime\":\"2026-01-01T00:00:00Z\"}]}}"}, 15);
+        assertEquals(List.of(MAPPER.readTree("{\"resources\": {\"cpu\": \"2\", \"memory\": \"4194304Ki\", "
+                + "\"pods\": \"110\", \"nodes\": \"1\"}, \"nodes\": 1, \"conditions\": ["
+                + poolConditions(true, 2, PASS_TIME, PASS_TIME) + "]}")), poolStatusPatches());
     }
 
     /**
