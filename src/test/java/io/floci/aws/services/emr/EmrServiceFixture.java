@@ -400,7 +400,7 @@ final class EmrServiceFixture {
     private final List<Runnable> stepThreads = new CopyOnWriteArrayList<>();
     // Whether the pool refuses what it is handed, as a pool shut down does.
     volatile boolean threadsRefused;
-    private boolean waking;
+    private final ThreadLocal<Boolean> waking = new ThreadLocal<>();
     final InMemoryStorageFactory storage;
     private final SparkJobRunner runner;
     private final BootstrapRunner bootstrap;
@@ -464,7 +464,7 @@ final class EmrServiceFixture {
         doAnswer(invocation -> {
             // The call that made the change has let go of the service by now.
             assertFalse(Thread.holdsLock(service), "published while EmrService was held");
-            assertFalse(waking, "published by a wakeup itself");
+            assertFalse(Boolean.TRUE.equals(waking.get()), "published by a wakeup itself");
             JsonNode event = objectMapper.createObjectNode()
                     .put("detail-type", invocation.<String>getArgument(1))
                     .set("detail", objectMapper.readTree(invocation.<String>getArgument(2)));
@@ -726,13 +726,23 @@ final class EmrServiceFixture {
         while (!(due = wakeups.stream().filter(wakeup -> !wakeup.due().isAfter(now)).toList()).isEmpty()) {
             wakeups.removeAll(due);
             for (Wakeup wakeup : due) {
-                waking = true;
-                try {
-                    wakeup.task().run();
-                } finally {
-                    waking = false;
-                }
+                runWakeup(wakeup.task());
                 deliver();
+            }
+        }
+    }
+
+    /** Runs a timer callback, forbidding event publication on that callback's thread. */
+    void runWakeup(Runnable task) {
+        Boolean previous = waking.get();
+        waking.set(true);
+        try {
+            task.run();
+        } finally {
+            if (previous == null) {
+                waking.remove();
+            } else {
+                waking.set(previous);
             }
         }
     }
