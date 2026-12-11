@@ -90,14 +90,26 @@ public final class IamAuthorizedActions {
      * {@code <namespace>:<Operation>}, the condition keys a web identity token's claims are read as, the claims it
      * names, limits and authorizes its session with, null where the file gives none, the namespace each name a
      * client signs or is routed under that is no namespace is authorized under, the actions invoking a function URL
-     * needs, and what an IAM authentication token needs and carries to connect, keyed by its namespace.
+     * needs, what an IAM authentication token needs and carries to connect, keyed by its namespace, and what a call
+     * made with a bearer token is checked for, keyed by its namespace.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
                  Map<String, List<ReturnedOnlyIf>> returnedOnlyIf, WebIdentityClaims webIdentityClaims,
                  WebIdentitySession webIdentitySession, Map<String, String> scopeNamespaces,
-                 List<UrlInvocationAction> functionUrlInvocation, Map<String, AuthToken> authTokens) {
+                 List<UrlInvocationAction> functionUrlInvocation, Map<String, AuthToken> authTokens,
+                 Map<String, BearerToken> bearerTokens) {
+    }
+
+    /**
+     * What a call made with a bearer token of a namespace, an Amazon Bedrock API key, is checked for, as the Bedrock
+     * guide says: the action controlling the use of a key and its condition key ("Use bedrock:bearerTokenType with
+     * bedrock:CallWithBearerToken"), both as the Service Reference spells them, and the value that key takes for a
+     * short-term key and for a long-term one ("SHORT_TERM - Specifies short-term Amazon Bedrock API keys in the
+     * condition").
+     */
+    public record BearerToken(String action, String conditionKey, String shortTerm, String longTerm) {
     }
 
     /**
@@ -292,6 +304,9 @@ public final class IamAuthorizedActions {
         if (table.authTokens().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no authTokens");
         }
+        if (table.bearerTokens().isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no bearerTokens");
+        }
         return table;
     }
 
@@ -439,6 +454,15 @@ public final class IamAuthorizedActions {
                 ? List.of() : token.contextKeys().getOrDefault(resourceType, List.of());
     }
 
+    /**
+     * What a call made with a bearer token of {@code namespace} is checked for, the action controlling the use of an
+     * Amazon Bedrock API key with its condition key and that key's values; empty where the file gives none, as for a
+     * namespace whose bearer tokens are no API keys.
+     */
+    public static Optional<BearerToken> bearerToken(String namespace) {
+        return namespace == null ? Optional.empty() : Optional.ofNullable(Holder.TABLE.bearerTokens().get(namespace));
+    }
+
     /** How a web identity token's claims are read as condition keys; no keys where the file gives none. */
     public static WebIdentityClaims webIdentityClaims() {
         return Holder.TABLE.webIdentityClaims();
@@ -527,7 +551,36 @@ public final class IamAuthorizedActions {
                 returnedOnlyIf(document.path("returnedOnlyIf")), webIdentityClaims(document.path("webIdentityClaims")),
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
-                functionUrlInvocation(document.path("functionUrlInvocation")), authTokens(document.path("authTokens")));
+                functionUrlInvocation(document.path("functionUrlInvocation")), authTokens(document.path("authTokens")),
+                bearerTokens(document.path("bearerTokens")));
+    }
+
+    /** What a call made with a bearer token is checked for, keyed by its namespace. */
+    private static Map<String, BearerToken> bearerTokens(JsonNode tokens) {
+        if (tokens.isMissingNode()) {
+            return Map.of();
+        }
+        if (!tokens.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " has bearerTokens as something other than a map");
+        }
+        Map<String, BearerToken> found = new LinkedHashMap<>();
+        tokens.properties().forEach(token -> {
+            String prefix = token.getKey() + ":";
+            JsonNode entry = token.getValue();
+            BearerToken bearer = new BearerToken(JsonNodes.asText(entry.path("action"), ""),
+                    JsonNodes.asText(entry.path("conditionKey"), ""), JsonNodes.asText(entry.path("shortTerm"), ""),
+                    JsonNodes.asText(entry.path("longTerm"), ""));
+            if (!bearer.action().startsWith(prefix) || bearer.action().length() == prefix.length()
+                    || !bearer.conditionKey().startsWith(prefix) || bearer.conditionKey().length() == prefix.length()
+                    || bearer.shortTerm().isEmpty() || bearer.longTerm().isEmpty()
+                    || bearer.shortTerm().equals(bearer.longTerm())) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives bearerTokens." + token.getKey() + " " + entry
+                        + ", which names no action and condition key of " + token.getKey()
+                        + " with a value for each kind of key");
+            }
+            found.put(token.getKey(), bearer);
+        });
+        return Map.copyOf(found);
     }
 
     /** What an IAM authentication token needs and carries to connect, keyed by its namespace. */

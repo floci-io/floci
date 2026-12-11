@@ -329,6 +329,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      */
     private static final int MAX_SERVICE_CREDENTIALS_PER_SERVICE = 2;
     /** The unique-ID prefix table gives ACCA for a context-specific credential. */
+    private static final String SERVICE_CREDENTIAL_ID_PREFIX = "ACCA";
     private static final int SERVICE_CREDENTIAL_ID_SUFFIX_LENGTH = 16;
     /**
      * The services whose credential is a long-term API key, an alias and a secret rather than a
@@ -4815,7 +4816,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             credential.setUserName(userName);
             credential.setServiceName(serviceName);
             credential.setServiceSpecificCredentialId(
-                    "ACCA" + randomId(SERVICE_CREDENTIAL_ID_SUFFIX_LENGTH));
+                    SERVICE_CREDENTIAL_ID_PREFIX + randomId(SERVICE_CREDENTIAL_ID_SUFFIX_LENGTH));
             credential.setStatus(CREDENTIAL_STATUS_ACTIVE);
             credential.setCreateDate(clock.instant());
             int version = freeCredentialVersion(
@@ -5958,6 +5959,78 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public record OwnedSecretKey(String secretAccessKey, String accountId) {}
 
     /**
+     * A long-term API key found by its secret: the id of its service-specific credential, which
+     * stands for the key wherever an access key id would ({@link #findApiKey}), and the account
+     * holding it.
+     */
+    public record ApiKey(String credentialId, String accountId) {}
+
+    /**
+     * The long-term API key a caller presents as a bearer token in place of a signature: the
+     * service-specific credential for {@code serviceName} whose secret is {@code secret}, from
+     * whichever account holds it, while it is {@code Active} and not past its expiry
+     * ({@link #reportedStatus}). The API Reference calls the secret the one "that should be used to
+     * authenticate API calls", and the Amazon Bedrock guide says creating such a key associates it
+     * with an IAM user, whose permissions it then has: the key's id resolves to that user in the
+     * account it routes the request to, as {@link #resolveCallerContext(String)} and the other
+     * lookups by access key id read it.
+     */
+    public Optional<ApiKey> findApiKey(String serviceName, String secret) {
+        if (serviceName == null || secret == null || secret.isEmpty()) {
+            return Optional.empty();
+        }
+        byte[] presented = secret.getBytes(StandardCharsets.UTF_8);
+        return AccountAwareStorageBackend.entriesInEveryAccount(serviceCredentials, regionResolver.getAccountId(),
+                        key -> true).stream()
+                .filter(entry -> serviceName.equals(entry.value().getServiceName())
+                        && entry.value().getServiceCredentialSecret() != null
+                        && MessageDigest.isEqual(presented,
+                                entry.value().getServiceCredentialSecret().getBytes(StandardCharsets.UTF_8))
+                        && CREDENTIAL_STATUS_ACTIVE.equals(reportedStatus(entry.value())))
+                .map(entry -> new ApiKey(entry.value().getServiceSpecificCredentialId(), entry.accountId()))
+                .findFirst();
+    }
+
+    /**
+     * Whether {@code accessKeyId} is the id of a long-term API key's credential in this account
+     * rather than an access key id, which {@link #findApiKey} gives a key presented as a bearer
+     * token and a signature never carries: enforcement refuses it from a signature as a key it
+     * does not know.
+     */
+    public boolean isApiKeyId(String accessKeyId) {
+        return apiKeyCredential(accessKeyId).isPresent();
+    }
+
+    /**
+     * The user a long-term key with this id belongs to: an access key's, or a usable long-term API
+     * key's ({@link #findApiKey}), read in this account, which the key routed the request to.
+     */
+    private Optional<String> longTermKeyUser(String accessKeyId) {
+        Optional<AccessKey> key = accessKeys.get(accessKeyId);
+        if (key.isPresent()) {
+            return key.map(AccessKey::getUserName);
+        }
+        return apiKeyCredential(accessKeyId).map(ServiceSpecificCredential::getUserName);
+    }
+
+    /**
+     * The usable long-term API key credential with this id in this account, read in place: one for a service whose
+     * key is presented as a bearer token AWS reads as its user, as the generated {@code bearerTokens} section lists
+     * (Amazon Bedrock's), and no other service's long-term key, which stands for nobody here.
+     */
+    private Optional<ServiceSpecificCredential> apiKeyCredential(String credentialId) {
+        if (credentialId == null || !credentialId.startsWith(SERVICE_CREDENTIAL_ID_PREFIX)) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(serviceCredentials, regionResolver.getAccountId(),
+                        credentialId)
+                .filter(credential -> credential.getServiceCredentialSecret() != null
+                        && IamAuthorizedActions.bearerToken(ServicePrincipals.serviceName(credential.getServiceName()))
+                                .isPresent()
+                        && CREDENTIAL_STATUS_ACTIVE.equals(reportedStatus(credential)));
+    }
+
+    /**
      * The account that owns an access key id, in whatever state the key is, which is the lookup STS
      * GetAccessKeyInfo answers from: "This operation does not indicate the state of the access key.
      * The key might be active, inactive, or deleted." {@link #resolveAccountId} is the other
@@ -6885,10 +6958,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * neither deleted here nor then answered as a key that exists nowhere.
      */
     public CallerContext resolveCallerContext(String accessKeyId, Instant now) {
-        // Check user access keys
-        Optional<AccessKey> akOpt = accessKeys.get(accessKeyId);
-        if (akOpt.isPresent()) {
-            String userName = akOpt.get().getUserName();
+        // Check user access keys, and long-term API keys
+        Optional<String> keyUser = longTermKeyUser(accessKeyId);
+        if (keyUser.isPresent()) {
+            String userName = keyUser.get();
             List<String> identityPolicies = userIdentityPolicies(userName);
             String boundaryDoc = resolveUserBoundaryDocument(userName);
             return new CallerContext(identityPolicies, null, boundaryDoc);
@@ -7349,9 +7422,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             return Optional.empty();
         }
 
-        Optional<AccessKey> akOpt = accessKeys.get(accessKeyId);
-        if (akOpt.isPresent()) {
-            return users.get(akOpt.get().getUserName()).map(IamService::callerForUser);
+        Optional<String> keyUser = longTermKeyUser(accessKeyId);
+        if (keyUser.isPresent()) {
+            return keyUser.flatMap(users::get).map(IamService::callerForUser);
         }
 
         Optional<SessionCredential> sessionOpt = findSessionForCallerContext(accessKeyId);
@@ -8035,9 +8108,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     /** What the IAM user or role behind {@code accessKeyId} holds, or nothing for any other caller. */
     public Optional<HeldPolicies> heldPolicies(String accessKeyId) {
-        Optional<AccessKey> key = accessKeys.get(accessKeyId);
-        if (key.isPresent()) {
-            return users.get(key.get().getUserName()).map(this::heldPolicies);
+        Optional<String> keyUser = longTermKeyUser(accessKeyId);
+        if (keyUser.isPresent()) {
+            return keyUser.flatMap(users::get).map(this::heldPolicies);
         }
         Optional<SessionCredential> session = findSessionForCallerContext(accessKeyId)
                 .filter(found -> found.getDelegatedApproverArn() == null && !isFederatedUserSession(found));

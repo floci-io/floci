@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.auth.BedrockApiKeys;
 import io.floci.aws.services.apigateway.ApiGatewayController;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteController;
 import io.floci.aws.services.bedrockruntime.BedrockRuntimeController;
@@ -1342,16 +1343,98 @@ class IamEnforcementFilterTest {
     }
 
     @Test
-    void aBearerTokenOnAnOperationThatTakesOneIsLeftAlone() {
-        // A Bedrock API key is sent as a bearer token.
-        ContainerRequestContext containerRequest = restRequest("Bearer bedrock-api-key", "bedrock",
-                ServiceProtocol.REST_JSON, BedrockRuntimeController.class, "bedrock:InvokeModel");
-        when(actionRegistry.routeModelOperation("bedrock", containerRequest))
-                .thenReturn(Optional.of(new ModelOperation("bedrock-runtime", "InvokeModel")));
+    void aBearerTokenThatIsNoUsableApiKeyIsRefusedAsAnUnrecognizedClient() {
+        // The account filter reads a usable Bedrock API key as its credential; this one it did not read as any.
+        ContainerRequestContext containerRequest = apiKeyRequest("Bearer bedrock-api-key-not-a-key");
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> response = ArgumentCaptor.captor();
+        verify(containerRequest).abortWith(response.capture());
+        assertEquals(403, response.getValue().getStatus());
+        assertTrue(entityString(response.getValue()).contains("\"__type\":\"UnrecognizedClientException\""),
+                entityString(response.getValue()));
+        verifyNoInteractions(evaluator);
+    }
+
+    /**
+     * A short-term key the account filter read acts as the key that signed it, and needs the action controlling the
+     * use of a key besides its own, with the key's kind: the Bedrock guide's "bedrock:CallWithBearerToken - Controls
+     * the use of an API key through the Amazon Bedrock endpoint".
+     */
+    @Test
+    void anApiKeyIsCheckedForTheActionControllingItsUseWithItsKind() {
+        ContainerRequestContext containerRequest = apiKeyRequest("Bearer bedrock-api-key-c2lnbmVk");
+        when(containerRequest.getProperty(BedrockApiKeys.PROPERTY)).thenReturn(new BedrockApiKeys.ApiKey(
+                "AKIAUSER", null, "AKIAUSER/20261211/us-east-1/bedrock/aws4_request", "000000000000", true));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:InvokeModel"), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:CallWithBearerToken"), any(),
+                any())).thenReturn(IamPolicyEvaluator.Decision.DENY);
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> refusal = ArgumentCaptor.forClass(Response.class);
+        verify(containerRequest).abortWith(refusal.capture());
+        assertEquals(403, refusal.getValue().getStatus());
+        assertTrue(String.valueOf(refusal.getValue().getEntity()).contains("bedrock:CallWithBearerToken"),
+                String.valueOf(refusal.getValue().getEntity()));
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.forClass(Map.class);
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:CallWithBearerToken"),
+                eq("*"), context.capture());
+        assertEquals(List.of("SHORT_TERM"), context.getValue().get("bedrock:BearerTokenType"));
+    }
+
+    @Test
+    void aLongTermApiKeyIsServedAsItsUserWhenAllowedBothActions() {
+        ContainerRequestContext containerRequest = apiKeyRequest("Bearer long-term-secret");
+        when(containerRequest.getProperty(BedrockApiKeys.PROPERTY)).thenReturn(new BedrockApiKeys.ApiKey(
+                "ACCAKEYCREDENTIAL", null, null, "000000000000", false));
+        when(iamService.resolveCallerContext(eq("ACCAKEYCREDENTIAL"), any())).thenReturn(CallerContext.of(List.of()));
+        when(evaluator.evaluateResolvedResourcePolicy(any(), any(), any(), any(), any(), any()))
+                .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
 
         newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
 
         verify(containerRequest, never()).abortWith(any());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, List<String>>> context = ArgumentCaptor.forClass(Map.class);
+        verify(evaluator).evaluateResolvedResourcePolicy(any(), any(), any(), eq("bedrock:CallWithBearerToken"),
+                eq("*"), context.capture());
+        assertEquals(List.of("LONG_TERM"), context.getValue().get("bedrock:BearerTokenType"));
+    }
+
+    @Test
+    void anApiKeysIdInASignatureIsRefusedAsAKeyIamDoesNotHold() {
+        // Only the key itself, sent as a bearer token, stands for its user; its credential id is listable.
+        String auth = "AWS4-HMAC-SHA256 Credential=ACCAKEYCREDENTIAL/20261211/us-east-1/bedrock/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        ContainerRequestContext containerRequest = apiKeyRequest(auth);
+        when(accountResolver.extractAccessKeyId(auth)).thenReturn("ACCAKEYCREDENTIAL");
+        when(iamService.isApiKeyId("ACCAKEYCREDENTIAL")).thenReturn(true);
+        when(iamService.resolveCallerContext(eq("ACCAKEYCREDENTIAL"), any())).thenReturn(CallerContext.of(List.of()));
+
+        newFilter(resourceInfo(BedrockRuntimeController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> response = ArgumentCaptor.captor();
+        verify(containerRequest).abortWith(response.capture());
+        assertEquals(403, response.getValue().getStatus());
+        assertTrue(entityString(response.getValue()).contains("UnrecognizedClientException"),
+                entityString(response.getValue()));
+    }
+
+    /** A request to Bedrock Runtime's InvokeModel, which takes a Bedrock API key as its bearer token. */
+    private ContainerRequestContext apiKeyRequest(String authorization) {
+        ContainerRequestContext containerRequest = restRequest(authorization, "bedrock", ServiceProtocol.REST_JSON,
+                BedrockRuntimeController.class, "bedrock:InvokeModel");
+        when(actionRegistry.routeModelOperation("bedrock", containerRequest))
+                .thenReturn(Optional.of(new ModelOperation("bedrock-runtime", "InvokeModel")));
+        requestContext.setAccountId("000000000000");
+        requestContext.setRegion("us-east-1");
+        requestContext.setPartition("aws");
+        when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
+        return containerRequest;
     }
 
     @Test
