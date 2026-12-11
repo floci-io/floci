@@ -14,7 +14,6 @@ import io.floci.aws.services.cloudformation.provisioners.CloudFormationResourceR
 import io.floci.aws.services.cloudformation.provisioners.CodePipelineCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.EcsCapacityCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.LambdaAddressingCfnProvisioner;
-import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.cloudformation.provisioners.S3CfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SecretTargetAttachmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.SqsCfnProvisioner;
@@ -29,7 +28,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -37,7 +35,6 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -420,54 +417,17 @@ class CloudFormationServiceRollbackTest {
 
             Stack stack = realService.describeStacks("queue-policy-create-rollback", REGION, ACCOUNT).getFirst();
             assertEquals("ROLLBACK_COMPLETE", stack.getStatus());
+            // The rollback must reach the policy resource itself, not only the queue it wrote to first.
+            StackResource policyResource = realService.describeStackResources("queue-policy-create-rollback", REGION)
+                    .stream()
+                    .filter(resource -> "Policy".equals(resource.getLogicalId()))
+                    .findFirst()
+                    .orElseThrow();
+            assertEquals("DELETE_COMPLETE", policyResource.getStatus());
             verify(sqs).setQueueAttributes(queueA, Map.of("Policy", ""), REGION);
         } finally {
             realService.stop();
         }
-    }
-
-    @Test
-    void createRollback_clearsQueuePoliciesFromAFailedQueuePolicyCreate() {
-        String queueA = "http://localhost:4566/000000000000/queue-a";
-        String queueB = "http://localhost:4566/000000000000/queue-b";
-        String policy = "{\"Version\":\"2012-10-17\"}";
-        SqsService sqs = mock(SqsService.class);
-        doThrow(new AwsException("InternalFailure", "injected failure", 500))
-                .when(sqs).setQueueAttributes(queueB, Map.of("Policy", policy), REGION);
-
-        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolveStringList(any())).thenReturn(List.of(queueA, queueB));
-        when(engine.resolveJsonAttribute(any())).thenReturn(policy);
-        SqsCfnProvisioner sqsProvisioner = new SqsCfnProvisioner(sqs);
-        StackResource policyResource = new StackResource();
-        policyResource.setLogicalId("QueuePolicy");
-        policyResource.setResourceType("AWS::SQS::QueuePolicy");
-        policyResource.setAttributes(new HashMap<>());
-        ObjectNode props = JacksonConfig.jsonMapper().createObjectNode();
-        props.putArray("Queues").add(queueA).add(queueB);
-        props.putObject("PolicyDocument").put("Version", "2012-10-17");
-
-        assertThrows(AwsException.class, () -> sqsProvisioner.provision(policyResource, props,
-                new ProvisionContext(engine, REGION, ACCOUNT, "rollback-queue-policy")));
-        policyResource.setStatus("CREATE_FAILED");
-        policyResource.setStatusReason("injected failure");
-
-        CfnResourceDispatcher dispatcher = CfnProvisionerFixture.builder()
-                .provisioners(sqsProvisioner)
-                .build();
-        CloudFormationService realService = CloudFormationServiceFixture.create(dispatcher);
-        Stack stack = new Stack();
-        stack.setStackName("rollback-queue-policy");
-        stack.setStackId("stack-id");
-        stack.setRegion(REGION);
-        stack.getResources().put(policyResource.getLogicalId(), policyResource);
-
-        realService.rollbackFailedExecution(stack, REGION, true, policyResource, null,
-                Set.of(policyResource.getLogicalId()), null);
-
-        assertEquals("ROLLBACK_COMPLETE", stack.getStatus());
-        assertEquals("DELETE_COMPLETE", policyResource.getStatus());
-        verify(sqs).setQueueAttributes(queueA, Map.of("Policy", ""), REGION);
     }
 
     @Test
