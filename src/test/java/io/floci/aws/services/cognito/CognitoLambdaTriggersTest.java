@@ -46,6 +46,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -64,6 +65,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -819,7 +821,7 @@ class CognitoLambdaTriggersTest {
                 any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenAnswer(invocation -> {
                     triggerEntered.countDown();
-                    assertTrue(releaseTrigger.await(5, TimeUnit.SECONDS));
+                    assertTrue(releaseTrigger.await(10, TimeUnit.SECONDS));
                     return ok(Map.of());
                 });
 
@@ -829,7 +831,18 @@ class CognitoLambdaTriggersTest {
                     "provider-subject", "https://issuer.example.test", Map.of("email", "alice@example.test"));
             Future<CognitoUser> first = executor.submit(signIn);
             assertTrue(triggerEntered.await(5, TimeUnit.SECONDS));
-            Future<CognitoUser> second = executor.submit(signIn);
+            AtomicReference<Thread> secondThread = new AtomicReference<>();
+            CountDownLatch secondStarted = new CountDownLatch(1);
+            Future<CognitoUser> second = executor.submit(() -> {
+                secondThread.set(Thread.currentThread());
+                secondStarted.countDown();
+                return signIn.call();
+            });
+            assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
+            await().atMost(Duration.ofSeconds(5)).until(() -> Arrays.stream(secondThread.get().getStackTrace())
+                    .anyMatch(frame -> frame.getClassName().equals("java.util.concurrent.CompletableFuture")
+                            && frame.getMethodName().equals("join")));
+            assertFalse(first.isDone(), "the first sign-in must still be in its trigger");
             releaseTrigger.countDown();
 
             assertEquals(first.get(5, TimeUnit.SECONDS).getUsername(), second.get(5, TimeUnit.SECONDS).getUsername());
