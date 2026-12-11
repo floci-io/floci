@@ -42,9 +42,9 @@ class EksAutoModeSubnetsTest {
         when(ec2.describeRouteTables(ACCOUNT, REGION, List.of(), Map.of("vpc-id", List.of(VPC))))
                 .thenReturn(List.of(main, privateTableA, privateTableB));
 
-        assertEquals(List.of("subnet-public-a", "subnet-public-b"),
+        assertEquals(List.of("subnet-public-a", "subnet-private-b"),
                 EksAutoModeSubnets.forScheme(ec2, cluster, REGION, "internet-facing"));
-        assertEquals(List.of("subnet-private-a", "subnet-private-b"),
+        assertEquals(List.of("subnet-private-a"),
                 EksAutoModeSubnets.forScheme(ec2, cluster, REGION, "internal"));
     }
 
@@ -77,6 +77,21 @@ class EksAutoModeSubnetsTest {
                 .thenReturn(List.of(table("subnet-private", false)));
 
         assertEquals(List.of("subnet-private"), EksAutoModeSubnets.forScheme(ec2, cluster, REGION, "internal"));
+    }
+
+    @Test
+    void routeTableLookupIgnoresAssociationsFromAnotherVpc() {
+        Ec2Service ec2 = mock(Ec2Service.class);
+        List<String> ids = List.of("subnet-public");
+        Cluster cluster = cluster(ids);
+        when(ec2.subnetMetadata(REGION, ids)).thenReturn(List.of(subnet("subnet-public", "us-east-1a")));
+        RouteTable otherVpc = table("subnet-public", false);
+        otherVpc.setVpcId("vpc-other");
+        RouteTable main = table(null, true, new Route("0.0.0.0/0", "igw-public", "CreateRoute"));
+        when(ec2.describeRouteTables(ACCOUNT, REGION, List.of(), Map.of("vpc-id", List.of(VPC))))
+                .thenReturn(List.of(otherVpc, main));
+
+        assertEquals(ids, EksAutoModeSubnets.forScheme(ec2, cluster, REGION, "internet-facing"));
     }
 
     private static Cluster cluster(List<String> subnetIds) {

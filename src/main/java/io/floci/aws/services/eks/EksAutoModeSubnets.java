@@ -3,8 +3,8 @@ package io.floci.aws.services.eks;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.RouteTable;
-import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.eks.model.Cluster;
 
 import java.util.ArrayList;
@@ -60,19 +60,12 @@ final class EksAutoModeSubnets {
         }
         List<RouteTable> tables = ec2.describeRouteTables(accountId, region, List.of(),
                 Map.of("vpc-id", List.of(vpcId)));
-        RouteTable main = tables.stream().filter(table -> vpcId.equals(table.getVpcId())
-                && table.getAssociations() != null
-                && table.getAssociations().stream().anyMatch(RouteTableAssociation::isMain)).findFirst().orElse(null);
+        List<RouteTable> vpcTables = tables.stream().filter(table -> vpcId.equals(table.getVpcId())).toList();
         Map<String, RouteTable> bySubnet = new HashMap<>();
         for (String id : candidates) {
-            RouteTable explicit = tables.stream().filter(table -> vpcId.equals(table.getVpcId())
-                    && table.getAssociations() != null && table.getAssociations().stream()
-                            .anyMatch(association -> !association.isMain() && id.equals(association.getSubnetId())))
-                    .findFirst().orElse(null);
-            if (explicit != null) {
-                bySubnet.put(id, explicit);
-            } else if (main != null) {
-                bySubnet.put(id, main);
+            List<RouteTable> applicable = VpcRoutes.applicableTables(vpcId, List.of(id), vpcTables);
+            if (!applicable.isEmpty()) {
+                bySubnet.put(id, applicable.getFirst());
             }
         }
         return bySubnet;
@@ -83,7 +76,7 @@ final class EksAutoModeSubnets {
             return false;
         }
         boolean publicSubnet = table.getRoutes().stream().anyMatch(route -> route.getGatewayId() != null
-                && route.getGatewayId().startsWith("igw-") && "active".equalsIgnoreCase(route.getState()));
+                && route.getGatewayId().startsWith("igw-"));
         return publicSubnet == "internet-facing".equals(scheme);
     }
 

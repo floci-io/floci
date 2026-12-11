@@ -620,7 +620,7 @@ While a cluster has the load balancing capability on (`kubernetesNetworkConfig.e
 Service of type `LoadBalancer` whose `loadBalancerClass` is `eks.amazonaws.com/nlb` gets a Network Load Balancer in
 one cluster subnet per Availability Zone. Role tags take precedence: `kubernetes.io/role/elb` selects public subnets
 and `kubernetes.io/role/internal-elb` selects private subnets (tag value `1` or empty). If no cluster subnet has the
-role tag for the load balancer's scheme, selection falls back to its route table: an active route to an internet gateway
+role tag for the load balancer's scheme, selection falls back to its route table: a route to an internet gateway
 makes the subnet public; subnets with an applicable table and no such route are private. A subnet uses its explicitly
 associated route table or the VPC main table.
 The [AWS guide](https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html) describes role tags.
