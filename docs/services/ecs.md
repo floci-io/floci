@@ -911,9 +911,12 @@ their name.
 `DeleteCapacityProvider` refuses the reserved `FARGATE` and `FARGATE_SPOT` providers, one that is
 still attached to a cluster (detach it with `PutClusterCapacityProviders`, or delete the cluster,
 first), and one still named in an active service's capacity provider strategy, which AWS requires
-to be removed with `UpdateService` before the provider goes. A deleted provider is reported with
-`updateStatus: DELETE_IN_PROGRESS` and an unchanged `status`, because `DELETE_IN_PROGRESS` is not
-one of the four values `CapacityProviderStatus` takes.
+to be removed with `UpdateService` before the provider goes. The delete response reports
+`DEPROVISIONING` in `status` and `DELETE_IN_PROGRESS` in `updateStatus`. After deletion, describing the provider
+by name or ARN returns its original ARN with `status` set to `INACTIVE` and `updateStatus` set to
+`DELETE_COMPLETE`.
+Floci retains that record and its tags until the name is reused or state is reset. Resource-tag
+conditions still apply to the explicit describe. An unfiltered describe lists live providers.
 
 ### Service Deployments & Revisions
 

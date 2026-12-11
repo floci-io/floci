@@ -99,14 +99,26 @@ class EcsCapacityProviderRegionIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            .body("capacityProvider.capacityProviderArn", equalTo(homeArn));
+            .body("capacityProvider.capacityProviderArn", equalTo(homeArn))
+            .body("capacityProvider.updateStatus", equalTo("DELETE_IN_PROGRESS"));
+        ecs(HOME, "DescribeCapacityProviders")
+            .body("{\"capacityProviders\": [\"" + homeArn + "\"]}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("failures", empty())
+            .body("capacityProviders.capacityProviderArn", contains(homeArn))
+            .body("capacityProviders.status", contains("INACTIVE"))
+            .body("capacityProviders.updateStatus", contains("DELETE_COMPLETE"));
         ecs(OTHER, "DescribeCapacityProviders")
             .body("{\"capacityProviders\": [\"" + name + "\"]}")
         .when()
             .post("/")
         .then()
             .statusCode(200)
-            .body("capacityProviders.capacityProviderArn", contains(otherArn));
+            .body("capacityProviders.capacityProviderArn", contains(otherArn))
+            .body("capacityProviders.status", contains("ACTIVE"));
         ecs(OTHER, "DeleteCapacityProvider")
             .body("{\"capacityProvider\": \"" + otherArn + "\"}")
         .when()
