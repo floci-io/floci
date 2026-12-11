@@ -6,7 +6,6 @@ import io.quarkus.arc.InstanceHandle;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
 
-import java.util.HexFormat;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -19,7 +18,9 @@ import java.util.concurrent.ThreadLocalRandom;
 public final class AwsRequestIds {
 
     private static final String KEY = AwsRequestIds.class.getName();
-    private static final HexFormat UPPER_HEX = HexFormat.of().withUpperCase();
+    // The characters of the S3 request IDs AWS answers with: digits and uppercase letters but I, L, O and U.
+    private static final String S3_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    private static final int S3_LENGTH = 16;
 
     private AwsRequestIds() {
     }
@@ -29,7 +30,7 @@ public final class AwsRequestIds {
         return held(currentRequest(), false);
     }
 
-    /** The request's ID, 16 uppercase hexadecimal digits when this mints it, the shape S3 answers with. */
+    /** The request's ID, 16 uppercase letters and digits when this mints it, the shape S3 answers with. */
     public static String s3() {
         return held(currentRequest(), true);
     }
@@ -55,7 +56,11 @@ public final class AwsRequestIds {
     private static String mint(boolean s3) {
         ThreadLocalRandom random = ThreadLocalRandom.current();
         if (s3) {
-            return UPPER_HEX.toHexDigits(random.nextLong());
+            char[] id = new char[S3_LENGTH];
+            for (int i = 0; i < S3_LENGTH; i++) {
+                id[i] = S3_ALPHABET.charAt(random.nextInt(S3_ALPHABET.length()));
+            }
+            return new String(id);
         }
         long high = (random.nextLong() & 0xFFFFFFFFFFFF0FFFL) | 0x0000000000004000L;
         long low = (random.nextLong() & 0x3FFFFFFFFFFFFFFFL) | 0x8000000000000000L;
