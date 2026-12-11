@@ -2,6 +2,7 @@ package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.PartitionCleanup;
 import io.restassured.http.ContentType;
 import io.restassured.path.xml.XmlPath;
 import io.restassured.specification.RequestSpecification;
@@ -14,6 +15,7 @@ import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutorService;
@@ -211,6 +213,18 @@ public final class WebSocketTestSupport {
                 .when().post("/")
                 .then().statusCode(200)
                 .extract().xmlPath();
+    }
+
+    /**
+     * Creates, as {@code account} on the emulator at {@code port}, a role {@code service} may assume, with
+     * {@code policy} inline, deleted after the test by {@code cleanup}.
+     */
+    public static String createRole(PartitionCleanup cleanup, int port, String account, String service,
+                                    String policy) {
+        return EnforcementFixtures.createRole(cleanup, port, account, "/",
+                "integration-" + UUID.randomUUID().toString().substring(0, 8), """
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                          "Principal":{"Service":"%s"},"Action":"sts:AssumeRole"}]}""".formatted(service), policy);
     }
 
     /** A role policy document with a single statement allowing {@code action} on {@code resource}. */

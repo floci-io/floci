@@ -335,7 +335,8 @@ public class WebSocketIntegrationInvoker {
     /**
      * The route's execute-api ARN, which names the API, the stage and the route. A policy of an integrated
      * resource matches it as {@code aws:SourceArn}, and it is built in the Region the call is authorized in,
-     * which for a Lambda integration is the function's when its reference names one.
+     * which for a Lambda integration is the function's when its reference names one, and in that Region's partition
+     * as the deployment resolves it ({@link RegionResolver#partitionForRegion}), as the checked resources are.
      */
     private String routeSourceArn(String eventJson, String region, String routeKey) {
         JsonNode context;
@@ -344,9 +345,9 @@ public class WebSocketIntegrationInvoker {
         } catch (JacksonException e) {
             throw new IllegalStateException("The route event is not JSON", e);
         }
-        return AwsArnUtils.Arn.of("execute-api", region, regionResolver.getAccountId(),
+        return regionResolver.buildArn("execute-api", region, regionResolver.getAccountId(),
                 JsonNodes.asText(context.path("apiId")) + "/" + JsonNodes.asText(context.path("stage"))
-                        + "/" + routeKey).toString();
+                        + "/" + routeKey);
     }
 
     /**

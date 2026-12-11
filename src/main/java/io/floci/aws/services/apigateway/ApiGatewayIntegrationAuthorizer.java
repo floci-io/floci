@@ -2,14 +2,11 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
-import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -38,23 +35,18 @@ public class ApiGatewayIntegrationAuthorizer {
     private final ServiceCallAuthorizer serviceCalls;
     private final ServiceRoleAuthorizer serviceRoles;
     private final RoleResourceAccessAuthorizer roleAccess;
-    private final ResourceArnBuilder resourceArns;
-    private final IamConditionContextResolver conditionContext;
     private final ResolvedServiceCatalog catalog;
     private final RegionResolver regionResolver;
 
     @Inject
     public ApiGatewayIntegrationAuthorizer(EmulatorConfig config, ServiceCallAuthorizer serviceCalls,
                                            ServiceRoleAuthorizer serviceRoles,
-                                           RoleResourceAccessAuthorizer roleAccess, ResourceArnBuilder resourceArns,
-                                           IamConditionContextResolver conditionContext,
-                                           ResolvedServiceCatalog catalog, RegionResolver regionResolver) {
+                                           RoleResourceAccessAuthorizer roleAccess, ResolvedServiceCatalog catalog,
+                                           RegionResolver regionResolver) {
         this.config = config;
         this.serviceCalls = serviceCalls;
         this.serviceRoles = serviceRoles;
         this.roleAccess = roleAccess;
-        this.resourceArns = resourceArns;
-        this.conditionContext = conditionContext;
         this.catalog = catalog;
         this.regionResolver = regionResolver;
     }
@@ -110,11 +102,10 @@ public class ApiGatewayIntegrationAuthorizer {
      * integration URI names it, on a request that carries no caller identity
      * ({@link #mayCallWithoutCallerIdentity}), or nothing when it may. The action is the service's IAM namespace's
      * ({@code cloudwatch} for the {@code monitoring} endpoint), and the checks are the ones the same request made
-     * directly needs ({@link ResourceArnBuilder#requestChecks}). An integration with a role calls as the role
-     * ({@link RoleResourceAccessAuthorizer#requestRefusal}). One without, and one naming the caller-passthrough value,
-     * is decided by each target's resource policy, with the condition keys its resource gives a direct request
-     * ({@link IamConditionContextResolver#withResourceContext}). An operation the IAM tables do not read is refused,
-     * since nothing says what it acts on.
+     * directly needs, each with the condition keys its resource gives a direct request
+     * ({@link RoleResourceAccessAuthorizer#requestRefusalAs}). An integration with a role calls as the role. One
+     * without, and one naming the caller-passthrough value, is decided by each target's resource policy. An
+     * operation the IAM tables do not read is refused, since nothing says what it acts on.
      */
     public Optional<String> serviceRequestRefusal(String credentials, String service, String action,
                                                   JsonNode request, String region, String sourceArn,
@@ -146,20 +137,10 @@ public class ApiGatewayIntegrationAuthorizer {
 
     private Optional<String> resourcePolicyRefusal(String operation, JsonNode request, String partition,
                                                    String region, String sourceArn, String accountId) {
-        List<RequestChecks.Check> checks = resourceArns.requestChecks(operation, request, partition, region,
-                accountId);
-        if (checks.isEmpty()) {
-            return Optional.of("the generated IAM tables read no " + operation + " request");
-        }
-        for (RequestChecks.Check check : checks) {
-            Map<String, List<String>> context = conditionContext.withResourceContext(check.context(), check.action(),
-                    check.resource());
-            if (serviceCalls.authorize(SERVICE, check.action(), check.resource(), sourceArn, accountId, context)
-                    != Decision.ALLOW) {
-                return Optional.of("no resource policy allows " + check.action() + " on " + check.resource());
-            }
-        }
-        return Optional.empty();
+        return roleAccess.requestRefusalAs(operation, request, partition, region, accountId, (check, context) ->
+                serviceCalls.authorize(SERVICE, check.action(), check.resource(), sourceArn, accountId, context)
+                        == Decision.ALLOW ? Optional.empty()
+                        : Optional.of("no resource policy allows " + check.action() + " on " + check.resource()));
     }
 
     /** Whether the credentials are {@code arn:<partition>:iam::*:user/*}, the caller's identity and not a role. */

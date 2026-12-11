@@ -319,10 +319,7 @@ class WebSocketAwsServicePermissionIntegrationTest {
 
     /** Creates a role {@code service} may assume, with {@code policy} inline, deleted after the test. */
     private String createRole(String service, String policy) {
-        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
-                "integration-" + UUID.randomUUID().toString().substring(0, 8), """
-                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                          "Principal":{"Service":"%s"},"Action":"sts:AssumeRole"}]}""".formatted(service), policy);
+        return WebSocketTestSupport.createRole(cleanup, baseUri.getPort(), ACCOUNT, service, policy);
     }
 
     private static String statement(String action, String resource) {
