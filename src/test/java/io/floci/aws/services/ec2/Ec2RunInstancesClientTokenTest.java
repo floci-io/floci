@@ -1,18 +1,15 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.StartGate;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 
+import static io.floci.aws.testing.Ec2QueryHandlerFixtures.assertError;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.ok;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.queryHandler;
 import static io.floci.aws.testing.Ec2QueryHandlerFixtures.send;
@@ -31,6 +28,8 @@ class Ec2RunInstancesClientTokenTest {
     private static final String TOKEN = "9d1c7f0e-3b2a-4c5d-8e6f-7a8b9c0d1e2f";
     private static final String AMI = "ami-0abcdef1234567890";
     private static final String OTHER_AMI = "ami-0fedcba9876543210";
+    private static final String MISMATCH =
+            "Arguments on this idempotent request are inconsistent with arguments used in previous request(s).";
 
     private final Ec2QueryHandler handler = queryHandler(mockModeService());
 
@@ -119,28 +118,14 @@ class Ec2RunInstancesClientTokenTest {
     /** Launches that race with one token are held apart by the token's lock, so one reservation is made. */
     @Test
     void concurrentLaunchesWithOneTokenLaunchOnce() throws Exception {
-        ExecutorService pool = Executors.newFixedThreadPool(8);
-        try {
-            for (int round = 0; round < 30; round++) {
-                Ec2QueryHandler racing = queryHandler(mockModeService());
-                CountDownLatch go = new CountDownLatch(1);
-                List<Future<String>> reservations = new ArrayList<>();
-                for (int i = 0; i < 8; i++) {
-                    reservations.add(pool.submit(() -> {
-                        go.await();
-                        return reservationId(ok(racing, "RunInstances", launch(TOKEN, AMI, "t3.micro", "1")));
-                    }));
-                }
-                go.countDown();
-                Set<String> distinct = ConcurrentHashMap.newKeySet();
-                for (Future<String> reservation : reservations) {
-                    distinct.add(reservation.get());
-                }
-                assertEquals(1, distinct.size(), "round " + round + ": " + distinct);
-                assertEquals(1, instanceIds(ok(racing, "DescribeInstances")).size(), "round " + round);
-            }
-        } finally {
-            pool.shutdownNow();
+        for (int round = 0; round < 30; round++) {
+            Ec2QueryHandler racing = queryHandler(mockModeService());
+            StartGate.Results<String> launches = StartGate.runConcurrently(8,
+                    i -> reservationId(ok(racing, "RunInstances", launch(TOKEN, AMI, "t3.micro", "1"))));
+
+            assertEquals(List.of(), launches.errors(), "round " + round);
+            assertEquals(1, Set.copyOf(launches.values()).size(), "round " + round + ": " + launches.values());
+            assertEquals(1, instanceIds(ok(racing, "DescribeInstances")).size(), "round " + round);
         }
     }
 
@@ -204,13 +189,11 @@ class Ec2RunInstancesClientTokenTest {
         return XmlParser.extractAll(body, "instanceId").stream().distinct().sorted().toList();
     }
 
-    private static String reservationId(String body) {
-        return XmlParser.extractFirst(body, "reservationId", null);
+    private static void assertMismatch(Response response) {
+        assertError(response, "IdempotentParameterMismatch", MISMATCH);
     }
 
-    private static void assertMismatch(Response response) {
-        String body = String.valueOf(response.getEntity());
-        assertEquals(400, response.getStatus(), body);
-        assertEquals("IdempotentParameterMismatch", XmlParser.extractFirst(body, "Code", null), body);
+    private static String reservationId(String body) {
+        return XmlParser.extractFirst(body, "reservationId", null);
     }
 }
