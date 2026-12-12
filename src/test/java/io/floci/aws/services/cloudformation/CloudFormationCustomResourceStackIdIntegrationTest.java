@@ -2,9 +2,12 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.testing.CfnRequests;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.xml.XmlPath;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,7 +19,6 @@ import java.util.Map;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Every request CloudFormation sends a custom resource carries the {@code StackId} of the stack that
@@ -50,21 +52,20 @@ class CloudFormationCustomResourceStackIdIntegrationTest {
     }
 
     @Test
-    void customResourceRequestsCarryTheStacksOwnStackId() throws InterruptedException {
+    void customResourceRequestsCarryTheStacksOwnStackId() {
         String stackName = "cr-stack-id-" + Long.toString(System.nanoTime(), 36);
 
         String stackId = createStack(stackName, probeTemplate("1"));
-        String created = awaitStackStatus(stackId, "CREATE_COMPLETE");
-        assertEquals(stackId, XmlParser.extractFirst(created, "StackId", null));
-        assertEquals(stackId, outputValue(created, "RefStackId"));
-        assertEquals(stackId, outputValue(created, "EventStackId"));
+        XmlPath created = awaitStackStatus(stackId, "CREATE_COMPLETE");
+        assertEquals(stackId, created.getString("DescribeStacksResponse.DescribeStacksResult.Stacks.member.StackId"));
+        assertEquals(stackId, CfnRequests.output(created, "RefStackId"));
+        assertEquals(stackId, CfnRequests.output(created, "EventStackId"));
 
         updateStack(stackName, probeTemplate("2"));
-        String updated = awaitStackStatus(stackId, "UPDATE_COMPLETE");
-        assertEquals(stackId, outputValue(updated, "EventStackId"));
+        XmlPath updated = awaitStackStatus(stackId, "UPDATE_COMPLETE");
+        assertEquals(stackId, CfnRequests.output(updated, "EventStackId"));
 
-        deleteStack(stackName);
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, null);
 
         assertEquals(List.of("Create", "Update", "Delete"),
                 probe.events().stream().map(e -> e.get("RequestType").asString()).toList());
@@ -77,7 +78,7 @@ class CloudFormationCustomResourceStackIdIntegrationTest {
     }
 
     @Test
-    void customResourceInANestedStackGetsTheNestedStacksStackId() throws InterruptedException {
+    void customResourceInANestedStackGetsTheNestedStacksStackId() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cr-stack-id-templates-" + suffix;
         String childKey = "child-" + suffix + ".json";
@@ -99,16 +100,23 @@ class CloudFormationCustomResourceStackIdIntegrationTest {
                   }
                 }
                 """.formatted(bucket, childKey);
-        String parentStackId = createStack("cr-nested-stack-id-" + suffix, parentTemplate);
-        String parent = awaitStackStatus(parentStackId, "CREATE_COMPLETE");
+        String parentName = "cr-nested-stack-id-" + suffix;
+        String parentStackId = createStack(parentName, parentTemplate);
+        XmlPath parent = awaitStackStatus(parentStackId, "CREATE_COMPLETE");
 
-        String childStackId = outputValue(parent, "ChildStackId");
+        String childStackId = CfnRequests.output(parent, "ChildStackId");
         assertNotEquals(parentStackId, childStackId);
-        assertEquals(childStackId, outputValue(parent, "ChildEventStackId"));
-        String child = awaitStackStatus(childStackId, "CREATE_COMPLETE");
-        assertEquals(childStackId, outputValue(child, "RefStackId"));
+        assertEquals(childStackId, CfnRequests.output(parent, "ChildEventStackId"));
+        XmlPath child = awaitStackStatus(childStackId, "CREATE_COMPLETE");
+        assertEquals(childStackId, CfnRequests.output(child, "RefStackId"));
         assertEquals(1, probe.events().size());
         assertEquals(childStackId, probe.events().get(0).get("StackId").asString());
+
+        CfnStackWaits.deleteStackAndVerifyStatus(parentName, parentStackId, null);
+        CfnStackWaits.awaitStatus(childStackId, "DELETE_COMPLETE");
+        assertEquals(List.of("Create", "Delete"),
+                probe.events().stream().map(event -> event.get("RequestType").asString()).toList());
+        assertEquals(childStackId, probe.events().get(1).get("StackId").asString());
     }
 
     private static String probeTemplate(String revision) {
@@ -141,23 +149,9 @@ class CloudFormationCustomResourceStackIdIntegrationTest {
         cfn(Map.of("Action", "UpdateStack", "StackName", stackName, "TemplateBody", template));
     }
 
-    private static void deleteStack(String stackName) {
-        cfn(Map.of("Action", "DeleteStack", "StackName", stackName));
-    }
-
-    /** Polls DescribeStacks by stack id, which also answers for a deleted stack, and returns its XML. */
-    private static String awaitStackStatus(String stackId, String status) throws InterruptedException {
-        String xml = "";
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            xml = cfn(Map.of("Action", "DescribeStacks", "StackName", stackId));
-            if (xml.contains("<StackStatus>" + status + "</StackStatus>")) {
-                return xml;
-            }
-            Thread.sleep(50);
-        }
-        fail("stack " + stackId + " never reached " + status + ": " + xml);
-        return xml;
+    private static XmlPath awaitStackStatus(String stackId, String status) {
+        CfnStackWaits.awaitStatus(stackId, status);
+        return CfnRequests.describe(stackId, null);
     }
 
     private static String cfn(Map<String, String> params) {
@@ -169,9 +163,5 @@ class CloudFormationCustomResourceStackIdIntegrationTest {
         .then()
                 .statusCode(200)
                 .extract().asString();
-    }
-
-    private static String outputValue(String xml, String key) {
-        return XmlParser.extractPairs(xml, "Outputs", "OutputKey", "OutputValue").get(key);
     }
 }
