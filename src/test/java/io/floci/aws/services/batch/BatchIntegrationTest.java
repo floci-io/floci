@@ -1,11 +1,15 @@
 package io.floci.aws.services.batch;
 
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -17,6 +21,9 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class BatchIntegrationTest {
@@ -495,6 +502,52 @@ class BatchIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ClientException"));
+    }
+
+    @Test
+    void listJobsInvalidMaxResultsCarriesBatchErrorEnvelopeAndRequestId() {
+        String suffix = uniqueSuffix();
+        String queueArn = createQueue("batch-error-envelope-queue-" + suffix,
+                createComputeEnvironment("batch-error-envelope-ce-" + suffix));
+        List<Executable> checks = new ArrayList<>();
+
+        for (String selector : List.of("jobQueue", "arrayJobId", "multiNodeJobId")) {
+            String value = "jobQueue".equals(selector) ? queueArn : "missing-job";
+            for (long maxResults : List.of(0L, -1L, -2147483649L, 4294967297L)) {
+                checks.add(() -> {
+                    Response response = givenJson("{\"%s\":\"%s\",\"maxResults\":%d}"
+                            .formatted(selector, value, maxResults))
+                    .when()
+                        .post("/v1/listjobs");
+                    response.then().statusCode(400)
+                            .body("__type", equalTo("ClientException"));
+                    String requestId = response.header("x-amzn-RequestId");
+                    String message = response.jsonPath().getString("message");
+                    String prefix = "Error executing request, Exception : ";
+                    String suffixText = ", RequestId: " + requestId;
+                    assertTrue(requestId != null && !requestId.isBlank());
+                    assertEquals(requestId, response.header("x-amz-request-id"));
+                    assertTrue(message.startsWith(prefix), message);
+                    assertTrue(message.endsWith(suffixText), message);
+                    assertTrue(message.length() > prefix.length() + suffixText.length(), message);
+                });
+            }
+        }
+        assertAll(checks);
+    }
+
+    @Test
+    void listJobsMissingSelectorUsesBatchQueueReason() {
+        Response response = givenJson("{}")
+        .when()
+            .post("/v1/listjobs");
+        response.then().statusCode(400)
+                .body("__type", equalTo("ClientException"));
+        String requestId = response.header("x-amzn-RequestId");
+        assertTrue(requestId != null && !requestId.isBlank());
+        assertEquals(requestId, response.header("x-amz-request-id"));
+        assertEquals("Error executing request, Exception : Job queue name is required., RequestId: " + requestId,
+                response.jsonPath().getString("message"));
     }
 
     @Test

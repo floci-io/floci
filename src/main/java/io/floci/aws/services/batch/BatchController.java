@@ -18,6 +18,8 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.UUID;
+
 @Path("/")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.WILDCARD)
@@ -144,8 +146,16 @@ public class BatchController {
     @POST
     @Path("/v1/listjobs")
     public Response listJobs(@Context HttpHeaders headers, String body) {
-        return handle(headers, body, (request, region) ->
-                Response.ok(service.listJobs(request)).build());
+        return handle(headers, body, (request, region) -> {
+            try {
+                return Response.ok(service.listJobs(request)).build();
+            } catch (AwsException e) {
+                if (!"ClientException".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                return listJobsError(e.getHttpStatus(), e.getErrorCode(), e.getMessage());
+            }
+        });
     }
 
     private Response handle(HttpHeaders headers, String body, Handler handler) {
@@ -169,6 +179,17 @@ public class BatchController {
                 .type(MediaType.APPLICATION_JSON)
                 .header("X-Amzn-Errortype", code)
                 .entity(new AwsErrorResponse(code, message))
+                .build();
+    }
+
+    private static Response listJobsError(int status, String code, String reason) {
+        String requestId = UUID.randomUUID().toString();
+        return Response.status(status)
+                .type(MediaType.APPLICATION_JSON)
+                .header("X-Amzn-Errortype", code)
+                .header("x-amzn-RequestId", requestId)
+                .entity(new AwsErrorResponse(code,
+                        "Error executing request, Exception : %s, RequestId: %s".formatted(reason, requestId)))
                 .build();
     }
 

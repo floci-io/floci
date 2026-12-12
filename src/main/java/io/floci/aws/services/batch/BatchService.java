@@ -911,6 +911,9 @@ public class BatchService {
         String multiNodeJobId = textOrNull(request, "multiNodeJobId");
         int selectorCount = (jobQueueRef != null ? 1 : 0) + (arrayJobId != null ? 1 : 0)
                 + (multiNodeJobId != null ? 1 : 0);
+        if (selectorCount == 0) {
+            throw client("Job queue name is required.");
+        }
         if (selectorCount != 1) {
             throw client("Exactly one of jobQueue, arrayJobId, or multiNodeJobId is required");
         }
