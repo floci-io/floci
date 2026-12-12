@@ -104,6 +104,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     static final String RECURSIVE_LOOP_ALLOW = "Allow";
     public static final String DEFAULT_RECURSIVE_LOOP = "Terminate";
     private static final List<String> RECURSIVE_LOOP_VALUES = List.of(RECURSIVE_LOOP_ALLOW, DEFAULT_RECURSIVE_LOOP);
+    public static final String DEFAULT_UPDATE_RUNTIME_ON = "Auto";
+    static final String UPDATE_RUNTIME_ON_MANUAL = "Manual";
+    private static final List<String> UPDATE_RUNTIME_ON_VALUES =
+            List.of(DEFAULT_UPDATE_RUNTIME_ON, UPDATE_RUNTIME_ON_MANUAL, "FunctionUpdate");
+    private static final String RUNTIME_VERSION_ARN_PATTERN =
+            "arn:(aws[a-zA-Z-]*):lambda:[a-z]{2}((-gov)|(-iso(b?)))?-[a-z]+-\\d{1}::runtime:.+"; // partition-literal[arn-regex]: Lambda model PutRuntimeManagementConfigRequest.RuntimeVersionArn
 
     /**
      * Qualifier constraint the live service enforces, taken from its own ValidationException
@@ -3942,6 +3948,67 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public String getFunctionRecursionConfig(String region, String functionName) {
         String recursiveLoop = getOwnFunction(region, functionName).getRecursiveLoop();
         return recursiveLoop == null ? DEFAULT_RECURSIVE_LOOP : recursiveLoop;
+    }
+
+    /**
+     * Stores the runtime update mode of {@code $LATEST} or of the published version {@code qualifier} names.
+     * Only {@code Manual} keeps a runtime version: AWS answers a null {@code RuntimeVersionArn} in the other
+     * modes. The record is read again under the function's lock, so a save cannot bring back a function or
+     * version that a concurrent DeleteFunction removed.
+     */
+    public LambdaFunction putRuntimeManagementConfig(String region, String functionName, String qualifier,
+                                                     String updateRuntimeOn, String runtimeVersionArn) {
+        validateRuntimeManagementConfig(updateRuntimeOn, runtimeVersionArn);
+        LambdaFunction latest = getOwnFunction(region, functionName);
+        synchronized (lockForConcurrencyOp(latest.getFunctionArn())) {
+            LambdaFunction target = runtimeManagementTarget(region, functionName, qualifier);
+            target.setUpdateRuntimeOn(updateRuntimeOn);
+            target.setRuntimeVersionArn(UPDATE_RUNTIME_ON_MANUAL.equals(updateRuntimeOn) ? runtimeVersionArn : null);
+            functionStore.save(region, target);
+            return target;
+        }
+    }
+
+    /** The function or version whose runtime update mode GetRuntimeManagementConfig reports. */
+    public LambdaFunction getRuntimeManagementConfig(String region, String functionName, String qualifier) {
+        return runtimeManagementTarget(region, functionName, qualifier);
+    }
+
+    private LambdaFunction runtimeManagementTarget(String region, String functionName, String qualifier) {
+        LambdaFunction latest = getOwnFunction(region, functionName);
+        String effective = resolveQualifier(LambdaArnUtils.resolve(functionName).qualifier(), qualifier);
+        if (effective == null || "$LATEST".equals(effective)) {
+            return latest;
+        }
+        return targetResolver.resolveReadTarget(region, latest.getFunctionName(), effective);
+    }
+
+    private static void validateRuntimeManagementConfig(String updateRuntimeOn, String runtimeVersionArn) {
+        if (updateRuntimeOn == null) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("updateRuntimeOn"));
+        }
+        if (!UPDATE_RUNTIME_ON_VALUES.contains(updateRuntimeOn)) {
+            throw SmithyValidationErrors.validationException(
+                    SmithyValidationErrors.notInEnum(updateRuntimeOn, "updateRuntimeOn", UPDATE_RUNTIME_ON_VALUES));
+        }
+        if (runtimeVersionArn != null && !isRuntimeVersionArn(runtimeVersionArn)) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.pattern(
+                    "runtimeVersionArn", runtimeVersionArn, RUNTIME_VERSION_ARN_PATTERN));
+        }
+        if (UPDATE_RUNTIME_ON_MANUAL.equals(updateRuntimeOn) && runtimeVersionArn == null) {
+            throw new AwsException("InvalidParameterValueException",
+                    "RuntimeVersionArn is required when UpdateRuntimeOn is Manual", 400);
+        }
+    }
+
+    /** A Region-scoped Lambda runtime ARN with no account, {@code arn:aws:lambda:us-east-1::runtime:<id>}. */
+    private static boolean isRuntimeVersionArn(String value) {
+        if (!AwsArnUtils.isArnFor(value, "lambda", "runtime")) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
+        return arn.hasPublishedPartition() && !arn.region().isEmpty() && arn.accountId().isEmpty()
+                && arn.resource().length() > "runtime:".length();
     }
 
     /**
