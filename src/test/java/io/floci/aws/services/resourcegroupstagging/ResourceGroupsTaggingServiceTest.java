@@ -346,6 +346,18 @@ class ResourceGroupsTaggingServiceTest {
     }
 
     @Test
+    void getTagValuesRejectsAMissingKey() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        service.tagResources(List.of(INSTANCE_ARN), Map.of("sk", "sv"), REGION);
+
+        AwsException e = assertThrows(AwsException.class, () -> service.getTagValues(null, null, 0, REGION));
+
+        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("Key is required", e.getMessage());
+    }
+
+    @Test
     void paginationSpansStoreAndProviderEntries() {
         ResourceGroupsTaggingService service = service(List.of(
                 provider(resource(QUEUE_ARN, "sqs:queue", Map.of("k", "v")))), List.of());

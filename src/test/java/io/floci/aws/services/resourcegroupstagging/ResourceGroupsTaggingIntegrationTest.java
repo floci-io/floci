@@ -7,6 +7,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Collections;
 
@@ -252,6 +254,41 @@ class ResourceGroupsTaggingIntegrationTest {
         .then()
             .statusCode(200)
             .body("TagValues", hasItems("prod", "staging"));
+    }
+
+    /** AWS declares Key as required with a minimum length of 1, and answers a request that names no key with
+     *  InvalidParameterException rather than an empty page. An explicit JSON null is how the JSON protocols
+     *  send a member the caller left unset, so it is refused beside the two other shapes. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"Key\": \"\"}", "{\"Key\": null}"})
+    @Order(17)
+    void getTagValuesRejectsAKeyTheCallerDidNotFillIn(String body) {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
+            .contentType(CONTENT_TYPE)
+            .body(body)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    /** A tag really named "null" stays reachable, because only the JSON null stands for an unset member. */
+    @Test
+    @Order(18)
+    void getTagValuesAcceptsAKeyLiterallyNamedNull() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"Key": "null"}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("TagValues", notNullValue());
     }
 
     // ─── UntagResources ────────────────────────────────────────────────────────

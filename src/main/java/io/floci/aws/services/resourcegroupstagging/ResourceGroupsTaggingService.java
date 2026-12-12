@@ -520,6 +520,9 @@ public class ResourceGroupsTaggingService implements Resettable {
     // ─── GetTagValues ──────────────────────────────────────────────────────────
 
     public PageResult getTagValues(String tagKey, String paginationToken, int maxResults, String region) {
+        if (tagKey == null || tagKey.isEmpty()) {
+            throw new AwsException("InvalidParameterException", "Key is required", 400);
+        }
         List<String> values = visibleEntries(region).stream()
                 .map(e -> e.mapping().getTags().get(tagKey))
                 .filter(Objects::nonNull)
