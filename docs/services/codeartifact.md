@@ -314,6 +314,16 @@ confirmed live against Kellnr, which answers such a republish with a real `400` 
 Book's own documented error shape (`{"errors":[{"detail":"..."}]}`); this proxy forwards that
 status and body to the client verbatim rather than reinterpreting it.
 
+## IAM enforcement
+
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, `GetAuthorizationToken` needs `sts:GetServiceBearerToken` beside
+`codeartifact:GetAuthorizationToken`, as the user guide says: "Both the sts:GetServiceBearerToken and the
+codeartifact:GetAuthorizationToken permissions are required to call the CodeArtifact GetAuthorizationToken API". The
+STS action is checked on `*`, so a domain policy granting it has no effect, as the guide says it has none. The check
+carries `sts:AWSServiceName` as `codeartifact.amazonaws.com`, the value the guide's example policies and AWS's managed
+policies grant the action under, and `sts:DurationSeconds` as the `duration` the request asks for, so a policy limiting
+the lifetime of a token refuses a longer one. A request asking for no duration carries no `sts:DurationSeconds`.
+
 ## AWS-compatible failures
 
 Domain and repository names, tags, pagination, duplicate names, missing upstreams, policy-revision

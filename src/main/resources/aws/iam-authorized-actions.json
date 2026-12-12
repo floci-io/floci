@@ -2429,6 +2429,24 @@
         }
       ]
     },
+    "codeartifact": {
+      "GetAuthorizationToken": [
+        {
+          "action": "sts:GetServiceBearerToken",
+          "always": true,
+          "anyResource": true,
+          "keys": {
+            "sts:AWSServiceName": {
+              "value": "codeartifact.amazonaws.com"
+            },
+            "sts:DurationSeconds": {
+              "member": "?duration"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "s3": {
       "CopyObject": [
         {

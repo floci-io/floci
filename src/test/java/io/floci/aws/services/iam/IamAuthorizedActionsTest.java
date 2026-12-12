@@ -83,6 +83,56 @@ class IamAuthorizedActionsTest {
                 + "\"member\": \"Query\"}]}}}")));
     }
 
+    /**
+     * CodeArtifact's GetAuthorizationToken needs sts:GetServiceBearerToken, as its user guide says ("Both the
+     * sts:GetServiceBearerToken and the codeartifact:GetAuthorizationToken permissions are required to call the
+     * CodeArtifact GetAuthorizationToken API"), checked on * with the service's name and the request's duration.
+     */
+    @Test
+    void getAuthorizationTokenNeedsTheBearerTokenActionOnAnyResourceWithItsKeys() {
+        assertEquals(List.of(IamAuthorizedActions.Companion.onEveryRequestAnywhere("sts:GetServiceBearerToken", Map.of(
+                        "sts:AWSServiceName", new IamAuthorizedActions.CompanionKey(null, "codeartifact.amazonaws.com"),
+                        "sts:DurationSeconds", new IamAuthorizedActions.CompanionKey("?duration", null)))),
+                IamAuthorizedActions.companions("codeartifact:GetAuthorizationToken"));
+    }
+
+    @Test
+    void onlyACompanionEveryRequestNeedsIsCheckedOnAnyResourceOfAnyNamespaceAndEachKeyHasOneSource()
+            throws IOException {
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"codeartifact\": {\"GetAuthorizationToken\": [";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": "
+                + "{\"sts:DurationSeconds\": {\"member\": \"?duration\"}}}]}}}"))
+                .companions().get("codeartifact:GetAuthorizationToken").getFirst();
+        assertTrue(parsed.anyResource());
+        assertEquals(Map.of("sts:DurationSeconds", new IamAuthorizedActions.CompanionKey("?duration", null)),
+                parsed.keys());
+        for (String companion : List.of(
+                // Another namespace's action, not on any resource, or keys for a companion checked where it is.
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true}",
+                "{\"action\": \"codeartifact:ReadFromRepository\", \"always\": true, \"keys\": {}}",
+                // On any resource or with keys, though not every request needs it.
+                "{\"action\": \"codeartifact:ReadFromRepository\", \"member\": \"domain\", \"anyResource\": true}",
+                "{\"action\": \"codeartifact:ReadFromRepository\", \"member\": \"domain\", \"keys\": {}}",
+                // No keys, a key with two sources or none, a blank one, or no action.
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true}",
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": "
+                        + "{\"sts:DurationSeconds\": {\"member\": \"?duration\", \"value\": \"1\"}}}",
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": "
+                        + "{\"sts:DurationSeconds\": {}}}",
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": "
+                        + "{\"sts:DurationSeconds\": {\"value\": \" \"}}}",
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": "
+                        + "{\":DurationSeconds\": {\"member\": \"?duration\"}}}",
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": "
+                        + "{\"sts:\": {\"member\": \"?duration\"}}}",
+                "{\"action\": \"GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": {}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
+    }
+
     @Test
     void anOperationTheFileDoesNotNameKeepsItsOwnName() {
         assertEquals("sqs:SendMessage", IamAuthorizedActions.actionFor("sqs", "SendMessage"));
