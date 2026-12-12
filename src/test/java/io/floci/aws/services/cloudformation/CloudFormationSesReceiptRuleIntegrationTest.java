@@ -17,17 +17,14 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
-import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
 import software.amazon.awssdk.services.cloudformation.model.Parameter;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
-import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 @QuarkusTest
@@ -41,6 +38,7 @@ class CloudFormationSesReceiptRuleIntegrationTest {
     @Inject
     SsmService ssm;
     private String stackName;
+    private String stackId;
     private String ruleSet;
 
     @BeforeEach
@@ -55,14 +53,7 @@ class CloudFormationSesReceiptRuleIntegrationTest {
     @AfterEach
     void cleanUp() {
         try {
-            cfn.deleteStack(r -> r.stackName(stackName));
-            await().atMost(Duration.ofSeconds(15)).until(() -> {
-                try {
-                    return cfn.describeStacks(r -> r.stackName(stackName)).stacks().isEmpty();
-                } catch (CloudFormationException expected) {
-                    return expected.statusCode() == 400;
-                }
-            });
+            deleteStack();
         } finally {
             ses.deleteReceiptRuleSet(ruleSet, "us-east-1");
             ses.deleteReceiptRuleSet(ruleSet + "-next", "us-east-1");
@@ -77,8 +68,7 @@ class CloudFormationSesReceiptRuleIntegrationTest {
         if (retain) {
             initial.withObject("/Resources/Rule").put("UpdateReplacePolicy", "Retain");
         }
-        cfn.createStack(r -> r.stackName(stackName).templateBody(initial.toString()));
-        CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+        createStack(initial.toString());
         ObjectNode updated = (ObjectNode) mapper.readTree(template("store", false));
         updated.withObject("/Resources/Rule/Properties").put("RuleSetName", ruleSet + "-next");
         if (retain) {
@@ -90,8 +80,13 @@ class CloudFormationSesReceiptRuleIntegrationTest {
         if (retain) {
             assertTrue(ses.describeReceiptRule(ruleSet, "store", "us-east-1").isEnabled());
         } else {
-            assertEquals("RuleDoesNotExist", assertThrows(AwsException.class,
-                    () -> ses.describeReceiptRule(ruleSet, "store", "us-east-1")).getErrorCode());
+            assertRuleMissing(ruleSet, "store");
+        }
+
+        deleteStack();
+        assertRuleMissing(ruleSet + "-next", "store");
+        if (retain) {
+            assertTrue(ses.describeReceiptRule(ruleSet, "store", "us-east-1").isEnabled());
         }
     }
 
@@ -102,8 +97,7 @@ class CloudFormationSesReceiptRuleIntegrationTest {
         ses.createReceiptRule(ruleSet, anchor, null, "us-east-1", sender -> false);
         ObjectNode initial = (ObjectNode) mapper.readTree(template("store", true));
         initial.withObject("/Resources/Rule/Properties").put("After", "anchor");
-        cfn.createStack(r -> r.stackName(stackName).templateBody(initial.toString()));
-        CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+        createStack(initial.toString());
         ObjectNode updated = (ObjectNode) mapper.readTree(template("store", false));
         updated.withObject("/Resources/Rule/Properties").put("After", "missing");
         cfn.updateStack(r -> r.stackName(stackName).templateBody(updated.toString()));
@@ -128,8 +122,7 @@ class CloudFormationSesReceiptRuleIntegrationTest {
             template.withObject("/Resources/Rule/Properties").put("After", "anchor");
             secondProperties.put("After", "anchor");
         }
-        cfn.createStack(r -> r.stackName(stackName).templateBody(template.toString()));
-        CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+        createStack(template.toString());
         List<String> expected = explicitAfter ? List.of("anchor", "second", "first")
                 : List.of("second", "first", "anchor");
         assertEquals(expected, ruleNames());
@@ -161,9 +154,7 @@ class CloudFormationSesReceiptRuleIntegrationTest {
         ObjectNode template = (ObjectNode) mapper.readTree(template("store", true));
         template.putObject("Parameters").putObject("AfterAnchor").put("Type", "String");
         template.withObject("/Resources/Rule/Properties").putObject("After").put("Ref", "AfterAnchor");
-        cfn.createStack(r -> r.stackName(stackName).templateBody(template.toString()).parameters(
-                Parameter.builder().parameterKey("AfterAnchor").parameterValue("anchor").build()));
-        CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+        createStack(template.toString(), Parameter.builder().parameterKey("AfterAnchor").parameterValue("anchor").build());
         assertEquals(List.of("other", "anchor", "store"), ruleNames());
         if (legacy) {
             cloudFormation.describeStacks(stackName, "us-east-1", "000000000000").getFirst()
@@ -195,8 +186,7 @@ class CloudFormationSesReceiptRuleIntegrationTest {
                 .put("DependsOn", "Rule").putObject("Properties").put("RuleSetName", ruleSet)
                 .put("After", "management");
         second.putObject("Rule").put("Name", "between");
-        cfn.createStack(r -> r.stackName(stackName).templateBody(template.toString()));
-        CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+        createStack(template.toString());
         assertEquals(List.of("management", "between", "store"), ruleNames());
         template.withObject("/Resources/Rule/Properties/Rule").put("Enabled", false);
         cfn.updateStack(r -> r.stackName(stackName).templateBody(template.toString()));
@@ -224,8 +214,7 @@ class CloudFormationSesReceiptRuleIntegrationTest {
             } else {
                 properties.put("After", reference);
             }
-            cfn.createStack(r -> r.stackName(stackName).templateBody(template.toString()));
-            CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+            createStack(template.toString());
             assertEquals(List.of("other", "anchor", "store"), ruleNames());
             if (legacy) {
                 cloudFormation.describeStacks(stackName, "us-east-1", "000000000000").getFirst()
@@ -252,8 +241,7 @@ class CloudFormationSesReceiptRuleIntegrationTest {
         ObjectNode second = template.withObject("/Resources").putObject("Second");
         second.put("Type", "AWS::SES::ReceiptRule").put("DependsOn", "Rule");
         second.putObject("Properties").put("RuleSetName", ruleSet).putObject("Rule").put("Name", "second");
-        cfn.createStack(r -> r.stackName(stackName).templateBody(template.toString()));
-        CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+        createStack(template.toString());
         assertEquals(List.of("second", "anchor", "first"), ruleNames());
         template.withObject("/Resources/Rule/Properties").put("After", "second");
         cfn.updateStack(r -> r.stackName(stackName).templateBody(template.toString()));
@@ -276,8 +264,7 @@ class CloudFormationSesReceiptRuleIntegrationTest {
         template.withObject("/Resources/Rule/Properties/Rule").putArray("Actions")
                 .addObject().putObject("S3Action").putObject("BucketName").put("Ref", "Bucket");
         template.withObject("/Outputs").putObject("BucketName").putObject("Value").put("Ref", "Bucket");
-        cfn.createStack(r -> r.stackName(stackName).templateBody(template.toString()));
-        Stack created = CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+        Stack created = createStack(template.toString());
         String bucket = CfnStackWaits.output(created, "BucketName");
         ReceiptRule rule = ses.describeReceiptRule(ruleSet, "store", "us-east-1");
         assertEquals("S3Action", rule.getActions().getFirst().getType());
@@ -287,8 +274,7 @@ class CloudFormationSesReceiptRuleIntegrationTest {
     @Test
     void provisionsUpdatesAndDeletesRealReceiptRules() throws Exception {
         String initial = template("store", true);
-        cfn.createStack(r -> r.stackName(stackName).templateBody(initial));
-        Stack created = CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
+        Stack created = createStack(initial);
         assertTrue(ses.describeReceiptRule(ruleSet, "store", "us-east-1").isEnabled());
         assertTrue(created.outputs().stream().allMatch(o -> "store".equals(o.outputValue())));
 
@@ -297,10 +283,26 @@ class CloudFormationSesReceiptRuleIntegrationTest {
         CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
         assertFalse(ses.describeReceiptRule(ruleSet, "store", "us-east-1").isEnabled());
 
-        cfn.deleteStack(r -> r.stackName(stackName));
-        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                assertEquals("RuleDoesNotExist", assertThrows(AwsException.class,
-                        () -> ses.describeReceiptRule(ruleSet, "store", "us-east-1")).getErrorCode()));
+        deleteStack();
+        assertRuleMissing(ruleSet, "store");
+    }
+
+    private Stack createStack(String template, Parameter... parameters) {
+        stackId = cfn.createStack(r -> r.stackName(stackName).templateBody(template).parameters(parameters)).stackId();
+        return CfnStackWaits.awaitStatus(cfn, stackId, "CREATE_COMPLETE");
+    }
+
+    private void deleteStack() {
+        if (stackId != null) {
+            CfnStackWaits.deleteStack(cfn, stackId);
+            stackId = null;
+        }
+    }
+
+    private void assertRuleMissing(String setName, String ruleName) {
+        AwsException missing = assertThrows(AwsException.class,
+                () -> ses.describeReceiptRule(setName, ruleName, "us-east-1"));
+        assertEquals("RuleDoesNotExist", missing.getErrorCode());
     }
 
     private String template(String name, boolean enabled) throws Exception {
