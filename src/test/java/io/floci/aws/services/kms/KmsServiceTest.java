@@ -8,6 +8,7 @@ import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.services.kms.model.KmsKeyLastUse;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
 import io.floci.aws.services.kms.model.KmsMessageType;
@@ -4345,5 +4346,31 @@ class KmsServiceTest {
         KmsService restarted = new KmsService(keyStore, aliasStore, new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, "000000000000"));
         assertEquals(trackingStart, restarted.keyRecord(created.getArn()).get("TrackingStartDate"));
+    }
+
+    /**
+     * A key stored before its use was recorded, and used before its record was first read, starts its tracking no
+     * later than that use, so GetKeyLastUsage never reports a use from before tracking started.
+     */
+    @Test
+    void aKeyUsedBeforeItsRecordIsFirstReadStartsItsTrackingNoLaterThanThatUse() {
+        InMemoryStorage<String, KmsKeyLastUse> usageStore = new InMemoryStorage<>();
+        KmsService service = new KmsService(keyStore, aliasStore, new InMemoryStorage<>(), usageStore,
+                new RegionResolver(REGION, "000000000000"));
+        KmsKey created = service.createKey("used before read", REGION);
+        KmsKey stored = new KmsKey(created);
+        stored.setCreationDate(Instant.parse("2020-01-01T00:00:00Z").getEpochSecond());
+        stored.setTrackingStartDate(0);
+        keyStore.put(REGION + "::" + created.getKeyId(), stored);
+        service.recordUse("Encrypt", created.getArn());
+        long usedAt = Instant.parse("2021-06-01T12:00:00.750Z").toEpochMilli();
+        for (String key : usageStore.keys()) {
+            usageStore.put(key, new KmsKeyLastUse("Encrypt", usedAt));
+        }
+
+        KmsService.KeyLastUsage usage = service.getKeyLastUsage(created.getKeyId(), REGION);
+
+        assertEquals(usedAt, usage.lastUse().getDate());
+        assertEquals(Instant.parse("2021-06-01T12:00:00Z").getEpochSecond(), usage.trackingStartDate());
     }
 }

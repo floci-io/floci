@@ -7,6 +7,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
+import io.restassured.path.json.config.JsonPathConfig;
 import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
@@ -19,6 +20,7 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
 import javax.crypto.spec.SecretKeySpec;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
 import java.security.KeyPair;
@@ -61,6 +63,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class KmsIntegrationTest {
 
     private static final String KMS_CONTENT_TYPE = "application/x-amz-json-1.1";
+    /** Reads JSON numbers as exact decimals rather than floats. */
+    private static final JsonPathConfig EXACT_NUMBERS = new JsonPathConfig(JsonPathConfig.NumberReturnType.BIG_DECIMAL);
 
     @Inject
     KmsService kmsService;
@@ -1176,13 +1180,15 @@ class KmsIntegrationTest {
 
     @Test
     void listAliasesMarkerIsBoundToTheResolvedKeyId() {
-        String keyId = given()
+        JsonPath created = given()
                 .header("X-Amz-Target", "TrentService.CreateKey")
                 .contentType(KMS_CONTENT_TYPE)
                 .body("{}")
                 .when().post("/")
                 .then().statusCode(200)
-                .extract().path("KeyMetadata.KeyId");
+                .extract().jsonPath();
+        String keyId = created.getString("KeyMetadata.KeyId");
+        String keyArn = created.getString("KeyMetadata.Arn");
         String prefix = "alias/bound-" + System.nanoTime() + "-";
         for (int i = 0; i < 3; i++) {
             given()
@@ -1193,9 +1199,10 @@ class KmsIntegrationTest {
                     .then().statusCode(200);
         }
 
-        // A marker minted with the filter as an alias name pages on with the filter as the key id,
-        // and the other way round: the marker names the key the page was filtered by.
-        String[][] pairs = {{prefix + 0, keyId}, {keyId, prefix + 0}};
+        // A marker minted with the filter as the key ARN pages on with the filter as the key id, and the
+        // other way round: the marker names the key the page was filtered by. ListAliases names its key by
+        // key ID or key ARN alone, as botocore documents it, refusing an alias.
+        String[][] pairs = {{keyArn, keyId}, {keyId, keyArn}};
         for (String[] pair : pairs) {
             String marker = given()
                     .header("X-Amz-Target", "TrentService.ListAliases")
@@ -2924,6 +2931,7 @@ class KmsIntegrationTest {
             "ListResourceTags", "UpdateKeyDescription", "GetKeyPolicy", "PutKeyPolicy", "ListKeyPolicies",
             "GetKeyRotationStatus", "EnableKeyRotation", "DisableKeyRotation", "RotateKeyOnDemand", "CreateGrant",
             "ListGrants", "RevokeGrant", "GetParametersForImport", "ImportKeyMaterial", "DeleteImportedKeyMaterial",
+            "GetKeyLastUsage", "ListAliases",
     })
     void keyOnlyOperationsRejectAnAliasBeforeLookingItUp(String operation) {
         String keyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
@@ -2936,6 +2944,41 @@ class KmsIntegrationTest {
                     .body("__type", equalTo("InvalidArnException"))
                     .body("message", equalTo("Key Aliases are not supported for this operation."));
         }
+    }
+
+    /**
+     * GetKeyLastUsage answers a key named by its key ID or key ARN with its creation date and the date tracking
+     * started, the same for a key made since, and an empty {@code KeyLastUsage} until the key is used; a successful
+     * use is then its last, with the operation and when. A key the account does not hold is not found.
+     */
+    @Test
+    void getKeyLastUsageAnswersTheKeysLastSuccessfulUse() {
+        String keyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+        String keyId = keyArn.substring(keyArn.lastIndexOf('/') + 1);
+
+        JsonPath unused = callKms("GetKeyLastUsage", "{\"KeyId\":\"%s\"}".formatted(keyId))
+                .then().statusCode(200)
+                .body("KeyId", equalTo(keyId))
+                .body("KeyLastUsage", equalTo(Map.of()))
+                .extract().jsonPath();
+        long created = unused.getLong("KeyCreationDate");
+        assertEquals(created, unused.getLong("TrackingStartDate"));
+
+        callKms("Encrypt", "{\"KeyId\":\"%s\",\"Plaintext\":\"%s\"}".formatted(keyArn,
+                Base64.getEncoder().encodeToString("used".getBytes(StandardCharsets.UTF_8))))
+                .then().statusCode(200);
+        JsonPath used = callKms("GetKeyLastUsage", "{\"KeyId\":\"%s\"}".formatted(keyArn))
+                .then().statusCode(200)
+                .body("KeyId", equalTo(keyId))
+                .body("KeyLastUsage.Operation", equalTo("Encrypt"))
+                .extract().jsonPath(EXACT_NUMBERS);
+        Number timestamp = used.get("KeyLastUsage.Timestamp");
+        BigDecimal usedAt = new BigDecimal(timestamp.toString());
+        assertTrue(usedAt.compareTo(BigDecimal.valueOf(created)) >= 0, usedAt + " is before " + created);
+
+        callKms("GetKeyLastUsage", "{\"KeyId\":\"%s\"}".formatted(UUID.randomUUID()))
+                .then().statusCode(400)
+                .body("__type", equalTo("NotFoundException"));
     }
 
     @Test
