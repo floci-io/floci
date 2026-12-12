@@ -3507,7 +3507,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleAssociateTransitGatewayRouteTable(MultivaluedMap<String, String> p, String region) {
-        TransitGatewayVpcAttachment attachment = service.associateTransitGatewayRouteTable(
+        TransitGatewayAssociation association = service.associateTransitGatewayRouteTable(
                 region, p.getFirst("TransitGatewayRouteTableId"), p.getFirst("TransitGatewayAttachmentId"),
                 dryRun(p));
         // Verified live: the call reports the transitional state even though the association is
@@ -3515,8 +3515,7 @@ public class Ec2QueryHandler {
         return xmlResponse(new XmlBuilder()
                 .start("AssociateTransitGatewayRouteTableResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .start("association").raw(associationXml(attachment, p.getFirst("TransitGatewayRouteTableId"),
-                        "associating", true)).end("association")
+                .start("association").raw(associationXml(association, "associating", true)).end("association")
                 .end("AssociateTransitGatewayRouteTableResponse").build());
     }
 
@@ -3525,12 +3524,12 @@ public class Ec2QueryHandler {
         // us-east-1).
         checkDryRun(p, "TransitGatewayRouteTableId", "TransitGatewayAttachmentId");
         String routeTableId = p.getFirst("TransitGatewayRouteTableId");
-        TransitGatewayVpcAttachment attachment = service.disassociateTransitGatewayRouteTable(
+        TransitGatewayAssociation association = service.disassociateTransitGatewayRouteTable(
                 region, routeTableId, p.getFirst("TransitGatewayAttachmentId"));
         return xmlResponse(new XmlBuilder()
                 .start("DisassociateTransitGatewayRouteTableResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .start("association").raw(associationXml(attachment, routeTableId, "disassociating", true))
+                .start("association").raw(associationXml(association, "disassociating", true))
                 .end("association")
                 .end("DisassociateTransitGatewayRouteTableResponse").build());
     }
@@ -3539,16 +3538,15 @@ public class Ec2QueryHandler {
             MultivaluedMap<String, String> p, String region) {
         checkDryRun(p, "TransitGatewayRouteTableId");
         String routeTableId = p.getFirst("TransitGatewayRouteTableId");
-        List<TransitGatewayVpcAttachment> associated =
+        List<TransitGatewayAssociation> associated =
                 service.associationsOf(region, routeTableId, getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("GetTransitGatewayRouteTableAssociationsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("associations");
-        for (TransitGatewayVpcAttachment attachment : associated) {
+        for (TransitGatewayAssociation association : associated) {
             // The listing form carries no route table id: the caller named it in the request.
-            xml.start("item").raw(associationXml(attachment, routeTableId, attachment.getAssociationState(), false))
-                    .end("item");
+            xml.start("item").raw(associationXml(association, association.getState(), false)).end("item");
         }
         xml.end("associations").end("GetTransitGatewayRouteTableAssociationsResponse");
         return xmlResponse(xml.build());
@@ -3686,15 +3684,15 @@ public class Ec2QueryHandler {
         return xml.build();
     }
 
-    private String associationXml(TransitGatewayVpcAttachment attachment, String routeTableId,
-                                  String state, boolean includeRouteTableId) {
+    private String associationXml(TransitGatewayAssociation association, String state,
+                                  boolean includeRouteTableId) {
         XmlBuilder xml = new XmlBuilder();
         if (includeRouteTableId) {
-            xml.elem("transitGatewayRouteTableId", routeTableId);
+            xml.elem("transitGatewayRouteTableId", association.getTransitGatewayRouteTableId());
         }
-        return xml.elem("transitGatewayAttachmentId", attachment.getTransitGatewayAttachmentId())
-                .elem("resourceId", attachment.getVpcId())
-                .elem("resourceType", "vpc")
+        return xml.elem("transitGatewayAttachmentId", association.getTransitGatewayAttachmentId())
+                .elem("resourceId", association.getResourceId())
+                .elem("resourceType", association.getResourceType())
                 .elem("state", state)
                 .build();
     }
