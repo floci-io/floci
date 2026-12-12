@@ -9,7 +9,10 @@ import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3tables.S3TablesClient;
 import software.amazon.awssdk.services.s3tables.model.EncryptionConfiguration;
+import software.amazon.awssdk.services.s3tables.model.NamespaceSummary;
 import software.amazon.awssdk.services.s3tables.model.NotFoundException;
+import software.amazon.awssdk.services.s3tables.model.OpenTableFormat;
+import software.amazon.awssdk.services.s3tables.model.TableSummary;
 
 import java.net.URI;
 import java.util.UUID;
@@ -73,6 +76,71 @@ class S3TablesEncryptionIntegrationTest {
             }
             assertThrows(NotFoundException.class, () -> read(client, arn));
         }
+    }
+
+    @Test
+    void sdkReadsATablesOwnEncryptionOrItsBucketDefault() {
+        try (S3TablesClient client = client("us-east-1", "111111111111")) {
+            EncryptionConfiguration aes = EncryptionConfiguration.builder().sseAlgorithm("AES256").build();
+            EncryptionConfiguration bucketKms = EncryptionConfiguration.builder().sseAlgorithm("aws:kms")
+                    .kmsKeyArn("arn:aws:kms:us-east-1:111111111111:key/" + UUID.randomUUID()).build();
+            EncryptionConfiguration tableKms = EncryptionConfiguration.builder().sseAlgorithm("aws:kms")
+                    .kmsKeyArn("arn:aws:kms:us-east-1:111111111111:key/" + UUID.randomUUID()).build();
+            String defaultBucket = client.createTableBucket(request -> request.name(name())).arn();
+            String kmsBucket = client.createTableBucket(request -> request.name(name())
+                    .encryptionConfiguration(bucketKms)).arn();
+            try {
+                assertEquals(aes, readTable(client, defaultBucket, null));
+                assertEquals(bucketKms, readTable(client, kmsBucket, null));
+                assertEquals(tableKms, readTable(client, defaultBucket, tableKms));
+                assertEquals(aes, readTable(client, kmsBucket, aes));
+            } finally {
+                deleteBucket(client, defaultBucket);
+                deleteBucket(client, kmsBucket);
+            }
+        }
+    }
+
+    @Test
+    void tableEncryptionOfAMissingTableOrNamespaceIsNotFound() {
+        try (S3TablesClient client = client("us-east-1", "111111111111")) {
+            String arn = client.createTableBucket(request -> request.name(name())).arn();
+            try {
+                client.createNamespace(request -> request.tableBucketARN(arn).namespace("ns"));
+                assertThrows(NotFoundException.class, () -> client.getTableEncryption(request ->
+                        request.tableBucketARN(arn).namespace("ns").name("missing")));
+                assertThrows(NotFoundException.class, () -> client.getTableEncryption(request ->
+                        request.tableBucketARN(arn).namespace("missing").name("missing")));
+            } finally {
+                deleteBucket(client, arn);
+            }
+        }
+    }
+
+    private EncryptionConfiguration readTable(S3TablesClient client, String bucketArn,
+                                              EncryptionConfiguration configured) {
+        String namespace = "ns" + UUID.randomUUID().toString().substring(0, 8).replace('-', '_');
+        client.createNamespace(request -> request.tableBucketARN(bucketArn).namespace(namespace));
+        client.createTable(request -> {
+            request.tableBucketARN(bucketArn).namespace(namespace).name("orders").format(OpenTableFormat.ICEBERG);
+            if (configured != null) {
+                request.encryptionConfiguration(configured);
+            }
+        });
+        return client.getTableEncryption(request -> request.tableBucketARN(bucketArn).namespace(namespace)
+                .name("orders")).encryptionConfiguration();
+    }
+
+    private void deleteBucket(S3TablesClient client, String arn) {
+        for (NamespaceSummary namespace : client.listNamespaces(request -> request.tableBucketARN(arn)).namespaces()) {
+            String name = namespace.namespace().get(0);
+            for (TableSummary table : client.listTables(request -> request.tableBucketARN(arn).namespace(name))
+                    .tables()) {
+                client.deleteTable(request -> request.tableBucketARN(arn).namespace(name).name(table.name()));
+            }
+            client.deleteNamespace(request -> request.tableBucketARN(arn).namespace(name));
+        }
+        client.deleteTableBucket(request -> request.tableBucketARN(arn));
     }
 
     private void assertReadback(S3TablesClient client, EncryptionConfiguration configured,
