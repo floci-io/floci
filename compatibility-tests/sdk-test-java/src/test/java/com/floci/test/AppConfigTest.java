@@ -193,7 +193,7 @@ class AppConfigTest {
 
         assertThat(response.configuration().asString(StandardCharsets.UTF_8)).isEqualTo("{\"key\": \"value\"}");
         assertThat(response.contentType()).startsWith("application/json");
-        assertThat(response.versionLabel()).isEqualTo("1");
+        assertThat(response.versionLabel()).isNull();
         assertThat(response.nextPollConfigurationToken()).isNotNull();
         assertThat(response.nextPollConfigurationToken()).isNotEqualTo(configurationToken);
         secondConfigurationToken = response.nextPollConfigurationToken();
@@ -239,6 +239,7 @@ class AppConfigTest {
                 CreateHostedConfigurationVersionRequest.builder()
                         .applicationId(applicationId)
                         .configurationProfileId(configurationProfileId)
+                        .versionLabel("release-two")
                         .content(SdkBytes.fromString("{\"key\": \"value-2\"}", StandardCharsets.UTF_8))
                         .contentType("application/json")
                         .build());
@@ -257,7 +258,7 @@ class AppConfigTest {
                 .build());
 
         assertThat(response.configuration().asString(StandardCharsets.UTF_8)).isEqualTo("{\"key\": \"value-2\"}");
-        assertThat(response.versionLabel()).isEqualTo("2");
+        assertThat(response.versionLabel()).isEqualTo("release-two");
         assertThat(response.nextPollConfigurationToken()).isNotNull();
         assertThat(response.nextPollConfigurationToken()).isNotEqualTo(unchangedConfigurationToken);
     }
@@ -626,7 +627,7 @@ class AppConfigTest {
                 .isEqualTo("{\"enabled\":{\"enabled\":true,\"number\":0,\"beta\":false},"
                         + "\"disabled\":{\"enabled\":false}}");
         assertThat(response.contentType()).startsWith("application/json");
-        assertThat(response.versionLabel()).isEqualTo("1");
+        assertThat(response.versionLabel()).isNull();
         assertThat(response.nextPollConfigurationToken()).isNotBlank();
     }
 

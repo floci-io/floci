@@ -582,9 +582,41 @@ public class AppConfigService {
                 maxResults, nextToken, scope);
     }
 
+    private static boolean isVersionNumber(String selector) {
+        return !selector.isEmpty() && selector.chars().allMatch(c -> c >= '0' && c <= '9');
+    }
+
+    HostedConfigurationVersion requireHostedVersion(ConfigurationProfile profile, String selector) {
+        return findHostedVersion(profile, selector).orElseThrow(() ->
+                new AwsException("ResourceNotFoundException", "Hosted configuration version not found", 404));
+    }
+
+    // Older deployments can have a label as their stored selector.
+    private Optional<HostedConfigurationVersion> findHostedVersion(ConfigurationProfile profile, String selector) {
+        if (selector == null || selector.isEmpty()) {
+            return Optional.empty();
+        }
+        String prefix = profile.getApplicationId() + "::" + profile.getId() + "::";
+        if (!isVersionNumber(selector) && "hosted".equals(profile.getLocationUri())) {
+            Optional<HostedConfigurationVersion> labeled = versionStore.scan(key -> key.startsWith(prefix)).stream()
+                    .filter(version -> selector.equals(version.getVersionLabel()))
+                    .findFirst();
+            if (labeled.isPresent()) {
+                return labeled;
+            }
+        }
+        // A stored numeric selector can have leading zeroes or a plus sign.
+        try {
+            return versionStore.get(prefix + Integer.parseInt(selector));
+        } catch (NumberFormatException ignored) {
+            // The selector matches neither a label nor a hosted version number.
+            return Optional.empty();
+        }
+    }
+
     private static void validateNewVersionLabel(String versionLabel) {
         validateVersionLabelLength(versionLabel);
-        if (versionLabel.chars().allMatch(c -> c >= '0' && c <= '9') || versionLabel.contains("*")) {
+        if (isVersionNumber(versionLabel) || versionLabel.contains("*")) {
             throw new AwsException("BadRequestException",
                     "VersionLabel must contain a non-numeric character and cannot contain an asterisk.", 400);
         }
@@ -755,6 +787,14 @@ public class AppConfigService {
         deployment.setConfigurationProfileId(profileId);
         deployment.setConfigurationName(profile.getName());
         deployment.setConfigurationLocationUri(profile.getLocationUri());
+        if ("hosted".equals(profile.getLocationUri())) {
+            if (version == null || version.isEmpty()) {
+                throw new AwsException("BadRequestException", "ConfigurationVersion is required.", 400);
+            }
+            HostedConfigurationVersion selected = requireHostedVersion(profile, version);
+            version = Integer.toString(selected.getVersionNumber());
+            deployment.setVersionLabel(selected.getVersionLabel());
+        }
         deployment.setConfigurationVersion(version);
         deployment.setDeploymentStrategyId(strategyId);
         deployment.setDeploymentDurationInMinutes(strategy.getDeploymentDurationInMinutes());
@@ -827,7 +867,7 @@ public class AppConfigService {
                     deployment.getApplicationId(), deployment.getConfigurationProfileId());
             String location = previous.getConfigurationLocationUri() != null
                     ? previous.getConfigurationLocationUri() : profile.getLocationUri();
-            if ("hosted".equals(location) && !hasHostedConfigurationVersion(previous)) {
+            if ("hosted".equals(location) && findHostedVersion(profile, previous.getConfigurationVersion()).isEmpty()) {
                 throw new AwsException("BadRequestException",
                         "The previous hosted configuration version is no longer available.", 400);
             }
@@ -843,18 +883,6 @@ public class AppConfigService {
         deploymentStore.put(deployment.getApplicationId() + "::" + deployment.getEnvironmentId()
                 + "::" + deploymentNumber, deployment);
         return deployment;
-    }
-
-    private boolean hasHostedConfigurationVersion(Deployment deployment) {
-        int versionNumber;
-        try {
-            versionNumber = Integer.parseInt(deployment.getConfigurationVersion());
-        } catch (NumberFormatException ignored) {
-            // Non-numeric deployed versions cannot identify content in the hosted version store.
-            return false;
-        }
-        return versionStore.get(deployment.getApplicationId() + "::" + deployment.getConfigurationProfileId()
-                + "::" + versionNumber).isPresent();
     }
 
     private Deployment refreshDeployment(Deployment deployment) {
@@ -933,6 +961,7 @@ public class AppConfigService {
         DeploymentSummary summary = new DeploymentSummary();
         summary.setConfigurationProfileId(deployment.getConfigurationProfileId());
         summary.setConfigurationVersion(deployment.getConfigurationVersion());
+        summary.setVersionLabel(deployment.getVersionLabel());
         summary.setDeploymentNumber(deployment.getDeploymentNumber());
         summary.setState(deployment.getState());
         summary.setConfigurationName(deployment.getConfigurationName());

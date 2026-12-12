@@ -45,12 +45,12 @@ class AppConfigRegionPersistenceTest {
                 String env = service.createEnvironment(app, Map.of("Name", "same-environment")).getId();
                 String profile = service.createConfigurationProfile(app,
                         Map.of("Name", "same-profile", "LocationUri", "hosted")).getId();
-                int version = service.createHostedConfigurationVersion(
-                        app, profile, content(region), "text/plain", null, null, "release-" + region).getVersionNumber();
+                service.createHostedConfigurationVersion(
+                        app, profile, content(region), "text/plain", null, null, "release-" + region);
                 String strategy = service.createDeploymentStrategy(Map.of(
                         "Name", "same-strategy", "FinalBakeTimeInMinutes", 0)).getId();
                 int deployment = service.startDeployment(app, env, Map.of(
-                        "ConfigurationProfileId", profile, "ConfigurationVersion", String.valueOf(version),
+                        "ConfigurationProfileId", profile, "ConfigurationVersion", "release-" + region,
                         "DeploymentStrategyId", strategy)).getDeploymentNumber();
                 String token = data.startConfigurationSession(Map.of(
                         "ApplicationIdentifier", app, "EnvironmentIdentifier", env,
@@ -86,7 +86,9 @@ class AppConfigRegionPersistenceTest {
                                 () -> data.getLatestConfiguration(other.token())).getErrorCode());
                     }
                 });
-                assertArrayEquals(content(region), data.getLatestConfiguration(selection.token()).content());
+                AppConfigDataService.ConfigurationData latest = data.getLatestConfiguration(selection.token());
+                assertEquals("release-" + region, latest.versionLabel());
+                assertArrayEquals(content(region), latest.content());
                 service.deleteEnvironment(selection.app(), selection.env());
                 service.deleteConfigurationProfile(selection.app(), selection.profile());
                 service.deleteDeploymentStrategy(selection.strategy());

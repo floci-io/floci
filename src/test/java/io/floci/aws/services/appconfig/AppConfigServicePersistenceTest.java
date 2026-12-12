@@ -4,13 +4,16 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appconfig.model.Deployment;
 import io.floci.aws.services.appconfig.model.DeploymentSummary;
 import io.floci.aws.services.appconfig.model.Environment;
 import io.floci.aws.services.appconfig.model.Monitor;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -20,6 +23,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -37,6 +41,37 @@ class AppConfigServicePersistenceTest {
 
     @TempDir
     Path dir;
+
+    @Test
+    void bothRetrievalApisReadAnActiveLabelWrittenByAnOlderDeployment() {
+        StorageFactory storage = newFactory();
+        RegionResolver regions = new RegionResolver("us-east-1", "000000000000");
+        try {
+            AppConfigService service = new AppConfigService(storage, regions);
+            AppConfigDataService data = new AppConfigDataService(storage, service, MAPPER, regions);
+            String app = service.createApplication(Map.of("Name", "old-label")).getId();
+            String env = service.createEnvironment(app, Map.of("Name", "local")).getId();
+            String profile = service.createConfigurationProfile(app,
+                    Map.of("Name", "settings", "LocationUri", "hosted")).getId();
+            service.createHostedConfigurationVersion(app, profile, new byte[]{1}, "text/plain", null);
+            service.createHostedConfigurationVersion(app, profile, new byte[]{2}, "text/plain", null, null, "+1");
+            StorageBackend<String, String> active = new RegionScopedStorage<>(storage, regions,
+                    "appconfig", "appconfig-active-configs.json", new TypeReference<>() {});
+            active.put(env + "::" + profile, "+1");
+
+            AppConfigDataService.LegacyConfiguration legacy = data.getConfiguration(
+                    app, env, profile, "reader", null, null);
+            assertEquals("2", legacy.configurationVersion());
+            assertArrayEquals(new byte[]{2}, legacy.content());
+            String token = data.startConfigurationSession(Map.of("ApplicationIdentifier", app,
+                    "EnvironmentIdentifier", env, "ConfigurationProfileIdentifier", profile));
+            AppConfigDataService.ConfigurationData latest = data.getLatestConfiguration(token);
+            assertEquals("+1", latest.versionLabel());
+            assertArrayEquals(new byte[]{2}, latest.content());
+        } finally {
+            storage.shutdownAll();
+        }
+    }
 
     @Test
     void stateStoredWithoutMonitorsOrDeploymentLocationsStillLoads() throws IOException {
@@ -98,6 +133,7 @@ class AppConfigServicePersistenceTest {
         String strategyId = service.createDeploymentStrategy(Map.of(
                 "Name", "gradual", "DeploymentDurationInMinutes", 15, "FinalBakeTimeInMinutes", 5,
                 "GrowthFactor", 25, "GrowthType", "EXPONENTIAL")).getId();
+        service.createHostedConfigurationVersion(appId, profileId, new byte[0], "text/plain", null);
         service.startDeployment(appId, environmentId, Map.of(
                 "ConfigurationProfileId", profileId,
                 "ConfigurationVersion", "1",

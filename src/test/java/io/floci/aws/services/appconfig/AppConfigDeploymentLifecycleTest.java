@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.aws.core.storage.RegionScopedStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.appconfig.model.Deployment;
 import io.floci.aws.services.appconfig.model.Environment;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -240,7 +242,7 @@ class AppConfigDeploymentLifecycleTest {
         StorageFactory storage = factory();
         AppConfigService service = service(storage, START);
         Scope scope = scope(service);
-        deploy(service, scope, previousVersion, scope.fast());
+        storeLegacyDeployment(storage, service, scope, previousVersion);
         Deployment current = deploy(service, scope, "2", scope.fast());
 
         Deployment reverted = service.stopDeployment(scope.app(), scope.env(), current.getDeploymentNumber(), true);
@@ -262,7 +264,7 @@ class AppConfigDeploymentLifecycleTest {
         StorageFactory storage = factory();
         AppConfigService service = service(storage, START);
         Scope scope = scope(service);
-        deploy(service, scope, previousVersion, scope.fast());
+        storeLegacyDeployment(storage, service, scope, previousVersion);
         Deployment current = deploy(service, scope, "2", scope.fast());
 
         AwsException failure = assertThrows(AwsException.class, () -> service.stopDeployment(
@@ -272,6 +274,16 @@ class AppConfigDeploymentLifecycleTest {
         assertEquals("COMPLETE", service.getDeployment(scope.app(), scope.env(),
                 current.getDeploymentNumber()).getState());
         assertEquals("COMPLETE", current.getState());
+    }
+
+    private void storeLegacyDeployment(StorageFactory storage, AppConfigService service, Scope scope, String selector) {
+        // Older builds recorded the submitted selector without resolving it at admission.
+        Deployment previous = deploy(service, scope, "1", scope.fast());
+        previous.setConfigurationVersion(selector);
+        RegionScopedStorage<Deployment> deployments = new RegionScopedStorage<>(storage,
+                new RegionResolver("us-east-1", "000000000000"), "appconfig", "appconfig-deployments.json",
+                new TypeReference<>() {});
+        deployments.put(scope.app() + "::" + scope.env() + "::" + previous.getDeploymentNumber(), previous);
     }
 
     private Scope scope(AppConfigService service) {

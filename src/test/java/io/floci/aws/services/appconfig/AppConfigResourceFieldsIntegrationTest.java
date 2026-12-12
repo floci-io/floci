@@ -147,7 +147,7 @@ class AppConfigResourceFieldsIntegrationTest {
     void deploymentReturnsTheStrategySettingsItStartedWith() {
         String applicationId = createApplication("deployment-strategy-app");
         String deployments = newEnvironmentDeployments(applicationId, "deployment-strategy-env");
-        String profileId = createProfile(applicationId, "strategy-settings");
+        String profileId = createHostedVersion(applicationId, "strategy-settings");
         String strategyId = createGradualStrategy();
 
         int deploymentNumber = given()
@@ -174,7 +174,7 @@ class AppConfigResourceFieldsIntegrationTest {
     void listDeploymentsStillReportsADeploymentWhoseStrategyWasDeleted() {
         String applicationId = createApplication("deleted-strategy-app");
         String deployments = newEnvironmentDeployments(applicationId, "deleted-strategy-env");
-        String profileId = createProfile(applicationId, "deleted-strategy-settings");
+        String profileId = createHostedVersion(applicationId, "deleted-strategy-settings");
         String strategyId = createGradualStrategy();
         int deploymentNumber = given()
                 .contentType(ContentType.JSON)
@@ -274,13 +274,17 @@ class AppConfigResourceFieldsIntegrationTest {
         return "/applications/" + applicationId + "/environments/" + environmentId + "/deployments";
     }
 
-    private static String createProfile(String applicationId, String name) {
-        return given()
+    private static String createHostedVersion(String applicationId, String name) {
+        String profile = given()
                 .contentType(ContentType.JSON)
                 .body("{\"Name\":\"" + name + "\",\"LocationUri\":\"hosted\",\"Type\":\"AWS.Freeform\"}")
                 .when().post("/applications/" + applicationId + "/configurationprofiles")
                 .then().statusCode(201)
                 .extract().path("Id");
+        given().contentType("text/plain").body("settings")
+                .post("/applications/" + applicationId + "/configurationprofiles/" + profile + "/hostedconfigurationversions")
+                .then().statusCode(201);
+        return profile;
     }
 
     private static String createGradualStrategy() {

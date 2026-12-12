@@ -19,6 +19,10 @@ with `ConflictException` (HTTP 409).
 Hosted versions can carry an optional `VersionLabel`, unique within their configuration profile.
 Create and get return the label alongside the content. `ListHostedConfigurationVersions` accepts
 an exact label or a prefix ending in `*` and returns matching versions across pages.
+`StartDeployment` accepts a hosted version number or an exact label. Deployment details and summaries
+return the resolved version number and its optional label. When `GetLatestConfiguration` serves new
+content, its `Version-Label` header carries the stored label if one exists. Legacy `GetConfiguration`
+returns the version number in `Configuration-Version`.
 
 ### Supported Operations
 
