@@ -386,11 +386,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     PaginatedResult<LogGroup> describeLogGroups(String prefix, String logGroupClass, String region,
                                                int limit, String nextToken) {
         validateLogGroupClass(logGroupClass);
-        if (limit < 1 || limit > 50) {
-            String constraint = limit < 1 ? "greater than or equal to 1" : "less than or equal to 50";
-            throw SmithyValidationErrors.exception("InvalidParameterException",
-                    "Value '" + limit + "' at 'limit' failed to satisfy constraint: Member must have value " + constraint);
-        }
+        validateDescribeLimit(limit);
         if (nextToken != null && nextToken.isEmpty()) {
             throw invalidNextToken();
         }
@@ -401,6 +397,13 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                 "DescribeLogGroups" + (logGroupClass == null ? "" : "/" + logGroupClass)
                         + ":" + region + ":" + (prefix == null ? "" : prefix),
                 token -> invalidNextToken());
+    }
+
+    static void validateDescribeLimit(int limit) {
+        String violation = SmithyValidationErrors.outOfRange("limit", limit, 1, 50);
+        if (violation != null) {
+            throw SmithyValidationErrors.exception("InvalidParameterException", violation);
+        }
     }
 
     /** Refuses a log group class outside the model's enum, as {@code CreateLogGroup} does; null is the default. */
