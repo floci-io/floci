@@ -242,6 +242,64 @@ class NamedRequestConditionKeysIntegrationTest {
         }
     }
 
+    /**
+     * {@code kms:EncryptionContextKeys} holds the key of each pair of the request's encryption context, without its
+     * value, as the Service Authorization Reference says: "This condition key evaluates only the key in each key-value
+     * encryption context pair".
+     */
+    @Test
+    void aKmsEncryptionContextKeysAreReadWithoutTheirValues() {
+        UserCredentials user = deniedWhen("kms:Encrypt",
+                "{\"ForAnyValue:StringEquals\":{\"kms:EncryptionContextKeys\":\"Stage\"}}");
+        // Denied any key but Team: a blank key is a key of the context KMS keeps, so it is outside the list too.
+        UserCredentials listed = deniedWhen("kms:Encrypt",
+                "{\"ForAnyValue:StringNotEquals\":{\"kms:EncryptionContextKeys\":[\"Team\"]}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient caller = AwsTestClients.create(KmsClient.builder(), user.accessKeyId(),
+                     user.secretAccessKey(), Region.US_EAST_1, endpoint);
+             KmsClient teams = AwsTestClients.create(KmsClient.builder(), listed.accessKeyId(),
+                     listed.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            String keyId = admin.createKey(r -> r.description("encryption context keys")).keyMetadata().keyId();
+            try {
+                SdkBytes plaintext = SdkBytes.fromUtf8String("p");
+                denied(() -> caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext)
+                        .encryptionContext(Map.of("Stage", "any", "Team", "a"))));
+                caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext).encryptionContext(Map.of("Team", "Stage")));
+                caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext));
+                teams.encrypt(r -> r.keyId(keyId).plaintext(plaintext).encryptionContext(Map.of("Team", "a")));
+                denied(() -> teams.encrypt(r -> r.keyId(keyId).plaintext(plaintext)
+                        .encryptionContext(Map.of("Team", "a", " ", "extra"))));
+            } finally {
+                admin.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7));
+            }
+        }
+    }
+
+    /**
+     * {@code kms:CallerAccount} holds the caller's account, as the Service Authorization Reference says: "based on the
+     * AWS account ID of the caller".
+     */
+    @Test
+    void aKmsRequestCarriesItsCallersAccount() {
+        UserCredentials ours = deniedWhen("kms:DescribeKey",
+                "{\"StringEquals\":{\"kms:CallerAccount\":\"" + ACCOUNT + "\"}}");
+        UserCredentials others = deniedWhen("kms:DescribeKey",
+                "{\"StringEquals\":{\"kms:CallerAccount\":\"111122223333\"}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient denied = AwsTestClients.create(KmsClient.builder(), ours.accessKeyId(),
+                     ours.secretAccessKey(), Region.US_EAST_1, endpoint);
+             KmsClient served = AwsTestClients.create(KmsClient.builder(), others.accessKeyId(),
+                     others.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            String keyId = admin.createKey(r -> r.description("caller account")).keyMetadata().keyId();
+            try {
+                denied(() -> denied.describeKey(r -> r.keyId(keyId)));
+                served.describeKey(r -> r.keyId(keyId));
+            } finally {
+                admin.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7));
+            }
+        }
+    }
+
     /** A CodeBuild CreateProject request, with {@code extra} members, signed as {@code user}. */
     private ValidatableResponse createProject(UserCredentials user, String extra) {
         return json("codebuild", "CodeBuild_20161006.CreateProject", user.accessKeyId(), ("{\"name\":\"named-keys-%s\","

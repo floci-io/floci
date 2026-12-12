@@ -71,6 +71,20 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys {@code action} takes that hold the caller's account, read from no member: the Service Authorization
+     * Reference gives {@code kms:CallerAccount} as "based on the AWS account ID of the caller". Empty when none.
+     */
+    static List<String> callerAccountKeys(String action) {
+        List<String> keys = new ArrayList<>();
+        for (JsonNode key : TABLE.path("callerAccountKeys")) {
+            if (takes(action, JsonNodes.asText(key))) {
+                keys.add(JsonNodes.asText(key));
+            }
+        }
+        return keys;
+    }
+
+    /**
      * The protocol a request for {@code action} is read in, the one botocore gives the SDK client whose model gives its
      * members ({@code rest-xml}); null without one.
      */

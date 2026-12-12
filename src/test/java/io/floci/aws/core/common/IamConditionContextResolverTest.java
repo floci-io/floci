@@ -215,6 +215,8 @@ class IamConditionContextResolverTest {
      * context by each pair's key, CodeBuild's secondary sources by each source's identifier. A blank key, an element
      * with no identifier or a null one, and an entry holding no value fill nothing; a blank value is a value. A later
      * element of a name replaces an earlier one, as CodeBuild's build takes the last environment variable of a name.
+     * A key holding no variable read from the same member takes every name itself, a blank one and one holding no
+     * value included, as KMS keeps each pair: {@code kms:EncryptionContextKeys}, the key of each pair.
      */
     @Test
     void aPathKeyReadsItsMemberAndAVariableIsFilledByEachEntryOrElement() {
@@ -224,7 +226,8 @@ class IamConditionContextResolverTest {
                  "Owner":" ","Nested":{"a":"b"}}}"""));
         Map<String, List<String>> encrypt = resolver.resolve("kms", "kms:Encrypt", request);
         assertEquals(Map.of("kms:EncryptionContext:AppName", List.of("ExampleApp"),
-                "kms:EncryptionContext:Stage", List.of("prod"), "kms:EncryptionContext:Owner", List.of(" ")), encrypt);
+                "kms:EncryptionContext:Stage", List.of("prod"), "kms:EncryptionContext:Owner", List.of(" "),
+                "kms:EncryptionContextKeys", List.of("AppName", "Stage", "", "Owner", "Nested")), encrypt);
         when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
                 {"name":"p","vpcConfig":{"vpcId":"vpc-1"},
                  "environment":{"environmentVariables":[{"name":"MODE","value":"safe"},{"name":"MODE","value":"open"}]},

@@ -847,7 +847,20 @@
     "iotjobsdata:UpdateJobExecution": [
       "iot:JobId"
     ],
+    "kms:CancelKeyDeletion": [
+      "kms:CallerAccount"
+    ],
+    "kms:ConnectCustomKeyStore": [
+      "kms:CallerAccount"
+    ],
+    "kms:CreateAlias": [
+      "kms:CallerAccount"
+    ],
+    "kms:CreateCustomKeyStore": [
+      "kms:CallerAccount"
+    ],
     "kms:CreateGrant": [
+      "kms:CallerAccount",
       "kms:GranteePrincipal",
       "kms:GranteeServicePrincipal",
       "kms:RetiringPrincipal",
@@ -855,75 +868,192 @@
     ],
     "kms:CreateKey": [
       "kms:BypassPolicyLockoutSafetyCheck",
+      "kms:CallerAccount",
       "kms:KeySpec",
       "kms:KeyUsage",
       "kms:MultiRegion"
     ],
     "kms:Decapsulate": [
+      "kms:CallerAccount",
       "kms:EncapsulationAlgorithm"
     ],
     "kms:Decrypt": [
+      "kms:CallerAccount",
       "kms:EncryptionAlgorithm",
-      "kms:EncryptionContext:${EncryptionContextKey}"
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys"
+    ],
+    "kms:DeleteAlias": [
+      "kms:CallerAccount"
+    ],
+    "kms:DeleteCustomKeyStore": [
+      "kms:CallerAccount"
+    ],
+    "kms:DeleteImportedKeyMaterial": [
+      "kms:CallerAccount"
     ],
     "kms:DeriveSharedSecret": [
+      "kms:CallerAccount",
       "kms:KeyAgreementAlgorithm"
     ],
+    "kms:DescribeCustomKeyStores": [
+      "kms:CallerAccount"
+    ],
+    "kms:DescribeKey": [
+      "kms:CallerAccount"
+    ],
+    "kms:DisableKey": [
+      "kms:CallerAccount"
+    ],
+    "kms:DisableKeyRotation": [
+      "kms:CallerAccount"
+    ],
+    "kms:DisconnectCustomKeyStore": [
+      "kms:CallerAccount"
+    ],
+    "kms:EnableKey": [
+      "kms:CallerAccount"
+    ],
     "kms:EnableKeyRotation": [
+      "kms:CallerAccount",
       "kms:RotationPeriodInDays"
     ],
     "kms:Encapsulate": [
+      "kms:CallerAccount",
       "kms:EncapsulationAlgorithm"
     ],
     "kms:Encrypt": [
+      "kms:CallerAccount",
       "kms:EncryptionAlgorithm",
-      "kms:EncryptionContext:${EncryptionContextKey}"
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys"
     ],
     "kms:GenerateDataKey": [
-      "kms:EncryptionContext:${EncryptionContextKey}"
+      "kms:CallerAccount",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys"
     ],
     "kms:GenerateDataKeyPair": [
-      "kms:EncryptionContext:${EncryptionContextKey}"
+      "kms:CallerAccount",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys"
     ],
     "kms:GenerateDataKeyPairWithoutPlaintext": [
-      "kms:EncryptionContext:${EncryptionContextKey}"
+      "kms:CallerAccount",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys"
     ],
     "kms:GenerateDataKeyWithoutPlaintext": [
-      "kms:EncryptionContext:${EncryptionContextKey}"
+      "kms:CallerAccount",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys"
     ],
     "kms:GenerateMac": [
+      "kms:CallerAccount",
       "kms:MacAlgorithm"
     ],
+    "kms:GenerateRandom": [
+      "kms:CallerAccount"
+    ],
+    "kms:GetKeyLastUsage": [
+      "kms:CallerAccount"
+    ],
     "kms:GetKeyPolicy": [
+      "kms:CallerAccount",
       "kms:PolicyName"
     ],
+    "kms:GetKeyRotationStatus": [
+      "kms:CallerAccount"
+    ],
     "kms:GetParametersForImport": [
+      "kms:CallerAccount",
       "kms:WrappingAlgorithm",
       "kms:WrappingKeySpec"
     ],
+    "kms:GetPublicKey": [
+      "kms:CallerAccount"
+    ],
     "kms:ImportKeyMaterial": [
+      "kms:CallerAccount",
       "kms:ExpirationModel",
       "kms:ValidTo"
     ],
+    "kms:ListAliases": [
+      "kms:CallerAccount"
+    ],
+    "kms:ListGrants": [
+      "kms:CallerAccount"
+    ],
+    "kms:ListKeyPolicies": [
+      "kms:CallerAccount"
+    ],
+    "kms:ListKeyRotations": [
+      "kms:CallerAccount"
+    ],
+    "kms:ListKeys": [
+      "kms:CallerAccount"
+    ],
+    "kms:ListResourceTags": [
+      "kms:CallerAccount"
+    ],
     "kms:PutKeyPolicy": [
       "kms:BypassPolicyLockoutSafetyCheck",
+      "kms:CallerAccount",
       "kms:PolicyName"
     ],
+    "kms:ReEncryptFrom": [
+      "kms:CallerAccount"
+    ],
+    "kms:ReEncryptTo": [
+      "kms:CallerAccount"
+    ],
     "kms:ReplicateKey": [
+      "kms:CallerAccount",
       "kms:ReplicaRegion"
     ],
+    "kms:RetireGrant": [
+      "kms:CallerAccount"
+    ],
+    "kms:RevokeGrant": [
+      "kms:CallerAccount"
+    ],
+    "kms:RotateKeyOnDemand": [
+      "kms:CallerAccount"
+    ],
+    "kms:ScheduleKeyDeletion": [
+      "kms:CallerAccount"
+    ],
     "kms:Sign": [
+      "kms:CallerAccount",
       "kms:MessageType",
       "kms:SigningAlgorithm"
     ],
+    "kms:TagResource": [
+      "kms:CallerAccount"
+    ],
+    "kms:UntagResource": [
+      "kms:CallerAccount"
+    ],
+    "kms:UpdateAlias": [
+      "kms:CallerAccount"
+    ],
+    "kms:UpdateCustomKeyStore": [
+      "kms:CallerAccount"
+    ],
+    "kms:UpdateKeyDescription": [
+      "kms:CallerAccount"
+    ],
     "kms:UpdatePrimaryRegion": [
+      "kms:CallerAccount",
       "kms:PrimaryRegion"
     ],
     "kms:Verify": [
+      "kms:CallerAccount",
       "kms:MessageType",
       "kms:SigningAlgorithm"
     ],
     "kms:VerifyMac": [
+      "kms:CallerAccount",
       "kms:MacAlgorithm"
     ],
     "lambda:AddPermission": [
@@ -2287,6 +2417,9 @@
     "kms:BypassPolicyLockoutSafetyCheck": [
       "Bool"
     ],
+    "kms:CallerAccount": [
+      "String"
+    ],
     "kms:EncapsulationAlgorithm": [
       "String"
     ],
@@ -2295,6 +2428,9 @@
     ],
     "kms:EncryptionContext:${EncryptionContextKey}": [
       "String"
+    ],
+    "kms:EncryptionContextKeys": [
+      "ArrayOfString"
     ],
     "kms:ExpirationModel": [
       "String"
@@ -4500,6 +4636,9 @@
       ],
       "kms:EncryptionContext:${EncryptionContextKey}": [
         "EncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "EncryptionContext.*()"
       ]
     },
     "kms:DeriveSharedSecret": {
@@ -4523,25 +4662,40 @@
       ],
       "kms:EncryptionContext:${EncryptionContextKey}": [
         "EncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "EncryptionContext.*()"
       ]
     },
     "kms:GenerateDataKey": {
       "kms:EncryptionContext:${EncryptionContextKey}": [
+        "EncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
         "EncryptionContext.*()"
       ]
     },
     "kms:GenerateDataKeyPair": {
       "kms:EncryptionContext:${EncryptionContextKey}": [
         "EncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "EncryptionContext.*()"
       ]
     },
     "kms:GenerateDataKeyPairWithoutPlaintext": {
       "kms:EncryptionContext:${EncryptionContextKey}": [
         "EncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "EncryptionContext.*()"
       ]
     },
     "kms:GenerateDataKeyWithoutPlaintext": {
       "kms:EncryptionContext:${EncryptionContextKey}": [
+        "EncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
         "EncryptionContext.*()"
       ]
     },
@@ -9637,5 +9791,8 @@
     "wafv2:GetLoggingConfiguration": "json",
     "wafv2:ListLoggingConfigurations": "json",
     "wafv2:PutLoggingConfiguration": "json"
-  }
+  },
+  "callerAccountKeys": [
+    "kms:CallerAccount"
+  ]
 }

@@ -5012,6 +5012,17 @@ floci populates:
   `DisassociateAccessPolicy` carries its `policyArn` in its path, and `eks:policyArn` is read from that label: the
   generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`, EKS and S3
   Tables).
+- `kms:CallerAccount` and `kms:EncryptionContextKeys`: the caller's account, on every action the Service Reference
+  gives the key, and the key of each pair of the encryption context a request carries, read where
+  `kms:EncryptionContext:<context-key>` is read, with each pair's key in place of its value. No member is named as
+  either key, so a vendored source, `tools/aws/sources/kms-condition-keys.json`, written by
+  `tools/aws/fetch_kms_conditions.py` from the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html),
+  gives each: "based on the AWS account ID of the caller", and "This condition key evaluates only the key in each
+  key-value encryption context pair" beside the row of `kms:EncryptionContext:${EncryptionContextKey}`, which
+  "evaluates the key and value in each key-value encryption context pair". The table's `callerAccountKeys` names the
+  keys holding the caller's account, which a request carries beside `aws:PrincipalAccount`, a request a service sends
+  KMS as the caller included.
 - `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
   access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
   on every operation acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,
