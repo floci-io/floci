@@ -1516,7 +1516,9 @@ PostgreSQL runs their script as the bootstrap superuser, which differs from AWS,
 them trusted. The event trigger `floci_extension_guard`, installed in every database beside the two above, refuses
 `CREATE EXTENSION` and `ALTER EXTENSION` of them with `42501` and rolls the command back for a role that is neither
 a superuser nor a member of `rds_superuser`, so such a role gets no more than the trusted-extension rules give it. A
-session that cannot be given the guard is refused at login. `vector` only where the image ships it, and
+session that cannot be given the guard is refused at login. The guard judges the role set with `SET ROLE`, or else
+the session user, so a role outside `rds_superuser` that calls a `SECURITY DEFINER` function owned by a member that
+creates one of these extensions is refused, where RDS allows it. `vector` only where the image ships it, and
 `pg_stat_statements` only collects statistics with `shared_preload_libraries` set in the DB parameter group. An image
 without `pg_config` or with read-only control files fails the instance's start instead of leaving them untrusted.
 
