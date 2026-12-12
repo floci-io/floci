@@ -2,6 +2,8 @@ package io.floci.aws.services.s3tables;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -37,6 +39,7 @@ public class S3TablesService {
     private static final String TABLE_INFIX = "/table/";
     private static final String NAMESPACE_INFIX = "/namespace/";
     private static final int LIST_PAGE_SIZE = 1000;
+    private static final int MAX_LIST_TABLES = 1000;
     private static final int MAX_TAGS = 50;
     private static final int TAG_KEY_MAX = 128;
     private static final int TAG_VALUE_MAX = 256;
@@ -375,6 +378,18 @@ public class S3TablesService {
                 .sorted(Comparator.comparing(S3Table::getName)).toList();
         withWarehouses(bucket, listed, region);
         return listed;
+    }
+
+    public PaginatedResult<S3Table> listTables(String tableBucketArn, String namespaceName, String prefix,
+                                              Integer maxTables, String continuationToken, String region) {
+        if (maxTables != null && (maxTables < 1 || maxTables > MAX_LIST_TABLES)) {
+            throw badRequest("maxTables must be between 1 and " + MAX_LIST_TABLES + ".");
+        }
+        List<S3Table> tables = listTables(tableBucketArn, namespaceName, prefix, region);
+        return Pagination.paginate(tables, S3Table::getName,
+                maxTables == null ? Integer.MAX_VALUE : maxTables, continuationToken,
+                "tables:" + region + ":" + tableBucketArn + ":" + namespaceName,
+                token -> badRequest("Invalid continuationToken."));
     }
 
     public synchronized void deleteTable(String tableBucketArn, String namespaceName, String name, String region) {
