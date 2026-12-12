@@ -3179,9 +3179,13 @@ ARN is decoded once, as the Go SDK encodes it. An S3 Control route Floci does no
 alike, none outranking the other, as one naming two of S3's sub-resources, runs as whichever its handler picks, so
 it is refused. A `HEAD` that Floci serves with the handler of a `GET`, as it serves every `HEAD` no handler of its
 own takes, is matched as that `GET`, since that operation is the one that runs: Lambda's `GetFunction` route takes
-a `HEAD` of a function. A route
-matching nothing is not checked, and an unsigned request on one is not refused; the other REST services' routes
-are not vendored yet.
+a `HEAD` of a function. A path no model
+gives is not checked, and an unsigned request on one is not refused. A path a service's model gives, sent with a
+method it does not give there, is no operation of the service, so no action covers it: the request is refused with
+`MethodNotAllowedException` (405), in the AWS IoT data plane's words, "The specified combination of HTTP verb and URI
+is not supported" (`MethodNotAllowed` in a REST-XML service's `ErrorResponse`), whatever the caller's policies allow
+and whichever service it is signed for. A method the model gives there only with a query, as S3's `POST` on a bucket,
+where a browser's form is posted too, is one it gives.
 
 An S3 `CreateBucket` is checked as `s3:CreateBucket`, and also needs one action for each header
 that configures the new bucket, as the CreateBucket API reference lists them:
@@ -5267,7 +5271,9 @@ the shape captured against AWS:
 
 The same filter sees the API Gateway execute path, Lambda function URLs, CloudFront serving, the Cognito
 OIDC endpoints and Floci's own health endpoint, all of which are unsigned by design. No route of a model
-takes any of them, so they still reach the service. These REST requests are not refused either:
+takes any of them, so they still reach the service. A route several services share is refused as any of theirs is:
+GuardDuty and Macie both route `GET /admin`, and Macie and Security Hub `/members`. So is a method a service's
+model does not give on a path it does, as IoT's `PUT /rules/{ruleName}`. These REST requests are not refused:
 
 - An unsigned S3 call reaches S3, which decides an anonymous request from the bucket policy, the ACLs
   and Block Public Access, as AWS does, under IAM enforcement as under `floci.services.s3.enforce-auth`.
@@ -5275,8 +5281,6 @@ takes any of them, so they still reach the service. These REST requests are not 
   action, a `PutBucketTagging`'s tags and a listing's query string among them, so a statement limited
   by one decides an anonymous request as it decides a signed one.
   S3 Control's routes are signed for S3 too, but are refused as above.
-- A route several services share, which only the signing scope tells apart, names no service when
-  unsigned. GuardDuty, Macie and Security Hub all route `/admin`.
 - A token Floci mints for its own Athena query engine is resolved to its account on the Glue Iceberg REST
   endpoint before this check runs, so the engine's requests pass.
 - A bearer token invoking an AgentCore runtime or harness configured with a `customJWTAuthorizer` is
@@ -5349,9 +5353,9 @@ the emulator cannot reason about:
 
 | Case | Behaviour |
 | --- | --- |
-| Unresolvable action | Allowed. An action the registry cannot resolve is not evaluated. The credential is still checked on an RPC call, as in the rows below. A REST request is left alone: a path no model's route takes, such as the API Gateway execute path or a Lambda function URL, is unsigned by design. |
+| Unresolvable action | Allowed. An action the registry cannot resolve is not evaluated. The credential is still checked on an RPC call, as in the rows below. A REST request is left alone: a path no model's route takes, such as the API Gateway execute path or a Lambda function URL, is unsigned by design. One whose path a service's model gives with another method alone is **rejected** with `405 MethodNotAllowedException`: no operation is sent so, and no action covers it. |
 | No `Authorization` header, RPC protocol | **Rejected** with `403 MissingAuthenticationToken`, unless the operation is one AWS itself serves without credentials. |
-| No `Authorization` header, REST protocol | **Rejected** with `403 MissingAuthenticationToken` on a route of a service's model, unless the operation is one AWS itself serves without credentials. Allowed for S3, which decides an anonymous request itself, and on the API Gateway execute path, Lambda function URLs, CloudFront serving and the Cognito OIDC endpoints, which are unsigned by design. |
+| No `Authorization` header, REST protocol | **Rejected** with `403 MissingAuthenticationToken` on a route of a service's model, or a path of one sent with a method it does not give there, unless the operation is one AWS itself serves without credentials. Allowed for S3, which decides an anonymous request itself, and on the API Gateway execute path, Lambda function URLs, CloudFront serving and the Cognito OIDC endpoints, which are unsigned by design. |
 | `sts:GetCallerIdentity` | No policy is evaluated: AWS returns caller identity even when a policy denies it. The credential is still checked: a key that exists nowhere or is inactive, an expired session, or a header with no readable credential is refused as below. |
 | Access key that exists nowhere | **Rejected** with `403`, in each protocol's own vocabulary: `InvalidAccessKeyId` for S3, `InvalidClientTokenId` for Query services, `UnrecognizedClientException` for JSON services. Allowing it would let any string authorize the request. A presigned POST is the exception: its credential is in the form body, so a key that exists nowhere, or a credential that cannot be read, is left to S3's own presigned-POST check, and uploads as an unsigned request would when that check is off. An inactive key or an expired session is refused there as everywhere else. |
 | Inactive access key | **Rejected** the same way: a deactivated key can no longer be used by API calls until it is activated again. |

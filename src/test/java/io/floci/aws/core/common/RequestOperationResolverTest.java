@@ -5,7 +5,9 @@ import io.floci.aws.core.common.RequestOperationResolver.ResolvedOperation;
 import io.floci.aws.services.cloudfront.CloudFrontServingController;
 import io.floci.aws.services.iam.IamActionRegistry;
 import io.floci.aws.services.iam.ResourceArnBuilder;
+import io.floci.aws.services.iot.IotController;
 import io.floci.aws.services.s3.S3Controller;
+import io.floci.aws.services.securityadmin.SecurityAdminController;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ResourceInfo;
@@ -16,11 +18,15 @@ import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.URI;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doReturn;
@@ -112,6 +118,68 @@ class RequestOperationResolverTest {
         ResolvedOperation resolved = resolver.resolve(SIGNED_FOR.formatted("ec2"), "ec2", ctx, null);
 
         assertEquals(new ResolvedOperation("ec2", null, null), resolved);
+    }
+
+    /** The three routes Floci serves under a method AWS IoT does not give them. */
+    @ParameterizedTest
+    @CsvSource({
+            "PUT, /rules/ruleA",
+            "GET, /attached-policies/arn:aws:iot:us-east-1:000000000000:cert%2Fabc",
+            "GET, /policy-targets/policyA"})
+    void aMethodTheModelDoesNotGiveOnItsPathIsNoOperationOfTheService(String method, String path) {
+        ContainerRequestContext ctx = restRequest(method, path);
+        ResourceInfo route = servedBy(IotController.class);
+
+        assertEquals(new ResolvedOperation("iot", null), resolver.unmodeledRoute(ctx, route));
+        // S3's object routes take each path too, so a request signed for S3 is not one of its operations either.
+        for (String signedFor : List.of("iot", "s3")) {
+            assertEquals(new ResolvedOperation("iot", null),
+                    resolver.resolve(SIGNED_FOR.formatted(signedFor), signedFor, ctx, route));
+        }
+    }
+
+    @Test
+    void aRequestAnyRouteTakesOrNoModelGivesThePathOfIsNotOnAnUnmodeledRoute() {
+        ResourceInfo iot = servedBy(IotController.class);
+
+        assertNull(resolver.unmodeledRoute(restRequest("POST", "/rules/ruleA"), iot));
+        // The Jobs data plane's route, which the same controller serves beside the control plane's.
+        assertNull(resolver.unmodeledRoute(restRequest("PUT", "/things/thingA/jobs/$next"), iot));
+        assertNull(resolver.unmodeledRoute(restRequest("OPTIONS", "/rules/ruleA"), iot));
+        assertNull(resolver.unmodeledRoute(restRequest("PUT", "/no/such/path"), iot));
+        assertNull(resolver.unmodeledRoute(restRequest("POST", "/_cloudfront/E2EXAMPLE/index.html"),
+                servedBy(CloudFrontServingController.class)));
+        // S3's model gives POST on a bucket's path, with a query a browser's form POST does not carry: S3 authorizes
+        // that one itself, from the credential in the form.
+        assertNull(resolver.unmodeledRoute(restRequest("POST", "/bucket"), servedBy(S3Controller.class)));
+        assertNull(resolver.unmodeledRoute(restRequest("POST", "/bucket/"), servedBy(S3Controller.class)));
+        assertNull(resolver.unmodeledRoute(restRequest("PUT", "/rules/ruleA"), null));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "GET, /admin, , guardduty, guardduty:ListOrganizationAdminAccounts",
+            "GET, /admin, macie2, macie2, macie2:ListOrganizationAdminAccounts",
+            "GET, /members, , macie2, macie2:ListMembers",
+            "GET, /members, securityhub, securityhub, securityhub:ListMembers",
+            "POST, /members, securityhub, securityhub, securityhub:CreateMembers"})
+    void aRouteSeveralServicesShareIsTheSignedServicesAndElseOneOfThem(String method, String path, String signedFor,
+                                                                       String scope, String action) {
+        ResolvedOperation resolved = resolver.restRoute(restRequest(method, path),
+                servedBy(SecurityAdminController.class), signedFor);
+
+        assertEquals(scope, resolved.credentialScope());
+        assertEquals(action, resolved.action());
+    }
+
+    private static ContainerRequestContext restRequest(String method, String path) {
+        return request(method, path, new MultivaluedHashMap<>(), Map.of(), ProtocolClaim.rest());
+    }
+
+    private static ResourceInfo servedBy(Class<?> controller) {
+        ResourceInfo route = mock(ResourceInfo.class);
+        doReturn(controller).when(route).getResourceClass();
+        return route;
     }
 
     private ProtocolClaim jsonClaim(String service, String operation) {

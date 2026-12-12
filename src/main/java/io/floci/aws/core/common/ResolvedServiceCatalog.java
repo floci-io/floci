@@ -97,6 +97,7 @@ import io.floci.aws.services.opensearch.ElasticsearchController;
 import io.floci.aws.services.opensearch.OpenSearchController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyCardController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyCryptoController;
+import io.floci.aws.services.paymentcryptography.PaymentCryptographyKekValidationController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyPinController;
 import io.floci.aws.services.pipes.PipesController;
 import io.floci.aws.services.quicksight.QuickSightController;
@@ -112,6 +113,7 @@ import io.floci.aws.services.s3tables.S3TablesController;
 import io.floci.aws.services.s3vectors.S3VectorsController;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeController;
 import io.floci.aws.services.scheduler.SchedulerController;
+import io.floci.aws.services.securityadmin.SecurityAdminController;
 import io.floci.aws.services.securityhub.SecurityHubController;
 import io.floci.aws.services.ses.SesAccountController;
 import io.floci.aws.services.ses.SesConfigurationSetController;
@@ -353,7 +355,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of(), Set.of("payment-cryptography", "payment-cryptography-data"), Set.of(),
                         Set.of(PaymentCryptographyCryptoController.class,
                                 PaymentCryptographyPinController.class,
-                                PaymentCryptographyCardController.class)),
+                                PaymentCryptographyCardController.class,
+                                PaymentCryptographyKekValidationController.class)),
                 descriptor("secretsmanager", "secretsmanager", config.services().secretsmanager().enabled(), true,
                         "secretsmanager", storageMode(config.storage().services().secretsmanager().mode(), config.storage().mode()),
                         config.storage().services().secretsmanager().flushIntervalMs(), null, ServiceProtocol.JSON,
@@ -607,7 +610,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of(), Set.of("sso-oauth"), Set.of(), Set.of(SsoOidcController.class)),
                 descriptor("macie2", "macie2", config.services().macie2().enabled(), true,
                         "macie2", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
-                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("macie2"), Set.of(), Set.of(MacieController.class)),
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("macie2"), Set.of(),
+                        Set.of(MacieController.class, SecurityAdminController.class)),
                 descriptor("kinesisvideo", "kinesisvideo", config.services().kinesisvideo().enabled(), true,
                         "kinesisvideo", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("kinesisvideo"), Set.of(),
@@ -637,7 +641,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("inspector2"), Set.of(), Set.of(Inspector2Controller.class)),
                 descriptor("securityhub", "securityhub", config.services().securityhub().enabled(), true,
                         "securityhub", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
-                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("securityhub"), Set.of(), Set.of(SecurityHubController.class)),
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("securityhub"), Set.of(),
+                        Set.of(SecurityHubController.class, SecurityAdminController.class)),
                 descriptor("autoscaling", "autoscaling", config.services().autoscaling().enabled(), true,
                         "autoscaling", config.storage().mode(), 5000L, AwsNamespaces.AUTOSCALING, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY),
@@ -812,7 +817,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         storageMode(config.storage().services().guardduty().mode(), config.storage().mode()),
                         config.storage().services().guardduty().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("guardduty"), Set.of(), Set.of(GuardDutyController.class)),
+                        Set.of(), Set.of("guardduty"), Set.of(),
+                        Set.of(GuardDutyController.class, SecurityAdminController.class)),
                 descriptor("route53resolver", "route53resolver", config.services().route53resolver().enabled(), true,
                         "route53resolver", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
@@ -968,6 +974,10 @@ public class ResolvedServiceCatalog implements StorageCatalog {
 
     public Optional<ServiceDescriptor> byResourceClass(Class<?> resourceClass) {
         return catalog.byResourceClass(resourceClass);
+    }
+
+    public List<ServiceDescriptor> servicesOf(Class<?> resourceClass) {
+        return catalog.servicesOf(resourceClass);
     }
 
     public Optional<ServiceDescriptor> byCborSdkServiceId(String serviceId) {

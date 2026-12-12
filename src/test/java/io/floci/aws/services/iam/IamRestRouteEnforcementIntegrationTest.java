@@ -2594,6 +2594,67 @@ class IamRestRouteEnforcementIntegrationTest {
         cleanup.register(() -> adminOf("iot").delete("/rules/{name}", rule));
     }
 
+    /**
+     * A route Floci serves under a method AWS IoT does not give it is no operation, so nothing a caller's policies
+     * allow covers it: it is refused and does nothing, signed, unsigned, or carrying a credential that cannot be read.
+     */
+    @Test
+    void aMethodIotDoesNotGiveOnItsPathIsRefusedWhateverTheCallerIsAllowed() {
+        String user = user("route-iot-alias");
+        policy(user, allow("*", "*"));
+        String rule = "route_iot_alias_" + suffix();
+        String path = "/rules/" + rule;
+        String body = "{\"sql\":\"SELECT * FROM 'route/iot'\",\"actions\":[]}";
+        String malformed = "AWS4-HMAC-SHA256 Credential=" + keys.get(user) + "/20260101/us-east-1/iot, "
+                + "SignedHeaders=host, Signature=not-a-real-signature";
+
+        methodNotAllowed(as(user, "iot").body(body).put(path).then());
+        // Whatever service it is signed for, S3 too, whose PutObject takes the same path: IoT is the one that would run it.
+        methodNotAllowed(as(user, "ec2").body(body).put(path).then());
+        methodNotAllowed(as(user, "s3").body(body).put(path).then());
+        given().contentType("application/json").body(body).put(path).then().statusCode(403)
+                .header("x-amzn-ErrorType", equalTo("MissingAuthenticationTokenException"));
+        for (String authorization : List.of(malformed, "Bearer not-an-aws-credential")) {
+            given().header("Authorization", authorization).contentType("application/json").body(body).put(path)
+                    .then().statusCode(400).body(containsString("IncompleteSignatureException"));
+        }
+        as(user, "iot").get(path).then().statusCode(not(equalTo(200)));
+
+        String policy = iotPolicy("route_iot_alias_" + suffix());
+        methodNotAllowed(as(user, "iot").get("/policy-targets/" + policy).then());
+        methodNotAllowed(as(user, "iot").get("/attached-policies/arn:aws:iot:us-east-1:" + ACCOUNT + ":cert/abc")
+                .then());
+
+        // AWS's own method is checked as the operation it is, and runs.
+        as(user, "iot").post("/policy-targets/" + policy).then().statusCode(200);
+        as(user, "iot").body(body).post(path).then().statusCode(200);
+        cleanup.register(() -> adminOf("iot").delete(path));
+    }
+
+    private static void methodNotAllowed(ValidatableResponse response) {
+        response.statusCode(405).header("x-amzn-ErrorType", equalTo("MethodNotAllowedException"))
+                .body("message", equalTo("The specified combination of HTTP verb and URI is not supported."));
+    }
+
+    /**
+     * A route GuardDuty, Macie and Security Hub share is refused unsigned as any of theirs is, and checked as the
+     * service it is signed for.
+     */
+    @Test
+    void aRouteSeveralSecurityServicesShareIsRefusedUnsignedAndCheckedAsTheSignedOne() {
+        String user = user("route-security");
+        for (String path : List.of("/admin", "/members")) {
+            given().get(path).then().statusCode(403)
+                    .header("x-amzn-ErrorType", equalTo("MissingAuthenticationTokenException"));
+        }
+        given().contentType("application/json").body("{}").post("/members").then().statusCode(403)
+                .header("x-amzn-ErrorType", equalTo("MissingAuthenticationTokenException"));
+
+        refused(as(user, "macie2").get("/admin").then(), "macie2:ListOrganizationAdminAccounts");
+        refused(as(user, "guardduty").get("/admin").then(), "guardduty:ListOrganizationAdminAccounts");
+        refused(as(user, "securityhub").get("/members").then(), "securityhub:ListMembers");
+    }
+
     /** Creates an IoT policy as the account's admin, removed afterwards, and returns its name. */
     private String iotPolicy(String name) {
         adminOf("iot").body("{\"policyDocument\":\"{\\\"Version\\\":\\\"2012-10-17\\\",\\\"Statement\\\":[{"

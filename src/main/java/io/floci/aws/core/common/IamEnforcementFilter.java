@@ -380,13 +380,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // roles. Its route may still locate some in its own path or query (S3 Tables' {prefix}).
             IamConditionContextResolver.readNoMembers(ctx);
         }
+        ResolvedOperation unmodeledRoute = action == null ? operationResolver.unmodeledRoute(ctx, resourceInfo) : null;
         if (action == null) {
             if (!"OPTIONS".equalsIgnoreCase(ctx.getMethod())
                     && iamService.presignedScope(akid).isPresent()) {
                 ctx.abortWith(accessDeniedForRequest("Unknown", credentialScope, ctx));
                 return;
             }
-            if (!isRpcCall(ctx)) {
+            if (!isRpcCall(ctx) && unmodeledRoute == null) {
                 return; // REST route that maps no action → ALLOW, as an unsigned REST request is
             }
         }
@@ -426,6 +427,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // so allowing it would hand an arbitrary access key id every permission there is.
             LOG.debugv("Rejecting request signed with an unknown access key id {0}", loggable(akid));
             ctx.abortWith(unrecognizedClientResponse(credentialScope, ctx));
+            return;
+        }
+        if (unmodeledRoute != null) {
+            LOG.infov("IAM enforcement DENY: akid={0}, no {1} operation is sent with {2} on this path",
+                    loggable(akid), unmodeledRoute.credentialScope(), ctx.getMethod());
+            ctx.abortWith(methodNotAllowedRestResponse(servesRestXml(unmodeledRoute.credentialScope())));
             return;
         }
         if (action == null) {
@@ -913,6 +920,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         ResolvedOperation routeAuthorization = claimsSigV4(auth) ? operationResolver.restRoute(ctx, resourceInfo)
                 : uncredentialedRestRoute(ctx, bearerToken);
+        if (routeAuthorization == null && claimsSigV4(auth)) {
+            routeAuthorization = operationResolver.unmodeledRoute(ctx, resourceInfo);
+        }
         if (routeAuthorization == null && !isRpcCall(ctx)) {
             return;
         }
@@ -941,7 +951,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
     /**
      * The route of a REST request carrying no SigV4 credential when AWS refuses it: one that maps the request to an
-     * action, of a model's operation AWS serves only to a signed request. Null for a route mapping none, which the
+     * action, of a model's operation AWS serves only to a signed request, or one its service's model gives with
+     * another method alone ({@link RequestOperationResolver#unmodeledRoute}). Null for a route mapping none, which the
      * API Gateway execute path, Lambda function URLs, CloudFront serving and the other paths unsigned by design
      * are, since no route of a botocore model takes them; for an operation AWS serves without credentials
      * ({@link NoAuthOperations#rest}); for one that takes a bearer token when {@code bearerToken}
@@ -957,7 +968,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return null;
         }
         ResolvedOperation route = operationResolver.restRoute(ctx, resourceInfo);
-        if (route == null || route.action() == null || "s3".equals(route.credentialScope())
+        if (route == null) {
+            return operationResolver.unmodeledRoute(ctx, resourceInfo);
+        }
+        if (route.action() == null || "s3".equals(route.credentialScope())
                 && !IamActionRegistry.isS3ControlRequest(route.credentialScope(), ctx)) {
             return null;
         }
@@ -2665,7 +2679,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (claim.protocol() == WireProtocol.REST) {
             ResolvedOperation route = uncredentialedRestRoute(ctx, false);
             if (route != null) {
-                LOG.debugv("Refusing unsigned REST request for {0} under IAM enforcement", route.action());
+                LOG.debugv("Refusing unsigned REST request for {0} under IAM enforcement", route.credentialScope());
                 ctx.abortWith(IamActionRegistry.isS3ControlRequest(route.credentialScope(), ctx)
                         ? s3ControlXmlAccessDenied(S3_CONTROL_ANONYMOUS_DENIAL)
                         : missingAuthenticationTokenRestResponse(servesRestXml(route.credentialScope())));
@@ -2732,6 +2746,18 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         return ProtocolErrorResponses.restJson("MissingAuthenticationTokenException", "Missing Authentication Token",
                 403);
+    }
+
+    /**
+     * The refusal of a request whose method its service's model does not give on its path, in the words the AWS IoT
+     * data plane's model gives {@code MethodNotAllowedException}, a 405: "The specified combination of HTTP verb and
+     * URI is not supported." A REST-XML service's error code carries no {@code Exception} suffix, as in
+     * {@link #missingAuthenticationTokenRestResponse}.
+     */
+    private static Response methodNotAllowedRestResponse(boolean restXml) {
+        String message = "The specified combination of HTTP verb and URI is not supported.";
+        return restXml ? ProtocolErrorResponses.queryXml("MethodNotAllowed", message, 405)
+                : ProtocolErrorResponses.restJson("MethodNotAllowedException", message, 405);
     }
 
     private static WireProtocol claimedProtocol(ContainerRequestContext ctx) {
