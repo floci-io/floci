@@ -1234,6 +1234,14 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * script of {@code cube}, so the grant outlives them. Setting it by hand changes nothing but whether the
      * running role's own privilege is granted.
      *
+     * <p>A third event trigger, {@code floci_extension_guard}, at the end of those commands refuses an extension of
+     * {@link #UNTRUSTED_EXTENSIONS} with {@code 42501}, and rolls the command back, unless the current role is a
+     * superuser or a member of {@code rds_superuser} that inherits its privileges. It runs with the privileges of the
+     * caller, not as its owner, so {@code current_user}, which PostgreSQL has restored to the role that ran the
+     * command by then, is the role judged: one in {@code SET ROLE} or inside a {@code SECURITY DEFINER} function is
+     * judged as that role. What it reads, {@code pg_event_trigger_ddl_commands}, {@code pg_extension} and
+     * {@code pg_roles}, any role may read.
+     *
      * <p>The functions and triggers are made members of {@code plpgsql}, which initdb installs, so {@code pg_dump}
      * leaves them out and a dump restores where they already are, or on RDS. Run as a superuser in one database;
      * it replaces the functions and adds the triggers where they are missing, and two runs in one database at once
@@ -1280,9 +1288,8 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 END
                 $revoke$;
                 CREATE OR REPLACE FUNCTION floci_extension_guard() RETURNS event_trigger
-                LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $guard$
+                LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $guard$
                 DECLARE
-                    actor name := COALESCE(NULLIF(current_setting('role'), 'none'), session_user);
                     refused name;
                 BEGIN
                     SELECT e.extname INTO refused FROM pg_event_trigger_ddl_commands() c JOIN pg_extension e
@@ -1290,9 +1297,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                             WHERE e.extname = ANY ('{@UNTRUSTED_EXTENSIONS@}'::name[])
                             ORDER BY e.extname LIMIT 1;
                     IF refused IS NOT NULL
-                            AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = actor AND rolsuper)
+                            AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = current_user AND rolsuper)
                             AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'rds_superuser'
-                                AND pg_has_role(actor, oid, 'USAGE')) THEN
+                                AND pg_has_role(current_user, oid, 'USAGE')) THEN
                         RAISE EXCEPTION '%', format('permission denied to create extension "%s"', refused)
                             USING ERRCODE = '42501', HINT = 'Must be superuser to create this extension.';
                     END IF;

@@ -57,6 +57,7 @@ class RdsContainerManagerPostgresTest {
     private String slotContainerId;
     private String extensionContainerId;
     private String untrustedContainerId;
+    private String definerContainerId;
 
     @BeforeAll
     void setUp() {
@@ -81,6 +82,7 @@ class RdsContainerManagerPostgresTest {
         removeContainer(slotContainerId);
         removeContainer(extensionContainerId);
         removeContainer(untrustedContainerId);
+        removeContainer(definerContainerId);
         if (dockerClient != null) {
             try {
                 dockerClient.close();
@@ -334,6 +336,41 @@ class RdsContainerManagerPostgresTest {
         // The guard cannot be switched off or changed by the role it restricts.
         assertRefused(untrustedContainerId, "outsider", "openedb", "ALTER EVENT TRIGGER floci_extension_guard DISABLE",
                 "ERROR:  must be owner of event trigger floci_extension_guard");
+    }
+
+    /**
+     * The guard judges the role the command runs as, so a SECURITY DEFINER function installs an untrusted
+     * extension for its owner's standing, not its caller's.
+     */
+    @Test
+    void guardJudgesTheCurrentRoleInsideASecurityDefinerFunction() throws Exception {
+        definerContainerId = startPostgresContainer("floci-test-pg-definer");
+        waitForPostgresReady(definerContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(definerContainerId, MASTER_USER, "postgres", "CREATE ROLE rds_superuser NOLOGIN;"
+                + "CREATE ROLE definer_member LOGIN; GRANT rds_superuser TO definer_member;"
+                + "CREATE ROLE caller_outsider LOGIN; CREATE ROLE definer_outsider LOGIN;"
+                + "CREATE ROLE caller_member LOGIN; GRANT rds_superuser TO caller_member");
+        execPsql(definerContainerId, MASTER_USER, "postgres", "CREATE DATABASE memberdb OWNER definer_member");
+        execPsql(definerContainerId, MASTER_USER, "postgres", "CREATE DATABASE outsiderdb OWNER definer_outsider");
+        ContainerExec.Result functions = exec(definerContainerId,
+                new String[]{"sh", "-c", RdsContainerManager.postgresDatabaseFunctionsScript(), "sh", MASTER_USER}, 60);
+        assertEquals(0, functions.exitCode(), functions.stderr());
+        ContainerExec.Result controls = exec(definerContainerId, new String[]{"sh", "-c",
+                RdsContainerManager.postgresUntrustedExtensionControlsScript(), "sh", MASTER_USER}, 60);
+        assertEquals(0, controls.exitCode(), controls.stderr());
+
+        String createFunction = "CREATE FUNCTION install_dblink() RETURNS void LANGUAGE plpgsql SECURITY DEFINER"
+                + " AS $$ BEGIN CREATE EXTENSION dblink; END $$; GRANT EXECUTE ON FUNCTION install_dblink() TO ";
+        execPsql(definerContainerId, "definer_member", "memberdb", createFunction + "caller_outsider");
+        execPsql(definerContainerId, "caller_outsider", "memberdb", "SELECT install_dblink()");
+        assertEquals("definer_member", queryPsql(definerContainerId, MASTER_USER, "memberdb",
+                "SELECT extowner::regrole FROM pg_extension WHERE extname = 'dblink'").trim());
+
+        execPsql(definerContainerId, "definer_outsider", "outsiderdb", createFunction + "caller_member");
+        assertRefused(definerContainerId, "caller_member", "outsiderdb", "SELECT install_dblink()",
+                "ERROR:  permission denied to create extension \"dblink\"");
+        assertEquals("0", queryPsql(definerContainerId, MASTER_USER, "outsiderdb",
+                "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'").trim());
     }
 
     private void assertRefused(String user, String sql, String error) {
