@@ -379,7 +379,7 @@ class Route53DnsResolutionTest {
     }
 
     @Test
-    @ResourceLock(Resources.GLOBAL)
+    @ResourceLock(Resources.LOCALE)
     void privateCnameToEmulatorSuffixUsesTheAdvertisedDnsAddress() {
         Mockito.when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("172.26.0.2"));
         String zone = uniqueZone();

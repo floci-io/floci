@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.LocalStackParity;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestUriRewrite;
@@ -497,7 +498,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
         if (from >= n) {
             return false;
         }
-        String head = labels[from].toLowerCase();
+        String head = DomainNames.asciiLowerCase(labels[from]);
         int i = from + 1;
 
         // Transfer acceleration is global: it names no region, only an optional dualstack.
@@ -597,7 +598,7 @@ public class S3VirtualHostFilter implements ContainerRequestFilter {
     static String bucketBeforeS3Qualifier(String hostname) {
         String[] labels = hostname.split("\\.", -1);
         for (int i = 1; i < labels.length - 1; i++) {
-            String head = labels[i].toLowerCase();
+            String head = DomainNames.asciiLowerCase(labels[i]);
             if ("s3".equals(head) || "s3-fips".equals(head)) {
                 int next = i + 1;
                 if (next < labels.length && DUALSTACK.equalsIgnoreCase(labels[next])) {
