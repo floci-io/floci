@@ -4543,35 +4543,48 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private record PeeringEnd(OwnedPeeringAttachment owned, TransitGatewayPeeringAttachment.TgwInfo local,
                               TransitGatewayPeeringAttachment.TgwInfo remote) {}
 
+    /** One side of a peering attachment, as the caller's, and the other side. */
+    private record GatewayPeeringSides(TransitGatewayPeeringAttachment.TgwInfo local,
+                                       TransitGatewayPeeringAttachment.TgwInfo remote) {}
+
     /**
-     * The peering attachment {@code attachmentId}, not deleted, one of whose sides is the gateway of
-     * {@code routeTable}, the caller's, in {@code region}, and names the caller's account as the owner of that side
-     * (a request naming the caller's gateway under another peer account is no peering of the caller's); empty for any
-     * other attachment, which the VPC attachment lookups then answer for.
+     * The sides of the peering attachment {@code attachment}, not deleted, that are the caller's: in {@code region},
+     * naming {@code account} as their owner (a request naming the caller's gateway under another peer account is no
+     * peering of the caller's), and of the gateway {@code gatewayId} when it isn't null; the requester's first, both
+     * for a peering of two of the caller's gateways in one Region. The one place a peering's sides are matched to a
+     * caller's gateway, for its associations and routes.
+     */
+    private static Stream<GatewayPeeringSides> callersSides(TransitGatewayPeeringAttachment attachment,
+                                                            String account, String region, String gatewayId) {
+        if ("deleted".equals(attachment.getState())) {
+            return Stream.empty();
+        }
+        return Stream.of(
+                        new GatewayPeeringSides(attachment.getRequesterTgwInfo(), attachment.getAccepterTgwInfo()),
+                        new GatewayPeeringSides(attachment.getAccepterTgwInfo(), attachment.getRequesterTgwInfo()))
+                .filter(sides -> isGatewayOf(sides.local(), account, region)
+                        && (gatewayId == null || gatewayId.equals(sides.local().getTransitGatewayId())));
+    }
+
+    /**
+     * The peering attachment {@code attachmentId}, with its side of the gateway of {@code routeTable} that is the
+     * caller's ({@link #callersSides}); empty for any other attachment, which the VPC attachment lookups then answer
+     * for.
      */
     private Optional<PeeringEnd> peeringEndOf(String region, TransitGatewayRouteTable routeTable,
                                               String attachmentId) {
         if (attachmentId == null || !TRANSIT_GATEWAY_ATTACHMENT_ID_PATTERN.matcher(attachmentId).matches()) {
             return Optional.empty();
         }
-        String account = callerAccountId();
         String gatewayId = routeTable.getTransitGatewayId();
+        if (gatewayId == null) {
+            return Optional.empty();
+        }
+        String account = callerAccountId();
         return findPeeringAttachment(attachmentId)
-                .filter(owned -> !"deleted".equals(owned.attachment().getState()))
-                .flatMap(owned -> {
-                    TransitGatewayPeeringAttachment attachment = owned.attachment();
-                    if (isGateway(attachment.getRequesterTgwInfo(), region, gatewayId)
-                            && account.equals(attachment.getRequesterTgwInfo().getOwnerId())) {
-                        return Optional.of(new PeeringEnd(owned, attachment.getRequesterTgwInfo(),
-                                attachment.getAccepterTgwInfo()));
-                    }
-                    if (isGateway(attachment.getAccepterTgwInfo(), region, gatewayId)
-                            && account.equals(attachment.getAccepterTgwInfo().getOwnerId())) {
-                        return Optional.of(new PeeringEnd(owned, attachment.getAccepterTgwInfo(),
-                                attachment.getRequesterTgwInfo()));
-                    }
-                    return Optional.empty();
-                });
+                .flatMap(owned -> callersSides(owned.attachment(), account, region, gatewayId)
+                        .findFirst()
+                        .map(sides -> new PeeringEnd(owned, sides.local(), sides.remote())));
     }
 
     /** Writes an attachment back into the account it was read from: another's, for a shared gateway. */
@@ -4620,14 +4633,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         // A peering attachment's side of the caller's gateway, which the table's owner associated.
         String account = callerAccountId();
         Stream<TransitGatewayAssociation> peeringAssociations = allPeeringAttachments().stream()
-                .filter(attachment -> !"deleted".equals(attachment.getState()))
-                .flatMap(attachment -> Stream.of(
-                        Map.entry(attachment.getRequesterTgwInfo(), attachment.getAccepterTgwInfo()),
-                        Map.entry(attachment.getAccepterTgwInfo(), attachment.getRequesterTgwInfo()))
-                        .filter(sides -> isGatewayOf(sides.getKey(), account, region)
-                                && routeTableId.equals(sides.getKey().getAssociationRouteTableId()))
+                .flatMap(attachment -> callersSides(attachment, account, region, null)
+                        .filter(sides -> routeTableId.equals(sides.local().getAssociationRouteTableId()))
                         .map(sides -> peeringAssociation(routeTableId, attachment.getTransitGatewayAttachmentId(),
-                                sides.getValue())));
+                                sides.remote())));
         return Stream.concat(vpcAssociations, peeringAssociations)
                 .filter(association -> matchesFilters(association, modeledFilters, region))
                 .collect(Collectors.toList());
