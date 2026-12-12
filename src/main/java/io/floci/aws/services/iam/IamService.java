@@ -1881,12 +1881,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             throw new AwsException("InvalidInput",
                     "Custom suffix is not allowed for " + awsServiceName, 400);
         }
-        String baseName = ServiceLinkedRoles.roleName(awsServiceName)
-                .orElseThrow(() -> new AwsException("InvalidInput",
-                        "The request must include a valid AWSServiceName, for example "
-                                + "es.amazonaws.com.", 400)); // partition-literal: AWS's own message text
-        String roleName = baseName
-                + (customSuffix == null || customSuffix.isEmpty() ? "" : "_" + customSuffix);
+        String roleName = serviceLinkedRoleName(awsServiceName, customSuffix);
         // AWSServiceName allows 128 characters and a CustomSuffix another 64, but AWS caps
         // RoleName at 64, on every action that takes one and on the Role this action returns,
         // so the two together can name a role AWS could not represent. The name is no longer
@@ -1922,6 +1917,44 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /**
+     * The service-linked role a service creates for itself when it is first used, as GuardDuty does
+     * when a detector is created: the account's own when it already has one, and a new one when it
+     * has none. Both happen under one lock, so two first uses at once make one role between them.
+     */
+    public IamRole ensureServiceLinkedRole(String awsServiceName, String customSuffix, String description) {
+        synchronized (resourceNameLock) {
+            String principal = ServicePrincipals.canonical(awsServiceName);
+            Optional<IamRole> existing = roles.get(serviceLinkedRoleName(awsServiceName, customSuffix))
+                    .filter(role -> role.isServiceLinkedRole() && linkedServicePrincipal(role).equals(principal));
+            if (existing.isPresent()) {
+                return existing.get();
+            }
+            return createServiceLinkedRole(awsServiceName, customSuffix, description);
+        }
+    }
+
+    /**
+     * Deletes the service-linked role a service made for one of its own resources, as that resource
+     * goes. A role the account has deleted already, or one that is not service-linked, is left as it
+     * is, and the find and the delete share the lock, so a role deleted in between is not an error.
+     */
+    public void deleteServiceLinkedRoleIfPresent(String roleName) {
+        synchronized (resourceNameLock) {
+            if (roles.get(roleName).filter(IamRole::isServiceLinkedRole).isPresent()) {
+                deleteServiceLinkedRole(roleName);
+            }
+        }
+    }
+
+    private static String serviceLinkedRoleName(String awsServiceName, String customSuffix) {
+        String baseName = ServiceLinkedRoles.roleName(awsServiceName)
+                .orElseThrow(() -> new AwsException("InvalidInput",
+                        "The request must include a valid AWSServiceName, for example "
+                                + "es.amazonaws.com.", 400)); // partition-literal: AWS's own message text
+        return baseName + (customSuffix == null || customSuffix.isEmpty() ? "" : "_" + customSuffix);
+    }
+
+    /**
      * The ARNs of the AWS managed policies a principal's service-linked role starts with: each one
      * the role table names, as this partition's catalog serves it. A policy the catalog does not
      * hold is left off rather than attached under an ARN nothing resolves.
@@ -1949,18 +1982,23 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             throw new AwsException("NoSuchEntity", "The request must include RoleName.", 404);
         }
         validateRoleName(roleName);
-        IamRole role = getRole(roleName);
-        // The path cannot classify a role — CreateRole will put an ordinary one under the
-        // service-role prefix — so only roles minted here are deletable through this action. The
-        // error is NoSuchEntity because that is what this action's published list carries.
-        if (!role.isServiceLinkedRole()) {
-            throw new AwsException("NoSuchEntity",
-                    "There is no service-linked role with name " + roleName + ".", 404);
+        String servicePrincipal;
+        // Under the lock ensureServiceLinkedRole finds or creates under, so a service's first use
+        // and a delete of the same role happen one after the other.
+        synchronized (resourceNameLock) {
+            IamRole role = getRole(roleName);
+            // The path cannot classify a role — CreateRole will put an ordinary one under the
+            // service-role prefix — so only roles minted here are deletable through this action. The
+            // error is NoSuchEntity because that is what this action's published list carries.
+            if (!role.isServiceLinkedRole()) {
+                throw new AwsException("NoSuchEntity",
+                        "There is no service-linked role with name " + roleName + ".", 404);
+            }
+            servicePrincipal = linkedServicePrincipal(role);
+            // Not deleteRole: that action refuses a service-linked role outright, and its
+            // detach-first conflict is not in this action's published error list either.
+            roles.delete(roleName);
         }
-        String servicePrincipal = linkedServicePrincipal(role);
-        // Not deleteRole: that action refuses a service-linked role outright, and its
-        // detach-first conflict is not in this action's published error list either.
-        roles.delete(roleName);
         LOG.infov("Deleted service-linked IAM role: {0}", roleName);
 
         String deletionTaskId = "task" + ServiceLinkedRoles.PATH + servicePrincipal + "/"

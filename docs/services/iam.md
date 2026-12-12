@@ -5402,6 +5402,14 @@ The new role starts with the AWS managed policy its service attaches, so
 `/aws-service-role/AmazonECSServiceRolePolicy`, and that policy's `AttachmentCount` counts the
 role until `DeleteServiceLinkedRole` removes it.
 
+Services that create their own role do so in IAM when they are first used, as on AWS, so the role a
+resource reports is one `GetRole` answers for: GuardDuty's when a detector is enabled, on
+`CreateDetector` or `UpdateDetector`, Macie's on `EnableMacie` and in the account
+`EnableOrganizationAdminAccount` designates, Resource Access Manager's on `EnableSharingWithAwsOrganization`, Application Auto
+Scaling's on every `RegisterScalableTarget` of a namespace that has one, and Amazon Connect's on
+`CreateInstance`, one for each instance, which `DeleteInstance` deletes. A role the account already
+has is the one used, and one it deleted is made again on the next use.
+
 Five deviations to be aware of:
 
 - **The role name comes from a table of AWS evidence, and is derived only where that table does

@@ -11,6 +11,7 @@ import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfigur
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +36,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 class ApplicationAutoScalingServiceTest {
 
@@ -44,6 +49,7 @@ class ApplicationAutoScalingServiceTest {
     private static final String DIMENSION = "ecs:service:DesiredCount";
 
     private ApplicationAutoScalingService service;
+    private final IamService iamService = mock(IamService.class);
     private CloudWatchMetricsService cloudWatch;
 
     /** Alarm names currently registered in the stubbed CloudWatch. */
@@ -73,7 +79,7 @@ class ApplicationAutoScalingServiceTest {
 
         service = new ApplicationAutoScalingService(
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), regionResolver, cloudWatch, mock(EcsCapacityAdjuster.class));
+                new InMemoryStorage<>(), regionResolver, cloudWatch, mock(EcsCapacityAdjuster.class), iamService);
     }
 
     private ScalableTarget register() {
@@ -107,7 +113,7 @@ class ApplicationAutoScalingServiceTest {
         ApplicationAutoScalingService legacy = new ApplicationAutoScalingService(
                 new AccountAwareStorageBackend<>(raw, null, "000000000000"), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
-                cloudWatch, mock(EcsCapacityAdjuster.class));
+                cloudWatch, mock(EcsCapacityAdjuster.class), mock(IamService.class));
         String arn = "arn:aws:application-autoscaling:" + REGION + ":000000000000:scalable-target/0123456789abcdef";
         ScalableTarget target = new ScalableTarget();
         target.setServiceNamespace(NAMESPACE);
@@ -225,6 +231,28 @@ class ApplicationAutoScalingServiceTest {
         ScalableTarget kept = service.describeScalableTargets("elasticmapreduce", null, null, REGION).get(0);
         assertEquals(role, kept.getRoleArn());
         assertEquals(1, kept.getMinCapacity());
+    }
+
+    @Test
+    void everyRegisterOfALinkedNamespaceMakesItsRoleAndEmrsMakesNone() {
+        String table = "dynamodb.application-autoscaling.amazonaws.com";
+        service.registerScalableTarget("dynamodb", "table/role", "dynamodb:table:ReadCapacityUnits", 1, 10,
+                null, null, Map.of(), REGION);
+        service.registerScalableTarget("dynamodb", "table/role", "dynamodb:table:ReadCapacityUnits", null, 12,
+                null, null, null, REGION);
+        verify(iamService, times(2)).ensureServiceLinkedRole(table, null, null);
+
+        service.registerScalableTarget("elasticmapreduce", "instancegroup/j-2EEZNYKUA1NTV/ig-1791Y4E1L8YI0",
+                "elasticmapreduce:instancegroup:InstanceCount", 1, 10,
+                "arn:aws:iam::000000000000:role/EMR_AutoScaling_DefaultRole", null, Map.of(), REGION);
+        verifyNoMoreInteractions(iamService);
+    }
+
+    @Test
+    void aRefusedRegisterMakesNoRole() {
+        assertThrows(AwsException.class, () -> service.registerScalableTarget("dynamodb", "table/refused",
+                "dynamodb:table:ReadCapacityUnits", 1, null, null, null, Map.of(), REGION));
+        verifyNoInteractions(iamService);
     }
 
     @Test

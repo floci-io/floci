@@ -221,7 +221,9 @@ The role's name comes from IAM's service-linked role table, which reads every on
 is the namespace in front of Application Auto Scaling's own, as "the service name and the service
 principal share the same prefix". As on AWS, a `RoleARN` the request names is ignored for these
 namespaces: a target registered or updated with a customer role, or with a role that does not
-exist, still reports the service-linked role.
+exist, still reports the service-linked role. Every register of such a target, an update included,
+also creates that role in IAM when the account has none, as AWS does "if the role does not exist
+already", so `GetRole` answers for the ARN the target reports.
 
 Amazon EMR has no service-linked role, so an `elasticmapreduce` target takes the `RoleARN` the
 request names, which the API Reference says "is required for services that do not support

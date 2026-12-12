@@ -12,6 +12,7 @@ import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchUnits;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -90,7 +91,7 @@ class EmrAutomaticScalingTest {
             return null;
         }).when(cloudWatch).deleteAlarms(any(), anyString());
         autoScaling = new ApplicationAutoScalingService(new InMemoryStorageFactory(ACCOUNT), regionResolver,
-                cloudWatch, mock(EcsCapacityAdjuster.class));
+                cloudWatch, mock(EcsCapacityAdjuster.class), mock(IamService.class));
         scaling = new EmrAutomaticScaling(autoScaling, cloudWatch, regionResolver);
     }
 
