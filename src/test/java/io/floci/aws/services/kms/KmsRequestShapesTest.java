@@ -62,4 +62,11 @@ class KmsRequestShapesTest {
                 KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays"));
         assertThrows(IllegalStateException.class, () -> KmsRequestShapes.window("ListAliases", "Limit"));
     }
+
+    @Test
+    void theModelsPatternOfAStringMemberIsRead() {
+        assertEquals("^[\\w+=,.@:/-]+$", KmsRequestShapes.pattern("CreateGrant", "GranteePrincipal"));
+        assertEquals("^[\\w+=,.@:/-]+$", KmsRequestShapes.pattern("CreateGrant", "RetiringPrincipal"));
+        assertThrows(IllegalStateException.class, () -> KmsRequestShapes.pattern("CreateGrant", "Operations"));
+    }
 }

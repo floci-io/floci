@@ -1463,8 +1463,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 Map<String, List<String>> effectiveContext = IamConditionContextResolver.withGlobalContext(
                         taggedContext, resource, region, accountId, resourceOwnerAccountId, action);
                 IamConditionContextResolver.putConnectionKeys(effectiveContext, requestConnection());
-                ResourcePolicyDecision resourcePolicyDecision = evaluator.evaluateResourcePolicyFor(
-                        effectiveResourcePolicies, principal, action, resource, effectiveContext);
+                ResourcePolicyDecision resourcePolicyDecision = ResourcePolicyProviders.withGrants(
+                        resourcePolicyProviders, evaluator, IamPolicyEvaluator.withRequirement(
+                                evaluator.evaluateResourcePolicyFor(effectiveResourcePolicies, principal, action,
+                                        resource, effectiveContext), effectiveResourcePolicies != null, resource),
+                        principal, action, resource, effectiveContext,
+                        ResourcePolicyRequirements.grantsAllowIn(action) ? arnBuilder.readJsonBody(ctx) : null);
                 DecisionRecord decided = evaluator.explain(
                         caller, resourcePolicyDecision, accountRelationship, action, resource, effectiveContext);
                 if (decided.decision() == Decision.DENY) {
@@ -2246,9 +2250,12 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 conditionContext, resource, region, accountId, effectiveOwnerAccountId, action);
         IamConditionContextResolver.putConnectionKeys(effectiveContext, connection);
         if (effectiveDecision == null) {
-            effectiveDecision = evaluator.evaluateResourcePolicyFor(
-                    policyDocs.isEmpty() ? null : policyDocs,
-                    RequestPrincipal.caller(caller.arns().orElse(null)), action, resource, effectiveContext);
+            RequestPrincipal principal = RequestPrincipal.caller(caller.arns().orElse(null));
+            effectiveDecision = ResourcePolicyProviders.withGrants(resourcePolicyProviders, evaluator,
+                    IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
+                            policyDocs.isEmpty() ? null : policyDocs, principal, action, resource, effectiveContext),
+                            !policyDocs.isEmpty(), resource),
+                    principal, action, resource, effectiveContext, null);
         }
 
         ResourceAccountRelationship accountRelationship = effectiveOwnerAccountId == null

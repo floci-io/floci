@@ -17,8 +17,8 @@ import java.util.Map;
  * {@code keyIdentifiers}, the shape of a KMS key identifier and the members KMS refuses an alias in, each documented
  * as naming the key by its "key ID or key ARN" alone, of an operation the model gives {@code InvalidArnException}.
  * Beside them, {@code keyPolicyNames}, the key policy names an operation's member documents, the one it reads when
- * none is given and the ones it can set; {@code ranges}, each integer member's range as the model gives it; and
- * {@code parameterWindows}, the values KMS takes in a member where its API reference gives fewer than its range,
+ * none is given and the ones it can set; {@code ranges}, each integer member's range as the model gives it;
+ * {@code patterns}, each string member's pattern as the model gives it; and {@code parameterWindows}, the values KMS takes in a member where its API reference gives fewer than its range,
  * vendored by {@code tools/aws/fetch_kms_parameter_windows.py}.
  */
 final class KmsRequestShapes {
@@ -45,7 +45,7 @@ final class KmsRequestShapes {
     }
 
     private record Readings(Map<String, PolicyNames> policyNames, Map<String, Map<String, Range>> ranges,
-            Map<String, Map<String, Window>> windows) {
+            Map<String, Map<String, String>> patterns, Map<String, Map<String, Window>> windows) {
     }
 
     private static final class Holder {
@@ -94,6 +94,12 @@ final class KmsRequestShapes {
     static Range range(String operation, String member) {
         return require(Holder.READINGS.ranges().getOrDefault(operation, Map.of()).get(member),
                 operation + "." + member + " range");
+    }
+
+    /** The pattern the model gives {@code operation}'s string {@code member}; refused where it gives none. */
+    static String pattern(String operation, String member) {
+        return require(Holder.READINGS.patterns().getOrDefault(operation, Map.of()).get(member),
+                operation + "." + member + " pattern");
     }
 
     /** The values KMS takes in {@code operation}'s {@code member}; refused where its API reference gives none. */
@@ -146,6 +152,13 @@ final class KmsRequestShapes {
                     JsonNodes.asLong(member.getValue().path("max"), Long.MAX_VALUE))));
             ranges.put(operation.getKey(), Map.copyOf(members));
         });
+        Map<String, Map<String, String>> patterns = new HashMap<>();
+        root.path("patterns").properties().forEach(operation -> {
+            Map<String, String> members = new HashMap<>();
+            operation.getValue().properties().forEach(member -> members.put(member.getKey(),
+                    JsonNodes.asText(member.getValue())));
+            patterns.put(operation.getKey(), Map.copyOf(members));
+        });
         Map<String, Map<String, Window>> windows = new HashMap<>();
         root.path("parameterWindows").properties().forEach(operation -> {
             Map<String, Window> members = new HashMap<>();
@@ -161,10 +174,10 @@ final class KmsRequestShapes {
             });
             windows.put(operation.getKey(), Map.copyOf(members));
         });
-        if (names.isEmpty() || ranges.isEmpty()) {
-            throw new IllegalStateException(RESOURCE + " has no key policy names or ranges");
+        if (names.isEmpty() || ranges.isEmpty() || patterns.isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no key policy names, ranges or patterns");
         }
-        return new Readings(Map.copyOf(names), Map.copyOf(ranges), Map.copyOf(windows));
+        return new Readings(Map.copyOf(names), Map.copyOf(ranges), Map.copyOf(patterns), Map.copyOf(windows));
     }
 
     private static List<String> texts(JsonNode array) {

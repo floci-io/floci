@@ -1,5 +1,6 @@
 """Tests for regen_kms_shapes.py: the key members KMS refuses an alias in and the key policy names it takes, read
-from botocore's documentation, the integer ranges its model gives, and the windows the vendored API reference gives."""
+from botocore's documentation, the integer ranges and string patterns its model gives, and the windows the vendored API
+reference gives."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -147,6 +148,15 @@ def windows(entries: list[dict], model: dict = POLICY_MODEL) -> dict:
 
 def test_the_model_gives_each_integer_member_its_range():
     assert windows([])["ranges"] == {"ScheduleKeyDeletion": {"PendingWindowInDays": {"min": 1, "max": 365}}}
+
+
+def test_the_model_gives_each_string_member_its_pattern():
+    model = deepcopy(MODEL)
+    model["shapes"]["ListAliasesRequest"]["members"]["Marker"] = {"shape": "MarkerType"}
+    model["shapes"]["MarkerType"] = {"type": "string", "min": 1, "max": 1024, "pattern": "[\\u0020-\\u00FF]*"}
+    document: dict = {}
+    k.patterns(model, document)
+    assert document["patterns"] == {"ListAliases": {"Marker": "[\\u0020-\\u00FF]*"}}
 
 
 def test_a_vendored_window_inside_the_members_range_is_kept_with_its_default():

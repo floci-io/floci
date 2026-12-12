@@ -20,7 +20,8 @@ those names, the one a request giving none means, and, where only some can be wr
     If no policy name is specified, the default value is <code>default</code>. Valid values are <code>default</code>
     and <code>AWS_RAM</code>, but you can set only the <code>default</code> key policy.
 
-`ranges` gives, by operation, each integer member's range as the model states it, and `parameterWindows` the values
+`ranges` gives, by operation, each integer member's range as the model states it, `patterns` each string member's
+pattern as the model states it, and `parameterWindows` the values
 KMS takes in a member where it takes fewer than its range allows, with the one it reads when none is given, from the
 API reference sentences `tools/aws/fetch_kms_parameter_windows.py` vendors:
 
@@ -136,6 +137,17 @@ def ranges(model: dict, document: dict) -> None:
     document["ranges"] = {name: dict(sorted(members.items())) for name, members in found.items()}
 
 
+def patterns(model: dict, document: dict) -> None:
+    """Adds `patterns` to `document`: by operation, the `pattern` the model gives each string member of its input that
+    has one."""
+    found: dict[str, dict] = {}
+    for name, member, spec in input_members(model):
+        shape = model["shapes"][spec["shape"]]
+        if shape.get("type") == "string" and "pattern" in shape:
+            found.setdefault(name, {})[member] = shape["pattern"]
+    document["patterns"] = {name: dict(sorted(members.items())) for name, members in found.items()}
+
+
 def parameter_windows(model: dict, document: dict, windows: list[dict]) -> None:
     """Adds `parameterWindows` to `document`: by operation and member, the values the vendored API reference says KMS
     takes, and the one it reads when none is given, which the fetcher requires. Refused when the operation does not
@@ -156,11 +168,12 @@ def parameter_windows(model: dict, document: dict, windows: list[dict]) -> None:
 
 
 def readings(model: dict, document: dict) -> None:
-    """Adds KMS's own readings of its model to `document`: `keyIdentifiers`, `keyPolicyNames`, `ranges`, and the
-    `parameterWindows` of the vendored API reference."""
+    """Adds KMS's own readings of its model to `document`: `keyIdentifiers`, `keyPolicyNames`, `ranges`, `patterns`,
+    and the `parameterWindows` of the vendored API reference."""
     key_identifiers(model, document)
     key_policy_names(model, document)
     ranges(model, document)
+    patterns(model, document)
     vendored = json.loads(fetch_kms_parameter_windows.OUTPUT.read_text(encoding="utf-8"))
     parameter_windows(model, document, vendored["windows"])
 

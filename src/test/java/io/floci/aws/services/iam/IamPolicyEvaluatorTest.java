@@ -3,6 +3,7 @@ import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsServiceNamespaces;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
+import io.floci.aws.services.iam.IamPolicyEvaluator.DecisionRecord;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourceAccountRelationship;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.SimulationDecision;
@@ -229,6 +230,69 @@ class IamPolicyEvaluatorTest {
         assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(CallerContext.of(List.of()),
                 resourceDecision(everyoneGrant, alice), ResourceAccountRelationship.SAME_ACCOUNT,
                 "s3:GetObject", "arn:aws:s3:::b/k", null));
+    }
+
+    @Test
+    void aKeyPolicyAllowingNeitherTheCallerNorItsAccountLeavesItsIdentityPoliciesNoEffect() {
+        // KMS developer guide, "Key policies in AWS KMS": "Without permission from the key policy, IAM policies that
+        // allow permissions have no effect".
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        String delegatingOther = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"arn:aws:iam::123456789012:root\"},\"Action\":\"kms:DescribeKey\","
+                + "\"Resource\":\"*\"}]}";
+        RequestPrincipal alice = RequestPrincipal.iam("arn:aws:iam::123456789012:user/alice");
+        ResourcePolicyDecision encrypt = IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
+                List.of(delegatingOther), alice, "kms:Encrypt", key, null), true, key);
+
+        assertEquals(ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, encrypt);
+        DecisionRecord refused = evaluator.explain(CallerContext.of(List.of(ALLOW_ALL)), encrypt,
+                ResourceAccountRelationship.SAME_ACCOUNT, "kms:Encrypt", key, null);
+        assertEquals(Decision.DENY, refused.decision());
+        assertEquals(IamPolicyEvaluator.PolicyLayer.RESOURCE, refused.refusal().layer());
+        // The action the key policy does delegate is the identity policies' to decide.
+        assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(CallerContext.of(List.of(ALLOW_ALL)),
+                IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(List.of(delegatingOther),
+                        alice, "kms:DescribeKey", key, null), true, key),
+                ResourceAccountRelationship.SAME_ACCOUNT, "kms:DescribeKey", key, null));
+    }
+
+    @Test
+    void onlyAResourceWhosePolicyMustAllowAndHasOneIsRefusedForWantOfIt() {
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        // A key that does not exist has no policy, and its service answers for it.
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                IamPolicyEvaluator.withRequirement(ResourcePolicyDecision.NEUTRAL, false, key));
+        // An alias has no policy of its own, and a bucket's policy is one of either family's to allow.
+        assertEquals(ResourcePolicyDecision.NEUTRAL, IamPolicyEvaluator.withRequirement(
+                ResourcePolicyDecision.NEUTRAL, true, "arn:aws:kms:us-east-1:123456789012:alias/app"));
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                IamPolicyEvaluator.withRequirement(ResourcePolicyDecision.NEUTRAL, true, "arn:aws:s3:::b/k"));
+        for (ResourcePolicyDecision decided : List.of(ResourcePolicyDecision.ALLOW,
+                ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, ResourcePolicyDecision.ALLOW_ACCOUNT,
+                ResourcePolicyDecision.EXPLICIT_DENY)) {
+            assertEquals(decided, IamPolicyEvaluator.withRequirement(decided, true, key));
+        }
+        // A caller its identity policies do not allow is refused for that first, as without the requirement.
+        assertEquals(IamPolicyEvaluator.PolicyLayer.IDENTITY, evaluator.explain(CallerContext.of(List.of()),
+                ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, ResourceAccountRelationship.SAME_ACCOUNT,
+                "kms:Encrypt", key, null).refusal().layer());
+    }
+
+    @Test
+    void aKmsGrantAllowsTheRequestWithoutTheCallersPoliciesAcrossAccountsTooButNotPastAnExplicitDeny() {
+        // KMS developer guide: users and roles in another account "cannot use the KMS key until you attach IAM policies
+        // that delegate those permissions, or use grants to manage access to the KMS key", and "a caller can be denied
+        // access by an explicit DENY statement [...] in the key policy, IAM policy, or grant".
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        for (ResourceAccountRelationship relationship : ResourceAccountRelationship.values()) {
+            assertEquals(Decision.ALLOW, evaluator.evaluateResolvedResourcePolicy(CallerContext.of(List.of()),
+                    ResourcePolicyDecision.GRANT, relationship, "kms:Encrypt", key, null), relationship.name());
+        }
+        String denyEncrypt = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
+                + "\"Action\":\"kms:Encrypt\",\"Resource\":\"*\"}]}";
+        assertEquals(Decision.DENY, evaluator.evaluateResolvedResourcePolicy(
+                CallerContext.of(List.of(ALLOW_ALL, denyEncrypt)), ResourcePolicyDecision.GRANT,
+                ResourceAccountRelationship.CROSS_ACCOUNT, "kms:Encrypt", key, null));
     }
 
     @Test

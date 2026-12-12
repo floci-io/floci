@@ -1498,6 +1498,36 @@ class KmsIntegrationTest {
     }
 
     @Test
+    void createGrantRefusesAPrincipalTheModelsPatternDoesNotMatch() {
+        // botocore's PrincipalIdType is ^[\w+=,.@:/-]+$: a grant names one principal, never a wildcard.
+        String keyId = given()
+                .header("X-Amz-Target", "TrentService.CreateKey")
+                .contentType(KMS_CONTENT_TYPE)
+                .body("{\"Description\":\"grantee-pattern-check\"}")
+                .when().post("/")
+                .then().statusCode(200)
+                .extract().path("KeyMetadata.KeyId");
+
+        for (String member : List.of("GranteePrincipal", "RetiringPrincipal")) {
+            String principals = "GranteePrincipal".equals(member)
+                    ? "\"GranteePrincipal\": \"*\""
+                    : "\"GranteePrincipal\": \"arn:aws:iam::000000000000:user/grantee\", \"RetiringPrincipal\": \"*\"";
+            given()
+                    .header("X-Amz-Target", "TrentService.CreateGrant")
+                    .contentType(KMS_CONTENT_TYPE)
+                    .body("{\"KeyId\": \"" + keyId + "\", " + principals + ", \"Operations\": [\"Encrypt\"]}")
+                    .when().post("/")
+                    .then()
+                    .statusCode(400)
+                    .body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("1 validation error detected: Value '*' at '"
+                            + Character.toLowerCase(member.charAt(0)) + member.substring(1)
+                            + "' failed to satisfy constraint: Member must satisfy regular expression pattern: "
+                            + "^[\\w+=,.@:/-]+$"));
+        }
+    }
+
+    @Test
     void revokeGrantReturnsNotFoundForUnknownGrant() {
         String keyId = given()
                 .header("X-Amz-Target", "TrentService.CreateKey")

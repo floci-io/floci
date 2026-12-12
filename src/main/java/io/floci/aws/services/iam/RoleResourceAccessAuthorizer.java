@@ -73,7 +73,7 @@ public class RoleResourceAccessAuthorizer {
     public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
                                            String region, String accountId) {
         return requestRefusalAs(operation, request, partition, region, accountId,
-                (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context));
+                (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context, request));
     }
 
     /**
@@ -115,7 +115,7 @@ public class RoleResourceAccessAuthorizer {
      */
     public Optional<String> namedResourceRefusal(String roleArn, String action, String type, String name,
                                                  String account, String region, JsonNode request) {
-        return heldResourceRefusal(roleArn, action, type, name, account, region, target -> {
+        return heldResourceRefusal(roleArn, action, type, name, account, region, request, target -> {
             Map<String, List<String>> carried = request == null ? null
                     : conditionContext.jsonRequestConditions(action, request);
             return conditionContext.withResourceContext(carried == null ? Map.of() : carried, action, target);
@@ -134,18 +134,21 @@ public class RoleResourceAccessAuthorizer {
      */
     public Optional<String> forwardedRefusal(String roleArn, IamAuthorizedActions.Forwarded use, String name,
                                              String account, String region, JsonNode request) {
-        return heldResourceRefusal(roleArn, use.action(), use.type(), name, account, region,
+        return heldResourceRefusal(roleArn, use.action(), use.type(), name, account, region, request,
                 target -> conditionContext.forwardedConditions(use, target, region,
                         AwsArnUtils.parse(target).partition(), request));
     }
 
-    /** {@link #refusal} on the resource of {@code type} the action's service holds under {@code name}, if any. */
+    /**
+     * {@link #refusal} on the resource of {@code type} the action's service holds under {@code name}, if any, for the
+     * request whose JSON body is {@code request}.
+     */
     private Optional<String> heldResourceRefusal(String roleArn, String action, String type, String name,
-                                                 String account, String region,
+                                                 String account, String region, JsonNode request,
                                                  Function<String, Map<String, List<String>>> conditions) {
         StoredResourceArns service = resourceArns.storedResourceArns(action.substring(0, action.indexOf(':')));
         return service == null ? Optional.empty() : service.findInAccount(type, List.of(name), account, region)
-                .flatMap(target -> refusal(roleArn, action, target, region, conditions.apply(target)));
+                .flatMap(target -> refusal(roleArn, action, target, region, conditions.apply(target), request));
     }
 
     /**
@@ -158,6 +161,15 @@ public class RoleResourceAccessAuthorizer {
      */
     public Optional<String> refusal(String roleArn, String action, String resourceArn, String requestedRegion,
                                     Map<String, List<String>> conditionKeys) {
+        return refusal(roleArn, action, resourceArn, requestedRegion, conditionKeys, null);
+    }
+
+    /**
+     * As {@link #refusal(String, String, String, String, Map)}, for the request whose JSON body is {@code request},
+     * which a grant allowing the call may need to read ({@link ResourcePolicyProvider#grantees}); null when not known.
+     */
+    public Optional<String> refusal(String roleArn, String action, String resourceArn, String requestedRegion,
+                                    Map<String, List<String>> conditionKeys, JsonNode request) {
         AwsArnUtils.Arn resource = ANY_RESOURCE.equals(resourceArn) ? null : AwsArnUtils.parse(resourceArn);
         Optional<IamRole> invokingRole = role(roleArn);
         if (invokingRole.isEmpty()) {
@@ -174,7 +186,7 @@ public class RoleResourceAccessAuthorizer {
                 .putPrincipalKeys(serviceContext);
         return principalRefusal(iamService.resolvePrincipalContext(invokingRoleArn), invokingRoleArn,
                 RequestPrincipal.roleSession(sessionArn, invokingRoleArn), sessionArn, action, resourceArn,
-                requestedRegion, serviceContext);
+                requestedRegion, serviceContext, request);
     }
 
     /**
@@ -199,19 +211,20 @@ public class RoleResourceAccessAuthorizer {
         Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
         caller.putPrincipalKeys(serviceContext);
         return principalRefusal(now.get().context(), caller.principalArn(), RequestPrincipal.caller(caller),
-                caller.callerArn(), action, resourceArn, requestedRegion, serviceContext);
+                caller.callerArn(), action, resourceArn, requestedRegion, serviceContext, null);
     }
 
     /**
      * Why {@code principal}, the identity of {@code principalArn} that {@code requestPrincipal} is to a resource policy
      * and {@code callerArn} to an access denied message, may not perform {@code action} on {@code resourceArn}, or
      * nothing when it may: its policies and its account's service control policies together with the resource's own
-     * policy, with the global condition keys added to {@code serviceContext}.
+     * policy and the grants on the resource that allow the call, read from the JSON body {@code request} where they
+     * need it and it is known, with the global condition keys added to {@code serviceContext}.
      */
     private Optional<String> principalRefusal(CallerContext principal, String principalArn,
                                               RequestPrincipal requestPrincipal, String callerArn, String action,
                                               String resourceArn, String requestedRegion,
-                                              Map<String, List<String>> serviceContext) {
+                                              Map<String, List<String>> serviceContext, JsonNode request) {
         AwsArnUtils.Arn resource = ANY_RESOURCE.equals(resourceArn) ? null : AwsArnUtils.parse(resourceArn);
         String principalAccount = AwsArnUtils.parse(principalArn).accountId();
         List<List<String>> scpLevels = scpLevels(principalAccount);
@@ -226,8 +239,11 @@ public class RoleResourceAccessAuthorizer {
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
                 serviceContext, resourceArn, requestedRegion, principalAccount, ownerAccount, action);
 
-        ResourcePolicyDecision resourcePolicy = evaluator.evaluateResourcePolicyFor(
-                documents.isEmpty() ? null : documents, requestPrincipal, action, resourceArn, context);
+        ResourcePolicyDecision resourcePolicy = ResourcePolicyProviders.withGrants(resourcePolicies, evaluator,
+                IamPolicyEvaluator.withRequirement(evaluator.evaluateResourcePolicyFor(
+                        documents.isEmpty() ? null : documents, requestPrincipal, action, resourceArn, context),
+                        !documents.isEmpty(), resourceArn),
+                requestPrincipal, action, resourceArn, context, request);
         ResourceAccountRelationship relationship = relationship(principalAccount, ownerAccount);
         Decision decision = evaluator.evaluateResolvedResourcePolicy(
                 principal.withScpLevels(scpLevels), resourcePolicy, relationship, action, resourceArn, context);
@@ -358,10 +374,11 @@ public class RoleResourceAccessAuthorizer {
 
         public static ResourceGrant of(ResourcePolicyDecision resourcePolicy) {
             boolean sufficient = resourcePolicy == ResourcePolicyDecision.ALLOW
-                    || resourcePolicy == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER;
+                    || resourcePolicy == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER
+                    || resourcePolicy == ResourcePolicyDecision.GRANT;
             return new ResourceGrant(resourcePolicy == ResourcePolicyDecision.EXPLICIT_DENY,
-                    sufficient || resourcePolicy == ResourcePolicyDecision.ALLOW_ACCOUNT, sufficient, false,
-                    PolicyType.RESOURCE_BASED_POLICY);
+                    sufficient || resourcePolicy == ResourcePolicyDecision.ALLOW_ACCOUNT, sufficient,
+                    resourcePolicy == ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, PolicyType.RESOURCE_BASED_POLICY);
         }
 
         public static ResourceGrant of(TrustDecision trust) {
