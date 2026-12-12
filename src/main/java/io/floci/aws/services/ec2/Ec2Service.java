@@ -2933,6 +2933,14 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private static final int LOCK_STRIPES = 512;
     private final Object[] resourceLocks = newLockStripes();
 
+    /**
+     * The locks of transit gateway peering attachments, apart from {@link #resourceLocks}: a peering's lock is taken
+     * inside a Region's {@link #attachmentTopologyLock}, which is one of those, and nothing is locked inside it. Drawn
+     * from the same array, a peering's stripe could be another Region's topology stripe, and two calls in two Regions
+     * could take the same two monitors in opposite orders.
+     */
+    private final Object[] peeringAttachmentLocks = newLockStripes();
+
     /** The AMI state a deregistered image is tombstoned with; one of EC2's documented ImageState values. */
     private static final String DEREGISTERED_STATE = "deregistered";
 
@@ -2983,6 +2991,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     private Object lockFor(String storeKey) {
         return resourceLocks[stripeOf(storeKey)];
+    }
+
+    private Object peeringAttachmentLock(String attachmentId) {
+        return peeringAttachmentLocks[stripeOf(attachmentId)];
     }
 
     // Stripe index, not key order, is the total order two-lock callers must agree on: distinct
@@ -4067,7 +4079,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public TransitGatewayPeeringAttachment acceptTransitGatewayPeeringAttachment(String region, String attachmentId) {
         // The accepter's DeleteTransitGateway declines pending peerings under this region's lock.
         synchronized (attachmentTopologyLock(region)) {
-        synchronized (lockFor(attachmentId)) {
+        synchronized (peeringAttachmentLock(attachmentId)) {
             OwnedPeeringAttachment owned = getRequiredPeeringAttachment(region, attachmentId);
             TransitGatewayPeeringAttachment attachment = owned.attachment();
             if (!isGatewayOf(attachment.getAccepterTgwInfo(), callerAccountId(), region)) {
@@ -4089,7 +4101,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** Re-read under the attachment's lock, so a concurrent delete or accept is not overwritten. */
     private void rejectPendingPeering(String attachmentId) {
-        synchronized (lockFor(attachmentId)) {
+        synchronized (peeringAttachmentLock(attachmentId)) {
             findPeeringAttachment(attachmentId)
                     .filter(owned -> "pendingAcceptance".equals(owned.attachment().getState()))
                     .ifPresent(owned -> {
@@ -4119,7 +4131,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         requirePeeringAttachmentIdForm(attachmentId);
         TransitGatewayPeeringAttachment attachment;
         TransitGatewayPeeringAttachment deleteView;
-        synchronized (lockFor(attachmentId)) {
+        synchronized (peeringAttachmentLock(attachmentId)) {
             OwnedPeeringAttachment owned = getRequiredPeeringAttachment(region, attachmentId, true);
             attachment = owned.attachment();
             if ("deleted".equals(attachment.getState())) {
@@ -4493,7 +4505,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                                String attachmentId, boolean associate,
                                                                boolean dryRun) {
         String routeTableId = routeTable.getTransitGatewayRouteTableId();
-        synchronized (lockFor(attachmentId)) {
+        synchronized (peeringAttachmentLock(attachmentId)) {
             PeeringEnd end = peeringEndOf(region, routeTable, attachmentId).orElseThrow(() ->
                     peeringAttachmentNotFound(attachmentId));
             String associated = end.local().getAssociationRouteTableId();
