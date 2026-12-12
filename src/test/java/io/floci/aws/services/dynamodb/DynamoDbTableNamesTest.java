@@ -171,6 +171,13 @@ class DynamoDbTableNamesTest {
                 List.of("Orders", "arn:aws:dynamodb:eu-west-1:111111111111:table/Orders"), "us-east-1",
                 "000000000000"));
         assertEquals("Region 'eu-west-1' in ARN does not match request region 'us-east-1'", region.getMessage());
+
+        for (String partition : List.of("", "notaws")) {
+            String unknown = "arn:" + partition + ":dynamodb:us-east-1:111111111111:table/Orders";
+            AwsException partitionError = assertThrows(AwsException.class, () -> DynamoDbTableNames.requireOneAccount(
+                    List.of("Orders", unknown), "us-east-1", "000000000000"));
+            assertEquals("Invalid table ARN: " + unknown, partitionError.getMessage());
+        }
     }
 
     @Test

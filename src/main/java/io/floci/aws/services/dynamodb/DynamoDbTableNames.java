@@ -18,6 +18,7 @@ public final class DynamoDbTableNames {
 
     static final Pattern TABLE_NAME_CHARS = Pattern.compile("[a-zA-Z0-9_.\\-]+");
     private static final Pattern ACCOUNT_PATTERN = Pattern.compile("\\d{12}");
+    private static final Pattern KNOWN_PARTITION = Pattern.compile(AwsArnUtils.PARTITION_REGEX);
 
     private DynamoDbTableNames() {}
 
@@ -78,9 +79,16 @@ public final class DynamoDbTableNames {
         for (String input : inputs) {
             if (input != null && AwsArnUtils.looksLikeArn(input)) {
                 resolveWithRegion(input, region);
+                requireKnownPartition(input);
             }
         }
         requireOneAccount(inputs, callerAccount);
+    }
+
+    public static void requireKnownPartition(String arn) {
+        if (!KNOWN_PARTITION.matcher(AwsArnUtils.parse(arn).partition()).matches()) {
+            throw invalid("Invalid table ARN: " + arn);
+        }
     }
 
     public static void requireOneAccount(Collection<String> inputs, String callerAccount) {
