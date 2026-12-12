@@ -46,7 +46,8 @@ class StepFunctionsListPartitionTest {
         // AslExecutor cannot be class-loaded in this sandbox because it needs Vert.x.
         return new StepFunctionsService(factory, new RegionResolver("us-east-1", ACCOUNT), null,
                 JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
-                mock(StepFunctionsEventPublisher.class), mock(KmsService.class));
+                mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class));
     }
 
     private static final String DEFINITION =

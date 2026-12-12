@@ -19,6 +19,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.stepfunctions.StepFunctionsKeyAuthorizer.RoleUse;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.ActivityTask;
 import io.floci.aws.services.stepfunctions.model.Execution;
@@ -127,6 +128,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private final SfnMockLoader mockLoader;
     private final StepFunctionsEventPublisher eventPublisher;
     private final KmsService kmsService;
+    private final StepFunctionsKeyAuthorizer keyAuthorizer;
     private final Clock clock;
     private final SignedMarkers listExecutionTokens = new SignedMarkers();
 
@@ -193,16 +195,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                 AslExecutor aslExecutor, ObjectMapper objectMapper,
                                 SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
-                                KmsService kmsService) {
+                                KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer) {
         this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher, kmsService,
-                Clock.systemUTC());
+                keyAuthorizer, Clock.systemUTC());
     }
 
     @Inject
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                 AslExecutor aslExecutor, ObjectMapper objectMapper,
                                 SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
-                                KmsService kmsService, Clock clock) {
+                                KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
+                         Clock clock) {
         this.stateMachineStore = storageFactory.create("stepfunctions", "sfn-state-machines.json",
                 new TypeReference<Map<String, StateMachine>>() {});
         this.executionStore = storageFactory.create("stepfunctions", "sfn-executions.json",
@@ -222,6 +225,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         this.mockLoader = mockLoader;
         this.eventPublisher = eventPublisher;
         this.kmsService = kmsService;
+        this.keyAuthorizer = keyAuthorizer;
         this.clock = clock;
     }
 
@@ -917,22 +921,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                         "express:" + sm.getName() + ":" + execName + ":" + UUID.randomUUID())
                 : regionResolver.buildArn("states", region, "execution:" + sm.getName() + ":" + execName);
 
+        // A repeated start encrypts nothing anew, so it is answered whatever its role may do by now.
+        Optional<Execution> repeated = express ? Optional.empty() : repeatedStart(sm, arn, input);
+        if (repeated.isPresent()) {
+            return repeated.get();
+        }
+        encryptionKey(sm).ifPresent(key -> keyAuthorizer.authorizeRole(sm.getRoleArn(),
+                express ? RoleUse.ASYNCHRONOUS_EXPRESS : RoleUse.STANDARD, key));
+
         Execution exec;
         ExecutionHistory history;
         synchronized (executionStartLock) {
-            Optional<Execution> existing = express ? Optional.empty() : executionStore.get(arn);
-            if (existing.isPresent()) {
-                Execution prior = existing.get();
-                // AWS idempotency (STANDARD only): the same name + same input while the original is still
-                // RUNNING returns the original execution as a success; a different input, or a closed
-                // execution with that name, is a conflict. An EXPRESS start never reaches this branch:
-                // its names are reusable and each start got its own ARN above.
-                if ("STANDARD".equals(sm.getType())
-                        && "RUNNING".equals(prior.getStatus())
-                        && Objects.equals(prior.getInput(), input)) {
-                    return prior;
-                }
-                throw new AwsException("ExecutionAlreadyExists", "Execution already exists: " + arn, 400);
+            repeated = express ? Optional.empty() : repeatedStart(sm, arn, input);
+            if (repeated.isPresent()) {
+                return repeated.get();
             }
 
             exec = new Execution();
@@ -981,13 +983,34 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         return exec;
     }
 
+    /**
+     * The execution a start under a name already taken returns. AWS idempotency (STANDARD only): the same name and
+     * input while the original is still RUNNING returns the original execution as a success; a different input, or a
+     * closed execution with that name, is a conflict. An EXPRESS start has no such name: its names are reusable and
+     * each start gets its own ARN.
+     */
+    private Optional<Execution> repeatedStart(StateMachine stateMachine, String arn, String input) {
+        Optional<Execution> existing = executionStore.get(arn);
+        if (existing.isEmpty()) {
+            return existing;
+        }
+        Execution prior = existing.get();
+        if ("STANDARD".equals(stateMachine.getType())
+                && "RUNNING".equals(prior.getStatus())
+                && Objects.equals(prior.getInput(), input)) {
+            return existing;
+        }
+        throw new AwsException("ExecutionAlreadyExists", "Execution already exists: " + arn, 400);
+    }
+
     public Execution startSyncExecution(String stateMachineArn, String name, String input, String region) {
         return startSyncExecution(stateMachineArn, name, input, region, UNCHECKED_KEY);
     }
 
     /**
      * Runs an express state machine for a request, whose caller {@code keyCheck} checks on the customer managed key
-     * of the state machine or version it runs, an alias's being the one this call is routed to, before it runs.
+     * of the state machine or version it runs, an alias's being the one this call is routed to, before it runs, and
+     * then its execution role.
      */
     Execution startSyncExecution(String stateMachineArn, String name, String input, String region,
                                  Consumer<EncryptionKey> keyCheck) {
@@ -1006,7 +1029,10 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             throw new AwsException("StateMachineTypeNotSupported",
                     "StartSyncExecution is only supported for EXPRESS state machines", 400);
         }
-        encryptionKey(sm).ifPresent(keyCheck);
+        encryptionKey(sm).ifPresent(key -> {
+            keyCheck.accept(key);
+            keyAuthorizer.authorizeRole(sm.getRoleArn(), RoleUse.SYNCHRONOUS_EXPRESS, key);
+        });
 
         String execName = (name != null && !name.isBlank()) ? name : UUID.randomUUID().toString();
         // Real AWS express execution ARN format: express:<smName>:<startDate>:<execName>
@@ -1463,9 +1489,6 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             storedEncryptionConfiguration = withKeyArn(encryptionConfiguration, region);
             EncryptionKey.of(storedEncryptionConfiguration, arn).ifPresent(keyCheck);
         }
-        if (activityStore.get(arn).isPresent()) {
-            throw new AwsException("ActivityAlreadyExists", "Activity already exists: " + arn, 400);
-        }
         Activity activity = new Activity();
         activity.setActivityArn(arn);
         activity.setName(name);
@@ -1473,7 +1496,16 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (tags != null && !tags.isEmpty()) {
             activity.getTags().putAll(tags);
         }
-        activityStore.put(arn, activity);
+        synchronized (this) {
+            if (activityStore.get(arn).isPresent()) {
+                throw new AwsException("ActivityAlreadyExists", "Activity already exists: " + arn, 400);
+            }
+            if (EncryptionKey.of(storedEncryptionConfiguration, arn).isPresent()) {
+                // Tasks scheduled while no activity had the ARN were checked on no key, so its workers get none of them.
+                removeActivityQueue(arn);
+            }
+            activityStore.put(arn, activity);
+        }
         LOG.infov("Created activity: {0}", arn);
         return activity;
     }
@@ -1498,10 +1530,15 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         // With the queue, so an activity made again under the ARN never takes over the one a worker is polling.
         synchronized (this) {
             activityStore.delete(arn);
-            BlockingQueue<ActivityTask> removed = activityQueues.remove(arn);
-            if (removed != null) {
-                queuedActivityTasks.entrySet().removeIf(entry -> entry.getValue().queue() == removed);
-            }
+            removeActivityQueue(arn);
+        }
+    }
+
+    /** Drops the tasks queued under an activity's ARN; the caller holds the lock. */
+    private void removeActivityQueue(String activityArn) {
+        BlockingQueue<ActivityTask> removed = activityQueues.remove(activityArn);
+        if (removed != null) {
+            queuedActivityTasks.entrySet().removeIf(entry -> entry.getValue().queue() == removed);
         }
     }
 
@@ -1574,19 +1611,59 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     public void enqueueActivityTask(String activityArn, String taskToken, String input) {
+        enqueueActivityTask(activityArn, taskToken, input, UNCHECKED_KEY);
+    }
+
+    /**
+     * Schedules a task of an execution run as {@code roleArn} for the activity's workers, once the role is checked on
+     * the customer managed key the activity is encrypted with.
+     *
+     * @throws AwsException {@code KmsAccessDeniedException} when the role may not use the key; nothing is scheduled
+     */
+    void enqueueActivityTask(String activityArn, String taskToken, String input, String roleArn) {
+        enqueueActivityTask(activityArn, taskToken, input,
+                key -> keyAuthorizer.authorizeRole(roleArn, RoleUse.ACTIVITY_TASK, key));
+    }
+
+    /** The check runs outside the lock, and again where the activity was made again under another key meanwhile. */
+    private void enqueueActivityTask(String activityArn, String taskToken, String input,
+                                     Consumer<EncryptionKey> keyCheck) {
+        EncryptionKey checked;
+        do {
+            checked = activityKey(activityArn);
+            if (checked != null) {
+                keyCheck.accept(checked);
+            }
+        } while (!enqueueActivityTaskUnder(checked, activityArn, taskToken, input));
+    }
+
+    /** The customer managed key the activity's data is encrypted with; null for none. */
+    private EncryptionKey activityKey(String activityArn) {
+        return activityStore.get(activityArn)
+                .flatMap(activity -> EncryptionKey.of(activity.getEncryptionConfiguration(), activityArn))
+                .orElse(null);
+    }
+
+    /** Queues a task unless its token is settled or queued; false, queuing nothing, when the key is no longer this. */
+    private boolean enqueueActivityTaskUnder(EncryptionKey checkedKey, String activityArn, String taskToken,
+                                             String input) {
         synchronized (this) {
+            if (!Objects.equals(activityKey(activityArn), checkedKey)) {
+                return false;
+            }
             PendingTask pending = pendingTaskTokens.get(taskToken);
             if (pending == null || pending.result() != null || !activityArn.equals(pending.resourceArn())) {
-                return;
+                return true;
             }
             if (queuedActivityTasks.containsKey(taskToken)) {
-                return;
+                return true;
             }
             BlockingQueue<ActivityTask> queue = activityQueues.computeIfAbsent(activityArn,
                     k -> new LinkedBlockingQueue<>());
             ActivityTask task = new ActivityTask(taskToken, input);
             queue.add(task);
             queuedActivityTasks.put(taskToken, new QueuedActivityTask(queue, task));
+            return true;
         }
     }
 

@@ -466,7 +466,8 @@ class StepFunctionsServicePersistenceTest {
     private StepFunctionsService serviceWithStorage(StorageFactory storage, AslExecutor executor) {
         return new StepFunctionsService(storage, regionResolver, executor,
                 JacksonConfig.jsonMapper(), mockLoader, Mockito.mock(StepFunctionsEventPublisher.class),
-                Mockito.mock(KmsService.class));
+                Mockito.mock(KmsService.class),
+                Mockito.mock(StepFunctionsKeyAuthorizer.class));
     }
 
     private static AccountAwareStorageBackend<Execution> executionStore(StorageFactory storage) {

@@ -3,7 +3,7 @@
     "page": "https://docs.aws.amazon.com/step-functions/latest/dg/encryption-at-rest.html",
     "fetcher": "tools/aws/fetch_stepfunctions_kms_permissions.py",
     "retrieved": "2026-12-12",
-    "note": "The page's tables of the AWS KMS permissions the caller of each Step Functions API needs, copied whole, an API needing none with no action, and its sentences on the option leaving them out and on the encryption context Step Functions sends AWS KMS, as they stand, with what each names."
+    "note": "The page's tables of the AWS KMS permissions the caller of each Step Functions API needs, copied whole, an API needing none with no action, and its sentences on the option leaving them out, on the encryption context Step Functions sends AWS KMS and on the permissions an execution's role needs, as they stand, with what each names."
   },
   "tables": [
     {
@@ -65,5 +65,40 @@
     },
     "arn": "resource",
     "sentence": "Step Functions provides an encryption context in AWS KMS cryptographic operations, where the key is aws:states:stateMachineArn for State Machines or aws:states:activityArn for Activities, and the value is the resource Amazon Resource Name (ARN)."
-  }
+  },
+  "executionRole": [
+    {
+      "kinds": [
+        "Standard",
+        "Asynchronous Express"
+      ],
+      "resource": "State Machine",
+      "actions": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ],
+      "sentence": "To successfully start an execution for Standard workflows and Asynchronous Express workflows with customer managed keys, your execution role requires kms:Decrypt and kms:GenerateDataKey permissions."
+    },
+    {
+      "kinds": [
+        "Synchronous Express"
+      ],
+      "resource": "State Machine",
+      "actions": [
+        "kms:Decrypt"
+      ],
+      "sentence": "The execution role for Synchronous Express execution requires kms:Decrypt."
+    },
+    {
+      "kinds": [
+        "Activity Task"
+      ],
+      "resource": "Activity",
+      "actions": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "sentence": "When customer managed key encryption is enabled on an Activity Task, the state machine execution role will require kms:GenerateDataKey and kms:Decrypt permission for the activity key."
+    }
+  ]
 }
