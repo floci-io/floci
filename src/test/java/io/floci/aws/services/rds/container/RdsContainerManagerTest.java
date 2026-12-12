@@ -53,10 +53,12 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -454,6 +456,72 @@ class RdsContainerManagerTest {
                 Files.readString(tempDir.resolve("runs")));
         assertEquals(RdsContainerManager.postgresDatabaseFunctionsSql().stripTrailing(),
                 Files.readString(tempDir.resolve("sql")));
+    }
+
+    @Test
+    void untrustedExtensionControlsScriptMarksOnlyTheListedControlsTrustedAndIsRepeatable() throws Exception {
+        Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
+        Files.writeString(extension.resolve("dblink.control"), "comment = 'x'\nrelocatable = true");
+        Files.writeString(extension.resolve("dblink--1.1.control"), "trusted = false\nrelocatable = true\n");
+        Files.writeString(extension.resolve("dblink--1.2.control"), "relocatable = true\n");
+        Files.writeString(extension.resolve("pg_stat_statements.control"), "trusted = false\ntrusted = false\n");
+        Files.writeString(extension.resolve("file_fdw.control"), "comment = 'y'\n");
+        writeStubPsql("printf '160004\\n'\n");
+        writeStubPgConfig();
+
+        assertEquals(0, runControlsScript());
+        assertEquals(0, runControlsScript());
+
+        assertEquals("comment = 'x'\nrelocatable = true\ntrusted = true\n",
+                Files.readString(extension.resolve("dblink.control")));
+        assertEquals("trusted = true\nrelocatable = true\n", Files.readString(extension.resolve("dblink--1.1.control")));
+        assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink--1.2.control")));
+        assertEquals("trusted = true\n", Files.readString(extension.resolve("pg_stat_statements.control")));
+        assertEquals("comment = 'y'\n", Files.readString(extension.resolve("file_fdw.control")));
+        assertFalse(Files.exists(extension.resolve("vector.control")));
+        try (Stream<Path> files = Files.list(extension)) {
+            assertEquals(5, files.count());
+        }
+    }
+
+    @Test
+    void untrustedExtensionControlsScriptLeavesAServerBeforeVersion13Alone() throws Exception {
+        Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
+        Files.writeString(extension.resolve("dblink.control"), "relocatable = true\n");
+        writeStubPsql("printf '120015\\n'\n");
+        writeStubPgConfig();
+
+        assertEquals(0, runControlsScript());
+
+        assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink.control")));
+    }
+
+    @Test
+    void untrustedExtensionControlsScriptFailsWhereTheControlsCannotBeWritten() throws Exception {
+        Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
+        Files.writeString(extension.resolve("dblink.control"), "relocatable = true\n");
+        writeStubPsql("printf '160004\\n'\n");
+        Files.writeString(tempDir.resolve("pg_config"), "#!/bin/sh\nexit 1\n");
+        assertTrue(tempDir.resolve("pg_config").toFile().setExecutable(true));
+
+        assertNotEquals(0, runControlsScript());
+        assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink.control")));
+    }
+
+    private void writeStubPgConfig() throws IOException {
+        Path pgConfig = tempDir.resolve("pg_config");
+        Files.writeString(pgConfig, "#!/bin/sh\nprintf '%s\\n' \"" + tempDir + "/share\"\n");
+        assertTrue(pgConfig.toFile().setExecutable(true));
+    }
+
+    private int runControlsScript() throws Exception {
+        ProcessBuilder builder = new ProcessBuilder("sh", "-c",
+                RdsContainerManager.postgresUntrustedExtensionControlsScript(), "sh", "admin")
+                .redirectErrorStream(true);
+        builder.environment().put("PATH", tempDir + ":" + System.getenv("PATH"));
+        Process process = builder.start();
+        process.getInputStream().readAllBytes();
+        return process.waitFor();
     }
 
     private void writeStubPsql(String body) throws IOException {

@@ -127,6 +127,68 @@ class RdsPostgresMasterRoleIntegrationTest {
         }
     }
 
+    /**
+     * The master installs the extensions RDS supports that PostgreSQL does not mark trusted, in its own database and
+     * in a template0 database another role owns, without becoming a superuser, while a role outside rds_superuser
+     * that may create objects in the database is refused. An IAM member is handed over to its role and may too.
+     */
+    @Test
+    void theMasterCreatesSupportedUntrustedExtensionsWithoutBecomingASuperuser() throws Exception {
+        String id = "master-untrusted-" + Long.toString(System.nanoTime(), 36);
+        try {
+            int port = createPostgresInstance(id, MASTER, PASSWORD, true);
+            try (Connection connection = connect(port, "appdb", login(MASTER, PASSWORD));
+                 Statement sql = connection.createStatement()) {
+                sql.execute("CREATE EXTENSION dblink");
+                sql.execute("CREATE EXTENSION pg_stat_statements");
+                assertEquals("dblink:master:false,pg_stat_statements:master:false", row(sql,
+                        "SELECT string_agg(e.extname || ':' || e.extowner::regrole || ':' || r.rolsuper, ',' "
+                                + "ORDER BY e.extname) FROM pg_extension e JOIN pg_roles r ON r.oid = e.extowner "
+                                + "WHERE e.extname <> 'plpgsql'"));
+                assertEquals("off", row(sql, "SELECT current_setting('is_superuser')"));
+                for (String refused : new String[]{"CREATE ROLE escalated SUPERUSER",
+                        "ALTER SYSTEM SET work_mem = '8MB'", "COPY (SELECT 1) TO PROGRAM 'true'"}) {
+                    SQLException refusal = assertThrows(SQLException.class, () -> sql.execute(refused));
+                    assertEquals("42501", refusal.getSQLState(), refusal.getMessage());
+                }
+                sql.execute("CREATE ROLE migrator");
+                sql.execute("GRANT migrator TO master");
+                sql.execute("CREATE DATABASE core OWNER migrator TEMPLATE template0");
+                sql.execute("REVOKE migrator FROM master");
+                sql.execute("CREATE ROLE writer LOGIN PASSWORD 'Writer123!'");
+                sql.execute("GRANT writer TO master");
+                sql.execute("CREATE DATABASE shared OWNER writer TEMPLATE template0");
+                sql.execute("REVOKE writer FROM master");
+                sql.execute("CREATE ROLE app_user LOGIN");
+                sql.execute("GRANT rds_iam TO app_user");
+                sql.execute("GRANT rds_superuser TO app_user");
+            }
+            try (Connection connection = connect(port, "core", login(MASTER, PASSWORD));
+                 Statement sql = connection.createStatement()) {
+                String privilege = "SELECT has_database_privilege(current_database(), 'CREATE')::text";
+                assertEquals("false", row(sql, privilege));
+                sql.execute("CREATE EXTENSION dblink");
+                sql.execute("CREATE EXTENSION pg_stat_statements");
+                assertEquals("false", row(sql, privilege));
+            }
+            try (Connection connection = connect(port, "shared", login("writer", "Writer123!"));
+                 Statement sql = connection.createStatement()) {
+                sql.execute("CREATE EXTENSION pg_trgm");
+                SQLException refusal = assertThrows(SQLException.class, () -> sql.execute("CREATE EXTENSION dblink"));
+                assertEquals("42501", refusal.getSQLState(), refusal.getMessage());
+                assertEquals("pg_trgm", row(sql, "SELECT string_agg(extname, ',') FROM pg_extension "
+                        + "WHERE extname <> 'plpgsql'"));
+            }
+            try (Connection connection = connect(port, "shared", token(port, "app_user"));
+                 Statement sql = connection.createStatement()) {
+                sql.execute("CREATE EXTENSION dblink");
+                assertEquals("app_user|off", row(sql, "SELECT session_user || '|' || current_setting('is_superuser')"));
+            }
+        } finally {
+            deleteInstance(id);
+        }
+    }
+
     private static String row(Statement sql, String query) throws SQLException {
         try (ResultSet rows = sql.executeQuery(query)) {
             rows.next();

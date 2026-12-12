@@ -56,6 +56,7 @@ class RdsContainerManagerPostgresTest {
     private String targetContainerId;
     private String slotContainerId;
     private String extensionContainerId;
+    private String untrustedContainerId;
 
     @BeforeAll
     void setUp() {
@@ -79,6 +80,7 @@ class RdsContainerManagerPostgresTest {
         removeContainer(targetContainerId);
         removeContainer(slotContainerId);
         removeContainer(extensionContainerId);
+        removeContainer(untrustedContainerId);
         if (dockerClient != null) {
             try {
                 dockerClient.close();
@@ -247,6 +249,85 @@ class RdsContainerManagerPostgresTest {
                 "SELECT string_agg(extname || ':' || extowner::regrole, '|' ORDER BY extname) FROM pg_extension"
                         + " WHERE extname IN ('fuzzystrmatch', 'hstore')").trim());
         assertEquals("f", queryPsql(extensionContainerId, "member", "owned", privilege).trim());
+    }
+
+    /**
+     * A member of rds_superuser owning its database installs the extensions RDS supports that PostgreSQL does not
+     * mark trusted, as an ordinary role, while any other role is refused and left without the extension, and the
+     * control preparation is safe to run again.
+     */
+    @Test
+    void untrustedExtensionsRequireInheritedRdsSuperuserWithoutElevatingTheRole() throws Exception {
+        untrustedContainerId = startPostgresContainer("floci-test-pg-untrusted");
+        waitForPostgresReady(untrustedContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(untrustedContainerId, MASTER_USER, "postgres", "CREATE ROLE rds_superuser NOLOGIN;"
+                + "CREATE ROLE master LOGIN; GRANT rds_superuser TO master;"
+                + "CREATE ROLE grouped NOLOGIN; GRANT rds_superuser TO grouped; CREATE ROLE inherited LOGIN;"
+                + "GRANT grouped TO inherited; CREATE ROLE switched LOGIN; GRANT rds_superuser TO switched;"
+                + "GRANT switched TO master; CREATE ROLE outsider LOGIN; CREATE ROLE other NOLOGIN");
+        for (String database : List.of("masterdb OWNER master", "openedb OWNER outsider", "pooldb OWNER other",
+                "seconddb OWNER master")) {
+            execPsql(untrustedContainerId, MASTER_USER, "postgres", "CREATE DATABASE " + database);
+        }
+        execPsql(untrustedContainerId, MASTER_USER, "postgres", "GRANT CREATE ON DATABASE pooldb TO outsider;"
+                + "GRANT CREATE ON DATABASE seconddb TO outsider; GRANT outsider TO master");
+
+        for (int run = 0; run < 2; run++) {
+            ContainerExec.Result functions = exec(untrustedContainerId,
+                    new String[]{"sh", "-c", RdsContainerManager.postgresDatabaseFunctionsScript(), "sh", MASTER_USER},
+                    60);
+            assertEquals(0, functions.exitCode(), functions.stderr());
+            ContainerExec.Result controls = exec(untrustedContainerId, new String[]{"sh", "-c",
+                    RdsContainerManager.postgresUntrustedExtensionControlsScript(), "sh", MASTER_USER}, 60);
+            assertEquals(0, controls.exitCode(), controls.stderr());
+        }
+        String controls = exec(untrustedContainerId, new String[]{"sh", "-c",
+                "cat $(pg_config --sharedir)/extension/dblink.control"}, 30).stdout();
+        assertEquals(1, controls.lines().filter(line -> line.equals("trusted = true")).count(), controls);
+
+        execPsql(untrustedContainerId, "master", "masterdb", "CREATE EXTENSION dblink;"
+                + "CREATE EXTENSION pg_stat_statements");
+        assertEquals("dblink:master:false:off|pg_stat_statements:master:false:off", queryPsql(untrustedContainerId, "master",
+                "masterdb", "SELECT string_agg(e.extname || ':' || e.extowner::regrole || ':' || r.rolsuper || ':'"
+                        + " || current_setting('is_superuser'), '|' ORDER BY e.extname) FROM pg_extension e"
+                        + " JOIN pg_roles r ON r.oid = e.extowner WHERE e.extname IN ('dblink', 'pg_stat_statements')")
+                .trim());
+        execPsql(untrustedContainerId, MASTER_USER, "postgres", "CREATE DATABASE inheriteddb OWNER inherited");
+        execPsql(untrustedContainerId, "inherited", "inheriteddb", "CREATE EXTENSION dblink");
+        execPsql(untrustedContainerId, "master", "masterdb", "BEGIN; SET ROLE switched; CREATE EXTENSION IF NOT EXISTS"
+                + " dblink; COMMIT");
+
+        String refusal = "ERROR:  permission denied to create extension";
+        assertRefused(untrustedContainerId, "outsider", "openedb", "CREATE EXTENSION dblink", refusal);
+        assertRefused(untrustedContainerId, "outsider", "openedb", "CREATE EXTENSION pg_stat_statements", refusal);
+        assertRefused(untrustedContainerId, "outsider", "pooldb", "CREATE EXTENSION dblink", refusal);
+        assertRefused(untrustedContainerId, "master", "seconddb", "SET ROLE outsider; CREATE EXTENSION dblink",
+                refusal);
+        assertEquals("0", queryPsql(untrustedContainerId, MASTER_USER, "seconddb",
+                "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'").trim());
+        assertEquals("0", queryPsql(untrustedContainerId, MASTER_USER, "openedb",
+                "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'").trim());
+        assertEquals("0", queryPsql(untrustedContainerId, MASTER_USER, "pooldb",
+                "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'").trim());
+
+        // Trusted extensions keep their own rule, and a role that is not a member gains nothing by it.
+        execPsql(untrustedContainerId, "outsider", "openedb", "CREATE EXTENSION pg_trgm");
+        execPsql(untrustedContainerId, "master", "seconddb", "SET ROLE outsider; CREATE EXTENSION pg_trgm");
+        assertRefused(untrustedContainerId, "master", "masterdb", "CREATE EXTENSION file_fdw",
+                "ERROR:  permission denied to create extension \"file_fdw\"");
+        assertRefused(untrustedContainerId, "master", "masterdb", "CREATE ROLE escalated SUPERUSER",
+                "ERROR:  permission denied");
+        assertEquals("f", queryPsql(untrustedContainerId, MASTER_USER, "postgres",
+                "SELECT rolsuper FROM pg_roles WHERE rolname = 'master'").trim());
+
+        // A member dropped from rds_superuser is refused on its next command.
+        execPsql(untrustedContainerId, MASTER_USER, "postgres", "REVOKE rds_superuser FROM master;"
+                + "REVOKE switched FROM master");
+        execPsql(untrustedContainerId, MASTER_USER, "masterdb", "DROP EXTENSION dblink");
+        assertRefused(untrustedContainerId, "master", "masterdb", "CREATE EXTENSION dblink", refusal);
+        // The guard cannot be switched off or changed by the role it restricts.
+        assertRefused(untrustedContainerId, "outsider", "openedb", "ALTER EVENT TRIGGER floci_extension_guard DISABLE",
+                "ERROR:  must be owner of event trigger floci_extension_guard");
     }
 
     private void assertRefused(String user, String sql, String error) {

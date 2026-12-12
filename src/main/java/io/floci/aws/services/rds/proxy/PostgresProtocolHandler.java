@@ -655,10 +655,18 @@ public class PostgresProtocolHandler {
 
             if (databaseFunctionsSql != null && !endsWithErrorResponse(bufferedMessages)
                     && !requestsReplication(startup.parameters())
-                    && lacksDatabaseFunctions(backendIn, backendOut, effectiveDbName)) {
-                installDatabaseFunctions(backendConnector, handoverLogin != null ? handoverLogin
-                                : new BackendLogin(masterUsername, masterPassword),
-                        effectiveDbName, databaseFunctionsSql, handshakeTimeoutMillis);
+                    && !ensureDatabaseFunctions(backendIn, backendOut, backendConnector,
+                            handoverLogin != null ? handoverLogin : new BackendLogin(masterUsername, masterPassword),
+                            effectiveDbName, databaseFunctionsSql, handshakeTimeoutMillis)) {
+                // The extension guard is one of the functions: a session without it could install an extension
+                // the server treats as trusted, so the login fails instead of going ahead.
+                handoverClose.run();
+                sendErrorResponse(clientOut, "FATAL", "42501",
+                        "could not prepare the database for the session");
+                clientOut.flush();
+                closeQuietly(client);
+                closeQuietly(backend);
+                return null;
             }
 
             if (handoverOutcome != null) {
@@ -1347,11 +1355,20 @@ public class PostgresProtocolHandler {
     static final String MISSING_DATABASE_FUNCTIONS_QUERY = "SELECT 1 WHERE EXISTS (SELECT FROM pg_catalog.pg_proc "
             + "WHERE proname OPERATOR(pg_catalog.=) 'pg_create_logical_replication_slot' AND pronamespace "
             + "OPERATOR(pg_catalog.=) 'pg_catalog'::pg_catalog.regnamespace AND prolang OPERATOR(pg_catalog.=) 12) "
-            + "OR (SELECT pg_catalog.count(*) FROM pg_catalog.pg_event_trigger WHERE evtname OPERATOR(pg_catalog.=) "
-            + "ANY ('{floci_extension_privilege_grant,floci_extension_privilege_revoke}'::pg_catalog.name[])) "
-            + "OPERATOR(pg_catalog.<) 2";
+            + "OR (SELECT pg_catalog.count(*) FROM pg_catalog.pg_event_trigger t, pg_catalog.pg_proc p "
+            + "WHERE p.oid OPERATOR(pg_catalog.=) t.evtfoid AND p.proname OPERATOR(pg_catalog.=) t.evtname "
+            + "AND p.pronamespace OPERATOR(pg_catalog.=) 'pg_catalog'::pg_catalog.regnamespace "
+            + "AND t.evtname OPERATOR(pg_catalog.=) ANY ('{floci_extension_privilege_grant,"
+            + "floci_extension_privilege_revoke,floci_extension_guard}'::pg_catalog.name[])) "
+            + "OPERATOR(pg_catalog.<) 3";
 
-    private static boolean lacksDatabaseFunctions(InputStream in, OutputStream out, String database)
+    /**
+     * Whether the database has the Floci functions when the session goes ahead: they were there, or this
+     * installed them. A check or an install that fails answers false.
+     */
+    private static boolean ensureDatabaseFunctions(InputStream in, OutputStream out,
+                                                   BackendConnector backendConnector, BackendLogin superuser,
+                                                   String database, String sql, int timeoutMillis)
             throws IOException {
         List<byte[]> messages = runQuery(in, out, MISSING_DATABASE_FUNCTIONS_QUERY);
         if (endsWithErrorResponse(messages)) {
@@ -1359,11 +1376,14 @@ public class PostgresProtocolHandler {
                     SigV4RequestValidator.sanitizeForLog(database), errorMessage(messages.getLast(), "unknown error"));
             return false;
         }
-        return messages.stream().anyMatch(message -> message[0] == 'D');
+        if (messages.stream().noneMatch(message -> message[0] == 'D')) {
+            return true;
+        }
+        return installDatabaseFunctions(backendConnector, superuser, database, sql, timeoutMillis);
     }
 
-    private static void installDatabaseFunctions(BackendConnector backendConnector, BackendLogin superuser,
-                                                 String database, String sql, int timeoutMillis) {
+    private static boolean installDatabaseFunctions(BackendConnector backendConnector, BackendLogin superuser,
+                                                    String database, String sql, int timeoutMillis) {
         try (Socket backend = backendConnector.connect()) {
             backend.setSoTimeout(timeoutMillis);
             InputStream in = backend.getInputStream();
@@ -1379,10 +1399,13 @@ public class PostgresProtocolHandler {
                 LOG.warnv("Could not install the Floci database functions in database {0}: {1}",
                         SigV4RequestValidator.sanitizeForLog(database),
                         errorMessage(messages.getLast(), "unknown error"));
+                return false;
             }
+            return true;
         } catch (IOException e) {
             LOG.warnv(e, "Could not install the Floci database functions in database {0}",
                     SigV4RequestValidator.sanitizeForLog(database));
+            return false;
         }
     }
 

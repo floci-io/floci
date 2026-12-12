@@ -330,23 +330,23 @@ class PostgresProtocolHandlerTest {
     }
 
     @Test
-    void aFailedCheckForTheDatabaseFunctionsIsLoggedAndTheLoginGoesAhead() throws Exception {
+    void aFailedCheckForTheDatabaseFunctionsIsLoggedAndTheLoginIsRefused() throws Exception {
         MemorySocket client = new MemorySocket(startupAndPassword());
         MemorySocket session = loggedInBackend(out -> writeErrorAndReadyForQuery(out, "ERROR", "42501",
                 "permission denied for table pg_proc"));
 
         List<LogRecord> records = LogCapture.captureFromThisThread(PostgresProtocolHandler.class, () ->
-                assertNotNull(assertDoesNotThrow(() -> authenticateWithDatabaseFunctions(client, backends(session),
+                assertNull(assertDoesNotThrow(() -> authenticateWithDatabaseFunctions(client, backends(session),
                         DATABASE_FUNCTIONS_SQL, null, 5000))));
 
-        assertLoggedIn(client);
+        assertPreparationRefused(client);
         assertTrue(records.stream().map(LogCapture::formatted).anyMatch(line -> line.equals(
                 "Could not check for the Floci database functions in database postgres: "
                         + "permission denied for table pg_proc")));
     }
 
     @Test
-    void aFailedInstallOfTheDatabaseFunctionsIsLoggedAndTheLoginGoesAhead() throws Exception {
+    void aFailedInstallOfTheDatabaseFunctionsIsLoggedAndTheLoginIsRefused() throws Exception {
         MemorySocket client = new MemorySocket(startupAndPassword());
         MemorySocket session = loggedInBackend(out -> {
             writeDataRow(out, "1");
@@ -357,10 +357,10 @@ class PostgresProtocolHandlerTest {
                 "canceling statement due to lock timeout"));
 
         List<LogRecord> records = LogCapture.captureFromThisThread(PostgresProtocolHandler.class, () ->
-                assertNotNull(assertDoesNotThrow(() -> authenticateWithDatabaseFunctions(client,
+                assertNull(assertDoesNotThrow(() -> authenticateWithDatabaseFunctions(client,
                         backends(session, installer), DATABASE_FUNCTIONS_SQL, null, 5000))));
 
-        assertLoggedIn(client);
+        assertPreparationRefused(client);
         assertTrue(records.stream().map(LogCapture::formatted).anyMatch(line -> line.equals(
                 "Could not install the Floci database functions in database postgres: "
                         + "canceling statement due to lock timeout")));
@@ -368,7 +368,7 @@ class PostgresProtocolHandlerTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void anInstallerConnectionThatFailsOrTimesOutIsLoggedAndTheLoginGoesAhead(boolean timesOut) throws Exception {
+    void anInstallerConnectionThatFailsOrTimesOutIsLoggedAndTheLoginIsRefused(boolean timesOut) throws Exception {
         MemorySocket client = new MemorySocket(startupAndPassword());
         MemorySocket session = loggedInBackend(out -> {
             writeDataRow(out, "1");
@@ -388,10 +388,10 @@ class PostgresProtocolHandlerTest {
             };
 
             List<LogRecord> records = LogCapture.captureFromThisThread(PostgresProtocolHandler.class, () ->
-                    assertNotNull(assertDoesNotThrow(() -> authenticateWithDatabaseFunctions(client, connector,
+                    assertNull(assertDoesNotThrow(() -> authenticateWithDatabaseFunctions(client, connector,
                             DATABASE_FUNCTIONS_SQL, null, 500))));
 
-            assertLoggedIn(client);
+            assertPreparationRefused(client);
             LogRecord failure = records.stream().filter(record -> LogCapture.formatted(record).equals(
                     "Could not install the Floci database functions in database postgres")).findFirst().orElseThrow();
             assertEquals(timesOut ? "SocketTimeoutException" : "IOException",
@@ -3088,6 +3088,16 @@ class PostgresProtocolHandlerTest {
                 false, testSigV4Validator(), testBinding(), testTlsCertificates(),
                 (user, pass) -> PasswordValidator.AuthResult.MASTER_EQUIVALENT, timeoutMillis, true, true,
                 (user, database, parameters) -> { }, null, false, handoverLogin, databaseFunctionsSql);
+    }
+
+    private static void assertPreparationRefused(MemorySocket client) throws IOException {
+        DataInputStream clientIn = new DataInputStream(
+                new ByteArrayInputStream(client.getOutputStream().toByteArray()));
+        readCleartextPasswordChallenge(clientIn);
+        Map<Character, String> error = readErrorResponse(clientIn);
+        assertEquals("FATAL", error.get('S'));
+        assertEquals("42501", error.get('C'));
+        assertEquals("could not prepare the database for the session", error.get('M'));
     }
 
     private static void assertLoggedIn(MemorySocket client) throws IOException {

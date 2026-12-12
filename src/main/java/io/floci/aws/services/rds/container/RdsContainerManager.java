@@ -94,6 +94,10 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * backend is initialized as this role, and the master user is created as an ordinary role beside it.
      */
     static final String POSTGRES_ADMIN_ROLE = "rdsadmin";
+
+    /** The extensions RDS supports that PostgreSQL does not mark trusted, which the master user may create. */
+    static final List<String> UNTRUSTED_EXTENSIONS = List.of("dblink", "pg_stat_statements", "vector");
+
     /** The bootstrap superuser of a PostgreSQL cluster, whatever initdb named it. */
     private static final String POSTGRES_SUPERUSER_SQL = "SELECT rolname FROM pg_catalog.pg_roles WHERE oid = 10";
 
@@ -1275,6 +1279,22 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     END IF;
                 END
                 $revoke$;
+                CREATE OR REPLACE FUNCTION floci_extension_guard() RETURNS event_trigger
+                LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $guard$
+                DECLARE
+                    actor name := COALESCE(NULLIF(current_setting('role'), 'none'), session_user);
+                BEGIN
+                    IF EXISTS (SELECT FROM pg_event_trigger_ddl_commands() c JOIN pg_extension e
+                                ON c.classid = 'pg_extension'::regclass AND e.oid = c.objid
+                            WHERE e.extname = ANY ('{dblink,pg_stat_statements,vector}'::name[]))
+                            AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = actor AND rolsuper)
+                            AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'rds_superuser'
+                                AND pg_has_role(actor, oid, 'USAGE')) THEN
+                        RAISE EXCEPTION 'permission denied to create extension' USING ERRCODE = '42501',
+                            HINT = 'Must be a member of rds_superuser to create this extension.';
+                    END IF;
+                END
+                $guard$;
                 DO $floci$
                 BEGIN
                     IF NOT EXISTS (SELECT FROM pg_event_trigger WHERE evtname = 'floci_extension_privilege_grant') THEN
@@ -1288,6 +1308,16 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                             WHEN TAG IN ('CREATE EXTENSION', 'ALTER EXTENSION')
                             EXECUTE PROCEDURE floci_extension_privilege_revoke();
                         ALTER EXTENSION plpgsql ADD EVENT TRIGGER floci_extension_privilege_revoke;
+                    END IF;
+                    IF NOT EXISTS (SELECT FROM pg_event_trigger WHERE evtname = 'floci_extension_guard') THEN
+                        CREATE EVENT TRIGGER floci_extension_guard ON ddl_command_end
+                            WHEN TAG IN ('CREATE EXTENSION', 'ALTER EXTENSION')
+                            EXECUTE PROCEDURE floci_extension_guard();
+                        ALTER EXTENSION plpgsql ADD EVENT TRIGGER floci_extension_guard;
+                    END IF;
+                    IF NOT EXISTS (SELECT FROM pg_depend WHERE classid = 'pg_proc'::regclass
+                            AND objid = 'floci_extension_guard()'::regprocedure AND deptype = 'e') THEN
+                        ALTER EXTENSION plpgsql ADD FUNCTION floci_extension_guard();
                     END IF;
                     IF NOT EXISTS (SELECT FROM pg_depend WHERE classid = 'pg_proc'::regclass
                             AND objid = 'floci_extension_privilege_grant()'::regprocedure AND deptype = 'e') THEN
@@ -1329,6 +1359,48 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 xargs -0 -n 1 sh -c 'PGDATABASE="$1" psql -h 127.0.0.1 -X -q -v ON_ERROR_STOP=1 -U "$0" \
                   -c "$DATABASE_FUNCTIONS_SQL"' "$1" < /tmp/function-databases
                 """;
+    }
+
+    /**
+     * A shell script that marks the control files of the extensions in {@link #UNTRUSTED_EXTENSIONS} trusted, as
+     * the superuser named by its first argument, so the owner of a database may create them: PostgreSQL then runs
+     * their script as the bootstrap superuser without making the role one. {@code floci_extension_guard} of
+     * {@link #postgresExtensionPrivilegeSql} keeps them to members of rds_superuser, so run it only after that
+     * SQL is in every database. Files are found through {@code pg_config --sharedir}; an extension the image
+     * does not ship is skipped, and a server before PostgreSQL 13, which has no trusted extensions, is left
+     * alone. Safe to run again: a file already as wanted is not written.
+     */
+    static String postgresUntrustedExtensionControlsScript() {
+        String names = String.join(" ", UNTRUSTED_EXTENSIONS);
+        return """
+                set -e
+                version=$(psql -h 127.0.0.1 -X -A -t -v ON_ERROR_STOP=1 -U "$1" -d postgres \
+                  -c "SHOW server_version_num")
+                [ "$version" -ge 130000 ] || exit 0
+                directory="$(pg_config --sharedir)/extension"
+                for name in %s; do
+                  for file in "$directory/$name.control" "$directory/$name"--*.control; do
+                    [ -f "$file" ] || continue
+                    primary=0
+                    [ "$file" = "$directory/$name.control" ] && primary=1
+                    temporary=$(mktemp "$file.XXXXXX")
+                    cp -p "$file" "$temporary"
+                    if ! awk -v primary="$primary" '
+                      /^[ \t]*trusted[ \t]*=/ { if (!written) { print "trusted = true"; written = 1 } next }
+                      { print }
+                      END { if (primary == 1 && !written) { print "trusted = true" } }
+                    ' "$file" > "$temporary"; then
+                      rm -f "$temporary"
+                      exit 1
+                    fi
+                    if cmp -s "$file" "$temporary"; then
+                      rm -f "$temporary"
+                    else
+                      mv -f "$temporary" "$file"
+                    fi
+                  done
+                done
+                """.formatted(names);
     }
 
     static final class PostgresStartupSignal implements Consumer<String> {
@@ -1399,6 +1471,9 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         execUntilSuccess(containerName, containerId,
                 new String[]{"sh", "-c", postgresDatabaseFunctionsScript(), "sh", superuser},
                 "PostgreSQL database functions");
+        execUntilSuccess(containerName, containerId,
+                new String[]{"sh", "-c", postgresUntrustedExtensionControlsScript(), "sh", superuser},
+                "PostgreSQL untrusted extension controls");
         return new RdsContainerHandle.PostgresSuperuser(superuser, password);
     }
 
