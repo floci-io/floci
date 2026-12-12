@@ -1026,12 +1026,16 @@
     "kms:ReEncryptFrom": [
       "kms:CallerAccount",
       "kms:EncryptionAlgorithm",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys",
       "kms:ReEncryptOnSameKey",
       "kms:RequestAlias"
     ],
     "kms:ReEncryptTo": [
       "kms:CallerAccount",
       "kms:EncryptionAlgorithm",
+      "kms:EncryptionContext:${EncryptionContextKey}",
+      "kms:EncryptionContextKeys",
       "kms:ReEncryptOnSameKey",
       "kms:RequestAlias"
     ],
@@ -4851,6 +4855,12 @@
       "kms:EncryptionAlgorithm": [
         "SourceEncryptionAlgorithm"
       ],
+      "kms:EncryptionContext:${EncryptionContextKey}": [
+        "SourceEncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "SourceEncryptionContext.*()"
+      ],
       "kms:RequestAlias": [
         "SourceKeyId"
       ]
@@ -4858,6 +4868,12 @@
     "kms:ReEncryptTo": {
       "kms:EncryptionAlgorithm": [
         "DestinationEncryptionAlgorithm"
+      ],
+      "kms:EncryptionContext:${EncryptionContextKey}": [
+        "DestinationEncryptionContext.*()"
+      ],
+      "kms:EncryptionContextKeys": [
+        "DestinationEncryptionContext.*()"
       ],
       "kms:RequestAlias": [
         "DestinationKeyId"
@@ -7226,10 +7242,12 @@
     },
     "kms:ReEncryptFrom": {
       "SourceEncryptionAlgorithm": "EncryptionAlgorithmSpec",
+      "SourceEncryptionContext.*()": "EncryptionContextValue",
       "SourceKeyId": "KeyIdType"
     },
     "kms:ReEncryptTo": {
       "DestinationEncryptionAlgorithm": "EncryptionAlgorithmSpec",
+      "DestinationEncryptionContext.*()": "EncryptionContextValue",
       "DestinationKeyId": "KeyIdType"
     },
     "kms:ReplicateKey": {
@@ -8855,10 +8873,12 @@
     },
     "kms:ReEncryptFrom": {
       "SourceEncryptionAlgorithm": "string",
+      "SourceEncryptionContext.*()": "string",
       "SourceKeyId": "string"
     },
     "kms:ReEncryptTo": {
       "DestinationEncryptionAlgorithm": "string",
+      "DestinationEncryptionContext.*()": "string",
       "DestinationKeyId": "string"
     },
     "kms:ReplicateKey": {

@@ -61,8 +61,9 @@ it. Two readings say which, and where:
     `kms:GrantConstraintType` the names of the encryption context constraints a grant has (`memberNames`), and
     `kms:EncryptionAlgorithm` and `kms:PolicyName` the value a request giving none takes (`memberDefaults`).
     ReEncrypt, which the request resources table checks as `kms:ReEncryptFrom` and `kms:ReEncryptTo`, is read in
-    those parts, each from the source or the destination member of its own (`SourceEncryptionAlgorithm`), and each
-    holds `kms:ReEncryptOnSameKey`, whether the two are checked on the same key (`sameResourceKeys`).
+    those parts, each from the source or the destination member of its own (`SourceEncryptionAlgorithm`,
+    `SourceEncryptionContext.*()`), and each holds `kms:ReEncryptOnSameKey`, whether the two are checked on the same
+    key (`sameResourceKeys`).
 
 The table comes from two sources:
 
@@ -502,33 +503,58 @@ def parts() -> dict[str, dict[str, list[str]]]:
     return found
 
 
-def part_operation(action: str, model: dict) -> str | None:
-    """The operation of `model` that `action`, which no operation of the model bears the name of, is a part of
-    (`parts`): ReEncrypt, for `kms:ReEncryptFrom`; None for any other action."""
+def part_operations(action: str, model: dict) -> list[str]:
+    """The operations of `model` that `action`, which no operation of the model bears the name of, is a part of
+    (`parts`): ReEncrypt, for `kms:ReEncryptFrom`; none for any other action."""
     namespace, name = action.split(":", 1)
     if name in model["operations"]:
-        return None
-    operations = sorted(operation for owner, operation in (entry.split(":", 1) for entry in parts().get(action, {}))
-                        if owner == namespace and operation in model["operations"])
+        return []
+    return sorted(operation for owner, operation in (entry.split(":", 1) for entry in parts().get(action, {}))
+                  if owner == namespace and operation in model["operations"])
+
+
+def part_operation(action: str, model: dict) -> str | None:
+    """The one operation of `model` that `action` is a part of (`part_operations`); None for an action of none."""
+    operations = part_operations(action, model)
     if len(operations) > 1:
         raise ValueError(f"{action} is a part of {', '.join(operations)}, not of one")
     return operations[0] if operations else None
 
 
-def part_member(action: str, operation: str, name: str, model: dict) -> str:
-    """The member of `operation`'s request the part of it checked as `action` reads a key from where a vendored page
-    names the member `name`, which the request does not have but holds as many members of the shape `name` holds as
-    the operation has parts: the one botocore documents as used to do what it documents the member the part's
-    resources are named in as used to do (ReEncryptFrom's `SourceEncryptionAlgorithm`, "use to decrypt", as its
-    `SourceKeyId`), or else the one no other part reads (ReEncryptTo's `DestinationEncryptionAlgorithm`, botocore's
-    "use to reecrypt" being no verb its `DestinationKeyId`'s "used to reencrypt" names)."""
+def _part_held(action: str, operation: str, name: str, model: dict) -> tuple[list[str], dict[str, list[str]]]:
+    """The members of `operation`'s request holding the one shape the model's other requests hold a member `name` in,
+    and each part of the operation (`parts`) with the members its resources are named in; no members where `name`
+    holds several shapes, or none."""
     shapes = {spec["shape"] for each in model["operations"].values() if "input" in each
               for member, spec in model["shapes"][each["input"]["shape"]].get("members", {}).items() if member == name}
     request = model["shapes"][model["operations"][operation]["input"]["shape"]].get("members", {})
-    held = [member for member, spec in request.items() if spec["shape"] in shapes]
     entry = f"{action.split(':', 1)[0]}:{operation}"
     each = {part: members[entry] for part, members in parts().items() if entry in members}
-    if len(shapes) != 1 or len(held) != len(each):
+    held = [member for member, spec in request.items() if spec["shape"] in shapes] if len(shapes) == 1 else []
+    return held, each
+
+
+def part_holds(action: str, operation: str, name: str, model: dict) -> bool:
+    """Whether `operation`'s request holds one member for each of its parts of the shape a member `name` holds in the
+    model's other requests, which it does not have (ReEncrypt's `SourceEncryptionContext` and
+    `DestinationEncryptionContext`, for Encrypt's `EncryptionContext`), so `part_member` reads the part's own."""
+    held, each = _part_held(action, operation, name, model)
+    request = model["shapes"][model["operations"][operation]["input"]["shape"]].get("members", {})
+    return bool(held) and len(held) == len(each) and name not in request
+
+
+def part_member(action: str, operation: str, name: str, model: dict) -> str:
+    """The member of `operation`'s request the part of it checked as `action` reads a key from where a vendored page
+    or the key's own name gives the member `name`, which the request does not have but holds as many members of the
+    shape `name` holds as the operation has parts: the one botocore documents as used to do what it documents the
+    member the part's resources are named in as used to do (ReEncryptFrom's `SourceEncryptionAlgorithm`, "use to
+    decrypt", as its `SourceKeyId`), or else the one no other part reads (ReEncryptTo's
+    `DestinationEncryptionAlgorithm`, botocore's "use to reecrypt" being no verb its `DestinationKeyId`'s "used to
+    reencrypt" names)."""
+    held, each = _part_held(action, operation, name, model)
+    request = model["shapes"][model["operations"][operation]["input"]["shape"]].get("members", {})
+    entry = f"{action.split(':', 1)[0]}:{operation}"
+    if not held or len(held) != len(each):
         raise ValueError(f"{action} takes a key from {name}, which {entry}'s {len(each)} parts hold {len(held)} "
                          f"members of the shape of, not one each")
 
@@ -584,7 +610,10 @@ def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, s
     A member in the URI's path is read only for an action of a namespace `PATH_MEMBER_NAMESPACES` grants. A key naming
     a path of members, in a namespace `PATH_KEY_NAMESPACES` grants, is read from the member at that path
     (`path_member`). In a namespace `QUERY_NAMED_NAMESPACES` or `HEADER_NAMED_NAMESPACES` grants, a member botocore
-    sends in the query string or a header under the key's own name is named as the key too."""
+    sends in the query string or a header under the key's own name is named as the key too. A part of an operation
+    whose request has no member of the name, but one of its shape for each part (`part_holds`), reads its own side's
+    in its place (`part_member`): `kms:ReEncryptFrom`'s `kms:EncryptionContext:${EncryptionContextKey}`, from
+    ReEncrypt's `SourceEncryptionContext`."""
     namespace, local = key.split(":", 1)
     path_labels = action.split(":", 1)[0] in PATH_MEMBER_NAMESPACES
     pathed = namespace in PATH_KEY_NAMESPACES and ("." in local or "${" in local)
@@ -598,11 +627,12 @@ def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, s
             if "input" not in operation or served_unsigned(operation):
                 continue
             shape = operation["input"]["shape"]
+            own = _part_named(action, name, local, model) if name != action.split(":", 1)[1] else local
             if pathed:
-                stepped = path_member(model, shape, local)
+                stepped = path_member(model, shape, own)
                 paths = [stepped] if stepped else []
             else:
-                names = {member for member in _member_names(model, shape) if member.lower() == local.lower()}
+                names = {member for member in _member_names(model, shape) if member.lower() == own.lower()}
                 if query_named:
                     names |= query_named_members(model, shape, local)
                 if header_named:
@@ -619,13 +649,37 @@ def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, s
     return clients[path], path
 
 
+def _part_named(action: str, operation: str, local: str, model: dict) -> str:
+    """A key's name after its namespace, `local`, for the part of `operation` checked as `action`: its first member,
+    where the operation's request has none of that name but one of its shape for each part (`part_holds`), replaced
+    by the part's own (`part_member`); as it is otherwise."""
+    found = re.match(r"[A-Za-z0-9_-]+", local)
+    if found is None:
+        return local
+    named = next((member for member in model["shapes"][model["operations"][operation]["input"]["shape"]]
+                  .get("members", {}) if member.lower() == found.group(0).lower()), None)
+    head = next((member for each in model["operations"].values() if "input" in each
+                 for member in model["shapes"][each["input"]["shape"]].get("members", {})
+                 if member.lower() == found.group(0).lower()), None)
+    if named is not None or head is None or not part_holds(action, operation, head, model):
+        return local
+    return part_member(action, operation, head, model) + local[found.end():]
+
+
 def request_operations(action: str, model: dict) -> list[str]:
-    """The botocore operations whose requests carry the action's keys: the one of its own name, or, in a namespace
-    `QUERY_NAMED_NAMESPACES` grants, where no operation bears its name, each the model has that AWS authorizes as the
-    action (`authorized_as`: `s3:ListBucket`'s ListObjects and ListObjectsV2, and HeadBucket, which carries none)."""
+    """The botocore operations whose requests carry the action's keys: the one of its own name, or, where no operation
+    bears its name, each the request resources table checks it as a part of (`part_operations`: ReEncrypt, for
+    `kms:ReEncryptFrom`), or, in a namespace `QUERY_NAMED_NAMESPACES` grants, each the model has that AWS authorizes as
+    the action (`authorized_as`: `s3:ListBucket`'s ListObjects and ListObjectsV2, and HeadBucket, which carries
+    none)."""
     namespace, name = action.split(":", 1)
-    if name in model["operations"] or namespace not in QUERY_NAMED_NAMESPACES:
-        return [name] if name in model["operations"] else []
+    if name in model["operations"]:
+        return [name]
+    parents = part_operations(action, model)
+    if parents:
+        return parents
+    if namespace not in QUERY_NAMED_NAMESPACES:
+        return []
     return sorted(operation for operation, authorized in authorized_as().get(namespace, {}).items()
                   if authorized == action and operation in model["operations"])
 
@@ -1072,6 +1126,11 @@ def validate(document: dict) -> list[str]:
             or members.get("kms:ReEncryptTo", {}).get("kms:RequestAlias") != ["DestinationKeyId"]:
         problems.append("ReEncrypt's parts do not read kms:EncryptionAlgorithm and kms:RequestAlias from the source "
                         "and the destination members of their own")
+    if any(members.get(part, {}).get(key) != [f"{side}EncryptionContext.*()"]
+           for part, side in (("kms:ReEncryptFrom", "Source"), ("kms:ReEncryptTo", "Destination"))
+           for key in ("kms:EncryptionContext:${EncryptionContextKey}", "kms:EncryptionContextKeys")):
+        problems.append("ReEncrypt's parts do not read the encryption context keys from the source and the "
+                        "destination encryption contexts of their own")
     for part in ("kms:ReEncryptFrom", "kms:ReEncryptTo"):
         if document.get("sameResourceKeys", {}).get(part) != ["kms:ReEncryptOnSameKey"]:
             problems.append(f"{part} does not take kms:ReEncryptOnSameKey, whether ReEncrypt's keys are one")
@@ -1271,13 +1330,13 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple
                 raise ValueError(f"{action} takes {key}, but its request names no one member "
                                  f"{key.split(':', 1)[1]}")
             model = models[found[0]]
+            operation = part_operation(action, model) or operation
             if operation not in model["operations"]:
                 # An action no operation bears the name of is read from the entries of the operations AWS authorizes
                 # as it (`operation_entries`), each request its own.
                 continue
             protocol = model["metadata"]["protocol"]
-            carried, shape = named_carried(model, model["operations"][action.split(":", 1)[1]]["input"]["shape"],
-                                           found[1])
+            carried, shape = named_carried(model, model["operations"][operation]["input"]["shape"], found[1])
             members.setdefault(action, {})[key] = [carried]
             if protocol:
                 # An operation a vendored source gives the parameters of has no botocore shape.

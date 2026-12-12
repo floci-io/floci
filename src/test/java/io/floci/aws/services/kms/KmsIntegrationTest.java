@@ -2774,6 +2774,36 @@ class KmsIntegrationTest {
         assertEquals(keysBefore, listKeyIds());
     }
 
+    /**
+     * Every operation taking an encryption context refuses one that is not a map of strings, as the data key pair
+     * operations do, rather than using a value's text the context's condition keys never hold.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "Encrypt|EncryptionContext|{\"kid\":1}|NUMBER_VALUE can not be converted to a String",
+            "Decrypt|EncryptionContext|{\"kid\":null}|VALUE_NULL can not be converted to a String",
+            "GenerateDataKey|EncryptionContext|{\"kid\":true}|TRUE_VALUE can not be converted to a String",
+            "GenerateDataKeyWithoutPlaintext|EncryptionContext|[\"kid\"]|START_ARRAY can not be converted to a Map",
+            "ReEncrypt|SourceEncryptionContext|{\"kid\":[\"1\"]}|START_ARRAY can not be converted to a String",
+            "ReEncrypt|DestinationEncryptionContext|{\"kid\":{}}|START_OBJECT can not be converted to a String",
+    })
+    void anEncryptionContextThatIsNotAStringMapIsRefused(String operation, String member, String context,
+                                                         String error) {
+        String fields = switch (operation) {
+            case "Encrypt" -> "\"KeyId\":\"%s\",\"Plaintext\":\"eA==\"";
+            case "Decrypt" -> "\"KeyId\":\"%s\",\"CiphertextBlob\":\"AA==\"";
+            case "ReEncrypt" -> "\"DestinationKeyId\":\"%s\",\"CiphertextBlob\":\"AA==\"";
+            default -> "\"KeyId\":\"%s\",\"KeySpec\":\"AES_256\"";
+        };
+        String keyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+
+        callKms(operation, ("{" + fields + ",\"%s\":%s}").formatted(keyArn, member, context))
+                .then()
+                .statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("message", equalTo(error));
+    }
+
     @ParameterizedTest
     @CsvSource({"GenerateDataKeyPair", "GenerateDataKeyPairWithoutPlaintext"})
     void generateDataKeyPairRejectsAnAsymmetricKey(String operation) {
