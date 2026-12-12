@@ -2099,7 +2099,11 @@ public class BatchService {
         if (!request.hasNonNull("maxResults")) {
             return cap;
         }
-        int maxResults = JsonNodes.asInt(request.path("maxResults"), 0);
+        JsonNode value = request.path("maxResults");
+        if (value.isNumber() && !JsonNodes.canConvertToInt(value)) {
+            throw client("maxResults is out of range");
+        }
+        int maxResults = JsonNodes.asInt(value, 0);
         if (maxResults < 1) {
             throw client("maxResults must be at least 1");
         }

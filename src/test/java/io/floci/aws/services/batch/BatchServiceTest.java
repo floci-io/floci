@@ -601,14 +601,14 @@ class BatchServiceTest {
     }
 
     @Test
-    void listJobsRejectsNonPositiveMaxResultsForEverySelector() throws Exception {
+    void listJobsRejectsInvalidMaxResultsForEverySelector() throws Exception {
         BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
         String queueArn = arrayReadyQueue(service);
         List<Executable> checks = new ArrayList<>();
 
         for (String selector : List.of("jobQueue", "arrayJobId", "multiNodeJobId")) {
             String value = "jobQueue".equals(selector) ? queueArn : "missing-job";
-            for (int maxResults : List.of(0, -1)) {
+            for (long maxResults : List.of(0L, -1L, -2147483649L, 4294967297L)) {
                 ObjectNode request = objectMapper.createObjectNode();
                 request.put(selector, value);
                 request.put("maxResults", maxResults);
