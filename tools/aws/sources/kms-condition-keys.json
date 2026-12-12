@@ -1,21 +1,272 @@
 {
   "_source": {
-    "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html",
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html",
+      "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html"
+    ],
     "fetcher": "tools/aws/fetch_kms_conditions.py",
     "retrieved": "2026-12-12",
-    "note": "Every row of the page's table of KMS condition keys, copied as it stands, and each key whose row says it holds the caller's account, or the key of each pair another key's row says it holds the key and value of, with that key."
+    "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row says it holds the caller's account, or the key of each pair another key's row says it holds the key and value of, with that key, and each key whose section of the guide names the parameter it reads, with the sentences it is read from."
   },
   "keys": [
+    {
+      "key": "kms:BypassPolicyLockoutSafetyCheck",
+      "member": "BypassPolicyLockoutSafetyCheck",
+      "operations": [
+        "CreateKey",
+        "PutKeyPolicy"
+      ],
+      "sentence": "The kms:BypassPolicyLockoutSafetyCheck condition key controls access to the CreateKey and PutKeyPolicy operations based on the value of the BypassPolicyLockoutSafetyCheck parameter in the request."
+    },
     {
       "key": "kms:CallerAccount",
       "callerAccount": true,
       "row": "Filters access to specified AWS KMS operations based on the AWS account ID of the caller. You can use this condition key to allow or deny access to all IAM users and roles in an AWS account in a single policy statement"
     },
     {
+      "key": "kms:DataKeyPairSpec",
+      "member": "KeyPairSpec",
+      "operations": [
+        "GenerateDataKeyPair",
+        "GenerateDataKeyPairWithoutPlaintext"
+      ],
+      "sentence": "You can use this condition key to control access to the GenerateDataKeyPair and GenerateDataKeyPairWithoutPlaintext operations based on the value of the KeyPairSpec parameter in the request."
+    },
+    {
+      "key": "kms:EncapsulationAlgorithm",
+      "member": "EncapsulationAlgorithm",
+      "operations": [
+        "Decapsulate",
+        "Encapsulate"
+      ],
+      "sentence": "You can use the kms:EncapsulationAlgorithm condition key to control access to the Encapsulate and Decapsulate operations based on the value of the EncapsulationAlgorithm parameter in the request."
+    },
+    {
+      "key": "kms:EncryptionAlgorithm",
+      "member": "EncryptionAlgorithm",
+      "operations": [
+        "Decrypt",
+        "Encrypt",
+        "ReEncrypt"
+      ],
+      "sentence": "For the Encrypt, Decrypt, and ReEncrypt operations, it controls access based on the value of the EncryptionAlgorithm parameter in the request.",
+      "default": "SYMMETRIC_DEFAULT",
+      "defaultSentence": "This allows you to require or forbid the SYMMETRIC_DEFAULT algorithm, which might not be specified in a request because it's the default value.",
+      "always": [
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateDataKeyPairWithoutPlaintext",
+        "GenerateDataKeyWithoutPlaintext"
+      ],
+      "alwaysValue": "SYMMETRIC_DEFAULT",
+      "alwaysSentence": "These operations use only symmetric encryption KMS keys and the SYMMETRIC_DEFAULT algorithm."
+    },
+    {
       "key": "kms:EncryptionContextKeys",
       "keysOf": "kms:EncryptionContext:${EncryptionContextKey}",
       "row": "Filters access to a symmetric AWS KMS key based on the encryption context in a cryptographic operation. This condition key evaluates only the key in each key-value encryption context pair",
       "pairedRow": "Filters access to a symmetric AWS KMS key based on the encryption context in a cryptographic operation. This condition evaluates the key and value in each key-value encryption context pair"
+    },
+    {
+      "key": "kms:ExpirationModel",
+      "member": "ExpirationModel",
+      "operations": [
+        "ImportKeyMaterial"
+      ],
+      "sentence": "The kms:ExpirationModel condition key controls access to the ImportKeyMaterial operation based on the value of the ExpirationModel parameter in the request."
+    },
+    {
+      "key": "kms:GrantConstraintSourceArn",
+      "member": "Constraints.SourceArn",
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateGrant operation based on the SourceArn value in the Constraints parameter of the request."
+    },
+    {
+      "key": "kms:GrantConstraintType",
+      "names": [
+        "EncryptionContextEquals",
+        "EncryptionContextSubset"
+      ],
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "can be one of two types: EncryptionContextEquals or EncryptionContextSubset. You can use this condition key to check that the request contains one type or the other.",
+      "operationsSentence": "You can use this condition key to control access to the CreateGrant operation based on the type of grant constraint in the request."
+    },
+    {
+      "key": "kms:GrantOperations",
+      "member": "Operations",
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "If the Operations parameter is missing or has a null value, the CreateGrant request fails."
+    },
+    {
+      "key": "kms:GranteePrincipal",
+      "member": "GranteePrincipal",
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateGrant operation based on the value of the GranteePrincipal parameter in the request."
+    },
+    {
+      "key": "kms:GranteeServicePrincipal",
+      "member": "GranteeServicePrincipal",
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateGrant operation based on the value of the GranteeServicePrincipal parameter in the request."
+    },
+    {
+      "key": "kms:KeyAgreementAlgorithm",
+      "member": "KeyAgreementAlgorithm",
+      "operations": [
+        "DeriveSharedSecret"
+      ],
+      "sentence": "You can use the kms:KeyAgreementAlgorithm condition key to control access to the DeriveSharedSecret operation based on the value of the KeyAgreementAlgorithm parameter in the request."
+    },
+    {
+      "key": "kms:KeyOrigin",
+      "member": "Origin",
+      "operations": [
+        "CreateKey"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateKey operation based on the value of the Origin parameter in the request."
+    },
+    {
+      "key": "kms:KeySpec",
+      "member": "KeySpec",
+      "operations": [
+        "CreateKey"
+      ],
+      "sentence": "You can use this condition key in an IAM policy to control access to the CreateKey operation based on the value of the KeySpec parameter in a CreateKey request."
+    },
+    {
+      "key": "kms:KeyUsage",
+      "member": "KeyUsage",
+      "operations": [
+        "CreateKey"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateKey operation based on the value of the KeyUsage parameter in the request."
+    },
+    {
+      "key": "kms:MacAlgorithm",
+      "member": "MacAlgorithm",
+      "operations": [
+        "GenerateMac",
+        "VerifyMac"
+      ],
+      "sentence": "You can use the kms:MacAlgorithm condition key to control access to the GenerateMac and VerifyMac operations based on the value of the MacAlgorithm parameter in the request."
+    },
+    {
+      "key": "kms:MessageType",
+      "member": "MessageType",
+      "operations": [
+        "Sign",
+        "Verify"
+      ],
+      "sentence": "The kms:MessageType condition key controls access to the Sign and Verify operations based on the value of the MessageType parameter in the request."
+    },
+    {
+      "key": "kms:PolicyName",
+      "member": "PolicyName",
+      "operations": [
+        "GetKeyPolicy",
+        "PutKeyPolicy"
+      ],
+      "sentence": "The kms:PolicyName condition key controls access to the GetKeyPolicy and PutKeyPolicy operations based on the value of the PolicyName parameter in the request.",
+      "default": "default",
+      "defaultSentence": "If the request doesn't include the PolicyName parameter, the value of the condition key is default."
+    },
+    {
+      "key": "kms:PrimaryRegion",
+      "member": "PrimaryRegion",
+      "operations": [
+        "UpdatePrimaryRegion"
+      ],
+      "sentence": "The kms:PrimaryRegion condition key controls access to the UpdatePrimaryRegion operation based on the value of the PrimaryRegion parameter."
+    },
+    {
+      "key": "kms:ReplicaRegion",
+      "member": "ReplicaRegion",
+      "operations": [
+        "ReplicateKey"
+      ],
+      "sentence": "The kms:ReplicaRegion condition key controls access to the ReplicateKey operation based on the value of the ReplicaRegion parameter in the request."
+    },
+    {
+      "key": "kms:RequestAlias",
+      "member": "KeyId",
+      "prefix": "alias/",
+      "sentence": "To satisfy this condition, the value of the KeyId parameter in the request must be a matching alias name or alias ARN.",
+      "example": "However this is permitted only when the value of the KeyId parameter in the request is alias/finance-key or an alias ARN with that alias name, such as arn:aws:kms:us-west-2:111122223333:alias/finance-key."
+    },
+    {
+      "key": "kms:RetiringPrincipal",
+      "member": "RetiringPrincipal",
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateGrant operation based on the value of the RetiringPrincipal parameter in the request."
+    },
+    {
+      "key": "kms:RetiringServicePrincipal",
+      "member": "RetiringServicePrincipal",
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateGrant operation based on the value of the RetiringServicePrincipal parameter in the request."
+    },
+    {
+      "key": "kms:RotationPeriodInDays",
+      "member": "RotationPeriodInDays",
+      "operations": [
+        "EnableKeyRotation"
+      ],
+      "sentence": "You can use this condition key to limit the values that principals can specify in the RotationPeriodInDays parameter of a EnableKeyRotation request."
+    },
+    {
+      "key": "kms:ScheduleKeyDeletionPendingWindowInDays",
+      "member": "PendingWindowInDays",
+      "operations": [
+        "ScheduleKeyDeletion"
+      ],
+      "sentence": "You can use this condition key to limit the values that principals can specify in the PendingWindowInDays parameter of a ScheduleKeyDeletion request."
+    },
+    {
+      "key": "kms:SigningAlgorithm",
+      "member": "SigningAlgorithm",
+      "operations": [
+        "Sign",
+        "Verify"
+      ],
+      "sentence": "You can use the kms:SigningAlgorithm condition key to control access to the Sign and Verify operations based on the value of the SigningAlgorithm parameter in the request."
+    },
+    {
+      "key": "kms:ValidTo",
+      "member": "ValidTo",
+      "operations": [
+        "ImportKeyMaterial"
+      ],
+      "sentence": "The kms:ValidTo condition key controls access to the ImportKeyMaterial operation based on the value of the ValidTo parameter in the request, which determines when the imported key material expires."
+    },
+    {
+      "key": "kms:WrappingAlgorithm",
+      "member": "WrappingAlgorithm",
+      "operations": [
+        "GetParametersForImport"
+      ],
+      "sentence": "This condition key controls access to the GetParametersForImport operation based on the value of the WrappingAlgorithm parameter in the request."
+    },
+    {
+      "key": "kms:WrappingKeySpec",
+      "member": "WrappingKeySpec",
+      "operations": [
+        "GetParametersForImport"
+      ],
+      "sentence": "This condition key controls access to the GetParametersForImport operation based on the value of the WrappingKeySpec parameter in the request."
     }
   ],
   "rows": [

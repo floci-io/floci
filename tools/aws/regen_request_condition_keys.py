@@ -55,7 +55,11 @@ it. Two readings say which, and where:
   - `kms`: a request is checked with the caller's account as `kms:CallerAccount`, where the action takes it, and with
     the key of each encryption context pair as `kms:EncryptionContextKeys`, read where
     `kms:EncryptionContext:${EncryptionContextKey}` is (`EncryptionContext.*()`), each pair's key in place of its
-    value. `callerAccountKeys` names the keys holding the caller's account.
+    value. `callerAccountKeys` names the keys holding the caller's account. The KMS developer guide names the
+    parameter of the keys not named as it (`KeyPairSpec` for `kms:DataKeyPairSpec`), and gives three readings of its
+    own: `kms:RequestAlias` holds the alias name a `KeyId` gives as a name or an ARN (`namePrefixes`),
+    `kms:GrantConstraintType` the names of the encryption context constraints a grant has (`memberNames`), and
+    `kms:EncryptionAlgorithm` and `kms:PolicyName` the value a request giving none takes (`memberDefaults`).
 
 The table comes from two sources:
 
@@ -184,8 +188,10 @@ FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
 # table of the keys KMS defines gives `kms:CallerAccount` as "based on the AWS account ID of the caller", and
 # `kms:EncryptionContextKeys` as evaluating "only the key in each key-value encryption context pair", where
 # `kms:EncryptionContext:${EncryptionContextKey}` "evaluates the key and value in each key-value encryption context
-# pair"; tools/aws/fetch_kms_conditions.py vendors that page and `vendored_service` reads it. Each file is written by
-# its own script from the page, unchanged, and nothing about an operation is stated here.
+# pair"; and the KMS developer guide's section of each key names the parameter it reads where none is named as it, and
+# what a request without one gives ("If the request doesn't include the PolicyName parameter, the value of the
+# condition key is default"); tools/aws/fetch_kms_conditions.py vendors both pages and `vendored_service` reads them.
+# Each file is written by its own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, list[dict]] = {
     "eks": [{"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
              "fetcher": fetch_eks_conditions}],
@@ -234,23 +240,31 @@ def vendored_service(namespace: str) -> dict:
     so a key is read from an action's request only where the reference lists it on that action, not only on a resource
     type, whose key is the stored resource's value (`vendored`). A key the page gives the caller's account is read from
     no member (`caller`), nor is one it gives the key of each pair another key holds the key and value of (`keysOf`),
-    which is read from that key's members, its variable's name in place of its value. A namespace may have several
-    pages, each read in the botocore model of its own SDK client (`models`, by key); a key two pages give is refused."""
+    which is read from that key's members, its variable's name in place of its value. A key the page gives the name of
+    each of some members the request has (`names`) is read from the structure holding them; one holding a name a member
+    gives by name or by ARN takes the start of the name (`prefixes`); and one the page gives a value when the request
+    has no value for it, or on the operations that always use it (`defaults`), takes that value there. A namespace may
+    have several pages, each read in the botocore model of its own SDK client (`models`, by key); a key two pages give
+    is refused."""
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
+    names, prefixes, defaults = {}, {}, {}
     for granted in CONDITION_SOURCES[namespace]:
         document = json.loads(granted["source"].read_text(encoding="utf-8"))
         for entry in document["keys"]:
             if entry["key"] in models:
                 raise ValueError(f"{entry['key']} is given by two vendored pages")
             models[entry["key"]] = granted["model"]
-        _vendored_entries(document, request, operations, stored, omitted, caller, keys_of)
+        _vendored_entries(document, request, operations, stored, omitted, caller, keys_of,
+                          {"names": names, "prefixes": prefixes, "defaults": defaults})
     return {"models": models, "request": request, "stored": tuple(stored), "operations": operations,
-            "omitted": omitted, "vendored": frozenset(models), "caller": tuple(caller), "keysOf": keys_of}
+            "omitted": omitted, "vendored": frozenset(models), "caller": tuple(caller), "keysOf": keys_of,
+            "names": names, "prefixes": prefixes, "defaults": defaults}
 
 
 def _vendored_entries(document: dict, request: dict, operations: dict, stored: list, omitted: dict,
-                      caller: list, keys_of: dict) -> None:
-    """Adds what one vendored page gives (`vendored_service`) to what a namespace's pages give."""
+                      caller: list, keys_of: dict, readings: dict) -> None:
+    """Adds what one vendored page gives (`vendored_service`) to what a namespace's pages give; `readings` holds its
+    `names`, `prefixes` and `defaults`."""
     for entry in document["keys"]:
         if entry.get("callerAccount"):
             caller.append(entry["key"])
@@ -258,6 +272,16 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
         if "keysOf" in entry:
             keys_of[entry["key"]] = entry["keysOf"]
             continue
+        if "names" in entry:
+            readings["names"][entry["key"]] = list(entry["names"])
+            operations[entry["key"]] = frozenset(entry["operations"])
+            continue
+        if "prefix" in entry:
+            readings["prefixes"][entry["key"]] = entry["prefix"]
+        if "default" in entry or "always" in entry:
+            readings["defaults"][entry["key"]] = {"value": entry.get("default"), "operations": entry["operations"],
+                                                  "always": entry.get("always", []),
+                                                  "alwaysValue": entry.get("alwaysValue")}
         if "stored" in entry:
             stored.append(entry["key"])
             continue
@@ -270,13 +294,15 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
         else:
             request[entry["key"]] = entry["member"] + (f"#{entry['field']}.*" if "field" in entry else "")
         if "operation" in entry or "operations" in entry:
-            operations[entry["key"]] = frozenset(entry.get("operations") or [entry["operation"]])
+            # An operation always giving the key a value carries no member of it.
+            operations[entry["key"]] = frozenset(entry.get("operations") or [entry["operation"]]) \
+                | frozenset(entry.get("always", ()))
 
 
 # For each namespace a vendored page gives keys of: its botocore model, each key read from the request with the member
 # that carries it, each key read from the stored resource, and the operations each is read from.
 SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES}
-NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}}
+NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {}}
 # The namespaces whose key a vendored page gives for the operations it names is read by name, as any other key, on the
 # namespace's other actions taking it; in another namespace, a key a page gives is read from no other action's request.
 # Granted for Lambda: its developer guide gives `lambda:FunctionUrlAuthType` the `AuthType` of CreateFunctionUrlConfig
@@ -293,6 +319,8 @@ def page_reads(namespace: str, key: str, operation: str) -> bool:
     service = SERVICES.get(namespace, NO_SERVICE)
     if key in service.get("caller", ()) or key in service.get("keysOf", {}):
         return True
+    if key in service.get("names", {}):
+        return operation in service["operations"][key]
     if key not in service["request"] and key not in service["stored"]:
         return False
     named = service.get("operations", {}).get(key)
@@ -385,8 +413,9 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
     (`SERVICES`), and
     those its request names by their own names in the namespace's SDK clients' `models` (`named_member`), a key the
     reference types as a boolean only from a boolean member (`BOOLEAN_KEY_TYPES`). A key a page gives the caller's
-    account is taken where the action lists it, and one a page gives the key of each pair another key holds where the
-    action lists it and takes that key."""
+    account is taken where the action lists it, one a page gives the key of each pair another key holds where the
+    action lists it and takes that key, and one a page gives the names of members of where the action lists it and
+    the page names its operation."""
     service = SERVICES.get(namespace, NO_SERVICE)
     read = set(service["request"]) | set(service["stored"])
     vendored = service.get("vendored", frozenset())
@@ -408,6 +437,7 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
                 keys.add(key)
         keys |= {key for key in service["caller"] if key in own}
         keys |= {key for key, paired in service["keysOf"].items() if key in own and paired in keys}
+        keys |= {key for key in service["names"] if key in own and action["Name"] in service["operations"][key]}
         if keys:
             found[name] = sorted(keys)
     return found
@@ -936,6 +966,24 @@ def validate(document: dict) -> list[str]:
     if "kms:CallerAccount" not in document.get("callerAccountKeys", []) \
             or "kms:CallerAccount" not in actions.get("kms:DescribeKey", []):
         problems.append("kms:DescribeKey does not carry kms:CallerAccount, the caller's account")
+    if members.get("kms:GenerateDataKeyPair", {}).get("kms:DataKeyPairSpec") != ["KeyPairSpec"]:
+        problems.append("kms:GenerateDataKeyPair does not read kms:DataKeyPairSpec from its KeyPairSpec")
+    if members.get("kms:CreateGrant", {}).get("kms:GrantConstraintType") != ["Constraints.*()"] \
+            or document.get("memberNames", {}).get("kms:GrantConstraintType") != [
+                "EncryptionContextEquals", "EncryptionContextSubset"]:
+        problems.append("kms:CreateGrant does not read kms:GrantConstraintType from the encryption context types of "
+                        "its Constraints")
+    if members.get("kms:Decrypt", {}).get("kms:RequestAlias") != ["KeyId"] \
+            or document.get("namePrefixes", {}).get("kms:RequestAlias") != "alias/":
+        problems.append("kms:Decrypt does not read kms:RequestAlias from the alias name or ARN of its KeyId")
+    defaults = document.get("memberDefaults", {})
+    if defaults.get("kms:GenerateDataKey", {}).get("kms:EncryptionAlgorithm") != "SYMMETRIC_DEFAULT" \
+            or defaults.get("kms:Encrypt", {}).get("kms:EncryptionAlgorithm") != "SYMMETRIC_DEFAULT" \
+            or "kms:EncryptionAlgorithm" in defaults.get("kms:ReEncryptFrom", {}):
+        problems.append("kms:EncryptionAlgorithm is not SYMMETRIC_DEFAULT on GenerateDataKey and on an Encrypt "
+                        "giving no algorithm, or is on ReEncrypt, whose request has no EncryptionAlgorithm")
+    if defaults.get("kms:GetKeyPolicy", {}).get("kms:PolicyName") != "default":
+        problems.append("kms:GetKeyPolicy does not give kms:PolicyName the value default without a PolicyName")
     if members.get("cloudwatch:CreateResourceMetricsConfiguration", {}).get("cloudwatch:ResourceArn") != [
             "ResourceArn"]:
         problems.append("cloudwatch:CreateResourceMetricsConfiguration does not read cloudwatch:ResourceArn from "
@@ -999,7 +1047,7 @@ def _actions(source_dir: Path | None, botocore_data: Path | None) -> tuple[dict[
     actions.update(operation_entries(actions, types, lambda namespace: loaded.get(namespace) or _models(data,
                                                                                                          namespace),
                                      candidates))
-    unread = unread_operations(actions)
+    unread = unread_operations(actions, lambda namespace: loaded.get(namespace) or _models(data, namespace))
     if unread:
         raise ValueError(f"a vendored page names {', '.join(unread)} for its key, but no action taking it is that "
                          f"operation's or authorizes it: the page or its operation names changed")
@@ -1052,13 +1100,28 @@ def operation_entries(actions: dict[str, list[str]], key_types: dict[str, list[s
     return found
 
 
-def unread_operations(actions: dict[str, list[str]]) -> list[str]:
+def unread_operations(actions: dict[str, list[str]],
+                      models: Callable[[str], dict[str, dict]] | None = None) -> list[str]:
     """Each operation a vendored page names for a key that neither an action of its own name taking the key nor its own
     entry (`operation_entries`) reads, as `<key> on <namespace>:<Operation>`: a name the page misspells, or one AWS
-    renamed, would otherwise leave the key unread on it without a word."""
+    renamed, would otherwise leave the key unread on it without a word. An operation botocore's `models` give whose
+    request has no member of the name the page gives is not one: the page names a parameter it does not carry (the
+    KMS guide's EncryptionAlgorithm on ReEncrypt, which has a source and a destination algorithm), so nothing is
+    read there."""
     return sorted(f"{key} on {namespace}:{operation}" for namespace, service in SERVICES.items()
                   for key, operations in service["operations"].items() for operation in operations
-                  if key not in actions.get(f"{namespace}:{operation}", ()))
+                  if key not in actions.get(f"{namespace}:{operation}", ())
+                  and not _carries_no_member(service, key, operation, models(namespace) if models else {}))
+
+
+def _carries_no_member(service: dict, key: str, operation: str, models: dict[str, dict]) -> bool:
+    """Whether botocore models `operation`, whose request has no member of the name a vendored page gives for `key`."""
+    model = models.get(service["models"].get(key, ""))
+    named = service["request"].get(key, "").partition("#")[0].split(".", 1)[0]
+    if model is None or not named or "{" in named or operation not in model["operations"]:
+        return False
+    shape = model["operations"][operation].get("input", {}).get("shape")
+    return shape is None or named.lower() not in {member.lower() for member in _member_names(model, shape)}
 
 
 def omitted_places(namespace: str, model: dict, actions: dict[str, list[str]],
@@ -1081,9 +1144,12 @@ def omitted_places(namespace: str, model: dict, actions: dict[str, list[str]],
 
 
 def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple[dict, str]:
-    """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `protocols` and `callerAccountKeys` sections
-    botocore and the vendored pages give, and botocore's provenance. `protocols` gives the protocol each action's
-    request is read in: the one of the client whose model gives its members."""
+    """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `protocols`, `callerAccountKeys`,
+    `memberDefaults`, `memberNames` and `namePrefixes` sections botocore and the vendored pages give, and botocore's
+    provenance. `protocols` gives the protocol each action's request is read in: the one of the client whose model
+    gives its members. `memberDefaults` gives the value an action's key takes where its request has none for it,
+    `memberNames` the names a key takes of the members of its structure, and `namePrefixes` the start of the name a key
+    takes."""
     data, provenance = resolve_botocore_data(botocore_data)
     members, shapes, types, omitted, protocols = {}, {}, {}, {}, {}
     for namespace, service in SERVICES.items():
@@ -1137,13 +1203,48 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple
                 members[action][key] = list(members[action][keys_of[key]])
     caller = sorted({key for keys in actions.values() for key in keys
                      if key in SERVICES.get(key.split(":", 1)[0], NO_SERVICE)["caller"]})
+    defaults = {}
+    for action, keys in actions.items():
+        namespace, operation = action.split(":", 1)
+        service = SERVICES.get(namespace, NO_SERVICE)
+        for key in keys:
+            if key in service["names"]:
+                model = _model(data, service["models"][key])
+                members.setdefault(action, {})[key] = [names_member(action, model, service["names"][key]) + ".*()"]
+            given = service["defaults"].get(key)
+            if given is None:
+                continue
+            if operation in given["always"]:
+                defaults.setdefault(action, {})[key] = given["alwaysValue"]
+            elif given["value"] is not None and key in members.get(action, {}):
+                # The value the request gives no value for: one whose request carries no member of the key, which the
+                # page names, takes none.
+                defaults.setdefault(action, {})[key] = given["value"]
     # An operation a vendored source gives the parameters of is read in no protocol botocore names.
     return {"members": {action: dict(sorted(read.items())) for action, read in sorted(members.items())},
             "memberShapes": {action: dict(sorted(read.items())) for action, read in sorted(shapes.items())},
             "memberTypes": {action: dict(sorted(read.items())) for action, read in sorted(types.items())},
             "omittedPlaces": {action: dict(sorted(read.items())) for action, read in sorted(omitted.items())},
             "protocols": {action: protocol for action, protocol in sorted(protocols.items()) if protocol},
-            "callerAccountKeys": caller}, provenance
+            "callerAccountKeys": caller,
+            "memberDefaults": {action: dict(sorted(read.items())) for action, read in sorted(defaults.items())},
+            "memberNames": {key: names for namespace in sorted(SERVICES)
+                            for key, names in sorted(SERVICES[namespace]["names"].items())
+                            if any(key in keys for keys in actions.values())},
+            "namePrefixes": {key: prefix for namespace in sorted(SERVICES)
+                             for key, prefix in sorted(SERVICES[namespace]["prefixes"].items())
+                             if any(key in keys for keys in actions.values())}}, provenance
+
+
+def names_member(action: str, model: dict, names: list[str]) -> str:
+    """The member of the request of `action` holding every member `names` gives, as its request carries it: one
+    structure of its request's own members."""
+    shape = model["operations"][action.split(":", 1)[1]]["input"]["shape"]
+    found = [member for member, spec in model["shapes"][shape]["members"].items()
+             if set(names) <= set(model["shapes"][spec["shape"]].get("members", {}))]
+    if len(found) != 1:
+        raise ValueError(f"{action}'s request has {len(found)} members holding {', '.join(names)}, not one")
+    return carried_member(model, shape, found[0], model["metadata"]["protocol"] == "rest-xml")[0]
 
 
 def verify_condition_sources() -> list[str]:
