@@ -85,21 +85,25 @@ public class CodeArtifactPypiController {
     private final CodeArtifactPypiExternalConnectionImporter externalConnectionImporter;
     private final CodeArtifactPypiUpstreamRepositoryImporter upstreamRepositoryImporter;
     private final HttpClient httpClient;
+    private final CodeArtifactPackageAuthorizer packageAuthorizer;
     private final ConcurrentHashMap<String, Object> uploadLocks = new ConcurrentHashMap<>();
 
     @Inject
     public CodeArtifactPypiController(CodeArtifactService service, PypiserverSidecarClient pypiserver,
             CodeArtifactPypiExternalConnectionImporter externalConnectionImporter,
-            CodeArtifactPypiUpstreamRepositoryImporter upstreamRepositoryImporter) {
+            CodeArtifactPypiUpstreamRepositoryImporter upstreamRepositoryImporter,
+            CodeArtifactPackageAuthorizer packageAuthorizer) {
         this(service, pypiserver, externalConnectionImporter, upstreamRepositoryImporter,
                 HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
-                        .connectTimeout(Duration.ofSeconds(5)).build());
+                        .connectTimeout(Duration.ofSeconds(5)).build(), packageAuthorizer);
     }
 
     CodeArtifactPypiController(CodeArtifactService service, PypiserverSidecarClient pypiserver,
             CodeArtifactPypiExternalConnectionImporter externalConnectionImporter,
-            CodeArtifactPypiUpstreamRepositoryImporter upstreamRepositoryImporter, HttpClient httpClient) {
+            CodeArtifactPypiUpstreamRepositoryImporter upstreamRepositoryImporter, HttpClient httpClient,
+            CodeArtifactPackageAuthorizer packageAuthorizer) {
         this.service = service;
+        this.packageAuthorizer = packageAuthorizer;
         this.pypiserver = pypiserver;
         this.externalConnectionImporter = externalConnectionImporter;
         this.upstreamRepositoryImporter = upstreamRepositoryImporter;
@@ -137,7 +141,7 @@ public class CodeArtifactPypiController {
     public Response packageIndex(@Context HttpHeaders headers, @PathParam("domain") String domain,
                                   @PathParam("repository") String repository,
                                   @PathParam("package") String packageName) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, true);
         try {
             Response response = proxyGet(handle.baseUrl(), SIMPLE_PATH + SidecarUriUtils.encodeSegment(packageName)
                     + "/");
@@ -250,7 +254,7 @@ public class CodeArtifactPypiController {
     public Response downloadFile(@Context HttpHeaders headers, @PathParam("domain") String domain,
                                   @PathParam("repository") String repository,
                                   @PathParam("filename") String filename) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, true);
         // A real (200) proxyGetStreamed response's body is only drained later, when JAX-RS writes
         // the deferred StreamingOutput: this flag lets that case defer releasing the lease (via
         // StreamingResponses.closingWith) until that real drain happens, instead of this method's
@@ -308,7 +312,7 @@ public class CodeArtifactPypiController {
     @Consumes(MediaType.WILDCARD)
     public Response upload(@Context HttpHeaders headers, @PathParam("domain") String domain,
                             @PathParam("repository") String repository, InputStream body) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, false);
         try {
             return uploadWithLease(headers, domain, repository, body, handle);
         } finally {
@@ -728,10 +732,14 @@ public class CodeArtifactPypiController {
         return StreamingResponses.streamingResponse(body, stream -> builder.entity(stream).build());
     }
 
-    private RepositoryHandle requireRepository(HttpHeaders headers, String domain, String repository) {
+    /** The repository's handle, its read checked first when {@code read}; 401 for no live token. */
+    private RepositoryHandle requireRepository(HttpHeaders headers, String domain, String repository, boolean read) {
         String token = CodeArtifactTokenExtractor.extractToken(headers);
         AuthorizationTokenScope scope = service.resolveAuthorizationToken(token, domain)
                 .orElseThrow(() -> new NotAuthorizedException("Basic realm=\"floci-codeartifact\""));
+        if (read) {
+            packageAuthorizer.requireRead(scope, domain, repository);
+        }
         String repoId;
         try {
             repoId = service.resolveContainerIdAndBeginUse("pypi", scope.region(), domain, scope.owner(),

@@ -68,7 +68,7 @@ class CodeArtifactCargoControllerLeaseTest {
         externalConnectionImporter = mock(CodeArtifactCargoExternalConnectionImporter.class);
         upstreamRepositoryImporter = mock(CodeArtifactCargoUpstreamRepositoryImporter.class);
         controller = new CodeArtifactCargoController(service, kellnr, externalConnectionImporter,
-                upstreamRepositoryImporter, JacksonConfig.jsonMapper());
+                upstreamRepositoryImporter, JacksonConfig.jsonMapper(), mock(CodeArtifactPackageAuthorizer.class));
         // Default: no external connection configured, so the merge is a pure pass-through of
         // whatever Kellnr's own local lookup returned, exactly what the real importer itself does
         // when cargoExternalConnectionName resolves to null. Individual tests override this to

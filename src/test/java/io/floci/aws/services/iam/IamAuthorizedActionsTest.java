@@ -601,12 +601,17 @@ class IamAuthorizedActionsTest {
                                          "conditionKey": "bedrock:BearerTokenType",
                                          "shortTerm": "SHORT_TERM", "longTerm": "LONG_TERM"}}""";
 
+    /** What a package manager's reads are checked for as the file gives it, for a fixture that has to carry one. */
+    private static final String PACKAGE_ENDPOINTS = """
+            "packageEndpoints": {"codeartifact": {"read": [
+              {"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}]}}""";
+
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},""" + URL_INVOCATION + "," + AUTH_TOKENS
-                + "," + BEARER_TOKENS;
+                + "," + BEARER_TOKENS + "," + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"scopeNamespaces\": {}}")));
@@ -619,7 +624,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + AUTH_TOKENS + "," + BEARER_TOKENS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + AUTH_TOKENS + "," + BEARER_TOKENS + ","
+                + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"functionUrlInvocation\": {}}")));
@@ -636,7 +642,8 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + BEARER_TOKENS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + BEARER_TOKENS + ","
+                + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"authTokens\": {}}")));
@@ -650,13 +657,54 @@ class IamAuthorizedActionsTest {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS;
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS + ","
+                + PACKAGE_ENDPOINTS;
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"bearerTokens\": {}}")));
         assertEquals(Map.of("bedrock", new IamAuthorizedActions.BearerToken("bedrock:CallWithBearerToken",
                         "bedrock:BearerTokenType", "SHORT_TERM", "LONG_TERM")),
                 IamAuthorizedActions.vendored(json(actions + "," + BEARER_TOKENS + "}")).bearerTokens());
+    }
+
+    @Test
+    void theVendoredFileMustGiveWhatAPackageManagersReadsAreCheckedFor() throws IOException {
+        String actions = """
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS + ","
+                + BEARER_TOKENS;
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
+        assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.vendored(json(actions + ", \"packageEndpoints\": {}}")));
+        assertEquals(Map.of("codeartifact", List.of(new IamAuthorizedActions.PackageEndpointCheck(
+                        "codeartifact:ReadFromRepository", "repository"))),
+                IamAuthorizedActions.vendored(json(actions + "," + PACKAGE_ENDPOINTS + "}")).packageEndpointReads());
+    }
+
+    @Test
+    void aPackageManagersReadNeedsAnActionOfItsOwnNamespaceOnAResourceType() {
+        String actions = """
+                {"authorizedActions": {}, "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "packageEndpoints": %s}""";
+        for (String malformed : List.of("[]", "{\"codeartifact\": {}}", "{\"codeartifact\": {\"read\": []}}",
+                "{\"codeartifact\": {\"read\": {}}}",
+                "{\"codeartifact\": {\"read\": [{\"action\": \"s3:GetObject\", \"resourceType\": \"repository\"}]}}",
+                "{\"codeartifact\": {\"read\": [{\"action\": \"codeartifact:\", \"resourceType\": \"repository\"}]}}",
+                "{\"codeartifact\": {\"read\": [{\"action\": \"codeartifact:ReadFromRepository\"}]}}",
+                "{\"codeartifact\": {\"read\": [\"codeartifact:ReadFromRepository\"]}}")) {
+            assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+        }
+    }
+
+    /** The checks the generated file gives a package manager's reads of a CodeArtifact repository. */
+    @Test
+    void theGeneratedFileChecksAPackageManagersReadsOfARepository() {
+        assertEquals(List.of(new IamAuthorizedActions.PackageEndpointCheck("codeartifact:ReadFromRepository",
+                "repository")), IamAuthorizedActions.packageEndpointReads("codeartifact"));
+        assertEquals(List.of(), IamAuthorizedActions.packageEndpointReads("s3"));
+        assertEquals(List.of(), IamAuthorizedActions.packageEndpointReads(null));
     }
 
     @Test

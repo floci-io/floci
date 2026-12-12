@@ -2,6 +2,7 @@ package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
 import io.vertx.core.Context;
@@ -79,6 +80,7 @@ public class CodeArtifactNpmDataPlane {
     private final Vertx vertx;
     private final HttpClient proxyClient;
     private final ObjectMapper mapper;
+    private final CodeArtifactPackageAuthorizer packageAuthorizer;
     /** Bounds concurrent spooled publishes, which each hold a temp file and a scan in progress. */
     private final PreflightGate preflights = new PreflightGate(MAX_CONCURRENT_PREFLIGHTS, MAX_QUEUED_PREFLIGHTS);
 
@@ -86,7 +88,8 @@ public class CodeArtifactNpmDataPlane {
     public CodeArtifactNpmDataPlane(CodeArtifactService service, VerdaccioSidecarClient verdaccioClient,
                                      CodeArtifactNpmExternalConnectionImporter externalConnectionImporter,
                                      CodeArtifactNpmUpstreamRepositoryImporter upstreamRepositoryImporter,
-                                     ServiceConfigAccess serviceConfigAccess, Vertx vertx, ObjectMapper mapper) {
+                                     ServiceConfigAccess serviceConfigAccess, Vertx vertx, ObjectMapper mapper,
+                                     CodeArtifactPackageAuthorizer packageAuthorizer) {
         this.service = service;
         this.verdaccioClient = verdaccioClient;
         this.externalConnectionImporter = externalConnectionImporter;
@@ -97,6 +100,7 @@ public class CodeArtifactNpmDataPlane {
                 .setConnectTimeout(5_000)
                 .setKeepAlive(true));
         this.mapper = mapper;
+        this.packageAuthorizer = packageAuthorizer;
     }
 
     void register(@Observes Router router) {
@@ -128,11 +132,34 @@ public class CodeArtifactNpmDataPlane {
             context.response().putHeader("WWW-Authenticate", "Bearer").setStatusCode(401).end();
             return;
         }
+        HttpMethod method = context.request().method();
+        if ((method == HttpMethod.GET || method == HttpMethod.HEAD) && packageAuthorizer.checksPackageRequests()) {
+            // Decided off the event loop: the check reads the token's caller's policies from IAM's storage.
+            RequestConnection connection = RequestConnection.of(context.request());
+            context.request().pause();
+            vertx.<Optional<String>>executeBlocking(() -> packageAuthorizer.readRefusal(scope.get(),
+                    npmRequest.domain(), npmRequest.repository(), connection), false).onComplete(decided -> {
+                        context.request().resume();
+                        if (decided.failed()) {
+                            context.fail(decided.cause());
+                        } else if (decided.result().isPresent()) {
+                            context.response().putHeader("Content-Type", "text/plain").setStatusCode(403)
+                                    .end(decided.result().get());
+                        } else {
+                            serve(context, npmRequest, scope.get());
+                        }
+                    });
+            return;
+        }
+        serve(context, npmRequest, scope.get());
+    }
 
+    /** Serves a request whose token is live for its domain and whose read, where it is one, is allowed. */
+    private void serve(RoutingContext context, NpmRequest npmRequest, AuthorizationTokenScope tokenScope) {
         String npmRepositoryId;
         try {
-            npmRepositoryId = service.resolveContainerIdAndBeginUse("npm", scope.get().region(),
-                    npmRequest.domain(), scope.get().owner(), npmRequest.repository(), verdaccioClient);
+            npmRepositoryId = service.resolveContainerIdAndBeginUse("npm", tokenScope.region(),
+                    npmRequest.domain(), tokenScope.owner(), npmRequest.repository(), verdaccioClient);
         } catch (AwsException | IllegalStateException e) {
             context.response().setStatusCode(404).end();
             return;
@@ -160,7 +187,7 @@ public class CodeArtifactNpmDataPlane {
                 }
             });
             PreflightGate.Waiter waiter = preflights.acquire(() -> eventLoop.runOnContext(ignored ->
-                    handlePublish(context, npmRequest, npmRepositoryId, scope.get(), use, cleanupOnClose)));
+                    handlePublish(context, npmRequest, npmRepositoryId, tokenScope, use, cleanupOnClose)));
             if (waiter == null) {
                 context.request().resume();
                 context.response().putHeader("Retry-After", "1").setStatusCode(429).end();
@@ -173,7 +200,6 @@ public class CodeArtifactNpmDataPlane {
 
         context.request().pause();
         String repoId = npmRepositoryId;
-        AuthorizationTokenScope tokenScope = scope.get();
 
         Optional<PackageIdentity> packumentTarget = nativePackumentRequestTarget(context.request().method(),
                 npmRequest.rest());

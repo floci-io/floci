@@ -171,6 +171,14 @@ the key is (`sts:DurationSeconds` is CodeArtifact's `durationSeconds`, sent as t
 the one value every example statement's `StringEquals` gives the key (`sts:AWSServiceName` is
 `codeartifact.amazonaws.com`). A key neither gives is carried by no request.
 
+A package manager reads from an AWS CodeArtifact repository through the repository's endpoint, with a token
+GetAuthorizationToken gave, in requests that are no operation of botocore's. The guide's permissions reference says
+which action those reads need: "codeartifact:ReadFromRepository  Required to read from a repository using a package
+manager client", on the repository. Its rows are copied unchanged into tools/aws/sources/codeartifact-permissions.json
+by tools/aws/fetch_codeartifact_permissions.py, and each action a row says so of is one a package manager's read of an
+endpoint is checked for (`packageEndpoints`, `read`), on the one resource type the reference gives the action, whose
+ARN format has to name the resource as the row's does.
+
 The file also lists, for each credential scope whose REST routes `rest-routes.json` reads, the actions
 of that namespace the reference gives no resource type, from its `Actions`. A REST request
 `IamActionRegistry` maps is checked as the operation whose route it matches only when that operation's
@@ -217,13 +225,15 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   `functionUrlInvocation` gives lambda: actions, each once, with each key's member or value; and `authTokens` gives
   each namespace one action of its own, another of its own for each database role that names one, and global
   condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
-  own, with a different value of the key for each kind of key.
+  own, with a different value of the key for each kind of key; and `packageEndpoints` gives each namespace the actions
+  of its own a package manager's reads are checked for, each on one resource type.
 - `--verify` is the real gate and needs the network. Every vendored entry must still be what AWS
   publishes for that operation, every action listed without resource types must still have none,
   every operation authorized by method must still list its routes' methods, `scopeNamespaces` must still be
   what the reference's clients and botocore's models give, `functionUrlInvocation` what the Lambda developer
   guide, the reference and botocore's function URL give, `authTokens` what the ElastiCache, MemoryDB, RDS and
-  Aurora DSQL guides and the reference give, and `bearerTokens` what the Amazon Bedrock guide and the reference give. An entry AWS has
+  Aurora DSQL guides and the reference give, `bearerTokens` what the Amazon Bedrock guide and the reference give, and
+  `packageEndpoints` what the AWS CodeArtifact guide's permissions reference and the reference give. An entry AWS has
   added is reported without failing: being behind leaves that operation authorized as its own name,
   or that route unchecked, which is where it was before this existed.
 
@@ -303,6 +313,11 @@ BEARER_TOKEN_PERMISSIONS = REPO_ROOT / "tools/aws/sources/iam-bearer-token-permi
 # The user guides' sentences saying an operation needs an action beside its own, and their example policies' statements
 # granting such an action, as tools/aws/fetch_required_together_permissions.py copies them.
 REQUIRED_TOGETHER_PERMISSIONS = REPO_ROOT / "tools/aws/sources/required-together-permissions.json"
+# The AWS CodeArtifact guide's permissions reference, among its other pages, as tools/aws/fetch_codeartifact_permissions.py
+# copies it: each operation with its actions, the sentences saying what each is required for, and its resources.
+CODEARTIFACT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/codeartifact-permissions.json"
+# A sentence of the permissions reference saying its action is required for a package manager's reads of an endpoint.
+PACKAGE_READ_RE = re.compile(r"^Required to read from a repository using a package manager client\.$")
 # The Amazon Bedrock API reference's action each Bedrock Runtime operation requires, for those the Service Reference
 # lists as authorized by several actions, none of their own name, as tools/aws/fetch_bedrock_runtime_required_actions.py
 # copies them.
@@ -1113,6 +1128,51 @@ def bearer_tokens(documents: list[dict], source: dict | None) -> dict[str, dict]
 
 
 
+def load_codeartifact_permissions(source: Path = CODEARTIFACT_PERMISSIONS) -> dict:
+    """The vendored AWS CodeArtifact guide's permissions. A missing file fails the generation rather than leaving out
+    the actions a package manager's requests are checked for."""
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
+def package_endpoints(documents: list[dict], source: dict) -> dict[str, dict]:
+    """What a package manager's requests to a repository's endpoint are checked for, from the AWS CodeArtifact guide's
+    permissions reference (`source`, `load_codeartifact_permissions`): each action a row says is "Required to read from
+    a repository using a package manager client" is one a read is checked for (`read`), as the Service Reference spells
+    it, on the one resource type the reference gives it, one of whose ARN formats each of the row's resources has to fit
+    whole (`_fits`). No such action, or one the reference does not list, gives another number of resource types or
+    formats a row's resource fits none of, fails the generation: the pages no longer say one thing. A namespace the reference given has no document for is left out, as `required_together` leaves it, for a
+    reference of some namespaces only; the whole reference has CodeArtifact's, and `--check` refuses a file without
+    the section."""
+    documents_by_name = {document.get("Name"): document for document in documents}
+    page = source["_source"]["pages"][-1]
+    said = [(row, permission) for row in source["permissionsReference"] for permission in row["permissions"]
+            if any(PACKAGE_READ_RE.match(sentence) for sentence in permission["sentences"])]
+    if not said:
+        raise ValueError(f"{page} says no action is required to read from a repository using a package manager "
+                         f"client: its layout changed")
+    reads: dict[str, list[dict]] = {}
+    for row, permission in said:
+        namespace = permission["action"].split(":", 1)[0]
+        document = documents_by_name.get(namespace)
+        if document is None:
+            continue
+        listed = _listed_action(document, namespace, permission["action"], page)
+        types = [resource["Name"] for resource in listed.get("Resources") or []]
+        if len(types) != 1:
+            raise ValueError(f"{page} says {permission['action']} is required to read from a repository, but the "
+                             f"reference gives it {len(types)} resource types, not one")
+        formats = [arn for resource in document.get("Resources") or [] if resource.get("Name") == types[0]
+                   for arn in resource.get("ARNFormats") or []]
+        if not all(any(_fits(arn, arn_format) for arn_format in formats) for arn in row["resources"]):
+            raise ValueError(f"{page} gives {permission['action']} the resources {row['resources']}, which the "
+                             f"reference's {types[0]} formats {formats} do not name")
+        entry = {"action": f"{namespace}:{listed['Name']}", "resourceType": types[0]}
+        if entry not in reads.setdefault(namespace, []):
+            reads[namespace].append(entry)
+    return {namespace: {"read": sorted(entries, key=lambda entry: entry["action"])}
+            for namespace, entries in sorted(reads.items())}
+
+
 def load_required_together_permissions(source: Path = REQUIRED_TOGETHER_PERMISSIONS) -> dict:
     """The vendored user guides' permissions an operation needs together. A missing file fails the generation rather
     than leaving out the actions it gives: GetAuthorizationToken would then issue a token on CodeArtifact's action
@@ -1888,6 +1948,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "functionUrlInvocation": function_url_invocation(documents, load_function_url_permissions()),
         "authTokens": auth_tokens(documents, load_auth_token_permissions()),
         "bearerTokens": bearer_tokens(documents, load_bearer_token_permissions()),
+        "packageEndpoints": package_endpoints(documents, load_codeartifact_permissions()),
         "scopeNamespaces": scope_namespaces(documents) if scopes is None else scopes,
     }
 
@@ -2072,7 +2133,24 @@ def _section_problems(document: dict) -> list[str]:
         problems.append("bearerTokens is not a sorted map from each namespace to the one action of its own controlling "
                         "the use of a bearer token, its condition key of that namespace, and the key's values for a "
                         "short-term and a long-term key")
+    if not _package_endpoints_hold(document.get("packageEndpoints")):
+        problems.append("packageEndpoints is not a sorted map from each namespace to the actions of its own, sorted, a "
+                        "package manager's reads of a repository's endpoint are checked for, each on one resource type")
     return problems
+
+
+def _package_endpoints_hold(endpoints: object) -> bool:
+    """Whether the package endpoint section maps each namespace, sorted, to its reads: actions of that namespace,
+    sorted and each once, each with the one resource type it is checked on."""
+    return isinstance(endpoints, dict) and bool(endpoints) and list(endpoints) == sorted(endpoints) and all(
+        isinstance(namespace, str) and NAMESPACE_RE.match(namespace) and isinstance(entry, dict)
+        and set(entry) == {"read"} and isinstance(entry["read"], list) and bool(entry["read"])
+        and all(isinstance(read, dict) and set(read) == {"action", "resourceType"}
+                and isinstance(read["action"], str) and re.match(rf"^{re.escape(namespace)}:[A-Za-z]+$", read["action"])
+                and isinstance(read["resourceType"], str) and re.match(r"^[A-Za-z][A-Za-z0-9-]*$", read["resourceType"])
+                for read in entry["read"])
+        and [read["action"] for read in entry["read"]] == sorted({read["action"] for read in entry["read"]})
+        for namespace, entry in endpoints.items())
 
 
 def _bearer_tokens_hold(tokens: object) -> bool:
@@ -2500,6 +2578,14 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {BEARER_TOKEN_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon "
                           f"Bedrock guide does (run tools/aws/fetch_iam_bearer_token_permissions.py)", file=sys.stderr)
                     return 1
+            codeartifact_permissions = load_codeartifact_permissions()
+            if args.source_dir is None:
+                import fetch_codeartifact_permissions
+                if fetch_codeartifact_permissions.stale(codeartifact_permissions,
+                                                        *fetch_codeartifact_permissions.fetch_all()):
+                    print(f"error: {CODEARTIFACT_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the AWS "
+                          f"CodeArtifact guide does (run tools/aws/fetch_codeartifact_permissions.py)", file=sys.stderr)
+                    return 1
             together_permissions = load_required_together_permissions()
             if args.source_dir is None:
                 import fetch_required_together_permissions
@@ -2538,6 +2624,7 @@ def main(argv: list[str] | None = None) -> int:
                     "functionUrlInvocation": function_url_invocation(documents, function_url_permissions),
                     "authTokens": auth_tokens(documents, auth_token_permissions),
                     "bearerTokens": bearer_tokens(documents, bearer_token_permissions),
+                    "packageEndpoints": package_endpoints(documents, codeartifact_permissions),
                     "scopeNamespaces": scopes}
         for section, value in sections.items():
             if vendored_document.get(section, {}) != value:

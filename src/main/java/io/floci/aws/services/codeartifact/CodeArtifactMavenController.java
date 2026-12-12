@@ -50,15 +50,18 @@ public class CodeArtifactMavenController {
     private final ReposiliteSidecarClient reposilite;
     private final CodeArtifactMavenExternalConnectionImporter externalConnectionImporter;
     private final CodeArtifactMavenUpstreamRepositoryImporter upstreamRepositoryImporter;
+    private final CodeArtifactPackageAuthorizer packageAuthorizer;
 
     @Inject
     public CodeArtifactMavenController(CodeArtifactService service, ReposiliteSidecarClient reposilite,
                                         CodeArtifactMavenExternalConnectionImporter externalConnectionImporter,
-                                        CodeArtifactMavenUpstreamRepositoryImporter upstreamRepositoryImporter) {
+                                        CodeArtifactMavenUpstreamRepositoryImporter upstreamRepositoryImporter,
+                                        CodeArtifactPackageAuthorizer packageAuthorizer) {
         this.service = service;
         this.reposilite = reposilite;
         this.externalConnectionImporter = externalConnectionImporter;
         this.upstreamRepositoryImporter = upstreamRepositoryImporter;
+        this.packageAuthorizer = packageAuthorizer;
     }
 
     @PUT
@@ -66,7 +69,7 @@ public class CodeArtifactMavenController {
     public Response deploy(@Context HttpHeaders headers, @PathParam("domain") String domain,
                             @PathParam("repository") String repository, @PathParam("gav") String gav,
                             InputStream body) {
-        MavenRequestScope scope = requireScope(headers, domain, repository);
+        MavenRequestScope scope = requireScope(headers, domain, repository, false);
         Optional<String[]> coordinate = parseNamespaceAndPackageName(gav);
         // A package whose origin configuration sets publish:BLOCK refuses every mvn deploy, the
         // same way PublishPackageVersion refuses it for the generic format. The restriction is
@@ -230,7 +233,7 @@ public class CodeArtifactMavenController {
     @Produces(MediaType.WILDCARD)
     public Response fetch(@Context HttpHeaders headers, @PathParam("domain") String domain,
                            @PathParam("repository") String repository, @PathParam("gav") String gav) {
-        MavenRequestScope scope = requireScope(headers, domain, repository);
+        MavenRequestScope scope = requireScope(headers, domain, repository, true);
         if (!isDownloadable(scope, domain, repository, gav)) {
             return Response.status(Response.Status.NOT_FOUND).build();
         }
@@ -252,7 +255,7 @@ public class CodeArtifactMavenController {
     @HEAD
     public Response head(@Context HttpHeaders headers, @PathParam("domain") String domain,
                           @PathParam("repository") String repository, @PathParam("gav") String gav) {
-        MavenRequestScope scope = requireScope(headers, domain, repository);
+        MavenRequestScope scope = requireScope(headers, domain, repository, true);
         if (!isDownloadable(scope, domain, repository, gav)) {
             return Response.status(Response.Status.NOT_FOUND).build();
         }
@@ -315,10 +318,14 @@ public class CodeArtifactMavenController {
 
     private record MavenRequestScope(String repoId, String region, String owner) {}
 
-    private MavenRequestScope requireScope(HttpHeaders headers, String domain, String repository) {
+    /** The token's scope, its read of the repository checked first when {@code read}; 401 for no live token. */
+    private MavenRequestScope requireScope(HttpHeaders headers, String domain, String repository, boolean read) {
         String token = CodeArtifactTokenExtractor.extractToken(headers);
         AuthorizationTokenScope scope = service.resolveAuthorizationToken(token, domain)
                 .orElseThrow(() -> new NotAuthorizedException("Basic realm=\"floci-codeartifact\""));
+        if (read) {
+            packageAuthorizer.requireRead(scope, domain, repository);
+        }
         String repoId;
         try {
             repoId = service.ensureFormatContainerId("maven", scope.region(), domain, scope.owner(), repository);

@@ -7083,48 +7083,142 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 deleteSession(accessKeyId, session);
                 return null; // expired — unknown key → bypass
             }
-
-            if (session.getDelegatedApproverArn() != null) {
-                return delegatedApproverContext(session);
-            }
-            if (isFederatedUserSession(session)) {
-                return withFederatedUserLimits(federatedUserContext(session));
-            }
-            if (session.getRoleArn() == null && session.getPresignedAction() != null) {
-                // A locally minted identity session can carry a restrictive session policy.
-                return session.getSessionPolicyDocument() == null ? null
-                        : new CallerContext(List.of(SCOPED_IDENTITY_SESSION_BASE_POLICY),
-                                session.getSessionPolicyDocument(), null);
-            }
-            if (isSessionTokenSession(session)) {
-                return sessionTokenContext(session);
-            }
-            if (isAccountRootArn(session.getRoleArn())) {
-                // A privileged session (AssumeRoot) acts as the member account's root user, which
-                // no identity policy grants and none denies: collecting role policies for a root
-                // ARN finds none, which would refuse everything. What scopes it is its task
-                // policy, and the five AWS publishes for the purpose carry Deny statements only,
-                // so it is read beside the root's own allow-all rather than as a session policy,
-                // where an intersection with nothing to allow would refuse everything too.
-                return new CallerContext(session.getSessionPolicyDocument() == null
-                        ? List.of(SCOPED_IDENTITY_SESSION_BASE_POLICY)
-                        : List.of(SCOPED_IDENTITY_SESSION_BASE_POLICY, session.getSessionPolicyDocument()),
-                        null, null);
-            }
-            // A session that claimed a delegation request is recorded as its owner under its own
-            // assumed-role ARN, AssociateDelegationRequest storing "the ARN of the current calling
-            // identity", so the owner grant is looked up by that ARN and not by the role's.
-            String sessionAccount = AwsArnUtils.accountOrDefault(session.getRoleArn(),
-                    regionResolver.getAccountId());
-            List<String> identityPolicies = withDelegationOwnerGrant(
-                    collectRolePolicies(session.getRoleArn()), sessionAccount,
-                    assumedRoleSessionArn(session, session.getRoleArn()));
-            String boundaryDoc = resolveRoleBoundaryDocument(session.getRoleArn());
-            return new CallerContext(identityPolicies, session.getSessionPolicyDocument(), boundaryDoc);
+            return sessionContext(session);
         }
 
         // Unknown key — bypass
         return null;
+    }
+
+    /**
+     * The policies a session's credentials act under, read from what IAM holds now for the identity it was minted for;
+     * null for a session they cannot be mapped to, which enforcement lets act unchecked.
+     */
+    private CallerContext sessionContext(SessionCredential session) {
+        if (session.getDelegatedApproverArn() != null) {
+            return delegatedApproverContext(session);
+        }
+        if (isFederatedUserSession(session)) {
+            return withFederatedUserLimits(federatedUserContext(session));
+        }
+        if (session.getRoleArn() == null && session.getPresignedAction() != null) {
+            // A locally minted identity session can carry a restrictive session policy.
+            return session.getSessionPolicyDocument() == null ? null
+                    : new CallerContext(List.of(SCOPED_IDENTITY_SESSION_BASE_POLICY),
+                            session.getSessionPolicyDocument(), null);
+        }
+        if (isSessionTokenSession(session)) {
+            return sessionTokenContext(session);
+        }
+        if (isAccountRootArn(session.getRoleArn())) {
+            // A privileged session (AssumeRoot) acts as the member account's root user, which
+            // no identity policy grants and none denies: collecting role policies for a root
+            // ARN finds none, which would refuse everything. What scopes it is its task
+            // policy, and the five AWS publishes for the purpose carry Deny statements only,
+            // so it is read beside the root's own allow-all rather than as a session policy,
+            // where an intersection with nothing to allow would refuse everything too.
+            return new CallerContext(session.getSessionPolicyDocument() == null
+                    ? List.of(SCOPED_IDENTITY_SESSION_BASE_POLICY)
+                    : List.of(SCOPED_IDENTITY_SESSION_BASE_POLICY, session.getSessionPolicyDocument()),
+                    null, null);
+        }
+        // A session that claimed a delegation request is recorded as its owner under its own
+        // assumed-role ARN, AssociateDelegationRequest storing "the ARN of the current calling
+        // identity", so the owner grant is looked up by that ARN and not by the role's.
+        String sessionAccount = AwsArnUtils.accountOrDefault(session.getRoleArn(),
+                regionResolver.getAccountId());
+        List<String> identityPolicies = withDelegationOwnerGrant(
+                collectRolePolicies(session.getRoleArn()), sessionAccount,
+                assumedRoleSessionArn(session, session.getRoleArn()));
+        String boundaryDoc = resolveRoleBoundaryDocument(session.getRoleArn());
+        return new CallerContext(identityPolicies, session.getSessionPolicyDocument(), boundaryDoc);
+    }
+
+    /**
+     * The identity the credential {@code accessKeyId} acts as, held for a token issued on a request it signed, so the
+     * token's uses can be decided on that identity's policies after the credential's session has ended
+     * ({@link #tokenCreatorNow}). A credential enforcement lets act unchecked, as it maps it to no policies, gives
+     * {@link TokenCreator#unchecked()}; one IAM does not know, or whose session has expired, gives nothing.
+     */
+    public Optional<TokenCreator> tokenCreator(String accessKeyId, Instant now) {
+        if (resolveCallerContext(accessKeyId, now) == null) {
+            return isKnownAccessKey(accessKeyId) ? Optional.of(TokenCreator.unchecked()) : Optional.empty();
+        }
+        Optional<CallerArns> caller = resolveCallerArns(accessKeyId);
+        if (caller.isEmpty()) {
+            return Optional.empty();
+        }
+        String accountId = regionResolver.getAccountId();
+        if (longTermKeyUser(accessKeyId).isPresent()) {
+            return Optional.of(new TokenCreator(caller.get(), accountId, null));
+        }
+        return findSessionForCallerContext(accessKeyId)
+                .map(session -> new TokenCreator(caller.get(), accountId, session));
+    }
+
+    /**
+     * A token's creator as a use of the token is decided on: the caller with the attributes it has at that use, its
+     * identity's tags, organization and permissions boundary and its session's MFA age, and the policies it acts under.
+     */
+    public record TokenCreatorNow(CallerArns caller, CallerContext context) {
+    }
+
+    /**
+     * The checked {@code creator} of a token as it is now, read in the account its request ran as: an account root
+     * with its implicit allow, the user whose long-term key signed for the token with its current policies, or the
+     * identity its session was minted for, whether or not the session is still live. Nothing for an identity IAM no
+     * longer holds, which the token then stands for no longer: a user deleted since or replaced by another of the same
+     * name, and for a session the role it assumed, the user that minted it or the identity that approved it. A user is
+     * found by its user ID, so a token goes on standing for a user renamed since, as the user's access keys do.
+     */
+    public Optional<TokenCreatorNow> tokenCreatorNow(TokenCreator creator) {
+        CallerArns issued = creator.caller();
+        return RequestScopes.callAs(creator.accountId(), () -> {
+            SessionCredential session = creator.session();
+            if (session != null) {
+                CallerContext context = sessionIdentityHeld(session) ? sessionContext(session) : null;
+                return context == null ? Optional.<TokenCreatorNow>empty() : sessionCaller(session)
+                        .map(caller -> new TokenCreatorNow(inOwnOrganization(caller), context));
+            }
+            if (CallerArns.TYPE_ACCOUNT.equals(issued.principalType())) {
+                return Optional.of(new TokenCreatorNow(inOwnOrganization(issued), CallerContext.accountRoot()));
+            }
+            return resourcesInCurrentAccount(users).filter(user -> user.getUserId().equals(issued.userId())).findFirst()
+                    .map(user -> new TokenCreatorNow(inOwnOrganization(callerForUser(user)),
+                            new CallerContext(userIdentityPolicies(user.getArn()), null,
+                                    resolveUserBoundaryDocument(user.getArn()))));
+        });
+    }
+
+    /**
+     * Whether IAM still holds the identity a session was minted for: the identity that approved its delegation, the
+     * user that minted it, or the role it assumed, as the role it was then (a role deleted and created again under the
+     * same name has another ID). A session an account root minted, or one Floci mints for its own use, has none to
+     * lose.
+     */
+    private boolean sessionIdentityHeld(SessionCredential session) {
+        String approverArn = session.getDelegatedApproverArn();
+        if (approverArn != null) {
+            return isAccountRootArn(approverArn) || delegatedApproverUser(approverArn).isPresent()
+                    || delegatedApproverRole(approverArn).isPresent();
+        }
+        String roleArn = session.getRoleArn();
+        if (isFederatedUserSession(session) || isSessionTokenSession(session)) {
+            return issuedByRoot(session) || issuingUser(session).isPresent();
+        }
+        if (roleArn == null || isAccountRootArn(roleArn)) {
+            return true;
+        }
+        return roleFromArnOrName(roleArn).filter(role -> assumedAs(session, role)).isPresent();
+    }
+
+    /** Whether {@code role} is the one {@code session} assumed, by the role ID the session recorded where it did. */
+    private static boolean assumedAs(SessionCredential session, IamRole role) {
+        String assumedRoleId = session.getAssumedRoleId();
+        if (assumedRoleId != null) {
+            return assumedRoleId.equals(role.getRoleId()) || assumedRoleId.startsWith(role.getRoleId() + ":");
+        }
+        return session.getEc2RoleId() == null || session.getEc2RoleId().equals(role.getRoleId());
     }
 
     /**
@@ -7541,16 +7635,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 deleteSession(accessKeyId, session);
                 return Optional.empty();
             }
-            // Whatever identity the session resolves to, the MFA state and the issue time belong
-            // to the credentials rather than to the identity, so they are attached once here
-            // instead of at each of the identities below.
-            CallerArns.SessionMfa mfa = sessionMfa(session);
-            return callerForSession(session)
-                    .map(caller -> caller.withSessionMfa(mfa).withTokenIssueTime(session.getIssuedAt())
-                            .withCarriedKeys(session.getCarriedKeys()));
+            return sessionCaller(session);
         }
 
         return Optional.empty();
+    }
+
+    /** The caller a session's credentials act as, with what they carry of their own. */
+    private Optional<CallerArns> sessionCaller(SessionCredential session) {
+        // Whatever identity the session resolves to, the MFA state and the issue time belong
+        // to the credentials rather than to the identity, so they are attached once here
+        // instead of at each of the identities below.
+        CallerArns.SessionMfa mfa = sessionMfa(session);
+        return callerForSession(session)
+                .map(caller -> caller.withSessionMfa(mfa).withTokenIssueTime(session.getIssuedAt())
+                        .withCarriedKeys(session.getCarriedKeys()));
     }
 
     /**
