@@ -24,10 +24,12 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -57,6 +59,7 @@ public class AppConfigService {
     private final Map<String, DeploymentPageToken> deploymentPageTokens = new ConcurrentHashMap<>();
     private static final int MAX_DEPLOYMENT_PAGE_TOKENS = 1000;
     private static final int MAX_MONITORS = 5;
+    private static final int MAX_VERSION_LABEL_LENGTH = 64;
     private static final int MAX_ARN_LENGTH = 2048;
     private static final String APPLICATION_RESOURCE = "application/";
     private static final String STRATEGY_RESOURCE = "deploymentstrategy/";
@@ -479,14 +482,24 @@ public class AppConfigService {
                 description, null);
     }
 
-    public synchronized HostedConfigurationVersion createHostedConfigurationVersion(
+    public HostedConfigurationVersion createHostedConfigurationVersion(
             String applicationIdentifier, String profileIdentifier, byte[] content, String contentType,
             String description, Integer latestVersionNumber) {
+        return createHostedConfigurationVersion(applicationIdentifier, profileIdentifier, content, contentType,
+                description, latestVersionNumber, null);
+    }
+
+    public synchronized HostedConfigurationVersion createHostedConfigurationVersion(
+            String applicationIdentifier, String profileIdentifier, byte[] content, String contentType,
+            String description, Integer latestVersionNumber, String versionLabel) {
         String appId = resolveApplication(applicationIdentifier).getId();
         String profileId = resolveConfigurationProfile(appId, profileIdentifier).getId();
         String prefix = appId + "::" + profileId + "::";
-        int currentVersion = versionStore.scan(k -> k.startsWith(prefix))
-                .stream().mapToInt(HostedConfigurationVersion::getVersionNumber).max().orElse(0);
+        List<HostedConfigurationVersion> versions = versionStore.scan(k -> k.startsWith(prefix));
+        if (versionLabel != null) {
+            validateNewVersionLabel(versionLabel, versions);
+        }
+        int currentVersion = versions.stream().mapToInt(HostedConfigurationVersion::getVersionNumber).max().orElse(0);
         if (latestVersionNumber != null && latestVersionNumber != currentVersion) {
             String message = "Expected latest version " + latestVersionNumber
                     + " does not match actual latest version " + currentVersion;
@@ -501,6 +514,7 @@ public class AppConfigService {
         version.setContent(content);
         version.setContentType(contentType);
         version.setDescription(description);
+        version.setVersionLabel(versionLabel);
 
         versionStore.put(prefix + nextVersion, version);
         return version;
@@ -530,6 +544,7 @@ public class AppConfigService {
                     s.setVersionNumber(v.getVersionNumber());
                     s.setDescription(v.getDescription());
                     s.setContentType(v.getContentType());
+                    s.setVersionLabel(v.getVersionLabel());
                     return s;
                 })
                 .toList();
@@ -537,13 +552,56 @@ public class AppConfigService {
 
     public PaginatedResult<HostedConfigurationVersionSummary> listHostedConfigurationVersionsPage(
             String applicationIdentifier, String profileIdentifier, Integer maxResults, String nextToken) {
+        return listHostedConfigurationVersionsPage(applicationIdentifier, profileIdentifier, maxResults, nextToken, null);
+    }
+
+    public PaginatedResult<HostedConfigurationVersionSummary> listHostedConfigurationVersionsPage(
+            String applicationIdentifier, String profileIdentifier, Integer maxResults, String nextToken,
+            String versionLabel) {
         String appId = resolveApplication(applicationIdentifier).getId();
         String profileId = resolveConfigurationProfile(appId, profileIdentifier).getId();
         String scope = "appconfig-hosted-versions:" + regions.getAccountId() + ":" + regions.getRegion()
                 + ":" + appId + ":" + profileId;
-        return pageAppConfigList(listHostedConfigurationVersions(appId, profileId),
+        List<HostedConfigurationVersionSummary> versions = listHostedConfigurationVersions(appId, profileId);
+        if (versionLabel != null) {
+            validateVersionLabelLength(versionLabel);
+            versions = versions.stream()
+                    .filter(version -> matchesVersionLabel(version.getVersionLabel(), versionLabel))
+                    .toList();
+            String encodedLabel = Base64.getUrlEncoder().withoutPadding()
+                    .encodeToString(versionLabel.getBytes(StandardCharsets.UTF_8));
+            scope += "/label/" + encodedLabel;
+        }
+        return pageAppConfigList(versions,
                 version -> String.format(Locale.ROOT, "%010d", version.getVersionNumber()),
                 maxResults, nextToken, scope);
+    }
+
+    private static void validateNewVersionLabel(String versionLabel, List<HostedConfigurationVersion> versions) {
+        validateVersionLabelLength(versionLabel);
+        if (versionLabel.chars().allMatch(c -> c >= '0' && c <= '9') || versionLabel.contains("*")) {
+            throw new AwsException("BadRequestException",
+                    "VersionLabel must contain a non-numeric character and cannot contain an asterisk.", 400);
+        }
+        if (versions.stream().anyMatch(version -> versionLabel.equals(version.getVersionLabel()))) {
+            throw new AwsException("BadRequestException", "VersionLabel is already in use in this profile.", 400);
+        }
+    }
+
+    private static void validateVersionLabelLength(String label) {
+        if (label.isEmpty() || label.codePointCount(0, label.length()) > MAX_VERSION_LABEL_LENGTH) {
+            throw new AwsException("BadRequestException", "VersionLabel must contain 1 to 64 characters.", 400);
+        }
+    }
+
+    private static boolean matchesVersionLabel(String label, String filter) {
+        if (label == null) {
+            return false;
+        }
+        if (filter.endsWith("*")) {
+            return label.startsWith(filter.substring(0, filter.length() - 1));
+        }
+        return label.equals(filter);
     }
 
     public synchronized void deleteHostedConfigurationVersion(String applicationIdentifier,
