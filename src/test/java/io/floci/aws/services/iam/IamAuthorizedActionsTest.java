@@ -4,6 +4,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -12,6 +13,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -322,6 +324,36 @@ class IamAuthorizedActionsTest {
         assertTrue(describe.madeFor(JsonNodeFactory.instance.objectNode()));
         assertTrue(IamAuthorizedActions.forwarded("states:GetExecutionHistory").get(0)
                 .madeFor(includedData("METADATA_ONLY")));
+    }
+
+    /** Step Functions names each kind of execution and task as the guide does, so each has to be in the table. */
+    @ParameterizedTest
+    @CsvSource({
+            "Standard,kms:Decrypt kms:GenerateDataKey,aws:states:stateMachineArn",
+            "Asynchronous Express,kms:Decrypt kms:GenerateDataKey,aws:states:stateMachineArn",
+            "Synchronous Express,kms:Decrypt,aws:states:stateMachineArn",
+            "Activity Task,kms:GenerateDataKey kms:Decrypt,aws:states:activityArn"
+    })
+    void anExecutionRoleNeedsTheKeyActionsOfTheGuidesSentences(String kind, String actions, String contextKey) {
+        assertEquals(Arrays.stream(actions.split(" ")).map(action -> new IamAuthorizedActions.RoleAction(action, "key",
+                new IamAuthorizedActions.ForwardedContext("EncryptionContext", contextKey, "resource", null, false)))
+                .toList(), IamAuthorizedActions.executionRole("states", kind));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"action\": \"states:StartExecution\", \"type\": \"key\"}", "{\"action\": \"kms:Decrypt\"}",
+            "{\"action\": \"kms:\", \"type\": \"key\"}",
+            "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"context\": {\"member\": \"EncryptionContext\"}}"
+    })
+    void anExecutionRolesActionThatIsNotAnotherServicesIsRefused(String use) {
+        InputStream file = json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "executionRole": {"states": {"Standard": [%s]}}}
+                """.formatted(use));
+
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(file));
     }
 
     private static JsonNode includedData(String value) {

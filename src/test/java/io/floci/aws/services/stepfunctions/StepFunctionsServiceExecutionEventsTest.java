@@ -64,7 +64,8 @@ class StepFunctionsServiceExecutionEventsTest {
         doAnswer(i -> publishedStatuses.add(i.<Execution>getArgument(0).getStatus()))
                 .when(publisher).emitStatusChange(any());
         StepFunctionsService service = new StepFunctionsService(factory, region, executor, JacksonConfig.jsonMapper(),
-                mock(SfnMockLoader.class), publisher, mock(KmsService.class));
+                mock(SfnMockLoader.class), publisher, mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class));
 
         smStore.put(STANDARD_SM_ARN, stateMachine(STANDARD_SM_ARN, "standard-sm", "STANDARD"));
         smStore.put(EXPRESS_SM_ARN, stateMachine(EXPRESS_SM_ARN, "express-sm", "EXPRESS"));

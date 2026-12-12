@@ -4,9 +4,11 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
+import io.floci.aws.testing.StepFunctionsTestClient;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -17,6 +19,7 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.client.config.SdkAdvancedClientOption;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.ActivityDoesNotExistException;
@@ -55,7 +58,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class StepFunctionsKmsCallerIamIntegrationTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
-    private static final String ROLE = "arn:aws:iam::000000000000:role/states-kms-caller";
     private static final String DEFINITION = """
             {"StartAt":"Done","States":{"Done":{"Type":"Pass","End":true}}}""";
     private static final String NEW_DEFINITION = """
@@ -68,6 +70,24 @@ class StepFunctionsKmsCallerIamIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    /** The execution role, which may use every key, so only the caller's permissions decide. */
+    private String role;
+
+    @BeforeEach
+    void createRole() {
+        String name = "states-kms-caller-" + UUID.randomUUID();
+        IamClient iam = IamClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .httpClientBuilder(UrlConnectionHttpClient.builder()).credentialsProvider(credentials("test", "test"))
+                .build();
+        cleanup.register(iam::close);
+        role = iam.createRole(request -> request.roleName(name)
+                .assumeRolePolicyDocument(StepFunctionsTestClient.STATES_TRUST)).role().arn();
+        cleanup.register(() -> iam.deleteRole(request -> request.roleName(name)));
+        iam.putRolePolicy(request -> request.roleName(name).policyName("keys")
+                .policyDocument(StepFunctionsTestClient.allow("*", "kms:Decrypt", "kms:GenerateDataKey")));
+        cleanup.register(() -> iam.deleteRolePolicy(request -> request.roleName(name).policyName("keys")));
+    }
 
     @ParameterizedTest
     @CsvSource({
@@ -249,7 +269,7 @@ class StepFunctionsKmsCallerIamIntegrationTest {
     void dataUnderAnAwsOwnedKeyNeedsNoKeyPermission() throws Exception {
         String name = "owned-" + UUID.randomUUID();
         SfnClient caller = client(user());
-        String machine = caller.createStateMachine(request -> request.name(name).roleArn(ROLE).definition(DEFINITION))
+        String machine = caller.createStateMachine(request -> request.name(name).roleArn(role).definition(DEFINITION))
                 .stateMachineArn();
         SfnClient admin = client("test", "test");
         cleanup.register(() -> admin.deleteStateMachine(request -> request.stateMachineArn(machine)));
@@ -309,7 +329,7 @@ class StepFunctionsKmsCallerIamIntegrationTest {
 
         private CreateStateMachineResponse createStateMachine(String machineName, StateMachineType type, String keyId) {
             CreateStateMachineResponse created = admin.createStateMachine(request -> request.name(machineName)
-                    .roleArn(ROLE).type(type).definition(DEFINITION).publish(true)
+                    .roleArn(role).type(type).definition(DEFINITION).publish(true)
                     .encryptionConfiguration(encryptedWith(keyId)));
             cleanup.register(() -> admin.deleteStateMachine(request -> request
                     .stateMachineArn(created.stateMachineArn())));
@@ -321,7 +341,7 @@ class StepFunctionsKmsCallerIamIntegrationTest {
             String definition = """
                     {"StartAt":"Work","States":{"Work":{"Type":"Task","Resource":"%s","TimeoutSeconds":60,
                      "End":true}}}""".formatted(activity);
-            String worked = admin.createStateMachine(request -> request.name(name + "-task").roleArn(ROLE)
+            String worked = admin.createStateMachine(request -> request.name(name + "-task").roleArn(role)
                     .definition(definition)).stateMachineArn();
             cleanup.register(() -> admin.deleteStateMachine(request -> request.stateMachineArn(worked)));
             String running = admin.startExecution(request -> request.stateMachineArn(worked)).executionArn();
@@ -331,7 +351,7 @@ class StepFunctionsKmsCallerIamIntegrationTest {
         private void call(SfnClient caller, String operation) {
             switch (operation) {
                 case "CreateStateMachine" -> {
-                    String created = caller.createStateMachine(request -> request.name(name + "-new").roleArn(ROLE)
+                    String created = caller.createStateMachine(request -> request.name(name + "-new").roleArn(role)
                             .definition(DEFINITION).encryptionConfiguration(encryptedWith(key))).stateMachineArn();
                     cleanup.register(() -> admin.deleteStateMachine(request -> request.stateMachineArn(created)));
                 }

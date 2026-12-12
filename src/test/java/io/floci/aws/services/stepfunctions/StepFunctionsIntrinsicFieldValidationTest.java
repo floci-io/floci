@@ -245,6 +245,7 @@ class StepFunctionsIntrinsicFieldValidationTest {
                 .thenAnswer(i -> "arn:aws:states:us-east-1:000000000000:" + i.getArgument(2));
 
         return new StepFunctionsService(factory, region, mock(AslExecutor.class), JacksonConfig.jsonMapper(),
-                mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), mock(KmsService.class));
+                mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class));
     }
 }

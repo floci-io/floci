@@ -62,7 +62,8 @@ class StepFunctionsListExecutionsServiceTest {
                 .when(factory).create(anyString(), anyString(), any());
         service = new StepFunctionsService(factory, new RegionResolver("us-east-1", ACCOUNT), null,
                 JacksonConfig.jsonMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class),
-                mock(KmsService.class), clock);
+                mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class), clock);
 
         put("new", 3.0, "SUCCEEDED");
         put("running", 2.0, "RUNNING");

@@ -1975,7 +1975,12 @@ STATES_KMS = {
             "GetActivityTask": ["kms:Decrypt"]}}],
     "option": {"option": "METADATA_ONLY", "sentence": "some API actions have an option (METADATA_ONLY)"},
     "context": {"named": "encryption context", "arn": "resource", "sentence": "the value is the resource ARN",
-                "keys": {"State Machines": "aws:states:stateMachineArn", "Activities": "aws:states:activityArn"}}}
+                "keys": {"State Machines": "aws:states:stateMachineArn", "Activities": "aws:states:activityArn"}},
+    "executionRole": [
+        {"kinds": ["Standard", "Asynchronous Express"], "resource": "State Machine",
+         "actions": ["kms:Decrypt", "kms:GenerateDataKey"], "sentence": "your execution role requires"},
+        {"kinds": ["Activity Task"], "resource": "Activity", "actions": ["kms:Decrypt"],
+         "sentence": "the state machine execution role will require"}]}
 STATES_OPERATIONS = ["CreateStateMachine", "StartExecution", "DescribeExecution", "GetActivityTask"]
 STATES_MODEL = {
     "metadata": {"endpointPrefix": "states"},
@@ -2024,6 +2029,47 @@ def test_a_step_functions_operation_is_forwarded_for_the_actions_its_row_gives_i
 def test_a_step_functions_row_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
     with pytest.raises(ValueError, match=message):
         states_forwarded(source={**STATES_KMS, **changed})
+
+
+def states_execution_role(source=STATES_KMS, documents=STATES_REFERENCE):
+    return r.execution_role(documents, source, STATES_REQUESTS)
+
+
+def test_an_execution_role_needs_the_actions_its_sentence_gives_each_kind_and_no_via_service_key():
+    context = {"member": "EncryptionContext", "key": "aws:states:stateMachineArn", "arn": "resource"}
+    start = [{"action": "kms:Decrypt", "type": "key", "context": context},
+             {"action": "kms:GenerateDataKey", "type": "key", "context": context}]
+    found = states_execution_role()
+    assert found == {"states": {
+        "Activity Task": [{"action": "kms:Decrypt", "type": "key",
+                           "context": {**context, "key": "aws:states:activityArn"}}],
+        "Asynchronous Express": start, "Standard": start}}
+    document = anchored()
+    document["executionRole"] = found
+    assert r.validate(document, []) == []
+    assert states_execution_role(source=None) == {}
+    assert states_execution_role(documents=[KMS_KEY_ACTIONS]) == {}
+
+
+@pytest.mark.parametrize("needed, message", [
+    ({"kinds": ["Standard", "Standard"], "resource": "State Machine", "actions": ["kms:Decrypt"]}, "twice"),
+    ({"kinds": ["Standard"], "resource": "State Machine", "actions": ["kms:CreateAlias"]}, "key alone"),
+    ({"kinds": ["Standard"], "resource": "Map Run", "actions": ["kms:Decrypt"]}, "Map Run"),
+])
+def test_an_execution_role_sentence_the_generator_cannot_read_fails_rather_than_dropping_a_check(needed, message):
+    with pytest.raises(ValueError, match=message):
+        states_execution_role(source={**STATES_KMS, "executionRole": [needed]})
+
+
+@pytest.mark.parametrize("uses", [
+    [], "kms:Decrypt", [{"action": "states:StartExecution", "type": "key"}], [{"action": "kms:Decrypt"}],
+    [{"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService"}],
+    [{"action": "kms:Decrypt", "type": "key", "context": {"member": "EncryptionContext"}}],
+])
+def test_a_malformed_execution_role_entry_is_refused(uses):
+    document = anchored()
+    document["executionRole"] = {"states": {"Standard": uses}}
+    assert any("executionRole states:Standard" in problem for problem in r.validate(document, []))
 
 
 def test_two_members_taking_the_option_fail_rather_than_choosing_one():

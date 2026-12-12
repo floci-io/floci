@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Vendor the AWS KMS permissions the Step Functions developer guide says an API's caller needs into
-tools/aws/sources/stepfunctions-kms-permissions.json, a source of the IAM tables.
+"""Vendor the AWS KMS permissions the Step Functions developer guide says an API's caller and an execution's role need
+into tools/aws/sources/stepfunctions-kms-permissions.json, a source of the IAM tables.
 
 "When an IAM role or user calls the Step Functions API, the Step Functions service calls AWS KMS on behalf of the API
 caller", and neither the Service Reference nor botocore says which calls those are. The guide's page on data at rest
@@ -17,8 +17,15 @@ with the guide's sentences on the two things that decide a check beside them, ea
 leaves the permissions out with ("some API actions have an option (METADATA_ONLY) to return only metadata, removing the
 requirement for AWS KMS permissions"), and the encryption context Step Functions sends ("the key is
 aws:states:stateMachineArn for State Machines or aws:states:activityArn for Activities, and the value is the resource
-Amazon Resource Name (ARN)"). A table, a cell or a sentence in any other form is refused, so a reworded page fails
-rather than dropping a check. Nothing in the output is written by hand.
+Amazon Resource Name (ARN)").
+
+"When an execution role calls AWS KMS directly, you must grant AWS KMS permissions on the execution role", which the
+page gives in prose, for each kind of workflow and for an activity's task: "To successfully start an execution for
+Standard workflows and Asynchronous Express workflows with customer managed keys, your execution role requires
+kms:Decrypt and kms:GenerateDataKey permissions." Each sentence is copied with the kinds and the actions it names.
+
+A table, a cell or a sentence in any other form is refused, so a reworded page fails rather than dropping a check.
+Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_stepfunctions_kms_permissions.py           # rewrite the vendored file
@@ -56,6 +63,15 @@ CONTEXT_RE = re.compile(r"^Step Functions provides an (?P<named>[a-z]+(?: [a-z]+
                         r"operations, where the key is (?P<keys>.+), and the value is the (?P<value>[a-z]+) Amazon "
                         r"Resource Name \(ARN\)\.$")
 CONTEXT_KEY_RE = re.compile(r"(?P<key>aws:states:[A-Za-z]+) for (?P<resources>[A-Z][A-Za-z]*(?: [A-Z][A-Za-z]*)*)")
+# The execution role's permissions: to start each kind of workflow, and on the key of an activity its task runs.
+ROLE_ACTIONS = r"(?P<actions>kms:[A-Za-z]+(?: and kms:[A-Za-z]+)*)"
+KIND = r"[A-Z][a-z]+(?: [A-Z][a-z]+)*"
+ROLE_START_RE = re.compile(rf"^To successfully start an execution for (?P<kinds>{KIND} workflows"
+                           rf"(?: and {KIND} workflows)*) with customer managed keys, your execution role requires "
+                           rf"{ROLE_ACTIONS} permissions\.$")
+ROLE_SYNC_RE = re.compile(rf"^The execution role for (?P<kinds>{KIND}) execution requires {ROLE_ACTIONS}\.$")
+ROLE_ACTIVITY_RE = re.compile(rf"^When customer managed key encryption is enabled on an (?P<kinds>{KIND}), the state "
+                              rf"machine execution role will require {ROLE_ACTIONS} permission for the activity key\.$")
 SENTENCE_RE = re.compile(r"(?<=\.)\s+(?=[A-Z])")
 
 
@@ -121,6 +137,20 @@ def context(page: str) -> dict:
             "arn": match.group("value"), "sentence": sentence}
 
 
+def execution_role(page: str) -> list[dict]:
+    """What the guide says an execution's role needs: for each sentence the kinds of workflow or task it is on, the
+    resource whose key they use, named as the tables name it, and the actions in the order it gives them."""
+    found = []
+    for pattern, resource, what in (
+            (ROLE_START_RE, "State Machine", "what an execution role needs to start an execution"),
+            (ROLE_SYNC_RE, "State Machine", "what a synchronous execution's role needs"),
+            (ROLE_ACTIVITY_RE, "Activity", "what an execution role needs on an activity's key")):
+        match, sentence = one(page, pattern, what)
+        found.append({"kinds": [kind.removesuffix(" workflows") for kind in match.group("kinds").split(" and ")],
+                      "resource": resource, "actions": match.group("actions").split(" and "), "sentence": sentence})
+    return found
+
+
 def check_tables(found: list[dict], keys: dict[str, str]) -> None:
     """Refuse the page unless each resource it gives an encryption context key has one table, and each table a key, the
     key naming the resource as its ARN (`aws:states:stateMachineArn` for the State Machine table): a table whose head
@@ -143,12 +173,14 @@ def build(page: str) -> dict:
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The page's tables of the AWS KMS permissions the caller of each Step Functions API needs, copied "
-                    "whole, an API needing none with no action, and its sentences on the option leaving them out and "
-                    "on the encryption context Step Functions sends AWS KMS, as they stand, with what each names.",
+                    "whole, an API needing none with no action, and its sentences on the option leaving them out, on "
+                    "the encryption context Step Functions sends AWS KMS and on the permissions an execution's role "
+                    "needs, as they stand, with what each names.",
         },
         "tables": found,
         "option": {"option": option.group("option"), "sentence": sentence},
         "context": sent,
+        "executionRole": execution_role(page),
     }
 
 

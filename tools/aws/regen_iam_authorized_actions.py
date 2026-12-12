@@ -1388,33 +1388,78 @@ def stepfunctions_forwarded(documents: list[dict], source: dict | None, model: d
         model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "stepfunctions"))
     operations = {operation.get("Name") for operation in states.get("Operations") or []}
     option = source["option"]["option"]
-    member = "".join(word.capitalize() for word in source["context"]["named"].split())
     found: dict[str, list[dict]] = {}
     for table in source["tables"]:
-        words = table["resource"].split()
-        named = words[0].lower() + "".join(words[1:]) + "Arn"
-        keys = [key for key in source["context"]["keys"].values() if key.rsplit(":", 1)[1] == named]
-        if len(keys) != 1:
-            raise ValueError(f"the Step Functions guide gives the encryption context of a {table['resource']} "
-                             f"{len(keys)} keys, not one")
+        key = _stepfunctions_context_key(source, table["resource"])
         for name, actions in table["operations"].items():
             if name not in operations or name not in model["operations"] or name in found:
                 raise ValueError(f"the Step Functions guide gives {name} the permissions {actions}, which is no "
                                  f"operation of the Service Reference and of botocore's model named once")
             unless = _option_member(model, name, option)
             for action in actions:
-                listed, kinds = _action_and_types(by_name, action)
-                if listed is None or kinds != ["key"]:
-                    raise ValueError(f"the Step Functions guide says {name} needs {action}, an action the Service "
-                                     f"Reference does not give a key alone")
-                namespace, short = action.split(":", 1)
-                members = (requests or {}).get(namespace) if requests is not None else request_members(namespace)
+                listed, kind = _stepfunctions_key_action(by_name, name, action)
                 found.setdefault(name, []).append(
-                    {**_forwarded_use(action, listed, kinds[0], model["metadata"]["endpointPrefix"]),
+                    {**_forwarded_use(action, listed, kind, model["metadata"]["endpointPrefix"]),
                      **({"unless": {"member": unless, "value": option}} if unless else {}),
-                     **({"context": {"member": member, "key": keys[0], "arn": source["context"]["arn"]}}
-                        if member in (members or {}).get(short, {}) else {})})
+                     **_stepfunctions_context(source, key, action, requests)})
     return {"states": dict(sorted(found.items()))} if found else {}
+
+
+def execution_role(documents: list[dict], source: dict | None,
+                   requests: dict[str, dict[str, dict[str, str | None]]] | None = None
+                   ) -> dict[str, dict[str, list[dict]]]:
+    """The actions an execution's role needs on the customer managed key its state machine, or an activity it runs, is
+    encrypted with, by the kind of workflow or task the developer guide names (`source`,
+    `load_stepfunctions_kms_permissions`): "kms:Decrypt and kms:GenerateDataKey" for Standard, in the order its
+    sentence gives them. Each carries the resource type and `context` `stepfunctions_forwarded` gives an action, and no
+    `ViaService` key: the role calls AWS KMS itself, and "the kms:ViaService condition is only applicable when AWS KMS
+    permissions are required by the API caller".
+
+    A kind given twice, an action the reference gives another type, or a resource no context key is for, fails rather
+    than dropping a check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "states" not in by_name or not source:
+        return {}
+    found: dict[str, list[dict]] = {}
+    for needed in source["executionRole"]:
+        key = _stepfunctions_context_key(source, needed["resource"])
+        for kind in needed["kinds"]:
+            if kind in found:
+                raise ValueError(f"the Step Functions guide says twice what the execution role of {kind} needs")
+            found[kind] = [{"action": action, "type": _stepfunctions_key_action(by_name, kind, action)[1],
+                            **_stepfunctions_context(source, key, action, requests)} for action in needed["actions"]]
+    return {"states": dict(sorted(found.items()))} if found else {}
+
+
+def _stepfunctions_context_key(source: dict, resource: str) -> str:
+    """The key the guide gives the encryption context of a `resource`, a State Machine's or an Activity's."""
+    words = resource.split()
+    named = words[0].lower() + "".join(words[1:]) + "Arn"
+    keys = [key for key in source["context"]["keys"].values() if key.rsplit(":", 1)[1] == named]
+    if len(keys) != 1:
+        raise ValueError(f"the Step Functions guide gives the encryption context of a {resource} {len(keys)} keys, "
+                         f"not one")
+    return keys[0]
+
+
+def _stepfunctions_key_action(by_name: dict[str, dict], name: str, action: str) -> tuple[dict, str]:
+    """The Service Reference's entry for an action the guide says `name` needs, and the one type it acts on, a key."""
+    listed, kinds = _action_and_types(by_name, action)
+    if listed is None or kinds != ["key"]:
+        raise ValueError(f"the Step Functions guide says {name} needs {action}, an action the Service Reference does "
+                         f"not give a key alone")
+    return listed, kinds[0]
+
+
+def _stepfunctions_context(source: dict, key: str, action: str,
+                           requests: dict[str, dict[str, dict[str, str | None]]] | None) -> dict:
+    """The encryption context sent with `action`, under `key`; nothing where its request has no member for one."""
+    member = "".join(word.capitalize() for word in source["context"]["named"].split())
+    namespace, short = action.split(":", 1)
+    members = (requests or {}).get(namespace) if requests is not None else request_members(namespace)
+    if member not in (members or {}).get(short, {}):
+        return {}
+    return {"context": {"member": member, "key": key, "arn": source["context"]["arn"]}}
 
 
 def _option_member(model: dict, operation: str, option: str) -> str | None:
@@ -1719,6 +1764,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "conditionallyRequired": conditionally_required(documents, page),
         "forwarded": {**forwarded(documents, page),
                       **stepfunctions_forwarded(documents, load_stepfunctions_kms_permissions())},
+        "executionRole": execution_role(documents, load_stepfunctions_kms_permissions()),
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
         "webIdentitySession": web_identity_session(load_web_identity_session()),
         "functionUrlInvocation": function_url_invocation(documents, load_function_url_permissions()),
@@ -1866,6 +1912,16 @@ def _section_problems(document: dict) -> list[str]:
                                     f"resource type it acts on, its ViaService key, the endpoint it names, whether "
                                     f"it acts on a copy's source, the request it is left out for and the context it "
                                     f"sends")
+    for namespace, kinds in (document.get("executionRole") or {}).items():
+        for kind, uses in (kinds.items() if isinstance(kinds, dict) else []):
+            for use in (uses if isinstance(uses, list) and uses else [None]):
+                if not isinstance(use, dict) or set(use) - {"context"} != {"action", "type"} \
+                        or "context" in use and not _forwarded_context_holds(use["context"]) \
+                        or not ACTION_RE.match(str(use.get("action"))) \
+                        or str(use.get("action")).startswith(namespace + ":") \
+                        or not HEADER_NAME_RE.match(str(use.get("type"))):
+                    problems.append(f"executionRole {namespace}:{kind} is not another namespace's action, the "
+                                    f"resource type it acts on and the context it sends")
     claims = document.get("webIdentityClaims")
     if claims is not None and not _web_identity_claims_hold(claims):
         problems.append("webIdentityClaims is not each key with the claim it is read from, and the claims a token's "
@@ -2332,6 +2388,7 @@ def main(argv: list[str] | None = None) -> int:
                     "conditionallyRequired": conditionally_required(documents, page),
                     "forwarded": {**forwarded(documents, page),
                                   **stepfunctions_forwarded(documents, stepfunctions_permissions)},
+                    "executionRole": execution_role(documents, stepfunctions_permissions),
                     "webIdentityClaims": web_identity_claims(claim_keys),
                     "webIdentitySession": web_identity_session(web_session),
                     "functionUrlInvocation": function_url_invocation(documents, function_url_permissions),

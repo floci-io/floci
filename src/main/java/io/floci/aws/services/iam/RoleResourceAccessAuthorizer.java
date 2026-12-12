@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.RequestChecks;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.AccessDeniedMessages.PolicyType;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
@@ -100,6 +101,30 @@ public class RoleResourceAccessAuthorizer {
     @FunctionalInterface
     public interface CheckDecision {
         Optional<String> refusal(RequestChecks.Check check, Map<String, List<String>> context);
+    }
+
+    /**
+     * Returns why {@code roleArn} may not make {@code request}, the JSON body of a request for {@code action}, on the
+     * resource of {@code type} its service holds under {@code name} in the account and Region given, or nothing when
+     * it may: decided as {@link #refusal} decides it, on the resource's ARN, with the condition keys the request
+     * carries and those its resource gives it. A name the service holds nothing under is not decided, nor is a
+     * resource that grants its account through the services it is made for, as for a request a service makes as its
+     * caller ({@link io.floci.aws.core.common.IamEnforcementFilter#authorizeForwarded}).
+     */
+    public Optional<String> namedResourceRefusal(String roleArn, String action, String type, String name,
+                                                 String account, String region, JsonNode request) {
+        StoredResourceArns service = resourceArns.storedResourceArns(action.substring(0, action.indexOf(':')));
+        if (service == null) {
+            return Optional.empty();
+        }
+        return service.findInAccount(type, List.of(name), account, region)
+                .filter(target -> !service.grantsItsAccountThroughServices(target))
+                .flatMap(target -> {
+                    Map<String, List<String>> carried = request == null ? null
+                            : conditionContext.jsonRequestConditions(action, request);
+                    return refusal(roleArn, action, target, region, conditionContext.withResourceContext(
+                            carried == null ? Map.of() : carried, action, target));
+                });
     }
 
     /**

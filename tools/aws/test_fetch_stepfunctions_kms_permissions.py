@@ -27,7 +27,16 @@ def page(*parts: str) -> str:
     return f'<html><div id="main-col-body">{"".join(parts)}<div class="prev-next"></div></html>'
 
 
-PAGE = page(OPTION, OTHER, MACHINES, ACTIVITIES, CONTEXT)
+ROLE_START = ("<p>To successfully start an execution for Standard workflows and Asynchronous Express workflows with "
+              "customer managed keys, your execution role requires <code>kms:Decrypt</code> and "
+              "<code>kms:GenerateDataKey</code> permissions. ")
+ROLE_SYNC = ("The execution role for Synchronous Express execution requires <code>kms:Decrypt</code>. When you create "
+             "a role, these are included.</p>")
+ROLE_ACTIVITY = ("<p>When customer managed key encryption is enabled on an Activity Task, the state machine execution "
+                 "role will require kms:GenerateDataKey and kms:Decrypt permission for the activity key. The feature "
+                 "adds them.</p>")
+ROLE = ROLE_START + ROLE_SYNC + ROLE_ACTIVITY
+PAGE = page(OPTION, OTHER, ROLE, MACHINES, ACTIVITIES, CONTEXT)
 
 
 def test_both_tables_are_copied_whole_with_the_option_and_the_context():
@@ -45,14 +54,23 @@ def test_both_tables_are_copied_whole_with_the_option_and_the_context():
     assert built["context"]["arn"] == "resource"
 
 
+def test_what_the_execution_role_needs_is_copied_with_the_kinds_each_sentence_names():
+    role = f.build(PAGE)["executionRole"]
+    assert [(needed["kinds"], needed["resource"], needed["actions"]) for needed in role] == [
+        (["Standard", "Asynchronous Express"], "State Machine", ["kms:Decrypt", "kms:GenerateDataKey"]),
+        (["Synchronous Express"], "State Machine", ["kms:Decrypt"]),
+        (["Activity Task"], "Activity", ["kms:GenerateDataKey", "kms:Decrypt"])]
+    assert role[1]["sentence"] == "The execution role for Synchronous Express execution requires kms:Decrypt."
+
+
 @pytest.mark.parametrize("changed", [
     # No table of APIs, or none whose caller needs anything.
-    page(OPTION, OTHER, CONTEXT),
-    page(OPTION, table("Activity", ("CreateActivity", "--")), CONTEXT),
+    page(OPTION, OTHER, ROLE, CONTEXT),
+    page(OPTION, ROLE, table("Activity", ("CreateActivity", "--")), CONTEXT),
     # One table's head reworded, one table gone, and one given twice.
     PAGE.replace("APIs using Activity's AWS KMS key", "APIs using an activity's KMS key"),
-    page(OPTION, MACHINES, CONTEXT),
-    page(OPTION, MACHINES, ACTIVITIES, ACTIVITIES, CONTEXT),
+    page(OPTION, ROLE, MACHINES, CONTEXT),
+    page(OPTION, ROLE, MACHINES, ACTIVITIES, ACTIVITIES, CONTEXT),
     # Another column, another cell, and an API given twice.
     PAGE.replace("Required by Caller", "Required by Role"),
     PAGE.replace("<td>kms:DescribeKey</td>", "<td>kms:DescribeKey</td><td>optional</td>"),
@@ -64,6 +82,12 @@ def test_both_tables_are_copied_whole_with_the_option_and_the_context():
     PAGE.replace(OPTION, OPTION + OPTION),
     PAGE.replace("and the value is the resource", "and the value holds the resource"),
     PAGE.replace("</code> for Activities", "</code>, for Activities"),
+    # What the execution role needs, reworded, gone or said twice.
+    PAGE.replace("your execution role requires", "your execution role should have"),
+    PAGE.replace("<code>kms:Decrypt</code> and", "<code>kms:Decrypt</code>, optionally"),
+    PAGE.replace("Synchronous Express execution requires", "a synchronous execution requires"),
+    PAGE.replace(ROLE_ACTIVITY, ""),
+    PAGE.replace(ROLE_ACTIVITY, ROLE_ACTIVITY + ROLE_ACTIVITY),
 ])
 def test_a_page_in_another_form_fails_rather_than_dropping_a_check(changed):
     assert changed != PAGE
