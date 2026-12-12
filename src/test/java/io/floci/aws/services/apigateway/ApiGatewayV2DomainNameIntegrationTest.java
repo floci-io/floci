@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import static io.floci.aws.services.apigateway.ApiGatewayRestApiFixtures.createRestApi;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -654,17 +655,6 @@ class ApiGatewayV2DomainNameIntegrationTest {
             .statusCode(200)
             .body("domainNameConfigurations[0].certificateArn", containsString("certificate/regional"))
             .body("domainNameConfigurations[0].certificateName", is("regional-name"));
-    }
-
-    private static String createRestApi(String name) {
-        return given()
-                .contentType(ContentType.JSON)
-                .body("{\"name\":\"" + name + "\"}")
-            .when()
-                .post("/restapis")
-            .then()
-                .statusCode(201)
-                .extract().path("id");
     }
 
     private static void createRegionalDomain(String domain) {

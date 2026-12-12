@@ -4,6 +4,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
+import static io.floci.aws.services.apigateway.ApiGatewayRestApiFixtures.createRestApi;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -83,11 +84,6 @@ class ApiGatewayUpdateBasePathMappingIntegrationTest {
         given().contentType("application/json")
                 .body("{\"basePath\":\"rest\",\"restApiId\":\"" + restApiId + "\",\"stage\":\"prod\"}")
                 .when().post("/domainnames/retarget-ws.example.test/basepathmappings").then().statusCode(201);
-    }
-
-    private static String createRestApi(String name) {
-        return given().contentType("application/json").body("{\"name\":\"" + name + "\"}")
-                .when().post("/restapis").then().statusCode(201).extract().path("id");
     }
 
     private static String createV2Api(String name, String protocolType) {
