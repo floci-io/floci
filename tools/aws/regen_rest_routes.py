@@ -80,17 +80,20 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/rest-routes.json"
 # `payment-cryptography`, one scope for both of its planes, and OpenSearch Service's `opensearch` model for `es`. A
 # scope that is no namespace is read under the one iam-authorized-actions.json gives it (`scopeNamespaces`): the IoT
 # data plane's `iot-data` signs `iotdata`, read as `iot`, and the Jobs data plane's `iot-jobs-data` as `iotjobsdata`.
+# Lex V2's two models, `lexv2-models` and `lexv2-runtime`, both signing for `lex`, are read ahead of its service, so
+# IAM authorizes a Lex V2 request as AWS does as soon as Floci serves one.
 MODELS: tuple[str, ...] = (
     "accessanalyzer", "account", "amp", "apigateway", "apigatewayv2", "appconfig", "appconfigdata", "appintegrations",
     "appsync", "athena", "backup", "batch", "bedrock", "bedrock-agent", "bedrock-agentcore",
     "bedrock-agentcore-control", "bedrock-runtime", "cloudfront", "cloudfront-keyvaluestore", "codeartifact",
     "codeguru-reviewer", "connect", "controlcatalog", "controltower", "detective", "dlm", "dsql", "efs", "eks",
     "emr-containers", "emr-serverless", "es", "fis", "guardduty", "inspector2", "iot", "iot-data", "iot-jobs-data",
-    "kafka", "kinesisvideo", "lakeformation", "lambda", "lambda-core", "lambda-microvms", "lambda-web", "macie2",
-    "marketplace-catalog", "marketplace-deployment", "marketplace-discovery", "marketplace-reporting", "mq", "mwaa",
-    "oam", "observabilityadmin", "opensearch", "payment-cryptography-data", "pinpoint-email", "pipes", "quicksight",
-    "ram", "rds-data", "resource-explorer-2", "resource-groups", "route53", "rum", "s3", "s3control", "s3tables",
-    "s3vectors", "sagemaker-runtime", "scheduler", "securityhub", "sesv2", "signer", "signin", "sso-oidc", "xray",
+    "kafka", "kinesisvideo", "lakeformation", "lambda", "lambda-core", "lambda-microvms", "lambda-web", "lexv2-models",
+    "lexv2-runtime", "macie2", "marketplace-catalog", "marketplace-deployment", "marketplace-discovery",
+    "marketplace-reporting", "mq", "mwaa", "oam", "observabilityadmin", "opensearch", "payment-cryptography-data",
+    "pinpoint-email", "pipes", "quicksight", "ram", "rds-data", "resource-explorer-2", "resource-groups", "route53",
+    "rum", "s3", "s3control", "s3tables", "s3vectors", "sagemaker-runtime", "scheduler", "securityhub", "sesv2",
+    "signer", "signin", "sso-oidc", "xray",
 )
 
 
