@@ -230,6 +230,16 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
+    void requireOneAccountReportsAnUnknownPartitionBeforeTheAccountRule() throws Exception {
+        for (String unknown : List.of("arn::dynamodb:eu-west-1:999999999999:table/items",
+                "arn:notaws:dynamodb:eu-west-1:999999999999:table/items")) {
+            AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+                    json("{\"RequestItems\":{\"orders\":[],\"" + unknown + "\":[]}}")));
+            assertEquals("Invalid table ARN: " + unknown, error.getMessage());
+        }
+    }
+
+    @Test
     void requestItemsNamingOneTableTwiceRejected() throws Exception {
         AwsException error = assertThrows(AwsException.class, () -> execute("BatchWriteItem",
                 "{\"RequestItems\":{\"" + ORDERS_ARN + "\":[],\"orders\":[]}}"));

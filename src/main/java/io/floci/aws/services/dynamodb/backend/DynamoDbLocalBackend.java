@@ -231,7 +231,13 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 }
             }
         }
-        DynamoDbTableNames.requireOneAccount(tables, scope.region(), scope.accountId());
+        for (String table : tables) {
+            if (AwsArnUtils.looksLikeArn(table)) {
+                DynamoDbTableNames.resolveWithRegion(table, scope.region());
+                requireKnownPartition(table);
+            }
+        }
+        DynamoDbTableNames.requireOneAccount(tables, scope.accountId());
     }
 
     static void toLocal(Scope scope, JsonNode node) {
@@ -278,14 +284,18 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     // A well-formed table ARN of another account, region or partition names no table in this namespace.
     private static String ownTableName(Scope scope, String arn) {
         String name = DynamoDbTableNames.resolve(arn);
-        if (!PARTITION.matcher(AwsArnUtils.parse(arn).partition()).matches()) {
-            throw new AwsException("ValidationException", "Invalid table ARN: " + arn, 400);
-        }
+        requireKnownPartition(arn);
         if (!arn.startsWith(publicPrefix(scope))) {
             throw new AwsException("ResourceNotFoundException",
                     "Requested resource not found: Table: " + arn + " not found", 400);
         }
         return name;
+    }
+
+    private static void requireKnownPartition(String arn) {
+        if (!PARTITION.matcher(AwsArnUtils.parse(arn).partition()).matches()) {
+            throw new AwsException("ValidationException", "Invalid table ARN: " + arn, 400);
+        }
     }
 
     static String localStreamArn(Scope scope, String value) {
