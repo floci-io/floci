@@ -1768,25 +1768,62 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public void authorizeForwarded(String authorizationHeader, IamAuthorizedActions.Forwarded use, String name,
                                    String account, String region, JsonNode request) {
-        if (!enforces() || authorizationHeader == null || name == null || name.isBlank()) {
+        Optional<String> target = forwardedTarget(authorizationHeader, use, name, account, region);
+        if (target.isEmpty()) {
             return;
         }
-        StoredResourceArns service = arnBuilder.storedResourceArns(
-                use.action().substring(0, use.action().indexOf(':')));
-        String akid = accountResolver.extractAccessKeyId(authorizationHeader);
-        if (service == null || akid == null) {
-            return;
-        }
-        Optional<String> target = service.findInAccount(use.type(), List.of(name),
-                account != null ? account : resolveCredentialAccountId(akid, authorizationHeader), region);
-        if (target.isEmpty() || service.grantsItsAccountThroughServices(target.get())) {
-            return;
-        }
-        if (!service.usable(target.get())) {
+        if (!forwardedService(use).usable(target.get())) {
             LOG.infov("IAM enforcement DENY: action={0} resource={1}, which its service does not act on",
                     use.action(), loggable(target.get()));
             throw new AwsException("AccessDenied", "Access Denied", 403);
         }
+        authorizeAdditionalResource(authorizationHeader, use.action(), target.get(), null, null, null,
+                forwardedContext(use, target.get(), region, request), false, null);
+    }
+
+    /**
+     * As {@link #authorizeForwarded}, with the policies' refusal returned rather than thrown, in the words the action's
+     * service refuses its own caller with, for a handler whose service relays them under an error of its own: Step
+     * Functions answers a caller KMS refuses with {@code KmsAccessDeniedException} and KMS's message. Empty when the
+     * policies allow the request or nothing is checked. Only the policies are read: whether the action's service still
+     * acts on the resource, which it answers with another error, is left to the handler.
+     */
+    public Optional<String> forwardedRefusal(String authorizationHeader, IamAuthorizedActions.Forwarded use,
+                                             String name, String account, String region, JsonNode request) {
+        return forwardedTarget(authorizationHeader, use, name, account, region).flatMap(target ->
+                additionalResourceRefusal(authorizationHeader, use.action(), target, null, null, null,
+                        forwardedContext(use, target, region, request), false, null)
+                        .map(refusal -> AccessDeniedMessages.notAuthorized(refusal.callerArn(), use.action(), target,
+                                refusal.reason())));
+    }
+
+    /** The service a forwarded request goes to, as it holds its resources; null for one holding none by name. */
+    private StoredResourceArns forwardedService(IamAuthorizedActions.Forwarded use) {
+        return arnBuilder.storedResourceArns(use.action().substring(0, use.action().indexOf(':')));
+    }
+
+    /**
+     * The ARN of the resource a forwarded request's policies are checked on ({@link #authorizeForwarded}); empty when
+     * nothing is checked.
+     */
+    private Optional<String> forwardedTarget(String authorizationHeader, IamAuthorizedActions.Forwarded use,
+                                             String name, String account, String region) {
+        if (!enforces() || authorizationHeader == null || name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        StoredResourceArns service = forwardedService(use);
+        String akid = accountResolver.extractAccessKeyId(authorizationHeader);
+        if (service == null || akid == null) {
+            return Optional.empty();
+        }
+        return service.findInAccount(use.type(), List.of(name),
+                        account != null ? account : resolveCredentialAccountId(akid, authorizationHeader), region)
+                .filter(target -> !service.grantsItsAccountThroughServices(target));
+    }
+
+    /** The condition keys a forwarded request on {@code target} carries ({@link #authorizeForwarded}). */
+    private Map<String, List<String>> forwardedContext(IamAuthorizedActions.Forwarded use, String target,
+                                                       String region, JsonNode request) {
         Map<String, List<String>> context = new HashMap<>();
         Map<String, List<String>> carried = request == null ? null
                 : conditionContextResolver.jsonRequestConditions(use.action(), request);
@@ -1799,8 +1836,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     .orElseGet(() -> AwsPartitions.forRegionOrCommercial(region));
             context.put(use.viaService(), List.of(partition.regionalHostname(use.endpoint(), region)));
         }
-        authorizeAdditionalResource(authorizationHeader, use.action(), target.get(), null, null, null,
-                conditionContextResolver.withResourceContext(context, use.action(), target.get()), false, null);
+        return conditionContextResolver.withResourceContext(context, use.action(), target);
     }
 
     /**

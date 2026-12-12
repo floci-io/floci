@@ -259,7 +259,7 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_sqs_shapes, "sqs/2012-11-05", "sqs-request-shapes.json", {}),
     (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json", {}),
     (regen_kms_shapes, "kms/2014-11-01", "kms-request-shapes.json",
-     {"required": True, "extend": regen_kms_shapes.key_identifiers}),
+     {"required": True, "extend": regen_kms_shapes.readings}),
 ])
 def test_each_script_runs_the_shared_main_with_its_model_and_output(script, model, output, options, monkeypatch):
     calls = []

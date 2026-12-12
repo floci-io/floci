@@ -10,15 +10,19 @@ import io.floci.aws.core.common.docker.DockerHostResolver;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.lang.reflect.Field;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -36,6 +40,52 @@ class FlociDuckManagerTest {
 
         assertEquals("http://duck.example.test", manager.ensureReady());
         verifyNoInteractions(builder, lifecycle);
+    }
+
+    @Test
+    void stopManagedContainersStopsAndForgetsTheManagedContainerOnce() throws Exception {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        FlociDuckManager manager = new FlociDuckManager(mock(ContainerBuilder.class), lifecycle,
+                mock(ContainerDetector.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+        setField(manager, "resolvedUrl", "http://127.0.0.1:1");
+        setField(manager, "containerId", "running-duck");
+
+        manager.stopManagedContainers();
+        manager.stopManagedContainers();
+
+        verify(lifecycle, times(1)).stopAndRemoveStrict("running-duck", null);
+        assertNull(getField(manager, "resolvedUrl"));
+        assertNull(getField(manager, "containerId"));
+    }
+
+    @Test
+    void stopManagedContainersKeepsTheIdAndDropsTheUrlWhenDockerCouldNotRemoveIt() throws Exception {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        FlociDuckManager manager = new FlociDuckManager(mock(ContainerBuilder.class), lifecycle,
+                mock(ContainerDetector.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+        setField(manager, "resolvedUrl", "http://127.0.0.1:1");
+        setField(manager, "containerId", "stuck-duck");
+        doThrow(new IllegalStateException("still running")).when(lifecycle).stopAndRemoveStrict("stuck-duck", null);
+
+        assertThrows(IllegalStateException.class, manager::stopManagedContainers);
+
+        assertEquals("stuck-duck", getField(manager, "containerId"));
+        assertNull(getField(manager, "resolvedUrl"), "ensureReady returns a cached URL without probing it");
+    }
+
+    @Test
+    void stopManagedContainersLeavesAPreConfiguredUrlAlone() throws Exception {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().duck().url()).thenReturn(Optional.of("http://duck.example.test"));
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        FlociDuckManager manager = new FlociDuckManager(
+                mock(ContainerBuilder.class), lifecycle, mock(ContainerDetector.class), config);
+        manager.ensureReady();
+
+        manager.stopManagedContainers();
+
+        assertEquals("http://duck.example.test", getField(manager, "resolvedUrl"));
+        verifyNoInteractions(lifecycle);
     }
 
     @Test
@@ -60,5 +110,17 @@ class FlociDuckManagerTest {
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycle).createAndStart(spec.capture());
         assertTrue(spec.getValue().init());
+    }
+
+    private static void setField(Object target, String name, Object value) throws Exception {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
+    }
+
+    private static Object getField(Object target, String name) throws Exception {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
     }
 }

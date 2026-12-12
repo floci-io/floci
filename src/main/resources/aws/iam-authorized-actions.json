@@ -2865,6 +2865,148 @@
           }
         }
       ]
+    },
+    "states": {
+      "CreateActivity": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states"
+        }
+      ],
+      "CreateStateMachine": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "DescribeExecution": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "unless": {
+            "member": "includedData",
+            "value": "METADATA_ONLY"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "DescribeStateMachine": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "unless": {
+            "member": "includedData",
+            "value": "METADATA_ONLY"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "DescribeStateMachineForExecution": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "unless": {
+            "member": "includedData",
+            "value": "METADATA_ONLY"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetActivityTask": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:activityArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetExecutionHistory": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "StartSyncExecution": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "unless": {
+            "member": "includedData",
+            "value": "METADATA_ONLY"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "UpdateStateMachine": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ]
     }
   },
   "webIdentityClaims": {

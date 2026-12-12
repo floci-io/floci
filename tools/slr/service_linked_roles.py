@@ -10,7 +10,7 @@ them, and neither botocore nor the Service Reference says which policy a service
 carries. The counts live in the generated table's own header, where this script keeps
 them right; quoting them here only creates a second number to go stale.
 
-Three sources, in order of authority:
+Three sources:
 
   recording         tools/slr/recordings.json: the service-role tests of LocalStack's
                     AWS-validated IAM snapshot, copied unchanged by --fetch. These are
@@ -23,19 +23,25 @@ Three sources, in order of authority:
                     vendored AWS data. Role ARNs there carry the principal and the role
                     name together. Names only: a policy document says nothing about
                     suffix support or about the policies a role starts with.
-  docs              AWS's own per-service service-linked role page, which names the
-                    role and the principal in prose and usually shows the full ARN.
-                    Weaker than a recording only because nothing re-checks it offline,
-                    so every such row carries the URL it came from.
+  docs              tools/slr/docs.json: what AWS's service-linked role pages state,
+                    copied by tools/slr/fetch_slr_docs.py. A page states that a role
+                    "trusts the following services to assume the role" and names the AWS
+                    managed policy the role carries, and Application Auto Scaling's lists
+                    its roles' ARNs. It names the role of a principal neither source above
+                    names, and the policies of a row no recording covers. It is prose, so
+                    a name can be cased other than AWS mints it: the page of
+                    ec2-instance-connect writes AWSServiceRoleForEC2InstanceConnect, where
+                    the recorded create returns AWSServiceRoleForEc2InstanceConnect.
 
 --check runs offline and is the CI gate: it rebuilds the table from the vendored
-recordings and policy documents and fails on any row that differs, and holds the table to
-its own rules (a suffix state or policies only on a recording row, sorted, no duplicate).
+recordings, policy documents and documentation and fails on any row that differs, and holds
+the table to its own rules (a suffix state only on a recording row, sorted, no duplicate).
 
 --refresh rebuilds the table from the vendored files. --fetch copies the snapshot's
 service-role tests into tools/slr/recordings.json first, and --verify fails when that copy
 no longer matches the snapshot, so pulling in new AWS evidence is a deliberate act rather
-than a side effect of running the tool.
+than a side effect of running the tool. tools/slr/fetch_slr_docs.py does the same for the
+documentation.
 """
 
 from __future__ import annotations
@@ -52,6 +58,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 TABLE = REPO_ROOT / "src/main/resources/iam/service-linked-roles.tsv"
 POLICY_DOCUMENTS = REPO_ROOT / "src/main/resources/iam/managed-policy-documents.json"
 RECORDINGS = REPO_ROOT / "tools/slr/recordings.json"
+DOCS = REPO_ROOT / "tools/slr/docs.json"
+SERVICE_ROLE_PATH = "/aws-service-role/"
 
 # The AWS-validated snapshot the recordings are copied from, and the file that says which of
 # its tests were validated against AWS and when.
@@ -111,41 +119,6 @@ SUFFIX_UNKNOWN = "unknown"
 # Skipping wildcard patterns removed the cause. A genuine disagreement still belongs here.
 KNOWN_SOURCE_CONFLICTS: dict[str, tuple[str, str]] = {}
 
-# Services neither machine-readable source covers, taken from AWS's own documentation.
-# The URL is part of the entry on purpose: a name with nowhere to check it is how
-# guardduty sat in the tree for a year citing nothing but itself.
-DOCUMENTED = {
-    # "The AWSServiceRoleForAmazonGuardDuty service-linked role trusts the
-    # guardduty.amazonaws.com service to assume the role."
-    "guardduty.amazonaws.com": (
-        "AWSServiceRoleForAmazonGuardDuty",
-        "Amazon GuardDuty User Guide, Using service-linked roles: "
-        "https://docs.aws.amazon.com/guardduty/latest/ug/slr-permissions.html",
-    ),
-    # "AWS Cloud9 uses the service-linked role named AWSServiceRoleForAWSCloud9. This
-    # service-linked role trusts the service cloud9.amazonaws.com to assume the role."
-    # This one was in IamService's override map before the table existed, and dropping it
-    # regressed the name to the derived AWSServiceRoleForCloud9. The tests caught it; the
-    # entry carries the source the override map never did.
-    "cloud9.amazonaws.com": (
-        "AWSServiceRoleForAWSCloud9",
-        "AWS Cloud9 User Guide, Using service-linked roles: "
-        "https://docs.aws.amazon.com/cloud9/latest/user-guide/using-service-linked-roles.html",
-    ),
-    # Same guide, next section. The vendored policies hold this role only as a wildcard
-    # with no principal path, which is exactly the shape the extractor refuses to guess
-    # from, so the guide is what supplies the principal:
-    # "AWSServiceRoleForAmazonGuardDutyMalwareProtection service-linked role trusts the
-    # malware-protection.guardduty.amazonaws.com service to assume the role."
-    "malware-protection.guardduty.amazonaws.com": (
-        "AWSServiceRoleForAmazonGuardDutyMalwareProtection",
-        "Amazon GuardDuty User Guide, Service-linked role permissions for Malware "
-        "Protection for EC2: https://docs.aws.amazon.com/guardduty/latest/ug/"
-        "slr-permissions-malware-protection.html",
-    ),
-}
-
-
 def names_from_policy_documents(path: Path) -> dict[str, str]:
     """Principal to role name, from the vendored AWS managed policy documents."""
     raw = path.read_text()
@@ -162,6 +135,68 @@ def names_from_policy_documents(path: Path) -> dict[str, str]:
         role = match.group("role").rstrip("_")
         names.setdefault(principal, role)
     return names
+
+
+def load_docs(path: Path) -> dict:
+    """The vendored documentation, or nothing when there is no file."""
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def names_from_docs(docs: dict) -> tuple[dict[str, str], list[str]]:
+    """Principal to role name, from the vendored documentation, and anything worth saying.
+
+    A statement names a principal's role when it names one role trusted by one principal, or
+    the roles of a statement trusting principals "respectively", each by its own; Application
+    Auto Scaling's ARN reference names each principal's role by its ARN. A statement naming
+    one role trusted by several principals says nothing of which one owns the role: Oracle
+    Database@AWS's AWSServiceRoleForODB trusts odb.amazonaws.com and vpc-lattice.amazonaws.com,
+    whose own create mints AWSServiceRoleForVpcLattice. And a principal two documented roles
+    trust gets neither, as rds.amazonaws.com is trusted by AWSServiceRoleForRDS,
+    AWSServiceRoleForRDSBeta and AWSServiceRoleForRDSPreview, and a role documented for two
+    principals goes to neither.
+    """
+    claimed: dict[str, set[str]] = {}
+    for statements in docs.get("pages", {}).values():
+        for statement in statements:
+            roles, principals = statement["roles"], statement["principals"]
+            if statement.get("respectively") and len(roles) == len(principals):
+                pairs = list(zip(principals, roles))
+            elif len(roles) == 1 and len(principals) == 1:
+                pairs = [(principals[0], roles[0])]
+            else:
+                continue
+            for principal, role in pairs:
+                claimed.setdefault(principal, set()).add(role)
+    for row in docs.get("arnReference", {}).get("rows", []):
+        claimed.setdefault(row["principal"], set()).add(row["role"])
+    notes = [f"{principal}: the documentation names {', '.join(sorted(roles))}, so it names none of them."
+             for principal, roles in sorted(claimed.items()) if len(roles) > 1]
+    names = {principal: next(iter(roles)) for principal, roles in claimed.items() if len(roles) == 1}
+    owners: dict[str, list[str]] = {}
+    for principal, role in names.items():
+        owners.setdefault(role, []).append(principal)
+    for role, principals in sorted(owners.items()):
+        if len(principals) > 1:
+            notes.append(f"{role}: the documentation names it for {', '.join(sorted(principals))}, so it "
+                         f"names it for none of them.")
+            for principal in principals:
+                del names[principal]
+    return names, notes
+
+
+def policies_from_docs(docs: dict) -> dict[str, tuple[str, ...]]:
+    """Role name to the AWS managed policy its role starts with, from the vendored documentation:
+    the one policy of the service-role path the sections of the role's statements name, where a
+    statement names that role alone. A role whose sections name two policies has neither, since
+    a section can name another role's policy."""
+    named: dict[str, set[str]] = {}
+    for statements in docs.get("pages", {}).values():
+        for statement in statements:
+            if len(statement["roles"]) == 1:
+                named.setdefault(statement["roles"][0], set()).update(
+                    policy["policy"] for policy in statement["policies"])
+    return {role: (SERVICE_ROLE_PATH + next(iter(policies)),)
+            for role, policies in named.items() if len(policies) == 1}
 
 
 def rows_from_snapshot(path: Path) -> dict[str, tuple[str | None, str]]:
@@ -292,28 +327,36 @@ class Row:
 
 def build(policy_documents: Path, snapshot: Path | None,
           conflicts: dict[str, tuple[str, str]] | None = None,
-          documented: dict[str, tuple[str, str]] | None = None) -> tuple[list[Row], list[str]]:
+          docs: dict | None = None) -> tuple[list[Row], list[str], list[str]]:
     """The table, anything that needs a human, and anything worth saying out loud.
 
-    Both curated overlays are parameters rather than read off the module, so that a
-    caller working from a small fixture does not see every real conflict reported as
-    stale, or a seeded name appear in a table built from two synthetic sources.
+    The conflicts and the documentation are parameters rather than read off the module, so
+    that a caller working from a small fixture does not see every real conflict reported as
+    stale, or a documented name appear in a table built from two synthetic sources.
+
+    A name comes from the recording, else the policy documents, else the documentation: a
+    role ARN is data AWS's own policies act on, where a page is prose. The policies of a
+    recording row are the recorded ones, and of any other row the one the documentation names
+    for its role.
     """
     if conflicts is None:
         conflicts = KNOWN_SOURCE_CONFLICTS
-    if documented is None:
-        documented = DOCUMENTED
+    if docs is None:
+        docs = load_docs(DOCS)
     problems: list[str] = []
-    notes: list[str] = []
     vendored = names_from_policy_documents(policy_documents)
     recorded = rows_from_snapshot(snapshot) if snapshot else {}
     recorded_policies, policy_problems = policies_from_snapshot(snapshot) if snapshot else ({}, [])
     problems.extend(policy_problems)
+    documented, notes = names_from_docs(docs)
+    documented_policies = policies_from_docs(docs)
 
-    rows: list[Row] = []
+    # Each principal's candidate names, strongest first, with the policies that go with each.
+    candidates: dict[str, list[Row]] = {}
     for principal in sorted(set(vendored) | set(recorded) | set(documented)):
         recorded_name, suffix = recorded.get(principal, (None, SUFFIX_UNKNOWN))
         vendored_name = vendored.get(principal)
+        documented_name = documented.get(principal)
 
         if recorded_name and vendored_name and recorded_name != vendored_name:
             expected = conflicts.get(principal)
@@ -325,47 +368,70 @@ def build(policy_documents: Path, snapshot: Path | None,
                     f"pair to KNOWN_SOURCE_CONFLICTS so the next disagreement still fails."
                 )
 
+        # Suffix support stays on the recording's own row: a row another source names says
+        # `unknown`, as check() holds, even where a recording refused a suffix without
+        # naming the role.
+        found = []
         if recorded_name:
-            rows.append(Row(principal, recorded_name, suffix, "recording",
-                            recorded_policies.get(principal, ())))
-        elif vendored_name:
-            rows.append(Row(principal, vendored_name, suffix, "policy-documents"))
-        else:
-            rows.append(Row(principal, documented[principal][0], suffix, "docs"))
+            found.append(Row(principal, recorded_name, suffix, "recording",
+                             recorded_policies.get(principal, ())))
+        if vendored_name:
+            found.append(Row(principal, vendored_name, SUFFIX_UNKNOWN, "policy-documents",
+                             documented_policies.get(vendored_name, ())))
+        if documented_name:
+            found.append(Row(principal, documented_name, SUFFIX_UNKNOWN, "docs",
+                             documented_policies.get(documented_name, ())))
+        candidates[principal] = found
 
     # A role name is unique within an account, and createServiceLinkedRole refuses a name
-    # already taken, so two principals cannot share one. The policy documents hand out
-    # collisions anyway: they reference the parent's role under a child principal path, as
-    # with maintenance.elasticbeanstalk pointing at AWSServiceRoleForElasticBeanstalk. Taken
-    # at face value that makes the sibling's create fail as a duplicate, so the weaker row is
-    # dropped back to the derived fallback rather than asserting a name that would collide.
-    AUTHORITY = {"recording": 0, "docs": 1, "policy-documents": 2}
-    by_name: dict[str, list[Row]] = {}
+    # already taken, so two principals cannot share one. The sources hand out collisions
+    # anyway. A policy document references the parent's role under a child principal path, as
+    # with maintenance.elasticbeanstalk pointing at AWSServiceRoleForElasticBeanstalk, whose
+    # page names its own AWSServiceRoleForElasticBeanstalkMaintenance. A page says a role
+    # another principal owns trusts its service, as DocumentDB's says AWSServiceRoleForRDS
+    # trusts docdb.amazonaws.com. Taken at face value that makes the sibling's create fail as a
+    # duplicate, so the weaker claim gives way to the principal's next source, or to the
+    # derived fallback when it has none, rather than asserting a name that would collide.
+    AUTHORITY = {"recording": 0, "policy-documents": 1, "docs": 2}
+    chosen = {principal: 0 for principal in candidates}
+    while True:
+        by_name: dict[str, list[Row]] = {}
+        for principal, index in chosen.items():
+            row = candidates[principal][index]
+            by_name.setdefault(row.role, []).append(row)
+        collided = False
+        unsettled = []
+        for role, sharing in by_name.items():
+            if len(sharing) == 1:
+                continue
+            ranked = sorted(sharing, key=lambda row: AUTHORITY[row.source])
+            keep, rest = ranked[0], ranked[1:]
+            if AUTHORITY[rest[0].source] == AUTHORITY[keep.source]:
+                unsettled.append(
+                    f"{role} is claimed by {', '.join(row.principal for row in sharing)}, all on "
+                    f"{keep.source} evidence, and a role name cannot be shared, nor does any "
+                    f"stronger source say which principal owns it."
+                )
+                continue
+            for row in rest:
+                collided = True
+                following = candidates[row.principal][chosen[row.principal] + 1:]
+                fallback = (f"its {following[0].source} evidence's {following[0].role} applies"
+                            if following else "the derived fallback applies")
+                notes.append(f"{row.principal}: its {row.source} evidence names {role}, which "
+                             f"{keep.principal} owns on {keep.source} evidence, so {fallback}.")
+                if following:
+                    chosen[row.principal] += 1
+                else:
+                    del chosen[row.principal]
+        if not collided:
+            problems.extend(unsettled)
+            break
+    rows = [candidates[principal][index] for principal, index in sorted(chosen.items())]
     for row in rows:
-        by_name.setdefault(row.role, []).append(row)
-    dropped: set[str] = set()
-    for role, sharing in by_name.items():
-        if len(sharing) == 1:
-            continue
-        ranked = sorted(sharing, key=lambda row: AUTHORITY[row.source])
-        keep, rest = ranked[0], ranked[1:]
-        if AUTHORITY[rest[0].source] == AUTHORITY[keep.source]:
-            problems.append(
-                f"{role} is claimed by {', '.join(row.principal for row in sharing)}, all on "
-                f"{keep.source} evidence, and a role name cannot be shared. Settle which "
-                f"principal owns it and put the others in DOCUMENTED."
-            )
-            continue
-        for row in rest:
-            dropped.add(row.principal)
-            problems_note = (
-                f"{row.principal} dropped: its {row.source} evidence names {role}, which "
-                f"{keep.principal} already owns on {keep.source} evidence. The policy document "
-                f"references the parent's role under a child path, so the real name is unknown "
-                f"and the derived fallback applies. Add a DOCUMENTED entry to fix it properly."
-            )
-            notes.append(problems_note)
-    rows = [row for row in rows if row.principal not in dropped]
+        if documented.get(row.principal, row.role) != row.role:
+            notes.append(f"{row.principal}: the documentation names {documented[row.principal]}, the "
+                         f"{row.source} {row.role}, which is stronger.")
 
     for principal in conflicts:
         if principal not in {row.principal for row in rows}:
@@ -391,16 +457,16 @@ HEADER = """\
 #
 # Suffix support is only ever known from a recorded create: `unknown` means no recording
 # covers it, and CreateServiceLinkedRole keeps taking a suffix there rather than refusing
-# on an inference. The policies are the path and name of each policy the recorded
-# ListAttachedRolePolicies returned for the new role, separated by a space, so they too
-# come from recordings only: `-` means none was recorded. Source is the authority the row
-# rests on, weakest last:
+# on an inference. The policies are the path and name of each policy the new role starts
+# with, separated by a space: on a recording row those the recorded
+# ListAttachedRolePolicies returned, on any other the one AWS's page of the role names,
+# and `-` where neither gives one. Source is where the role name comes from, the first of
+# these that names the principal:
 #
 #   recording         an AWS-validated create response, and the only source for suffix
-#                     and policies
-#   policy-documents  a role ARN in vendored AWS managed policy documents, name only
-#   docs              AWS's own service-linked role page for that service, cited in
-#                     DOCUMENTED in the generator so the claim can be rechecked
+#   policy-documents  a role ARN in vendored AWS managed policy documents
+#   docs              AWS's service-linked role page stating the role's trust, copied
+#                     into tools/slr/docs.json by tools/slr/fetch_slr_docs.py
 #
 # {counts}
 # {recordings}
@@ -471,17 +537,18 @@ def parse_table(path: Path) -> list[Row]:
 
 
 def check(table: Path, policy_documents: Path,
-          documented: dict[str, tuple[str, str]] | None = None,
+          docs: dict | None = None,
           recordings: Path | None = None) -> list[str]:
     """What CI can verify offline: the table's own rules, and, given the vendored recordings,
-    that rebuilding the table from them and the policy documents gives it back row for row.
+    that rebuilding the table from them, the policy documents and the documentation gives it
+    back row for row.
 
-    `documented` is a parameter for the same reason it is on build(): a caller checking a
-    two-row fixture should not see every real DOCUMENTED entry reported missing from it. For
-    the same reason `recordings` is only read when given; main() always gives it.
+    `docs` is a parameter for the same reason it is on build(): a caller checking a two-row
+    fixture should not see every real documented principal reported missing from it. For the
+    same reason `recordings` is only read when given; main() always gives it.
     """
-    if documented is None:
-        documented = DOCUMENTED
+    if docs is None:
+        docs = load_docs(DOCS)
     if not table.exists():
         return [f"{table} is missing; run `make slr-table`."]
 
@@ -504,35 +571,34 @@ def check(table: Path, policy_documents: Path,
                 f"{row.principal}: suffix support is {row.suffix} on a {row.source} row, but only "
                 f"a recording can establish it."
             )
-        if row.source != "recording" and row.policies:
+
+    documented, _notes = names_from_docs(docs)
+    documented_policies = policies_from_docs(docs)
+    for row in rows:
+        expected_policies = documented_policies.get(row.role, ())
+        if row.source != "recording" and row.policies != expected_policies:
             problems.append(
-                f"{row.principal}: policies {' '.join(row.policies)} on a {row.source} row, but only "
-                f"a recording can establish them."
+                f"{row.principal}: policies {' '.join(row.policies) or NO_POLICIES} on a {row.source} row, "
+                f"where the documentation names {' '.join(expected_policies) or 'none'} for {row.role}; "
+                f"regenerate the table."
             )
 
     if sorted(seen) != [row.principal for row in rows]:
         problems.append("the table is not sorted by principal; regenerate it.")
 
-    # docs rows name a role from a page nothing here can fetch, but the expected value is in
-    # DOCUMENTED, so the table and the generator can at least be held to each other.
     for row in rows:
         if row.source != "docs":
             continue
-        documented_entry = documented.get(row.principal)
-        if documented_entry is None:
+        current = documented.get(row.principal)
+        if current is None:
             problems.append(
-                f"{row.principal} is a docs row but has no DOCUMENTED entry, so nothing records "
-                f"where {row.role} came from; add one or regenerate the table."
+                f"{row.principal} is a docs row but the vendored documentation no longer names its "
+                f"role; regenerate the table."
             )
-        elif documented_entry[0] != row.role:
+        elif current != row.role:
             problems.append(
-                f"{row.principal}: the table says {row.role}, DOCUMENTED says {documented_entry[0]}; "
-                f"regenerate the table."
-            )
-    for principal, (role, _source) in documented.items():
-        if principal not in seen:
-            problems.append(
-                f"{principal} is in DOCUMENTED ({role}) but not in the table; regenerate it."
+                f"{row.principal}: the table says {row.role}, the vendored documentation says "
+                f"{current}; regenerate the table."
             )
 
     # The half that can be re-derived offline.
@@ -571,8 +637,7 @@ def check(table: Path, policy_documents: Path,
         problems.append(f"{recordings} is missing, so the recording rows have nothing to rest on; "
                         f"run `make slr-fetch`.")
     elif recordings is not None:
-        expected_rows, build_problems, _notes = build(policy_documents, recordings,
-                                                      documented=documented)
+        expected_rows, build_problems, _notes = build(policy_documents, recordings, docs=docs)
         problems.extend(build_problems)
         expected = {row.principal: row.as_tsv() for row in expected_rows}
         actual = {row.principal: row.as_tsv() for row in rows}
@@ -580,7 +645,7 @@ def check(table: Path, policy_documents: Path,
             if expected.get(principal) != actual.get(principal):
                 problems.append(
                     f"{principal}: the table has {actual.get(principal) or 'no row'!r}, "
-                    f"{recordings.name} and the policy documents give "
+                    f"{recordings.name}, the policy documents and the documentation give "
                     f"{expected.get(principal) or 'no row'!r}; regenerate the table."
                 )
         vendored_digest = recordings_digest(recordings)
@@ -591,18 +656,19 @@ def check(table: Path, policy_documents: Path,
             )
 
     owners = {row.role: row.principal for row in rows}
-    for principal, role in vendored.items():
-        if principal in seen:
-            continue
-        if owners.get(role) not in (None, principal):
-            # Dropped by build()'s collision guard: the policy document points this principal
-            # at a role another one owns, so it falls back to the derived name rather than
-            # claiming a name that would make the sibling's create fail as a duplicate.
-            continue
-        problems.append(
-            f"{principal} is in the vendored policy documents ({role}) but not in the table; "
-            f"regenerate it so the new service is covered."
-        )
+    for source, names in (("policy documents", vendored), ("documentation", documented)):
+        for principal, role in names.items():
+            if principal in seen:
+                continue
+            if owners.get(role) not in (None, principal):
+                # Dropped by build()'s collision guard: the source points this principal at a
+                # role another one owns, so it falls back to the derived name rather than
+                # claiming a name that would make the sibling's create fail as a duplicate.
+                continue
+            problems.append(
+                f"{principal} is in the vendored {source} ({role}) but not in the table; "
+                f"regenerate it so the new service is covered."
+            )
     return problems
 
 
@@ -648,9 +714,9 @@ def shown(path: Path) -> Path:
     return path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path
 
 
-def refresh(table: Path, policy_documents: Path, recordings: Path) -> int:
-    """Rebuild the table from the vendored recordings and policy documents."""
-    rows, problems, notes = build(policy_documents, recordings)
+def refresh(table: Path, policy_documents: Path, recordings: Path, docs: Path = DOCS) -> int:
+    """Rebuild the table from the vendored recordings, policy documents and documentation."""
+    rows, problems, notes = build(policy_documents, recordings, docs=load_docs(docs))
     for note in notes:
         print(f"note: {note}", file=sys.stderr)
     if problems:
@@ -663,7 +729,7 @@ def refresh(table: Path, policy_documents: Path, recordings: Path) -> int:
         print(f"recordings: {current} (the table recorded none before this)")
     elif previous == current:
         print(f"recordings: {current} (unchanged, so any difference came from the "
-              f"vendored policy documents)")
+              f"vendored policy documents or documentation)")
     else:
         print(f"recordings: {previous} -> {current} (the snapshot moved; the recording rows "
               f"may have changed with it)")
@@ -679,12 +745,16 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--check", action="store_true",
                       help="exit 1 when the table drifted from the vendored data (CI gate)")
     mode.add_argument("--refresh", action="store_true",
-                      help="regenerate the table from the vendored recordings and policy documents")
+                      help="regenerate the table from the vendored recordings, policy documents and "
+                           "documentation")
     mode.add_argument("--fetch", action="store_true",
                       help="copy the snapshot's service-role tests into the vendored recordings, "
                            "then regenerate the table")
     mode.add_argument("--verify", action="store_true",
                       help="exit 1 when the vendored recordings no longer match the snapshot")
+    mode.add_argument("--adopt-docs", type=Path, metavar="FETCHED",
+                      help="regenerate the table from a fetched documentation file, then make it the "
+                           "vendored one")
     mode.add_argument("--audit", action="store_true", help="print the table (the default)")
     parser.add_argument("--snapshot", type=Path, default=None,
                         help="a local copy of the snapshot, instead of fetching it")
@@ -694,6 +764,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--policy-documents", type=Path, default=POLICY_DOCUMENTS,
                         help=argparse.SUPPRESS)
     parser.add_argument("--recordings", type=Path, default=RECORDINGS, help=argparse.SUPPRESS)
+    parser.add_argument("--docs", type=Path, default=DOCS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     snapshot = args.snapshot or SNAPSHOT_URL
     validation = args.validation or VALIDATION_URL
@@ -706,12 +777,23 @@ def main(argv: list[str] | None = None) -> int:
         # new one, so a fetch the table cannot be built from leaves both files as they were.
         staged = args.recordings.with_name(args.recordings.name + ".fetched")
         write_recordings(staged, recordings)
-        status = refresh(args.table, args.policy_documents, staged)
+        status = refresh(args.table, args.policy_documents, staged, args.docs)
         if status != 0:
             staged.unlink()
             return status
         staged.replace(args.recordings)
         print(f"wrote {shown(args.recordings)} with {len(recordings) - 1} recorded tests")
+        return 0
+
+    if args.adopt_docs is not None:
+        # The documentation fetch stages its file the same way: the vendored one is replaced only
+        # once the table builds from the new one, and a file the table cannot be built from goes.
+        status = refresh(args.table, args.policy_documents, args.recordings, args.adopt_docs)
+        if status != 0:
+            args.adopt_docs.unlink()
+            return status
+        args.adopt_docs.replace(args.docs)
+        print(f"wrote {shown(args.docs)}")
         return 0
 
     if args.verify:
@@ -729,10 +811,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.refresh:
-        return refresh(args.table, args.policy_documents, args.recordings)
+        return refresh(args.table, args.policy_documents, args.recordings, args.docs)
 
     if args.check:
-        problems = check(args.table, args.policy_documents, recordings=args.recordings)
+        problems = check(args.table, args.policy_documents, docs=load_docs(args.docs),
+                         recordings=args.recordings)
         if problems:
             print("\n".join(f"error: {problem}" for problem in problems), file=sys.stderr)
             return 1

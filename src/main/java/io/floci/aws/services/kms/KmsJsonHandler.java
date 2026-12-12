@@ -56,8 +56,7 @@ public class KmsJsonHandler {
             validateKeyIdMember(request, member);
         }
         for (String member : KmsRequestShapes.aliasRefused(action)) {
-            String keyId = JsonNodes.asText(request.path(member), "");
-            if (keyId.startsWith("alias/") || keyId.contains(":alias/")) {
+            if (KmsService.aliasName(JsonNodes.asText(request.path(member), "")).isPresent()) {
                 throw new AwsException("InvalidArnException", "Key Aliases are not supported for this operation.", 400);
             }
         }
@@ -244,16 +243,24 @@ public class KmsJsonHandler {
      * rather than coerced. A Limit above an action's documented page size is clamped by the service.
      */
     private static Integer limit(JsonNode request) {
-        JsonNode limit = request.path("Limit");
-        if (limit.isMissingNode() || limit.isNull()) {
+        Integer limit = integer(request, "Limit");
+        if (limit != null) {
+            validateRange("limit", limit, 1, 1000);
+        }
+        return limit;
+    }
+
+    /** The integer {@code member} gives, null when it is absent; refused rather than coerced when it is no integer. */
+    private static Integer integer(JsonNode request, String member) {
+        JsonNode value = request.path(member);
+        if (value.isMissingNode() || value.isNull()) {
             return null;
         }
-        if (!limit.isIntegralNumber() || !JsonNodes.canConvertToInt(limit)) {
+        if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
             throw new AwsException("SerializationException",
-                    (limit.isNumber() ? "NUMBER_VALUE" : "STRING_VALUE") + " can not be converted to an Integer", 400);
+                    (value.isNumber() ? "NUMBER_VALUE" : "STRING_VALUE") + " can not be converted to an Integer", 400);
         }
-        validateRange("limit", JsonNodes.intValue(limit), 1, 1000);
-        return JsonNodes.intValue(limit);
+        return JsonNodes.intValue(value);
     }
 
     private static void putTruncation(ObjectNode response, KmsService.Page<?> page) {
@@ -647,7 +654,7 @@ public class KmsJsonHandler {
 
     private Response handleScheduleKeyDeletion(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
-        int days = JsonNodes.asInt(request.path("PendingWindowInDays"), 30);
+        int days = pendingWindowInDays(request);
         service.scheduleKeyDeletion(keyId, days, region);
 
         KmsKey key = service.describeKey(keyId, region);
@@ -657,6 +664,26 @@ public class KmsJsonHandler {
         response.put("KeyState", key.getKeyState());
         response.put("PendingWindowInDays", days);
         return Response.ok(response).build();
+    }
+
+    /**
+     * The waiting period a ScheduleKeyDeletion asks for: an integer in the range the model gives, refused as
+     * {@code Limit} is when it is not one, of the days the API reference says KMS takes within it, and the days it
+     * says KMS reads when the request gives none.
+     */
+    private static int pendingWindowInDays(JsonNode request) {
+        KmsRequestShapes.Window window = KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays");
+        Integer days = integer(request, "PendingWindowInDays");
+        if (days == null) {
+            return Math.toIntExact(window.defaultValue());
+        }
+        KmsRequestShapes.Range range = KmsRequestShapes.range("ScheduleKeyDeletion", "PendingWindowInDays");
+        validateRange("pendingWindowInDays", days, range.min(), range.max());
+        if (days < window.min() || window.max() < days) {
+            throw new AwsException("ValidationException",
+                    "PendingWindowInDays must be between " + window.min() + " and " + window.max(), 400);
+        }
+        return days;
     }
 
     private Response handleCancelKeyDeletion(JsonNode request, String region) {
@@ -699,11 +726,40 @@ public class KmsJsonHandler {
     }
 
     private Response handleGetKeyPolicy(JsonNode request, String region) {
-        Map<String, Object> result = service.getKeyPolicy(JsonNodes.asText(request.path("KeyId")), region);
+        String policyName = policyName("GetKeyPolicy", request);
+        Map<String, Object> result = service.getKeyPolicy(JsonNodes.asText(request.path("KeyId")), policyName, region);
         return Response.ok(objectMapper.valueToTree(result)).build();
     }
 
+    /**
+     * The key policy a request names, the one the model documents as the default when it names none. A name the model
+     * gives no such policy is refused as AWS refuses it on PutKeyPolicy, and one the operation cannot set as its API
+     * reference says.
+     */
+    private static String policyName(String action, JsonNode request) {
+        KmsRequestShapes.PolicyNames names = KmsRequestShapes.policyNames(action);
+        JsonNode given = request.path(names.member());
+        if (given.isMissingNode() || given.isNull()) {
+            return names.defaultName();
+        }
+        if (!given.isString()) {
+            // PolicyNameType is a string; any other JSON value is refused rather than coerced.
+            throw new AwsException("SerializationException", jsonToken(given) + " can not be converted to a String",
+                    400);
+        }
+        String name = given.stringValue(null);
+        if (!names.valid().contains(name)) {
+            throw new AwsException("ValidationException", "Invalid policy name", 400);
+        }
+        if (!names.settable().contains(name)) {
+            throw new AwsException("ValidationException",
+                    "The " + name + " policy can only be managed by the RAM service.", 400);
+        }
+        return name;
+    }
+
     private Response handlePutKeyPolicy(JsonNode request, String region) {
+        policyName("PutKeyPolicy", request);
         service.putKeyPolicy(
                 JsonNodes.asText(request.path("KeyId")),
                 JsonNodes.asText(request.path("Policy")),
@@ -894,7 +950,7 @@ public class KmsJsonHandler {
         return JsonNodes.asInt(numberOfBytes, 0);
     }
 
-    private static void validateRange(String member, int value, int min, int max) {
+    private static void validateRange(String member, long value, long min, long max) {
         if (value < min) {
             throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
                     + member + "' failed to satisfy constraint: Member must have value greater than or equal to " + min);

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.MapRun;
@@ -60,7 +61,8 @@ class StepFunctionsListExecutionsServiceTest {
                 .doReturn(AccountAwareStorageBackend.<StateMachineAlias>inMemory(ACCOUNT))
                 .when(factory).create(anyString(), anyString(), any());
         service = new StepFunctionsService(factory, new RegionResolver("us-east-1", ACCOUNT), null,
-                JacksonConfig.jsonMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), clock);
+                JacksonConfig.jsonMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class),
+                mock(KmsService.class), clock);
 
         put("new", 3.0, "SUCCEEDED");
         put("running", 2.0, "RUNNING");
@@ -222,7 +224,8 @@ class StepFunctionsListExecutionsServiceTest {
         when(changing.getStartDate()).thenReturn(4.0);
         executionStore.put(ARN + ":changing", changing);
 
-        StepFunctionsJsonHandler handler = new StepFunctionsJsonHandler(service, JacksonConfig.jsonMapper(), Clock.systemUTC());
+        StepFunctionsJsonHandler handler = new StepFunctionsJsonHandler(service, JacksonConfig.jsonMapper(),
+                Clock.systemUTC(), mock(StepFunctionsKeyAuthorizer.class));
         ObjectNode request = JacksonConfig.jsonMapper().createObjectNode()
                 .put("stateMachineArn", ARN)
                 .put("statusFilter", "RUNNING");

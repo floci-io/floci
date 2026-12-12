@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EventRuleQueue;
@@ -15,6 +16,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.StackStatus;
+import software.amazon.awssdk.services.cloudformation.model.StackSummary;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -125,8 +130,6 @@ class CloudFormationStackStatusEventsIntegrationTest {
             executeChangeSet(root, "update", "b");
             CfnStackWaits.awaitStatus(root, "UPDATE_COMPLETE");
 
-            // A delete that lands before the update's execution has ended waits for it, so the stack can still show
-            // UPDATE_COMPLETE: the wait is for the delete's own DELETE_COMPLETE event.
             CfnRequests.cfn("DeleteStack", root).formParam("ClientRequestToken", "c")
                     .when().post("/").then().statusCode(200);
 
@@ -158,17 +161,25 @@ class CloudFormationStackStatusEventsIntegrationTest {
     @Test
     void aDeleteLandingMidCreateCarriesItsOwnToken() throws Exception {
         String stack = uniqueName("mid-create");
-        try (EventRuleQueue queue = EventRuleQueue.route("us-east-1", stack, ALL_STATUS_CHANGES)) {
+        try (EventRuleQueue queue = EventRuleQueue.route("us-east-1", stack, ALL_STATUS_CHANGES);
+             CloudFormationClient client = AwsTestClients.create(
+                     CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
             String stackId = createChangeSet(stack, "CREATE", "create", heldTemplate());
             executeChangeSet(stack, "create", "create-token");
             assertTrue(heldCreate.awaitRequest(10, TimeUnit.SECONDS), "the custom resource was never created");
 
             CfnRequests.cfn("DeleteStack", stack).formParam("ClientRequestToken", "delete-token")
                     .when().post("/").then().statusCode(200);
+            assertEquals(StackStatus.DELETE_IN_PROGRESS,
+                    client.describeStacks(r -> r.stackName(stackId)).stacks().getFirst().stackStatus());
+            List<StackSummary> deleting = client.listStacks(r -> r.stackStatusFilters(StackStatus.DELETE_IN_PROGRESS))
+                    .stackSummaries();
+            assertTrue(deleting.stream().anyMatch(summary -> stackId.equals(summary.stackId())
+                    && summary.stackStatus() == StackStatus.DELETE_IN_PROGRESS), () -> "Deleting stacks: " + deleting);
+            assertFalse(client.listStacks(r -> r.stackStatusFilters(StackStatus.CREATE_IN_PROGRESS))
+                    .stackSummaries().stream().anyMatch(summary -> stackId.equals(summary.stackId())));
             heldCreate.release();
 
-            // The delete starts once the create ends, so the stack shows CREATE_COMPLETE in between: the wait is for
-            // the delete's own DELETE_COMPLETE event, not a status a poll could catch at CREATE_COMPLETE.
             List<JsonNode> events = naming(awaitEvents(queue, stackId, "DELETE_COMPLETE"), stackId);
             Map<String, Set<String>> tokens = tokensByStatus(events);
             assertEquals(Set.of("create-token"), tokens.get("CREATE_IN_PROGRESS"));

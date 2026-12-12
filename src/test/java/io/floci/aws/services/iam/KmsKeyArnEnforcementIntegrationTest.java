@@ -112,6 +112,29 @@ class KmsKeyArnEnforcementIntegrationTest {
                 .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
     }
 
+    /**
+     * A key ARN with more path before the key's id names no key, so it cannot reach the denied key: KMS once read
+     * {@code key/x/<id>} as the key {@code <id>} while the policy check, reading the ARN as written, found no key and
+     * let the request through.
+     */
+    @Test
+    void aKeyArnWithMorePathDoesNotReachAKeyItsDenyCovers() {
+        String deniedArn = createKey();
+        String pathedArn = deniedArn.replace(":key/", ":key/x/");
+        Session session = assumeRoleWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["kms:Encrypt","kms:DescribeKey"],"Resource":"%s*"},
+                  {"Effect":"Deny","Action":["kms:Encrypt","kms:DescribeKey"],"Resource":"%s"}]}"""
+                .formatted(KEY_ARN_PREFIX, deniedArn));
+
+        keyCall(session, "Encrypt", encryptBody(deniedArn))
+                .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        keyCall(session, "Encrypt", encryptBody(pathedArn))
+                .then().statusCode(400).body("__type", equalTo("NotFoundException"));
+        keyCall(session, "DescribeKey", "{\"KeyId\": \"" + pathedArn + "\"}")
+                .then().statusCode(400).body("__type", equalTo("NotFoundException"));
+    }
+
     @Test
     void aKeyNamedByAnAliasIsAuthorizedAgainstTheKeyItPointsAt() {
         String keyArn = createKey();

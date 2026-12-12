@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Address;
+import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
@@ -39,7 +40,7 @@ import java.util.stream.Stream;
 
 /**
  * CloudFormation provisioning for the EC2 networking types: {@code AWS::EC2::Subnet},
- * {@code InternetGateway}, {@code RouteTable}, {@code Route}, {@code NatGateway}, {@code EIP}, {@code PrefixList} and
+ * {@code InternetGateway}, {@code EgressOnlyInternetGateway}, {@code RouteTable}, {@code Route}, {@code NatGateway}, {@code EIP}, {@code PrefixList} and
  * {@code SubnetRouteTableAssociation}. Extracted from the former CloudFormation monolith as
  * part of the per-service decomposition. The physical id is the EC2 id the service assigns, except
  * for a Route, whose id is the registry primary identifier {@code <RouteTableId>|<destination>} (what
@@ -60,6 +61,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String SUBNET = "AWS::EC2::Subnet";
     private static final String INTERNET_GATEWAY = "AWS::EC2::InternetGateway";
+    private static final String EGRESS_ONLY_INTERNET_GATEWAY = "AWS::EC2::EgressOnlyInternetGateway";
     private static final String ROUTE_TABLE = "AWS::EC2::RouteTable";
     private static final String ROUTE = "AWS::EC2::Route";
     private static final String NAT_GATEWAY = "AWS::EC2::NatGateway";
@@ -86,8 +88,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public Set<String> resourceTypes() {
-        return Set.of(SUBNET, INTERNET_GATEWAY, ROUTE_TABLE, ROUTE, NAT_GATEWAY, EIP, PREFIX_LIST,
-                SUBNET_ROUTE_TABLE_ASSOCIATION);
+        return Set.of(SUBNET, INTERNET_GATEWAY, EGRESS_ONLY_INTERNET_GATEWAY, ROUTE_TABLE, ROUTE, NAT_GATEWAY, EIP,
+                PREFIX_LIST, SUBNET_ROUTE_TABLE_ASSOCIATION);
     }
 
     @Override
@@ -101,6 +103,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         switch (r.getResourceType()) {
             case SUBNET -> provisionSubnet(r, props, ctx);
             case INTERNET_GATEWAY -> provisionInternetGateway(r, props, ctx);
+            case EGRESS_ONLY_INTERNET_GATEWAY -> provisionEgressOnlyInternetGateway(r, props, ctx);
             case ROUTE_TABLE -> provisionRouteTable(r, props, ctx);
             case ROUTE -> provisionRoute(r, props, ctx);
             case NAT_GATEWAY -> provisionNatGateway(r, props, ctx);
@@ -275,6 +278,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                     () -> ec2Service.deleteSubnet(region, physicalId), "InvalidSubnetID.NotFound");
             case INTERNET_GATEWAY -> CfnDeletes.safeDelete("internet gateway", physicalId,
                     () -> ec2Service.deleteInternetGateway(region, physicalId), "InvalidInternetGatewayID.NotFound");
+            case EGRESS_ONLY_INTERNET_GATEWAY -> CfnDeletes.safeDelete("egress-only internet gateway", physicalId,
+                    () -> ec2Service.deleteEgressOnlyInternetGateway(region, physicalId), "InvalidGatewayID.NotFound");
             case ROUTE_TABLE -> CfnDeletes.safeDelete("route table", physicalId,
                     () -> ec2Service.deleteRouteTable(region, physicalId), "InvalidRouteTableID.NotFound");
             case ROUTE -> deleteRoute(physicalId, region);
@@ -369,6 +374,12 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     private InternetGateway findInternetGateway(String igwId, String region) {
         return tolerateNotFound(() -> ec2Service.describeInternetGateways(region, List.of(igwId), Map.of()).stream()
                 .findFirst().orElse(null), "InvalidInternetGatewayID.NotFound", igwId);
+    }
+
+    /** EC2 answers an unknown egress-only gateway id with an empty set, not an error. */
+    private EgressOnlyInternetGateway findEgressOnlyInternetGateway(String eigwId, String region) {
+        return ec2Service.describeEgressOnlyInternetGateways(region, List.of(eigwId), Map.of()).stream()
+                .findFirst().orElse(null);
     }
 
     private RouteTable findRouteTable(String routeTableId, String region) {
@@ -555,6 +566,25 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         CfnRollback.guarded(r, ctx, existing == null,
                 () -> ec2Service.deleteInternetGateway(ctx.region(), igw.getInternetGatewayId()), () -> undoInPlace(r),
                 () -> applyTags(r, existing != null, igw.getInternetGatewayId(), existing != null ? existing.getTags() : List.of(), props, ctx));
+    }
+
+    private void provisionEgressOnlyInternetGateway(StackResource r, JsonNode props, ProvisionContext ctx) {
+        String vpcId = ctx.resolveOptional(props, "VpcId");
+        require(EGRESS_ONLY_INTERNET_GATEWAY, "VpcId", vpcId);
+        // VpcId is createOnly, and the gateway is created attached: one in the same VPC is kept, one in another
+        // VPC is replaced.
+        EgressOnlyInternetGateway existing = ctx.isUpdate()
+                ? findEgressOnlyInternetGateway(ctx.priorPhysicalId(), ctx.region()) : null;
+        boolean reuse = existing != null && existing.getAttachments().stream()
+                .anyMatch(attachment -> vpcId.equals(attachment.getVpcId()));
+        EgressOnlyInternetGateway eigw = reuse ? existing
+                : ec2Service.createEgressOnlyInternetGateway(ctx.region(), vpcId, null, List.of());
+        String eigwId = eigw.getEgressOnlyInternetGatewayId();
+        r.setPhysicalId(eigwId);
+        r.getAttributes().put("Id", eigwId);
+        CfnRollback.guarded(r, ctx, !reuse, () -> ec2Service.deleteEgressOnlyInternetGateway(ctx.region(), eigwId),
+                () -> undoInPlace(r),
+                () -> applyTags(r, reuse, eigwId, reuse ? existing.getTags() : List.of(), props, ctx));
     }
 
     private void provisionRouteTable(StackResource r, JsonNode props, ProvisionContext ctx) {

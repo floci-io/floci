@@ -1001,7 +1001,7 @@ exits more than 3 times within 10 minutes is left stopped, with an error in Floc
 
 #### Clusters survive a restart
 
-With a persistent [storage mode](../configuration/storage.md) (the default), clusters recorded in
+With a [storage mode](../configuration/storage.md) other than the default `memory`, clusters recorded in
 `eks-clusters.json` are **re-latched to their k3s containers when Floci starts**:
 
 - A surviving container (for example after a Docker Desktop / daemon reboot) is adopted and

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService.TaskResult;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -47,7 +48,7 @@ class AslExecutorTokenTimeoutTest {
     private final RegionResolver resolver = mock(RegionResolver.class);
     private final StepFunctionsService service = new StepFunctionsService(mock(StorageFactory.class),
             resolver, mock(AslExecutor.class), mapper, mock(SfnMockLoader.class),
-            mock(StepFunctionsEventPublisher.class));
+            mock(StepFunctionsEventPublisher.class), mock(KmsService.class));
 
     @BeforeEach
     void defaultRegion() {

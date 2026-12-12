@@ -3,6 +3,10 @@ package io.floci.aws.services.iam;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -294,6 +298,56 @@ class IamAuthorizedActionsTest {
         // "If you use SSE-KMS and enable an S3 Bucket Key, the bucket ARN is used as the encryption context."
         assertEquals("bucket", decrypt.context().arn(true));
         assertEquals("object", decrypt.context().arn(false));
+    }
+
+    /**
+     * The Step Functions guide's two tables: what each operation needs on a state machine's key and an activity's, in
+     * their order, with the encryption context the page gives each and the option that needs no KMS permission.
+     */
+    @Test
+    void aStepFunctionsOperationNeedsTheKeyActionsOfTheGuidesTables() {
+        List<IamAuthorizedActions.Forwarded> create = IamAuthorizedActions.forwarded("states:CreateStateMachine");
+        assertEquals(List.of("kms:DescribeKey", "kms:GenerateDataKey"),
+                create.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        assertNull(create.get(0).context());
+        assertEquals(new IamAuthorizedActions.ForwardedContext("EncryptionContext", "aws:states:stateMachineArn",
+                "resource", null, false), create.get(1).context());
+        assertEquals("aws:states:activityArn",
+                IamAuthorizedActions.forwarded("states:GetActivityTask").get(0).context().key());
+        assertEquals(List.of(), IamAuthorizedActions.forwarded("states:DeleteStateMachine"));
+
+        IamAuthorizedActions.Forwarded describe = IamAuthorizedActions.forwarded("states:DescribeExecution").get(0);
+        assertFalse(describe.madeFor(includedData("METADATA_ONLY")));
+        assertTrue(describe.madeFor(includedData("ALL_DATA")));
+        assertTrue(describe.madeFor(JsonNodeFactory.instance.objectNode()));
+        assertTrue(IamAuthorizedActions.forwarded("states:GetExecutionHistory").get(0)
+                .madeFor(includedData("METADATA_ONLY")));
+    }
+
+    private static JsonNode includedData(String value) {
+        return JsonNodeFactory.instance.objectNode().put("includedData", value);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"unless\": {\"member\": \"includedData\"}", "\"unless\": {\"value\": \"METADATA_ONLY\"}",
+            "\"unless\": \"METADATA_ONLY\"",
+            "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"arn\": \"object\"}",
+            "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"arn\": \"resource\", "
+                    + "\"bucketKeyArn\": \"bucket\"}"
+    })
+    void aForwardedRequestWithHalfAnOptionOrContextIsRefused(String part) {
+        InputStream file = json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"states": {"DescribeExecution": [{"action": "kms:Decrypt", "type": "key",
+                   "viaService": "kms:ViaService", "endpoint": "states", %s}]}}}
+                """.formatted(part));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.parse(file));
+
+        assertTrue(refused.getMessage().contains("forwarded request"), refused.getMessage());
     }
 
     @Test

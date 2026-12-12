@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -37,7 +38,7 @@ class StepFunctionsCallbackTokenTest {
     private final RegionResolver resolver = mock(RegionResolver.class);
     private final StepFunctionsService service = new StepFunctionsService(mock(StorageFactory.class),
             resolver, mock(AslExecutor.class), JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
-            mock(StepFunctionsEventPublisher.class));
+            mock(StepFunctionsEventPublisher.class), mock(KmsService.class));
 
     @BeforeEach
     void defaultRegion() {
@@ -215,7 +216,7 @@ class StepFunctionsCallbackTokenTest {
         ObjectMapper mapper = mock(ObjectMapper.class);
         StepFunctionsService callbacks = new StepFunctionsService(mock(StorageFactory.class),
                 resolver, mock(AslExecutor.class), mapper, mock(SfnMockLoader.class),
-                mock(StepFunctionsEventPublisher.class));
+                mock(StepFunctionsEventPublisher.class), mock(KmsService.class));
         CountDownLatch parsing = new CountDownLatch(1);
         CountDownLatch finishParsing = new CountDownLatch(1);
         when(mapper.readTree("{}")).thenAnswer(invocation -> {

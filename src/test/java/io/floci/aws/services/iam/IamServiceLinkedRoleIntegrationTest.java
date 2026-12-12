@@ -301,10 +301,10 @@ class IamServiceLinkedRoleIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            // No recording covers this dimension, so it keeps the derived name. The point of
-            // the case is that the two principals stay distinct, which holds either way.
+            // Application Auto Scaling's ARN reference names this dimension's role, so the
+            // two principals stay distinct.
             .body("CreateServiceLinkedRoleResponse.CreateServiceLinkedRoleResult.Role.RoleName",
-                    equalTo("AWSServiceRoleForRdsApplicationAutoscaling"));
+                    equalTo("AWSServiceRoleForApplicationAutoScaling_RDSCluster"));
     }
 
     /**

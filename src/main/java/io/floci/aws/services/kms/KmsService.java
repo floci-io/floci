@@ -888,10 +888,22 @@ public class KmsService implements ResourceProvider {
     }
 
     public Map<String, Object> getKeyPolicy(String keyId, String region) {
+        return getKeyPolicy(keyId, KmsRequestShapes.policyNames("GetKeyPolicy").defaultName(), region);
+    }
+
+    /**
+     * The key policy {@code policyName} names on the key. A key holds the one policy a request giving no name reads,
+     * the default; Floci shares no key through RAM, so no key has the other policy the model names, and asking for it
+     * is answered as the developer guide says GetKeyPolicy answers a key with no such policy.
+     */
+    public Map<String, Object> getKeyPolicy(String keyId, String policyName, String region) {
         KmsKey key = resolveKey(keyId, region);
+        if (!KmsRequestShapes.policyNames("GetKeyPolicy").defaultName().equals(policyName)) {
+            throw new AwsException("NotFoundException", "No such policy exists", 400);
+        }
         Map<String, Object> result = new HashMap<>();
         result.put("Policy", key.getPolicy());
-        result.put("PolicyName", "default");
+        result.put("PolicyName", policyName);
         return result;
     }
 
@@ -1569,10 +1581,23 @@ public class KmsService implements ResourceProvider {
         return byDescription;
     }
 
-    private static boolean referencesReservedAlias(String keyIdOrArn) {
-        return keyIdOrArn != null
-                && (keyIdOrArn.startsWith(AwsManagedKeys.RESERVED_ALIAS_PREFIX)
-                        || keyIdOrArn.contains(":" + AwsManagedKeys.RESERVED_ALIAS_PREFIX));
+    /**
+     * The alias {@code keyIdOrArn} names: an alias name, or the name in a KMS ARN whose resource is an alias, which
+     * follows the ARN's fifth ':' and may itself contain ':'. Empty for anything else, a key id, a key ARN, another
+     * service's ARN, or an id that only carries ":alias/", each of which KMS reads as a key it finds or does not.
+     */
+    static Optional<String> aliasName(String keyIdOrArn) {
+        if (keyIdOrArn == null) {
+            return Optional.empty();
+        }
+        if (keyIdOrArn.startsWith("alias/")) {
+            return Optional.of(keyIdOrArn);
+        }
+        if (AwsArnUtils.isArnFor(keyIdOrArn, "kms")) {
+            String resource = AwsArnUtils.parse(keyIdOrArn).resource();
+            return resource.startsWith("alias/") ? Optional.of(resource) : Optional.empty();
+        }
+        return Optional.empty();
     }
 
     /**
@@ -2518,6 +2543,9 @@ public class KmsService implements ResourceProvider {
             id = target.get();
         } else if (id.startsWith("key/")) {
             id = id.substring("key/".length());
+        } else if (AwsArnUtils.isArnFor(keyIdOrArn, "kms")) {
+            // A KMS ARN of neither an alias nor a key names no key, as the operation reads it.
+            return Optional.empty();
         }
         return ofAccount(keyStore, account, inRegion + "::" + id).map(KmsKey::getArn).filter(arn -> !arn.isBlank());
     }
@@ -2727,11 +2755,12 @@ public class KmsService implements ResourceProvider {
 
     /**
      * The stored key id a request's identifier names, resolving an alias name or an alias ARN to
-     * the key it points at and a key ARN to its trailing id, and refusing an ARN from another
-     * region as the crypto paths refuse it.
+     * the key it points at and a key ARN to the id after its {@code key/}, and refusing an ARN from
+     * another region as the crypto paths refuse it.
      */
     private String resolveStoredKeyId(String keyIdOrArn, String region) {
-        if (referencesReservedAlias(keyIdOrArn)) {
+        Optional<String> aliasName = aliasName(keyIdOrArn);
+        if (aliasName.filter(AwsManagedKeys::isReservedAlias).isPresent()) {
             ensureAwsManagedKeys(region);
         }
         if (AwsArnUtils.isArnFor(keyIdOrArn, "kms")) {
@@ -2747,28 +2776,23 @@ public class KmsService implements ResourceProvider {
                         : "Key '" + keyIdOrArn + "' does not exist", 400);
             }
         }
-        String id = keyIdOrArn;
-        // Alias arn
-        if (id.contains(":alias/")) {
-            // A KMS alias ARN's name follows its fifth ':' and may itself contain ':'. Anything
-            // else carrying ":alias/" keeps the old reading and finds no alias of that name.
-            String aliasName = AwsArnUtils.isArnFor(id, "kms") ? AwsArnUtils.parse(id).resource()
-                    : id.substring(id.lastIndexOf(":") + 1);
-            String aliasKey = region + "::" + aliasName;
-            id = aliasStore.get(aliasKey)
+        if (aliasName.isPresent()) {
+            String name = aliasName.get();
+            return aliasStore.get(region + "::" + name)
                     .map(KmsAlias::getTargetKeyId)
-                    .orElseThrow(() -> aliasNotFound(aliasName, region));
-        } else if (AwsArnUtils.isArnFor(id, "kms")) {
-            // Key arn
-            id = id.substring(id.lastIndexOf("/") + 1);
-        } else if (id.startsWith("alias/")) {
-            // Alias name
-            String aliasKey = region + "::" + id;
-            id = aliasStore.get(aliasKey)
-                    .map(KmsAlias::getTargetKeyId)
-                    .orElseThrow(() -> aliasNotFound(keyIdOrArn, region));
+                    .orElseThrow(() -> aliasNotFound(name, region));
         }
-        return id;
+        if (AwsArnUtils.isArnFor(keyIdOrArn, "kms")) {
+            // A key ARN names the id after "key/" and nothing more. Reading "key/x/<id>" as <id> would serve a key
+            // the policy check, which reads the ARN as written, finds no key for, so a Deny on the key never fired.
+            // A KMS ARN of neither an alias nor a key names nothing, though its resource may spell an override id.
+            String resource = AwsArnUtils.parse(keyIdOrArn).resource();
+            if (!resource.startsWith("key/")) {
+                throw new AwsException("NotFoundException", "Invalid keyId " + resource, 400);
+            }
+            return resource.substring("key/".length());
+        }
+        return keyIdOrArn;
     }
 
     private AwsException aliasNotFound(String aliasName, String region) {

@@ -114,7 +114,7 @@ class TestBuild:
                                      "x.amazonaws.com/AWSServiceRoleForFromDocuments")
         snap = snapshot(tmp_path, dict([lifecycle("x.amazonaws.com",
                                                   "AWSServiceRoleForFromRecording")]))
-        rows, problems, _notes = slr.build(documents, snap, documented={}, conflicts={
+        rows, problems, _notes = slr.build(documents, snap, docs={}, conflicts={
             "x.amazonaws.com": ("AWSServiceRoleForFromDocuments",
                                 "AWSServiceRoleForFromRecording")})
         assert problems == []
@@ -124,12 +124,12 @@ class TestBuild:
         documents = policy_documents(tmp_path, "arn:aws:iam::*:role/aws-service-role/"
                                      "y.amazonaws.com/AWSServiceRoleForOne")
         snap = snapshot(tmp_path, dict([lifecycle("y.amazonaws.com", "AWSServiceRoleForTwo")]))
-        rows, problems, _notes = slr.build(documents, snap, conflicts={}, documented={})
+        rows, problems, _notes = slr.build(documents, snap, conflicts={}, docs={})
         assert len(problems) == 1
         assert "the sources disagree" in problems[0]
 
     def test_a_stale_conflict_entry_is_reported(self, tmp_path):
-        _, problems, _notes = slr.build(policy_documents(tmp_path), None, documented={},
+        _, problems, _notes = slr.build(policy_documents(tmp_path), None, docs={},
                                 conflicts={"gone.amazonaws.com": ("a", "b")})
         assert any("is in no source" in problem for problem in problems)
 
@@ -170,21 +170,21 @@ class TestCheck:
 
     def test_a_table_matching_the_vendored_data_has_no_problems(self, tmp_path):
         tsv, documents = self.clean(tmp_path)
-        assert slr.check(tsv, documents, documented={}) == []
+        assert slr.check(tsv, documents, docs={}) == []
 
     def test_a_hand_edited_name_on_a_policy_documents_row_is_caught(self, tmp_path):
         _, documents = self.clean(tmp_path)
         tsv = table(tmp_path,
                     ROW("aaa.amazonaws.com", "AWSServiceRoleForEdited", "unknown", "policy-documents"),
                     ROW("bbb.amazonaws.com", "AWSServiceRoleForBbb", "unknown", "policy-documents"))
-        problems = slr.check(tsv, documents, documented={})
+        problems = slr.check(tsv, documents, docs={})
         assert any("the vendored policy documents now say" in problem for problem in problems)
 
     def test_a_vendored_service_missing_from_the_table_is_caught(self, tmp_path):
         _, documents = self.clean(tmp_path)
         tsv = table(tmp_path,
                     ROW("aaa.amazonaws.com", "AWSServiceRoleForAaa", "unknown", "policy-documents"))
-        problems = slr.check(tsv, documents, documented={})
+        problems = slr.check(tsv, documents, docs={})
         assert any("but not in the table" in problem for problem in problems)
 
     def test_suffix_support_claimed_without_a_recording_is_caught(self, tmp_path):
@@ -193,7 +193,7 @@ class TestCheck:
         tsv = table(tmp_path,
                     ROW("aaa.amazonaws.com", "AWSServiceRoleForAaa", "refused", "policy-documents"),
                     ROW("bbb.amazonaws.com", "AWSServiceRoleForBbb", "unknown", "policy-documents"))
-        problems = slr.check(tsv, documents, documented={})
+        problems = slr.check(tsv, documents, docs={})
         assert any("only" in problem and "recording" in problem for problem in problems)
 
     def test_an_unsorted_table_is_caught(self, tmp_path):
@@ -201,7 +201,7 @@ class TestCheck:
         tsv = table(tmp_path,
                     ROW("bbb.amazonaws.com", "AWSServiceRoleForBbb", "unknown", "policy-documents"),
                     ROW("aaa.amazonaws.com", "AWSServiceRoleForAaa", "unknown", "policy-documents"))
-        assert any("not sorted" in problem for problem in slr.check(tsv, documents, documented={}))
+        assert any("not sorted" in problem for problem in slr.check(tsv, documents, docs={}))
 
     def test_a_duplicated_principal_is_caught(self, tmp_path):
         _, documents = self.clean(tmp_path)
@@ -209,27 +209,27 @@ class TestCheck:
                     ROW("aaa.amazonaws.com", "AWSServiceRoleForAaa", "unknown", "policy-documents"),
                     ROW("aaa.amazonaws.com", "AWSServiceRoleForAaa", "unknown", "policy-documents"),
                     ROW("bbb.amazonaws.com", "AWSServiceRoleForBbb", "unknown", "policy-documents"))
-        assert any("appears twice" in problem for problem in slr.check(tsv, documents, documented={}))
+        assert any("appears twice" in problem for problem in slr.check(tsv, documents, docs={}))
 
     def test_a_name_without_the_aws_prefix_is_caught(self, tmp_path):
         _, documents = self.clean(tmp_path)
         tsv = table(tmp_path,
                     ROW("aaa.amazonaws.com", "NotAServiceLinkedRole", "unknown", "policy-documents"),
                     ROW("bbb.amazonaws.com", "AWSServiceRoleForBbb", "unknown", "policy-documents"))
-        assert any("does not start with" in problem for problem in slr.check(tsv, documents, documented={}))
+        assert any("does not start with" in problem for problem in slr.check(tsv, documents, docs={}))
 
     def test_an_unknown_source_or_suffix_state_is_caught(self, tmp_path):
         _, documents = self.clean(tmp_path)
         tsv = table(tmp_path,
                     ROW("aaa.amazonaws.com", "AWSServiceRoleForAaa", "maybe", "policy-documents"),
                     ROW("bbb.amazonaws.com", "AWSServiceRoleForBbb", "unknown", "hearsay"))
-        problems = slr.check(tsv, documents, documented={})
+        problems = slr.check(tsv, documents, docs={})
         assert any("is not a suffix state" in problem for problem in problems)
         assert any("is not a source" in problem for problem in problems)
 
     def test_a_missing_table_says_how_to_make_one(self, tmp_path):
         _, documents = self.clean(tmp_path)
-        problems = slr.check(tmp_path / "absent.tsv", documents, documented={})
+        problems = slr.check(tmp_path / "absent.tsv", documents, docs={})
         assert len(problems) == 1
         assert "slr-table" in problems[0]
 
@@ -240,7 +240,7 @@ class TestRoundTrip:
             tmp_path, "arn:aws:iam::*:role/aws-service-role/aaa.amazonaws.com/AWSServiceRoleForAaa")
         snap = snapshot(tmp_path, dict([lifecycle("zzz.amazonaws.com", "AWSServiceRoleForZzz"),
                                         suffix_refused("zzz.amazonaws.com")]))
-        rows, problems, _notes = slr.build(documents, snap, conflicts={}, documented={})
+        rows, problems, _notes = slr.build(documents, snap, conflicts={}, docs={})
         assert problems == []
 
         rendered = write(tmp_path, "rendered.tsv", slr.render(rows))
@@ -251,7 +251,7 @@ class TestRoundTrip:
     def test_two_policies_come_back_as_two(self, tmp_path):
         snap = snapshot(tmp_path, dict([attached("zzz.amazonaws.com", "AWSServiceRoleForZzz",
                                                  "/aws-service-role/One", "/aws-service-role/Two")]))
-        rows, problems, _notes = slr.build(policy_documents(tmp_path), snap, conflicts={}, documented={})
+        rows, problems, _notes = slr.build(policy_documents(tmp_path), snap, conflicts={}, docs={})
         assert problems == []
         read_back = slr.parse_table(write(tmp_path, "rendered.tsv", slr.render(rows)))
         assert read_back[0].policies == ("/aws-service-role/One", "/aws-service-role/Two")
@@ -262,7 +262,7 @@ class TestRoundTrip:
             tmp_path,
             "arn:aws:iam::*:role/aws-service-role/aaa.amazonaws.com/AWSServiceRoleForAaa",
             "arn:aws:iam::*:role/aws-service-role/bbb.amazonaws.com/AWSServiceRoleForBbb")
-        rows, _p, _n = slr.build(documents, None, conflicts={}, documented={})
+        rows, _p, _n = slr.build(documents, None, conflicts={}, docs={})
         rendered = slr.render(rows)
         assert f"{len(rows)} services:" in rendered
         assert f"{len(rows)} policy-documents" in rendered
@@ -304,19 +304,34 @@ class TestNameCollisions:
             "arn:aws:iam::*:role/aws-service-role/parent.amazonaws.com/AWSServiceRoleForShared",
             "arn:aws:iam::*:role/aws-service-role/child.parent.amazonaws.com/AWSServiceRoleForShared")
         snap = snapshot(tmp_path, dict([lifecycle("parent.amazonaws.com", "AWSServiceRoleForShared")]))
-        rows, problems, notes = slr.build(documents, snap, conflicts={}, documented={})
+        rows, problems, notes = slr.build(documents, snap, conflicts={}, docs={})
 
         assert problems == []
         assert [r.principal for r in rows] == ["parent.amazonaws.com"]
-        assert any("child.parent.amazonaws.com dropped" in note for note in notes)
+        assert any(note.startswith("child.parent.amazonaws.com: its policy-documents evidence names "
+                                   "AWSServiceRoleForShared") and "derived fallback" in note for note in notes)
 
     def test_a_collision_between_equal_sources_is_a_problem_for_a_human(self, tmp_path):
         documents = policy_documents(
             tmp_path,
             "arn:aws:iam::*:role/aws-service-role/one.amazonaws.com/AWSServiceRoleForShared",
             "arn:aws:iam::*:role/aws-service-role/two.amazonaws.com/AWSServiceRoleForShared")
-        _, problems, _ = slr.build(documents, None, conflicts={}, documented={})
+        _, problems, _ = slr.build(documents, None, conflicts={}, docs={})
         assert any("cannot be shared" in problem for problem in problems)
+
+    def test_an_unsettled_collision_is_reported_once_while_another_one_settles(self, tmp_path):
+        """Settling one collision takes another pass over the names, which must not report the
+        other a second time."""
+        documents = policy_documents(
+            tmp_path,
+            "arn:aws:iam::*:role/aws-service-role/one.amazonaws.com/AWSServiceRoleForShared",
+            "arn:aws:iam::*:role/aws-service-role/two.amazonaws.com/AWSServiceRoleForShared",
+            "arn:aws:iam::*:role/aws-service-role/child.parent.amazonaws.com/AWSServiceRoleForParent")
+        snap = snapshot(tmp_path, dict([lifecycle("parent.amazonaws.com", "AWSServiceRoleForParent")]))
+        _, problems, _ = slr.build(documents, snap, conflicts={}, docs={})
+        assert [problem for problem in problems if "cannot be shared" in problem] == [
+            "AWSServiceRoleForShared is claimed by one.amazonaws.com, two.amazonaws.com, all on policy-documents "
+            "evidence, and a role name cannot be shared, nor does any stronger source say which principal owns it."]
 
     def test_check_does_not_demand_a_principal_the_collision_guard_dropped(self, tmp_path):
         """Otherwise the gate asks for a row build() deliberately refuses to emit, forever."""
@@ -326,31 +341,177 @@ class TestNameCollisions:
             "arn:aws:iam::*:role/aws-service-role/child.parent.amazonaws.com/AWSServiceRoleForShared")
         tsv = table(tmp_path,
                     ROW("parent.amazonaws.com", "AWSServiceRoleForShared", "unknown", "policy-documents"))
-        assert slr.check(tsv, documents, documented={}) == []
+        assert slr.check(tsv, documents, docs={}) == []
 
 
-class TestDocumentedRows:
-    """docs rows cite a page nothing here can fetch, but the generator holds the expected value."""
+def statement(role: str | list[str], principal: str | list[str], *policies: str,
+              respectively: bool = False) -> dict:
+    """A trust statement as tools/slr/fetch_slr_docs.py vendors it."""
+    roles = [role] if isinstance(role, str) else role
+    principals = [principal] if isinstance(principal, str) else principal
+    read = {"sentence": f"The {' and '.join(roles)} service-linked role trusts the following services to "
+                        f"assume the role: {' '.join(principals)}",
+            "roles": roles, "principals": principals,
+            "policies": [{"policy": policy, "sentence": f"The role permissions policy named {policy}."}
+                         for policy in policies]}
+    if respectively:
+        read["respectively"] = True
+    return read
 
-    def test_a_docs_row_disagreeing_with_the_generator_is_caught(self, tmp_path):
+
+def docs(*statements: dict, arns: tuple[tuple[str, str], ...] = ()) -> dict:
+    """Vendored documentation: each statement on a page of its own, and the ARN reference's rows."""
+    return {"pages": {f"https://docs.aws.amazon.com/page{index}.html": [read]
+                      for index, read in enumerate(statements)},
+            "arnReference": {"rows": [{"principal": principal, "role": role} for principal, role in arns]}}
+
+
+class TestDocs:
+    """What the vendored documentation names: a principal's role, and the policy a role starts with."""
+
+    def test_a_statement_of_one_role_trusted_by_one_principal_names_it(self):
+        names, notes = slr.names_from_docs(docs(statement("AWSServiceRoleForX", "x.amazonaws.com")))
+        assert names == {"x.amazonaws.com": "AWSServiceRoleForX"}
+        assert notes == []
+
+    def test_a_respectively_statement_names_each_role_by_its_principal(self):
+        names, _ = slr.names_from_docs(docs(statement(
+            ["AWSServiceRoleForWAFLogging", "AWSServiceRoleForWAFRegionalLogging"],
+            ["waf.amazonaws.com", "waf-regional.amazonaws.com"], respectively=True)))
+        assert names == {"waf.amazonaws.com": "AWSServiceRoleForWAFLogging",
+                         "waf-regional.amazonaws.com": "AWSServiceRoleForWAFRegionalLogging"}
+
+    def test_a_role_trusted_by_several_principals_names_none_of_them(self):
+        """AWSServiceRoleForODB trusts vpc-lattice.amazonaws.com, whose own create mints another role."""
+        names, _ = slr.names_from_docs(docs(
+            statement("AWSServiceRoleForODB", ["odb.amazonaws.com", "vpc-lattice.amazonaws.com"]),
+            statement("AWSServiceRoleForVpcLattice", "vpc-lattice.amazonaws.com")))
+        assert names == {"vpc-lattice.amazonaws.com": "AWSServiceRoleForVpcLattice"}
+
+    def test_a_principal_two_documented_roles_trust_names_neither(self):
+        names, notes = slr.names_from_docs(docs(statement("AWSServiceRoleForRDS", "rds.amazonaws.com"),
+                                                statement("AWSServiceRoleForRDSBeta", "rds.amazonaws.com")))
+        assert names == {}
+        assert any("rds.amazonaws.com" in note for note in notes)
+
+    def test_a_role_documented_for_two_principals_names_neither(self):
+        names, notes = slr.names_from_docs(docs(statement("AWSServiceRoleForShared", "one.amazonaws.com"),
+                                                statement("AWSServiceRoleForShared", "two.amazonaws.com")))
+        assert names == {}
+        assert any("AWSServiceRoleForShared" in note for note in notes)
+
+    def test_the_arn_reference_names_each_principal_its_role(self):
+        names, _ = slr.names_from_docs(docs(arns=(
+            ("ecs.application-autoscaling.amazonaws.com", "AWSServiceRoleForApplicationAutoScaling_ECSService"),)))
+        assert names == {
+            "ecs.application-autoscaling.amazonaws.com": "AWSServiceRoleForApplicationAutoScaling_ECSService"}
+
+    def test_a_role_whose_sections_name_one_policy_starts_with_it(self):
+        assert slr.policies_from_docs(docs(
+            statement("AWSServiceRoleForX", "x.amazonaws.com", "XServiceRolePolicy", "XServiceRolePolicy"),
+            statement("AWSServiceRoleForX", "x.amazonaws.com"))) == {
+            "AWSServiceRoleForX": ("/aws-service-role/XServiceRolePolicy",)}
+
+    def test_a_role_whose_sections_name_two_policies_starts_with_neither(self):
+        assert slr.policies_from_docs(docs(
+            statement("AWSServiceRoleForX", "x.amazonaws.com", "XServiceRolePolicy"),
+            statement("AWSServiceRoleForX", "x.amazonaws.com", "OtherServiceRolePolicy"))) == {}
+
+    def test_a_statement_of_two_roles_gives_neither_a_policy(self):
+        """Its section can name each role's policy, which it does not say is which."""
+        assert slr.policies_from_docs(docs(statement(
+            ["AWSServiceRoleForA", "AWSServiceRoleForB"], ["a.amazonaws.com", "b.amazonaws.com"],
+            "APolicy", respectively=True))) == {}
+
+    def test_a_documented_principal_no_other_source_names_is_a_docs_row_with_its_policy(self, tmp_path):
+        rows, problems, _ = slr.build(policy_documents(tmp_path), None, conflicts={}, docs=docs(
+            statement("AWSServiceRoleForX", "x.amazonaws.com", "XServiceRolePolicy")))
+        assert problems == []
+        assert [(r.principal, r.role, r.source, r.policies) for r in rows] == [
+            ("x.amazonaws.com", "AWSServiceRoleForX", "docs", ("/aws-service-role/XServiceRolePolicy",))]
+
+    def test_a_policy_documents_row_takes_the_policy_its_page_names(self, tmp_path):
+        documents = policy_documents(
+            tmp_path, "arn:aws:iam::*:role/aws-service-role/x.amazonaws.com/AWSServiceRoleForX")
+        rows, _, _ = slr.build(documents, None, conflicts={}, docs=docs(
+            statement("AWSServiceRoleForX", "x.amazonaws.com", "XServiceRolePolicy")))
+        assert [(r.source, r.policies) for r in rows] == [
+            ("policy-documents", ("/aws-service-role/XServiceRolePolicy",))]
+
+    def test_a_recording_outranks_the_documentation_name_and_policies(self, tmp_path):
+        """The page of ec2-instance-connect writes EC2 where the recorded create returns Ec2."""
+        snap = snapshot(tmp_path, dict([attached("x.amazonaws.com", "AWSServiceRoleForEc2X",
+                                                 "/aws-service-role/Recorded")]))
+        rows, problems, notes = slr.build(policy_documents(tmp_path), snap, conflicts={}, docs=docs(
+            statement("AWSServiceRoleForEC2X", "x.amazonaws.com", "Documented")))
+        assert problems == []
+        assert [(r.role, r.source, r.policies) for r in rows] == [
+            ("AWSServiceRoleForEc2X", "recording", ("/aws-service-role/Recorded",))]
+        assert any("the documentation names AWSServiceRoleForEC2X" in note for note in notes)
+
+    def test_a_row_named_without_a_recorded_create_passes_its_own_check(self, tmp_path):
+        """A recording that refused a suffix but named no role leaves the docs row's suffix unknown."""
+        snap = snapshot(tmp_path, dict([suffix_refused("x.amazonaws.com")]))
         documents = policy_documents(tmp_path)
+        rows, problems, _ = slr.build(documents, snap, conflicts={}, docs=docs(
+            statement("AWSServiceRoleForX", "x.amazonaws.com")))
+        assert problems == []
+        assert [(r.role, r.suffix, r.source) for r in rows] == [("AWSServiceRoleForX", slr.SUFFIX_UNKNOWN, "docs")]
+        tsv = write(tmp_path, "table.tsv", slr.render(rows))
+        assert slr.check(tsv, documents, docs=docs(statement("AWSServiceRoleForX", "x.amazonaws.com"))) == []
+
+    def test_a_policy_document_outranks_the_documentation_name(self, tmp_path):
+        """A role ARN is data AWS's own policies act on: CloudWatch Logs' page says
+        AWSServiceRoleForLogDelivery trusts logs.amazonaws.com, AWS's policies put it under
+        delivery.logs.amazonaws.com."""
+        documents = policy_documents(tmp_path, "arn:aws:iam::*:role/aws-service-role/"
+                                               "delivery.logs.amazonaws.com/AWSServiceRoleForLogDelivery")
+        rows, problems, notes = slr.build(documents, None, conflicts={}, docs=docs(
+            statement("AWSServiceRoleForLogDelivery", "logs.amazonaws.com")))
+        assert problems == []
+        assert [(r.principal, r.source) for r in rows] == [("delivery.logs.amazonaws.com", "policy-documents")]
+        assert any("logs.amazonaws.com: its docs evidence names AWSServiceRoleForLogDelivery" in note
+                   for note in notes)
+
+    def test_a_principal_whose_stronger_name_collides_takes_its_documented_one(self, tmp_path):
+        """maintenance.elasticbeanstalk's policy document names the parent's role, its page its own."""
+        documents = policy_documents(
+            tmp_path, "arn:aws:iam::*:role/aws-service-role/maintenance.elasticbeanstalk.amazonaws.com/"
+                      "AWSServiceRoleForElasticBeanstalk")
+        snap = snapshot(tmp_path, dict([lifecycle("elasticbeanstalk.amazonaws.com",
+                                                  "AWSServiceRoleForElasticBeanstalk")]))
+        rows, problems, _ = slr.build(documents, snap, conflicts={}, docs=docs(statement(
+            "AWSServiceRoleForElasticBeanstalkMaintenance", "maintenance.elasticbeanstalk.amazonaws.com")))
+        assert problems == []
+        assert [(r.principal, r.role, r.source) for r in rows] == [
+            ("elasticbeanstalk.amazonaws.com", "AWSServiceRoleForElasticBeanstalk", "recording"),
+            ("maintenance.elasticbeanstalk.amazonaws.com", "AWSServiceRoleForElasticBeanstalkMaintenance", "docs")]
+
+    def test_a_documented_name_another_principal_owns_falls_back_to_the_derived_one(self, tmp_path):
+        """DocumentDB's page says AWSServiceRoleForRDS trusts docdb.amazonaws.com."""
+        snap = snapshot(tmp_path, dict([lifecycle("rds.amazonaws.com", "AWSServiceRoleForRDS")]))
+        rows, problems, notes = slr.build(policy_documents(tmp_path), snap, conflicts={}, docs=docs(
+            statement("AWSServiceRoleForRDS", "docdb.amazonaws.com")))
+        assert problems == []
+        assert [r.principal for r in rows] == ["rds.amazonaws.com"]
+        assert any("docdb.amazonaws.com" in note and "derived fallback" in note for note in notes)
+
+    def test_a_docs_row_disagreeing_with_the_documentation_is_caught(self, tmp_path):
         tsv = table(tmp_path, ROW("x.amazonaws.com", "AWSServiceRoleForEdited", "unknown", "docs"))
-        problems = slr.check(tsv, documents,
-                             documented={"x.amazonaws.com": ("AWSServiceRoleForReal", "a url")})
-        assert any("DOCUMENTED says AWSServiceRoleForReal" in problem for problem in problems)
+        problems = slr.check(tsv, policy_documents(tmp_path),
+                             docs=docs(statement("AWSServiceRoleForReal", "x.amazonaws.com")))
+        assert any("the vendored documentation says AWSServiceRoleForReal" in problem for problem in problems)
 
-    def test_a_docs_row_with_no_generator_entry_is_caught(self, tmp_path):
-        documents = policy_documents(tmp_path)
+    def test_a_docs_row_the_documentation_no_longer_names_is_caught(self, tmp_path):
         tsv = table(tmp_path, ROW("x.amazonaws.com", "AWSServiceRoleForX", "unknown", "docs"))
-        problems = slr.check(tsv, documents, documented={})
-        assert any("no DOCUMENTED entry" in problem for problem in problems)
+        problems = slr.check(tsv, policy_documents(tmp_path), docs={})
+        assert any("no longer names its role" in problem for problem in problems)
 
     def test_a_documented_service_missing_from_the_table_is_caught(self, tmp_path):
-        documents = policy_documents(tmp_path)
-        tsv = table(tmp_path)
-        problems = slr.check(tsv, documents,
-                             documented={"x.amazonaws.com": ("AWSServiceRoleForX", "a url")})
-        assert any("but not in the table" in problem for problem in problems)
+        problems = slr.check(table(tmp_path), policy_documents(tmp_path),
+                             docs=docs(statement("AWSServiceRoleForX", "x.amazonaws.com")))
+        assert any("is in the vendored documentation" in problem and "but not in the table" in problem
+                   for problem in problems)
 
 
 class TestSnapshotFingerprint:
@@ -361,7 +522,7 @@ class TestSnapshotFingerprint:
 
     def test_the_header_records_the_digest_of_the_snapshot_it_was_built_from(self, tmp_path):
         snap = snapshot(tmp_path, dict([lifecycle("x.amazonaws.com", "AWSServiceRoleForX")]))
-        rows, _, _ = slr.build(policy_documents(tmp_path), snap, conflicts={}, documented={})
+        rows, _, _ = slr.build(policy_documents(tmp_path), snap, conflicts={}, docs={})
         digest = slr.snapshot_fingerprint(snap.read_bytes())
         assert len(digest) == 64
         assert f"recordings: {digest} " in slr.render(rows, digest)
@@ -387,7 +548,7 @@ class TestSnapshotFingerprint:
                     + "\n")
         documents = policy_documents(
             tmp_path, "arn:aws:iam::*:role/aws-service-role/a.amazonaws.com/AWSServiceRoleForA")
-        problems = slr.check(tsv, documents, documented={})
+        problems = slr.check(tsv, documents, docs={})
         assert any("no `recordings:` line" in problem for problem in problems)
 
     def test_recording_rows_with_no_snapshot_recorded_is_caught(self, tmp_path):
@@ -395,7 +556,7 @@ class TestSnapshotFingerprint:
         tsv = table(tmp_path,
                     ROW("a.amazonaws.com", "AWSServiceRoleForA", "refused", "recording"),
                     recordings="none")
-        problems = slr.check(tsv, policy_documents(tmp_path), documented={})
+        problems = slr.check(tsv, policy_documents(tmp_path), docs={})
         assert any("built from no snapshot" in problem for problem in problems)
 
 
@@ -427,12 +588,12 @@ class TestPolicyExtraction:
         _, problems = slr.policies_from_snapshot(snapshot(tmp_path, {key: value}))
         assert any("not an AWS managed policy ARN" in problem for problem in problems)
 
-    def test_only_a_recording_row_carries_policies(self, tmp_path):
+    def test_a_row_neither_a_recording_nor_the_documentation_covers_carries_no_policy(self, tmp_path):
         documents = policy_documents(
             tmp_path, "arn:aws:iam::*:role/aws-service-role/aaa.amazonaws.com/AWSServiceRoleForAaa")
         snap = snapshot(tmp_path, dict([attached("ecs.amazonaws.com", "AWSServiceRoleForECS",
                                                  "/aws-service-role/AmazonECSServiceRolePolicy")]))
-        rows, problems, _notes = slr.build(documents, snap, conflicts={}, documented={})
+        rows, problems, _notes = slr.build(documents, snap, conflicts={}, docs={})
         assert problems == []
         assert [(r.principal, r.policies) for r in rows] == [
             ("aaa.amazonaws.com", ()),
@@ -447,38 +608,40 @@ class TestCheckAgainstTheRecordings:
             tmp_path, "arn:aws:iam::*:role/aws-service-role/aaa.amazonaws.com/AWSServiceRoleForAaa")
         recordings = vendored(tmp_path, dict([attached("ecs.amazonaws.com", "AWSServiceRoleForECS",
                                                        "/aws-service-role/AmazonECSServiceRolePolicy")]))
-        rows, _p, _n = slr.build(documents, recordings, conflicts={}, documented={})
+        rows, _p, _n = slr.build(documents, recordings, conflicts={}, docs={})
         tsv = write(tmp_path, "table.tsv", slr.render(rows, slr.recordings_digest(recordings)))
         return tsv, documents, recordings
 
     def test_a_table_rebuilt_from_the_recordings_has_no_problems(self, tmp_path):
         tsv, documents, recordings = self.built(tmp_path)
-        assert slr.check(tsv, documents, documented={}, recordings=recordings) == []
+        assert slr.check(tsv, documents, docs={}, recordings=recordings) == []
 
     def test_a_hand_edited_policy_is_caught(self, tmp_path):
         tsv, documents, recordings = self.built(tmp_path)
         tsv.write_text(tsv.read_text().replace("AmazonECSServiceRolePolicy", "AdministratorAccess"))
-        problems = slr.check(tsv, documents, documented={}, recordings=recordings)
+        problems = slr.check(tsv, documents, docs={}, recordings=recordings)
         assert any(problem.startswith("ecs.amazonaws.com:") for problem in problems)
 
-    def test_policies_on_a_row_that_is_not_a_recording_are_caught(self, tmp_path):
+    def test_policies_on_a_row_that_is_not_a_recording_are_held_to_the_documentation(self, tmp_path):
         documents = policy_documents(
             tmp_path, "arn:aws:iam::*:role/aws-service-role/aaa.amazonaws.com/AWSServiceRoleForAaa")
         tsv = table(tmp_path, ROW("aaa.amazonaws.com", "AWSServiceRoleForAaa", "unknown",
                                   "policy-documents", "/aws-service-role/SomePolicy"))
-        problems = slr.check(tsv, documents, documented={})
-        assert any("only a recording can establish them" in problem for problem in problems)
+        problems = slr.check(tsv, documents, docs={})
+        assert any("where the documentation names none" in problem for problem in problems)
+        documented = docs(statement("AWSServiceRoleForAaa", "aaa.amazonaws.com", "SomePolicy"))
+        assert slr.check(tsv, documents, docs=documented) == []
 
     def test_missing_recordings_say_how_to_fetch_them(self, tmp_path):
         tsv, documents, recordings = self.built(tmp_path)
-        problems = slr.check(tsv, documents, documented={}, recordings=tmp_path / "absent.json")
+        problems = slr.check(tsv, documents, docs={}, recordings=tmp_path / "absent.json")
         assert len(problems) == 1
         assert "slr-fetch" in problems[0]
 
     def test_a_table_naming_another_snapshot_is_caught(self, tmp_path):
         tsv, documents, recordings = self.built(tmp_path)
         tsv.write_text(tsv.read_text().replace(slr.recordings_digest(recordings), "c" * 64))
-        problems = slr.check(tsv, documents, documented={}, recordings=recordings)
+        problems = slr.check(tsv, documents, docs={}, recordings=recordings)
         assert any("was copied from" in problem for problem in problems)
 
 
@@ -519,7 +682,7 @@ class TestVendoring:
         assert slr.recordings_digest(recordings) == slr.snapshot_fingerprint(snap.read_bytes())
         written = {r.principal: (r.source, r.policies) for r in slr.parse_table(tsv)}
         assert written["ecs.amazonaws.com"] == ("recording", ("/aws-service-role/AmazonECSServiceRolePolicy",))
-        # The real DOCUMENTED rows come along, as they do for the real table.
+        # The real documented rows come along, as they do for the real table.
         assert slr.check(tsv, documents, recordings=recordings) == []
 
     def test_verify_fails_once_the_snapshot_moves(self, tmp_path):
@@ -544,6 +707,36 @@ class TestVendoring:
         upstream[other] = {"recorded-content": {"changed": True}}
         snap.write_text(json.dumps(upstream))
         assert slr.main(["--verify", *common]) == 0
+
+    def test_adopting_fetched_documentation_replaces_the_vendored_file_and_the_table(self, tmp_path):
+        tsv, documents, vendored_docs = tmp_path / "table.tsv", policy_documents(tmp_path), tmp_path / "docs.json"
+        vendored_docs.write_text(json.dumps(docs()))
+        fetched = write(tmp_path, "docs.json.fetched",
+                        json.dumps(docs(statement("AWSServiceRoleForX", "x.amazonaws.com"))))
+        common = ["--table", str(tsv), "--policy-documents", str(documents), "--docs", str(vendored_docs),
+                  "--recordings", str(vendored(tmp_path, {}))]
+        assert slr.main(["--adopt-docs", str(fetched), *common]) == 0
+        assert not fetched.exists()
+        assert json.loads(vendored_docs.read_text()) == docs(statement("AWSServiceRoleForX", "x.amazonaws.com"))
+        assert ("x.amazonaws.com", "AWSServiceRoleForX") in {(r.principal, r.role) for r in slr.parse_table(tsv)}
+
+    def test_fetched_documentation_the_table_cannot_be_built_from_changes_neither_file(self, tmp_path):
+        tsv, vendored_docs = tmp_path / "table.tsv", tmp_path / "docs.json"
+        vendored_docs.write_text(json.dumps(docs()))
+        common = ["--table", str(tsv), "--docs", str(vendored_docs), "--recordings", str(vendored(tmp_path, {}))]
+        first = write(tmp_path, "first.fetched", json.dumps(docs()))
+        assert slr.main(["--adopt-docs", str(first), "--policy-documents", str(policy_documents(tmp_path)),
+                         *common]) == 0
+        before = (vendored_docs.read_text(), tsv.read_text())
+        # Two principals claiming one role on equal evidence is a problem the table is not written with.
+        colliding = write(tmp_path, "colliding.json", json.dumps({"P": [
+            {"Resource": "arn:aws:iam::*:role/aws-service-role/one.amazonaws.com/AWSServiceRoleForShared"},
+            {"Resource": "arn:aws:iam::*:role/aws-service-role/two.amazonaws.com/AWSServiceRoleForShared"}]}))
+        fetched = write(tmp_path, "docs.json.fetched",
+                        json.dumps(docs(statement("AWSServiceRoleForX", "x.amazonaws.com"))))
+        assert slr.main(["--adopt-docs", str(fetched), "--policy-documents", str(colliding), *common]) == 1
+        assert (vendored_docs.read_text(), tsv.read_text()) == before
+        assert not fetched.exists()
 
     def test_a_fetch_the_table_cannot_be_built_from_changes_neither_file(self, tmp_path):
         snap, validation = self.upstream(tmp_path)

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
@@ -74,7 +75,7 @@ class StepFunctionsServiceStartExecutionExpressTest {
         executor = mock(AslExecutor.class);
         StepFunctionsService svc =
                 new StepFunctionsService(factory, region, executor, JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
-                mock(StepFunctionsEventPublisher.class));
+                mock(StepFunctionsEventPublisher.class), mock(KmsService.class));
 
         StateMachine sm = new StateMachine();
         sm.setStateMachineArn(SM_ARN);

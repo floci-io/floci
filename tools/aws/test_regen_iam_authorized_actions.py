@@ -1965,8 +1965,80 @@ def test_a_forwarded_row_the_generator_cannot_read_fails_rather_than_dropping_a_
         r.forwarded([service("s3", {"PutObject": ["s3:PutObject"]}), kms], rows, "s3")
 
 
+# The Step Functions guide's tables, as tools/aws/fetch_stepfunctions_kms_permissions.py copies them.
+STATES_KMS = {
+    "tables": [
+        {"heading": "APIs using State Machine's AWS KMS key", "resource": "State Machine", "operations": {
+            "CreateStateMachine": ["kms:DescribeKey", "kms:GenerateDataKey"], "StartExecution": [],
+            "DescribeExecution": ["kms:Decrypt"]}},
+        {"heading": "APIs using Activity's AWS KMS key", "resource": "Activity", "operations": {
+            "GetActivityTask": ["kms:Decrypt"]}}],
+    "option": {"option": "METADATA_ONLY", "sentence": "some API actions have an option (METADATA_ONLY)"},
+    "context": {"named": "encryption context", "arn": "resource", "sentence": "the value is the resource ARN",
+                "keys": {"State Machines": "aws:states:stateMachineArn", "Activities": "aws:states:activityArn"}}}
+STATES_OPERATIONS = ["CreateStateMachine", "StartExecution", "DescribeExecution", "GetActivityTask"]
+STATES_MODEL = {
+    "metadata": {"endpointPrefix": "states"},
+    "operations": {name: {"input": {"shape": f"{name}Input"}} for name in STATES_OPERATIONS},
+    "shapes": {**{f"{name}Input": {"members": {"name": {"shape": "Name"}}} for name in STATES_OPERATIONS},
+               "DescribeExecutionInput": {"members": {"executionArn": {"shape": "Name"},
+                                                      "includedData": {"shape": "IncludedData"}}},
+               "Name": {"type": "string"}, "IncludedData": {"type": "string", "enum": ["ALL_DATA", "METADATA_ONLY"]}}}
+STATES_REFERENCE = [service("states", {name: [f"states:{name}"] for name in STATES_OPERATIONS}),
+                    {**KMS_KEY_ACTIONS, "Actions": KMS_KEY_ACTIONS["Actions"] + [
+                        {"Name": "DescribeKey", "Resources": [{"Name": "key"}],
+                         "ActionConditionKeys": ["kms:ViaService"]}]}]
+STATES_REQUESTS = {"kms": {**KMS_REQUESTS["kms"], "DescribeKey": {"KeyId": None}}}
+
+
+def states_forwarded(source=STATES_KMS, documents=STATES_REFERENCE, model=STATES_MODEL):
+    return r.stepfunctions_forwarded(documents, source, model, STATES_REQUESTS)
+
+
+def test_a_step_functions_operation_is_forwarded_for_the_actions_its_row_gives_in_their_order():
+    used = {"type": "key", "viaService": "kms:ViaService", "endpoint": "states"}
+    context = {"member": "EncryptionContext", "key": "aws:states:stateMachineArn", "arn": "resource"}
+    found = states_forwarded()
+    assert found == {"states": {
+        "CreateStateMachine": [{"action": "kms:DescribeKey", **used},
+                               {"action": "kms:GenerateDataKey", **used, "context": context}],
+        "DescribeExecution": [{"action": "kms:Decrypt", **used, "context": context,
+                               "unless": {"member": "includedData", "value": "METADATA_ONLY"}}],
+        "GetActivityTask": [{"action": "kms:Decrypt", **used,
+                             "context": {**context, "key": "aws:states:activityArn"}}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert states_forwarded(source=None) == {}
+    assert states_forwarded(documents=[KMS_KEY_ACTIONS]) == {}
+
+
+@pytest.mark.parametrize("changed, message", [
+    # An operation the reference does not have, one in both tables, an action of another type, a resource no key is for.
+    ({"tables": [{"resource": "Activity", "operations": {"StopActivity": ["kms:Decrypt"]}}]}, "StopActivity"),
+    ({"tables": STATES_KMS["tables"] + [{"resource": "Activity",
+                                         "operations": {"CreateStateMachine": ["kms:Decrypt"]}}]}, "named once"),
+    ({"tables": [{"resource": "Activity", "operations": {"GetActivityTask": ["kms:CreateAlias"]}}]}, "key alone"),
+    ({"tables": [{"resource": "Map Run", "operations": {"GetActivityTask": ["kms:Decrypt"]}}]}, "Map Run"),
+])
+def test_a_step_functions_row_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        states_forwarded(source={**STATES_KMS, **changed})
+
+
+def test_two_members_taking_the_option_fail_rather_than_choosing_one():
+    members = {"includedData": {"shape": "IncludedData"}, "returnedData": {"shape": "IncludedData"}}
+    model = {**STATES_MODEL, "shapes": {**STATES_MODEL["shapes"], "DescribeExecutionInput": {"members": members}}}
+    with pytest.raises(ValueError, match="METADATA_ONLY, not one"):
+        states_forwarded(model=model)
+
+
 @pytest.mark.parametrize("use", [
     {"action": "s3:GetObject", "type": "object", "endpoint": "s3"},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "context": {**OBJECT_CONTEXT, "arn": "resource"}},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "unless": {"member": "includedData"}},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "unless": {"member": "includedData", "value": ""}},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "unless": "METADATA_ONLY"},
     {"action": "kms:Decrypt", "type": "key"},
     {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "viaService": "s3:ViaService"},
     {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "source": False},

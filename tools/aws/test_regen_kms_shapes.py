@@ -1,4 +1,5 @@
-"""Tests for regen_kms_shapes.py: the key members KMS refuses an alias in, read from botocore's documentation."""
+"""Tests for regen_kms_shapes.py: the key members KMS refuses an alias in and the key policy names it takes, read
+from botocore's documentation, the integer ranges its model gives, and the windows the vendored API reference gives."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -67,3 +68,99 @@ def test_key_only_members_of_two_shapes_are_refused():
     split["shapes"]["GetKeyLastUsageRequest"]["members"]["KeyId"]["shape"] = "OtherKeyIdType"
     with pytest.raises(ValueError, match="of shapes KeyIdType, OtherKeyIdType, not one"):
         read(split)
+
+
+POLICY_NAME = ("<p>Specifies the name of the key policy. If no policy name is specified, the default value is "
+               "<code>default</code>. Valid values are <code>default</code> and <code>AWS_RAM</code>.</p>")
+PUT_POLICY_NAME = ("<p>The name of the key policy. If no policy name is specified, the default value is "
+                   "<code>default</code>. Valid values are <code>default</code> and <code>AWS_RAM</code>, but you can "
+                   "set only the <code>default</code> key policy.</p>")
+POLICY_MODEL = {
+    "operations": {
+        "GetKeyPolicy": {"input": {"shape": "GetKeyPolicyRequest"}},
+        "PutKeyPolicy": {"input": {"shape": "PutKeyPolicyRequest"}},
+        "ScheduleKeyDeletion": {"input": {"shape": "ScheduleKeyDeletionRequest"}},
+        "ListKeys": {},
+    },
+    "shapes": {
+        "GetKeyPolicyRequest": {"type": "structure", "members": {
+            "PolicyName": {"shape": "PolicyNameType", "documentation": POLICY_NAME}}},
+        "PutKeyPolicyRequest": {"type": "structure", "members": {
+            "PolicyName": {"shape": "PolicyNameType", "documentation": PUT_POLICY_NAME},
+            "Policy": {"shape": "PolicyType", "documentation": "<p>The key policy.</p>"}}},
+        "ScheduleKeyDeletionRequest": {"type": "structure", "members": {
+            "PendingWindowInDays": {"shape": "PendingWindowInDaysType"},
+            "Note": {"shape": "PolicyType"}}},
+        "PolicyNameType": {"type": "string", "min": 1, "max": 128},
+        "PolicyType": {"type": "string"},
+        "PendingWindowInDaysType": {"type": "integer", "min": 1, "max": 365},
+    },
+}
+WINDOW = {"operation": "ScheduleKeyDeletion", "parameter": "PendingWindowInDays", "min": 7, "max": 30, "default": 30,
+          "sentences": ["If you include a value, it must be between 7 and 30, inclusive.",
+                        "If you do not include a value, it defaults to 30."]}
+
+
+def policy_names(model: dict = POLICY_MODEL) -> dict:
+    document: dict = {}
+    k.key_policy_names(model, document)
+    return document["keyPolicyNames"]
+
+
+def test_a_member_documenting_its_key_policy_names_gives_them_its_default_and_the_ones_it_can_set():
+    assert policy_names() == {
+        "GetKeyPolicy": {"member": "PolicyName", "valid": ["default", "AWS_RAM"], "default": "default"},
+        "PutKeyPolicy": {"member": "PolicyName", "valid": ["default", "AWS_RAM"], "default": "default",
+                         "settable": ["default"]}}
+
+
+def test_key_policy_names_without_a_default_among_them_are_refused():
+    reworded = deepcopy(POLICY_MODEL)
+    member = reworded["shapes"]["GetKeyPolicyRequest"]["members"]["PolicyName"]
+    member["documentation"] = member["documentation"].replace("<code>default</code>.", "<code>other</code>.", 1)
+    with pytest.raises(ValueError, match="GetKeyPolicy.PolicyName gives no default among its key policy names"):
+        policy_names(reworded)
+
+
+def test_key_policy_names_no_request_can_be_limited_to_setting_are_refused():
+    reworded = deepcopy(POLICY_MODEL)
+    member = reworded["shapes"]["PutKeyPolicyRequest"]["members"]["PolicyName"]
+    member["documentation"] = member["documentation"].replace("you can set only the", "you may write the")
+    with pytest.raises(ValueError, match="documents no key policy names a request can set"):
+        policy_names(reworded)
+
+
+def test_a_model_documenting_no_key_policy_names_is_refused():
+    reworded = deepcopy(POLICY_MODEL)
+    for request in ("GetKeyPolicyRequest", "PutKeyPolicyRequest"):
+        reworded["shapes"][request]["members"]["PolicyName"]["documentation"] = "<p>The name.</p>"
+    with pytest.raises(ValueError, match="documents no member's key policy names"):
+        policy_names(reworded)
+
+
+def windows(entries: list[dict], model: dict = POLICY_MODEL) -> dict:
+    document: dict = {}
+    k.ranges(model, document)
+    k.parameter_windows(model, document, entries)
+    return document
+
+
+def test_the_model_gives_each_integer_member_its_range():
+    assert windows([])["ranges"] == {"ScheduleKeyDeletion": {"PendingWindowInDays": {"min": 1, "max": 365}}}
+
+
+def test_a_vendored_window_inside_the_members_range_is_kept_with_its_default():
+    assert windows([WINDOW])["parameterWindows"] == {
+        "ScheduleKeyDeletion": {"PendingWindowInDays": {"min": 7, "max": 30, "default": 30}}}
+
+
+def test_a_window_on_a_member_the_model_gives_no_integer_range_is_refused():
+    with pytest.raises(ValueError, match="takes no integer Note with a range"):
+        windows([{**WINDOW, "parameter": "Note"}])
+
+
+def test_a_window_outside_the_members_range_or_a_default_outside_the_window_is_refused():
+    with pytest.raises(ValueError, match="takes 7 to 400, outside its range"):
+        windows([{**WINDOW, "max": 400}])
+    with pytest.raises(ValueError, match="defaults to 31, outside what it takes"):
+        windows([{**WINDOW, "default": 31}])

@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -45,7 +46,7 @@ class StepFunctionsListPartitionTest {
         // AslExecutor cannot be class-loaded in this sandbox because it needs Vert.x.
         return new StepFunctionsService(factory, new RegionResolver("us-east-1", ACCOUNT), null,
                 JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
-                mock(StepFunctionsEventPublisher.class));
+                mock(StepFunctionsEventPublisher.class), mock(KmsService.class));
     }
 
     private static final String DEFINITION =

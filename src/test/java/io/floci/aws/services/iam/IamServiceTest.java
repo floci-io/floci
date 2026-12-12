@@ -43,6 +43,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +52,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -1883,6 +1885,64 @@ class IamServiceTest {
     }
 
     @Test
+    void aServiceLinkedRoleEnsuredTwiceIsCreatedOnceAndThenFound() {
+        IamRole created = iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
+        assertEquals("AWSServiceRoleForAmazonGuardDuty", created.getRoleName());
+        assertEquals("/aws-service-role/guardduty.amazonaws.com/", created.getPath());
+        assertTrue(created.isServiceLinkedRole());
+
+        IamRole found = iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
+        assertEquals(created.getRoleId(), found.getRoleId());
+        assertEquals(1, iamService.listRoles("/aws-service-role/").size());
+    }
+
+    @Test
+    void aServiceLinkedRoleTheAccountDeletedIsCreatedAgainOnTheNextUse() {
+        IamRole first = iamService.ensureServiceLinkedRole("macie.amazonaws.com", null, null);
+        iamService.deleteServiceLinkedRole(first.getRoleName());
+
+        IamRole second = iamService.ensureServiceLinkedRole("macie.amazonaws.com", null, null);
+        assertNotEquals(first.getRoleId(), second.getRoleId());
+        assertEquals(List.of(second.getRoleName()),
+                iamService.listRoles("/aws-service-role/").stream().map(IamRole::getRoleName).toList());
+    }
+
+    @Test
+    void aServiceLinkedRoleIsDeletedIfPresentAndAnythingElseIsLeftAlone() {
+        IamRole linked = iamService.ensureServiceLinkedRole("connect.amazonaws.com", "abc123", null);
+        iamService.deleteServiceLinkedRoleIfPresent(linked.getRoleName());
+        assertTrue(iamService.listRoles("/aws-service-role/").isEmpty());
+
+        // A role the account deleted already is no error, and an ordinary one of that name stays.
+        iamService.deleteServiceLinkedRoleIfPresent(linked.getRoleName());
+        iamService.createRole("Ordinary", "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
+        iamService.deleteServiceLinkedRoleIfPresent("Ordinary");
+        assertEquals("Ordinary", iamService.getRole("Ordinary").getRoleName());
+    }
+
+    @Test
+    void firstUsesAtOnceMakeOneServiceLinkedRoleBetweenThem() throws Exception {
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<String>> results = new ArrayList<>();
+        try (ExecutorService executor = Executors.newFixedThreadPool(4)) {
+            for (int i = 0; i < 4; i++) {
+                results.add(executor.submit(() -> {
+                    start.await();
+                    return iamService.ensureServiceLinkedRole("ram.amazonaws.com", null, null).getRoleId();
+                }));
+            }
+            start.countDown();
+        }
+
+        Set<String> roleIds = new HashSet<>();
+        for (Future<String> result : results) {
+            roleIds.add(result.get());
+        }
+        assertEquals(1, roleIds.size());
+        assertEquals(1, iamService.listRoles("/aws-service-role/").size());
+    }
+
+    @Test
     void createServiceLinkedRoleForCloud9UsesAwsCanonicalName() {
         IamRole role = iamService.createServiceLinkedRole(
                 "cloud9.amazonaws.com", null, "Cloud9 SLR");
@@ -1917,13 +1977,13 @@ class IamServiceTest {
 
     /**
      * Every principal the table covers, held to the two generated sources it rests on: the role starts
-     * with each policy its recorded create found attached that the managed policy catalog holds, in
-     * the table's order, and nothing else. So a principal with no recorded policy starts with none,
-     * and a recorded policy the catalog lacks is left off rather than attached under an ARN that
-     * GetPolicy would answer NoSuchEntity for.
+     * with each policy the table names for it, from its recorded create or its page of AWS
+     * documentation, that the managed policy catalog holds, in the table's order, and nothing else.
+     * So a principal the table names no policy for starts with none, and a policy the catalog lacks
+     * is left off rather than attached under an ARN that GetPolicy would answer NoSuchEntity for.
      */
     @Test
-    void everyServiceLinkedRoleStartsWithTheRecordedPoliciesTheCatalogHolds() {
+    void everyServiceLinkedRoleStartsWithThePoliciesOfItsRowTheCatalogHolds() {
         Set<String> catalog = AwsManagedPolicies.POLICIES.stream()
                 .map(def -> def.path() + def.name()).collect(Collectors.toSet());
         String arnPrefix = AwsManagedPolicies.arnPrefix(new RegionResolver("us-east-1", "000000000000").getPartition());

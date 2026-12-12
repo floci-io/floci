@@ -22,6 +22,7 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
+import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -30,6 +31,7 @@ import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.testing.ParallelLocks;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -46,6 +48,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,10 +57,16 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -454,6 +464,150 @@ class RdsContainerManagerTest {
                 Files.readString(tempDir.resolve("runs")));
         assertEquals(RdsContainerManager.postgresDatabaseFunctionsSql().stripTrailing(),
                 Files.readString(tempDir.resolve("sql")));
+    }
+
+    @Test
+    void untrustedExtensionControlsScriptMarksOnlyTheListedControlsTrustedAndIsRepeatable() throws Exception {
+        Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
+        Files.writeString(extension.resolve("dblink.control"), "comment = 'x'\nrelocatable = true");
+        Files.writeString(extension.resolve("dblink--1.1.control"), "trusted = false\nrelocatable = true\n");
+        Files.writeString(extension.resolve("dblink--1.2.control"), "relocatable = true\n");
+        Files.writeString(extension.resolve("pg_stat_statements.control"), "trusted = false\ntrusted = false\n");
+        Files.writeString(extension.resolve("file_fdw.control"), "comment = 'y'\n");
+        writeStubPsql("printf '160004\\n'\n");
+        writeStubPgConfig();
+
+        assertEquals(0, runControlsScript());
+        assertEquals(0, runControlsScript());
+
+        assertEquals("comment = 'x'\nrelocatable = true\ntrusted = true\n",
+                Files.readString(extension.resolve("dblink.control")));
+        assertEquals("trusted = true\nrelocatable = true\n", Files.readString(extension.resolve("dblink--1.1.control")));
+        assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink--1.2.control")));
+        assertEquals("trusted = true\n", Files.readString(extension.resolve("pg_stat_statements.control")));
+        assertEquals("comment = 'y'\n", Files.readString(extension.resolve("file_fdw.control")));
+        assertFalse(Files.exists(extension.resolve("vector.control")));
+        try (Stream<Path> files = Files.list(extension)) {
+            assertEquals(5, files.count());
+        }
+    }
+
+    @Test
+    void untrustedExtensionControlsScriptLeavesAServerBeforeVersion13Alone() throws Exception {
+        Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
+        Files.writeString(extension.resolve("dblink.control"), "relocatable = true\n");
+        writeStubPsql("printf '120015\\n'\n");
+        writeStubPgConfig();
+
+        assertEquals(0, runControlsScript());
+
+        assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink.control")));
+    }
+
+    @Test
+    void untrustedExtensionControlsScriptFailsWherePgConfigFails() throws Exception {
+        Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
+        Files.writeString(extension.resolve("dblink.control"), "relocatable = true\n");
+        writeStubPsql("printf '160004\\n'\n");
+        Files.writeString(tempDir.resolve("pg_config"), "#!/bin/sh\nexit 1\n");
+        assertTrue(tempDir.resolve("pg_config").toFile().setExecutable(true));
+
+        assertNotEquals(0, runControlsScript());
+        assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink.control")));
+    }
+
+    @Test
+    void untrustedExtensionControlsScriptFailsWhereTheExtensionDirectoryIsReadOnly() throws Exception {
+        Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
+        Files.writeString(extension.resolve("dblink.control"), "relocatable = true\n");
+        writeStubPsql("printf '160004\\n'\n");
+        writeStubPgConfig();
+        assertTrue(extension.toFile().setWritable(false));
+        try {
+            Assumptions.assumeFalse(Files.isWritable(extension), "the runner ignores directory permissions");
+            assertNotEquals(0, runControlsScript());
+            assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink.control")));
+        } finally {
+            assertTrue(extension.toFile().setWritable(true));
+        }
+    }
+
+    @Test
+    void controlsFailureLeavesThemUntrustedWarnsAndRunsTheScriptOnce() {
+        RdsContainerManager manager = Mockito.spy(new RdsContainerManager(
+                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), mock(EmulatorConfig.class),
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class)));
+        Mockito.doReturn(new ContainerExec.Result(127, "", "sh: pg_config: not found", false))
+                .when(manager).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+        List<String> warnings = new ArrayList<>();
+        Logger logger = Logger.getLogger(RdsContainerManager.class.getName());
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (record.getLevel().intValue() >= Level.WARNING.intValue()) {
+                    warnings.add(record.getMessage() + " " + Arrays.toString(record.getParameters()));
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        logger.addHandler(handler);
+        try {
+            assertDoesNotThrow(() -> manager.prepareUntrustedExtensionControls("floci-rds-db1", "container-id", "admin"));
+        } finally {
+            logger.removeHandler(handler);
+        }
+
+        verify(manager, times(1)).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains("floci-rds-db1") && warnings.getFirst().contains("pg_config: not found"),
+                warnings.getFirst());
+    }
+
+    @Test
+    void controlsExecExceptionDoesNotFailTheStartEither() {
+        RdsContainerManager manager = Mockito.spy(new RdsContainerManager(
+                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), mock(EmulatorConfig.class),
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class)));
+        Mockito.doThrow(new IllegalStateException("exec refused"))
+                .when(manager).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+
+        assertDoesNotThrow(() -> manager.prepareUntrustedExtensionControls("floci-rds-db1", "container-id", "admin"));
+
+        verify(manager, times(1)).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+    }
+
+    @Test
+    void extensionGuardNamesExactlyTheUntrustedExtensions() {
+        String sql = RdsContainerManager.postgresExtensionPrivilegeSql();
+
+        assertTrue(sql.contains("ANY ('{" + String.join(",", RdsContainerManager.UNTRUSTED_EXTENSIONS)
+                + "}'::name[])"));
+        assertFalse(sql.contains("@UNTRUSTED_EXTENSIONS@"));
+    }
+
+    private void writeStubPgConfig() throws IOException {
+        Path pgConfig = tempDir.resolve("pg_config");
+        Files.writeString(pgConfig, "#!/bin/sh\nprintf '%s\\n' \"" + tempDir + "/share\"\n");
+        assertTrue(pgConfig.toFile().setExecutable(true));
+    }
+
+    private int runControlsScript() throws Exception {
+        ProcessBuilder builder = new ProcessBuilder("sh", "-c",
+                RdsContainerManager.postgresUntrustedExtensionControlsScript(), "sh", "admin")
+                .redirectErrorStream(true);
+        builder.environment().put("PATH", tempDir + ":" + System.getenv("PATH"));
+        Process process = builder.start();
+        process.getInputStream().readAllBytes();
+        return process.waitFor();
     }
 
     private void writeStubPsql(String body) throws IOException {

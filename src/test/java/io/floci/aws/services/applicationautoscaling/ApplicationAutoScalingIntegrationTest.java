@@ -935,4 +935,49 @@ class ApplicationAutoScalingIntegrationTest {
         }
     }
 
+    @Test
+    void aRoleTheRequestNamesIsIgnoredWhereTheNamespaceHasAServiceLinkedRole() {
+        String resource = "table/supplied-role";
+        String dimension = "dynamodb:table:ReadCapacityUnits";
+        try (ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
+                "000000000000", Region.US_EAST_1)) {
+            client.registerScalableTarget(b -> b.serviceNamespace("dynamodb").resourceId(resource)
+                    .scalableDimension(dimension).minCapacity(1).maxCapacity(10)
+                    .roleARN("arn:aws:iam::000000000000:role/MyScalingRole"));
+            try {
+                assertEquals("arn:aws:iam::000000000000:role/aws-service-role/"
+                                + "dynamodb.application-autoscaling.amazonaws.com/"
+                                + "AWSServiceRoleForApplicationAutoScaling_DynamoDBTable",
+                        client.describeScalableTargets(b -> b.serviceNamespace("dynamodb")
+                                .resourceIds(resource)).scalableTargets().get(0).roleARN());
+            } finally {
+                client.deregisterScalableTarget(b -> b.serviceNamespace("dynamodb").resourceId(resource)
+                        .scalableDimension(dimension));
+            }
+        }
+    }
+
+    @Test
+    void anEmrTargetTakesTheRoleTheRequestNamesAndIsRefusedWithoutOne() {
+        String resource = "instancegroup/j-AASITROLE0001/ig-AASITROLE0001";
+        String dimension = "elasticmapreduce:instancegroup:InstanceCount";
+        String role = "arn:aws:iam::000000000000:role/EMR_AutoScaling_DefaultRole";
+        try (ApplicationAutoScalingClient client = AwsTestClients.create(ApplicationAutoScalingClient.builder(),
+                "000000000000", Region.US_EAST_1)) {
+            ValidationException missing = assertThrows(ValidationException.class, () -> client.registerScalableTarget(
+                    b -> b.serviceNamespace("elasticmapreduce").resourceId(resource).scalableDimension(dimension)
+                            .minCapacity(1).maxCapacity(10)));
+            assertEquals("Role ARN must be specified", missing.awsErrorDetails().errorMessage());
+
+            client.registerScalableTarget(b -> b.serviceNamespace("elasticmapreduce").resourceId(resource)
+                    .scalableDimension(dimension).minCapacity(1).maxCapacity(10).roleARN(role));
+            try {
+                assertEquals(role, client.describeScalableTargets(b -> b.serviceNamespace("elasticmapreduce")
+                        .resourceIds(resource)).scalableTargets().get(0).roleARN());
+            } finally {
+                client.deregisterScalableTarget(b -> b.serviceNamespace("elasticmapreduce").resourceId(resource)
+                        .scalableDimension(dimension));
+            }
+        }
+    }
 }

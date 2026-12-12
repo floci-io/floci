@@ -594,6 +594,46 @@ for the integration that raised it: `StepFunctions.ExecutionAlreadyExistsExcepti
 `aws-sdk:sfn:startExecution`. An Express child starts a new execution instead, so the same `Name`
 never fails it.
 
+## Customer managed keys
+
+`CreateStateMachine`, `UpdateStateMachine` and `CreateActivity` take an `encryptionConfiguration`. One naming a
+customer managed key by its id or an alias is stored and described with the key's ARN, so pointing the alias at
+another key later leaves the data on the key it was encrypted with. `DescribeActivity` returns the configuration of an
+activity created with one. An execution keeps the key its state machine had when it started.
+
+`includedData: METADATA_ONLY` leaves `input`, `output`, `error` and `cause` out of what `DescribeExecution` and
+`StartSyncExecution` return.
+
+## Customer managed keys under IAM enforcement
+
+With IAM enforcement on, the caller of an operation on data encrypted with a customer managed key needs permission on
+that key too. "When an IAM role or user calls the Step Functions API, the Step Functions service calls AWS KMS on
+behalf of the API caller. In this case, you must grant AWS KMS permission to the API caller."
+
+| Operation | Needed on the key |
+|-----------|-------------------|
+| `CreateStateMachine`, `UpdateStateMachine` | `kms:DescribeKey`, then `kms:GenerateDataKey` |
+| `DescribeStateMachine`, `DescribeStateMachineForExecution`, `DescribeExecution`, `StartSyncExecution` | `kms:Decrypt`, unless `includedData` is `METADATA_ONLY` |
+| `GetExecutionHistory` | `kms:Decrypt`, whatever `includeExecutionData` is |
+| `CreateActivity` | `kms:DescribeKey` |
+| `GetActivityTask` | `kms:Decrypt` on the activity's key |
+
+These are the `states` entries of the `forwarded` section of `aws/iam-authorized-actions.json`, generated from the two
+tables of the developer guide's
+[Data at rest encryption](https://docs.aws.amazon.com/step-functions/latest/dg/encryption-at-rest.html) page, which
+`tools/aws/fetch_stepfunctions_kms_permissions.py` vendors. Each is checked against the caller's policies and the key's,
+with `kms:ViaService` as `states.<region>.amazonaws.com` and, for `kms:GenerateDataKey` and `kms:Decrypt`, the
+encryption context Step Functions sends: `kms:EncryptionContext:aws:states:stateMachineArn` holding the state machine's
+unqualified ARN, or `kms:EncryptionContext:aws:states:activityArn` holding the activity's.
+
+A refused caller gets `KmsAccessDeniedException` with KMS's message. A refused create or update changes nothing, and a
+refused `GetActivityTask` leaves the task for the next worker. An update is checked on the key it leaves the state
+machine encrypted with: the one it names, else the one it has. An execution recorded by a Floci version that did not
+keep its state machine's settings is checked on the key of the version or state machine it ran as that is now, and on
+none once it is gone, as nothing records the key it had.
+
+The permissions an execution's role needs on the key are not checked, nor is a disabled or missing key refused.
+
 ## Lambda tasks under IAM enforcement
 
 A Lambda task, given a function ARN as its `Resource` or as the `FunctionName` of
@@ -1256,6 +1296,24 @@ The connection's `InvocationHttpParameters` are merged over the task's `Headers`
 Body parameters are merged before `Transform` encodes the body. A `RequestBody` that is not a
 JSON object fails the task with `States.Runtime` when the connection has body parameters, and a
 connection that does not exist fails it with `Events.ConnectionResource.ResourceNotFound`.
+
+## HTTP Task target addresses
+
+Floci sends an HTTP Task's request itself. On AWS it comes from Step Functions' own network, so
+Floci keeps it from reaching addresses that only make sense on the machine Floci runs on:
+
+- An `ApiEndpoint` whose host is, or resolves to, a link-local or instance-metadata address
+  (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, and their IPv4-mapped forms) fails the task
+  with `States.TaskFailed` before any request is sent.
+- Loopback and private addresses stay reachable, so a task can call a service on the host or in a
+  neighbouring container. `floci.services.stepfunctions.allow-plaintext-http` allows plain HTTP
+  to those addresses; it does not lift the rule above.
+- A redirect is not followed. A `3xx` answer is the task's result, and fails it as
+  `States.Http.StatusCode.<code>` like any answer outside `2xx`.
+- Floci connects to the address it checked, so a name that answers differently on a second lookup
+  cannot lead the request elsewhere. The `Host` header and, over HTTPS, the server name and
+  certificate check still use the endpoint's name. The lookup counts against the task's
+  `TimeoutSeconds`; one that outlasts it fails the task with `States.Http.Socket`.
 
 ## Executions abandoned by a restart
 

@@ -75,8 +75,10 @@ public final class IamAuthorizedActions {
      * policy would grant every key.
      */
     private static final Set<String> KEPT_FOR_ITEM_CHECKS = Set.of("dynamodb:TransactGetItems");
-    /** What a forwarded request's encryption context pair holds the ARN of: an object, or its bucket. */
+    /** What an S3 request's encryption context pair holds the ARN of: an object, or its bucket. */
     private static final Set<String> CONTEXT_ARNS = Set.of("object", "bucket");
+    /** What the pair holds the ARN of where the service has one for each resource: the resource itself. */
+    private static final String RESOURCE_CONTEXT_ARN = "resource";
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
@@ -113,10 +115,24 @@ public final class IamAuthorizedActions {
      * on a resource of {@code type}, and takes its namespace's {@code viaService} key, where the file gives one, naming
      * the service's {@code endpoint}. With {@code source}, it acts on what the source a copy reads holds rather than on
      * what the copy writes: a CopyObject's {@code kms:Decrypt} on the key its source is encrypted with. The request
-     * carries {@code context}, where the file gives one.
+     * carries {@code context}, where the file gives one, and is not made for an operation's request {@code unless}
+     * leaves it out for, where the file gives that.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
-                            ForwardedContext context) {
+                            ForwardedUnless unless, ForwardedContext context) {
+
+        /** Whether the operation's own request {@code request} has its service make this one. */
+        public boolean madeFor(JsonNode request) {
+            return unless == null || !unless.value().equals(JsonNodes.asText(request.path(unless.member()), null));
+        }
+    }
+
+    /**
+     * What leaves a forwarded request out: the operation's own request giving {@code member} the value {@code value}.
+     * Step Functions asks KMS for nothing where {@code includedData} is {@code METADATA_ONLY}: "some API actions have
+     * an option (METADATA_ONLY) to return only metadata, removing the requirement for AWS KMS permissions".
+     */
+    public record ForwardedUnless(String member, String value) {
     }
 
     /**
@@ -126,7 +142,8 @@ public final class IamAuthorizedActions {
      * the object ARN is used as the encryption context"), {@code bucketKeyArn} with one ("If you use SSE-KMS and
      * enable an S3 Bucket Key, the bucket ARN is used as the encryption context"). Where {@code provided}, the pairs
      * the object was written with go beside it ("Amazon S3 appends the default encryption context of aws:s3:arn to
-     * the one that you provide").
+     * the one that you provide"). The Step Functions guide gives one ARN, that of the {@code resource} the operation
+     * acts on ("the value is the resource Amazon Resource Name (ARN)"), and no {@code bucketKeyArn}.
      */
     public record ForwardedContext(String member, String key, String arn, String bucketKeyArn, boolean provided) {
 
@@ -663,13 +680,29 @@ public final class IamAuthorizedActions {
         String key = JsonNodes.asText(context.path("key"), null);
         String arn = JsonNodes.asText(context.path("arn"), null);
         String bucketKeyArn = JsonNodes.asText(context.path("bucketKeyArn"), null);
-        if (member == null || key == null || !CONTEXT_ARNS.contains(arn) || !CONTEXT_ARNS.contains(bucketKeyArn)) {
+        boolean holdsAnArn = bucketKeyArn == null ? RESOURCE_CONTEXT_ARN.equals(arn)
+                : arn != null && CONTEXT_ARNS.contains(arn) && CONTEXT_ARNS.contains(bucketKeyArn);
+        if (member == null || key == null || !holdsAnArn) {
             throw new IllegalStateException(RESOURCE_NAME + " gives a forwarded request a context " + context
-                    + " that is not a member, the key of its pair and the ARN it holds without an S3 Bucket Key and"
-                    + " with one");
+                    + " that is not a member, the key of its pair and the ARN it holds, the resource's or S3's without"
+                    + " an S3 Bucket Key and with one");
         }
         return new ForwardedContext(member, key, arn, bucketKeyArn,
                 JsonNodes.asBoolean(context.path("provided"), false));
+    }
+
+    /** What leaves a forwarded request out; null where the file gives nothing. */
+    private static ForwardedUnless forwardedUnless(JsonNode unless) {
+        if (unless.isMissingNode()) {
+            return null;
+        }
+        String member = JsonNodes.asText(unless.path("member"), null);
+        String value = JsonNodes.asText(unless.path("value"), null);
+        if (member == null || value == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " leaves a forwarded request out for " + unless
+                    + ", which is not a member and its value");
+        }
+        return new ForwardedUnless(member, value);
     }
 
     /** Each namespace's operations' forwarded requests, keyed {@code <namespace>:<Operation>}. */
@@ -691,7 +724,8 @@ public final class IamAuthorizedActions {
                             + " action on a type, sent from an endpoint");
                 }
                 uses.add(new Forwarded(action, type, viaService, endpoint,
-                        JsonNodes.asBoolean(use.path("source"), false), forwardedContext(use.path("context"))));
+                        JsonNodes.asBoolean(use.path("source"), false), forwardedUnless(use.path("unless")),
+                        forwardedContext(use.path("context"))));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
         }));

@@ -33,6 +33,7 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String FIFO_NO_VALUE_STACK = "cfn-sqs-queue-fifo-no-value";
     private static final String POLICY_STACK = "cfn-sqs-queue-policy-malformed";
     private static final String POLICY_ID_STACK = "cfn-sqs-queue-policy-id";
+    private static final String POLICY_ROLLBACK_STACK = "cfn-sqs-queue-policy-rollback";
 
     @Test
     void declaredPropertiesReachTheQueueAndDroppedOnesReturnToTheirDefaults() {
@@ -323,6 +324,38 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         assertEquals(created.get("PolicyId"), updated.get("PolicyId"));
         assertEquals(updated.get("PolicyRef"), updated.get("PolicyId"));
         cloudFormation(POLICY_ID_STACK, "DeleteStack", null);
+    }
+
+    @Test
+    void aCompletedQueuePolicyUpdateIsRolledBackWhenALaterResourceFails() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue"},
+                    "Policy": {
+                      "Type": "AWS::SQS::QueuePolicy",
+                      "Properties": {"Queues": [{"Ref": "Queue"}], "PolicyDocument": {"Version": "%s"}}
+                    }%s
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        String later = """
+                ,
+                    "Later": {
+                      "Type": "AWS::SQS::Queue",
+                      "DependsOn": "Policy",
+                      "Properties": {"FifoQueue": false}
+                    }""";
+        cloudFormation(POLICY_ROLLBACK_STACK, "CreateStack", template.formatted("2008-10-17", ""));
+        String queueUrl = XmlParser.extractPairs(describeStacks(POLICY_ROLLBACK_STACK, "CREATE_COMPLETE"), "Outputs",
+                "OutputKey", "OutputValue").get("QueueUrl");
+
+        cloudFormation(POLICY_ROLLBACK_STACK, "UpdateStack", template.formatted("2012-10-17", later));
+        describeStacks(POLICY_ROLLBACK_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals("{\"Version\":\"2008-10-17\"}", queueAttributes(queueUrl).get("Policy"));
+        cloudFormation(POLICY_ROLLBACK_STACK, "DeleteStack", null);
     }
 
     private static void cloudFormation(String stack, String action, String templateBody) {

@@ -1,0 +1,69 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/step-functions/latest/dg/encryption-at-rest.html",
+    "fetcher": "tools/aws/fetch_stepfunctions_kms_permissions.py",
+    "retrieved": "2026-12-12",
+    "note": "The page's tables of the AWS KMS permissions the caller of each Step Functions API needs, copied whole, an API needing none with no action, and its sentences on the option leaving them out and on the encryption context Step Functions sends AWS KMS, as they stand, with what each names."
+  },
+  "tables": [
+    {
+      "heading": "APIs using State Machine's AWS KMS key",
+      "resource": "State Machine",
+      "operations": {
+        "CreateStateMachine": [
+          "kms:DescribeKey",
+          "kms:GenerateDataKey"
+        ],
+        "UpdateStateMachine": [
+          "kms:DescribeKey",
+          "kms:GenerateDataKey"
+        ],
+        "DescribeStateMachine": [
+          "kms:Decrypt"
+        ],
+        "DescribeStateMachineForExecution": [
+          "kms:Decrypt"
+        ],
+        "StartExecution": [],
+        "StartSyncExecution": [
+          "kms:Decrypt"
+        ],
+        "SendTaskSuccess": [],
+        "SendTaskFailure": [],
+        "StopExecution": [],
+        "RedriveExecution": [],
+        "DescribeExecution": [
+          "kms:Decrypt"
+        ],
+        "GetExecutionHistory": [
+          "kms:Decrypt"
+        ]
+      }
+    },
+    {
+      "heading": "APIs using Activity's AWS KMS key",
+      "resource": "Activity",
+      "operations": {
+        "CreateActivity": [
+          "kms:DescribeKey"
+        ],
+        "GetActivityTask": [
+          "kms:Decrypt"
+        ]
+      }
+    }
+  ],
+  "option": {
+    "option": "METADATA_ONLY",
+    "sentence": "Alternatively, some API actions have an option (METADATA_ONLY) to return only metadata, removing the requirement for AWS KMS permissions."
+  },
+  "context": {
+    "named": "encryption context",
+    "keys": {
+      "State Machines": "aws:states:stateMachineArn",
+      "Activities": "aws:states:activityArn"
+    },
+    "arn": "resource",
+    "sentence": "Step Functions provides an encryption context in AWS KMS cryptographic operations, where the key is aws:states:stateMachineArn for State Machines or aws:states:activityArn for Activities, and the value is the resource Amazon Resource Name (ARN)."
+  }
+}

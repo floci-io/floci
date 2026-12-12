@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -113,16 +115,25 @@ class ServiceLinkedRolesTest {
         assertTrue(wrong.isEmpty(), "suffix support can only come from a recorded create: " + wrong);
     }
 
-    /** The same holds for the policies a role starts with, which only a recorded create names. */
+    /**
+     * A row no recording covers takes its policy from the role's page of AWS documentation, which
+     * the generator reads only for a policy the managed policy catalog holds under the
+     * service-role path, and only one to a role. A row naming anything else did not come from that
+     * reading.
+     */
     @Test
-    void onlyARecordingEverNamesPolicies() {
+    void aRowNoRecordingCoversNamesOneServiceRolePolicyTheCatalogHolds() {
+        Set<String> catalog = AwsManagedPolicies.POLICIES.stream()
+                .filter(def -> ServiceLinkedRoles.PATH.equals(def.path()))
+                .map(def -> def.path() + def.name()).collect(Collectors.toSet());
         List<String> wrong = new ArrayList<>();
         for (ServiceLinkedRoles.Entry entry : ServiceLinkedRoles.all().values()) {
-            if (!"recording".equals(entry.source()) && !entry.policies().isEmpty()) {
+            if (!"recording".equals(entry.source())
+                    && (entry.policies().size() > 1 || !catalog.containsAll(entry.policies()))) {
                 wrong.add(entry.principal() + " is " + entry.source() + " but names " + entry.policies());
             }
         }
-        assertTrue(wrong.isEmpty(), "the policies can only come from a recorded create: " + wrong);
+        assertTrue(wrong.isEmpty(), "a documented policy is one service-role policy the catalog holds: " + wrong);
     }
 
     /**

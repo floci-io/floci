@@ -1,6 +1,7 @@
 package io.floci.aws.services.appsync;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -8,9 +9,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.quarkus.runtime.ShutdownEvent;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
@@ -35,7 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * predates the contract and is accepted with a warning.
  */
 @ApplicationScoped
-public class GraphqlSidecarManager {
+public class GraphqlSidecarManager implements ContainerTeardown {
     /** The sidecar contract major this manager speaks; see docs/contract.md in floci-io/floci-sidecars. */
     static final String REQUIRED_CONTRACT = "1";
     static final String IMAGE_ENV = "FLOCI_SERVICES_APPSYNC_GRAPHQL_IMAGE";
@@ -221,12 +220,21 @@ public class GraphqlSidecarManager {
         throw new IllegalStateException("GraphQL sidecar did not become healthy within " + HEALTH_POLL_MAX_MS + " ms");
     }
 
-    void onStop(@Observes ShutdownEvent event) {
+    /**
+     * Stops the managed container at process shutdown and on {@code /state/reset}, and forgets it, so the next use
+     * starts a fresh one. Its URL is dropped even when Docker could not confirm the removal, so no caller is sent
+     * to a container that may be stopped; the id is kept for the next teardown to retry. A pre-configured URL is
+     * not this process's to stop and is kept.
+     */
+    @Override
+    public synchronized void stopManagedContainers() {
         if (containerId == null) {
             return;
         }
         LOG.info("Stopping GraphQL sidecar container");
-        lifecycleManager.stopAndRemove(containerId, null);
+        resolvedUrl = null;
+        lifecycleManager.stopAndRemoveStrict(containerId, null);
+        containerId = null;
     }
 
     private static String trimTrailingSlash(String url) {

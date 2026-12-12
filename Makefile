@@ -29,8 +29,10 @@
 # model by tools/aws/regen_organizations_shapes.py.
 # src/main/resources/aws/ecr-request-shapes.json, the ECR request constraints, is generated
 # from botocore's ECR model by tools/aws/regen_ecr_shapes.py.
-# src/main/resources/aws/kms-request-shapes.json, the KMS request shapes and the key members KMS
-# refuses an alias in, is generated from botocore's KMS model by tools/aws/regen_kms_shapes.py.
+# src/main/resources/aws/kms-request-shapes.json, the KMS request shapes, the key members KMS
+# refuses an alias in and the values it takes in a parameter, is generated from botocore's KMS
+# model and the API reference sentences tools/aws/fetch_kms_parameter_windows.py vendors by
+# tools/aws/regen_kms_shapes.py.
 # Athena request constraints for every operation are generated from botocore's Athena model
 # by tools/aws/regen_athena_shapes.py.
 # src/main/resources/aws/cur-request-shapes.json, the Cost and Usage Reports request constraints
@@ -134,7 +136,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test botocore-bump eks-addons-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -153,7 +155,8 @@ PREFIX ?= $(HOME)/.local
         elasticache-otel-metrics-sync elasticache-otel-metrics-check elasticache-otel-metrics-verify \
         public-access-trusted-keys-sync public-access-trusted-keys-check public-access-trusted-keys-verify \
         iam-global-condition-keys-sync iam-global-condition-keys-check iam-global-condition-keys-verify \
-        iot-policy-variables-sync iot-policy-variables-check iot-policy-variables-verify
+        iot-policy-variables-sync iot-policy-variables-check iot-policy-variables-verify \
+        kms-request-shapes-verify kms-request-shapes-test
 
 help: ## List the targets below
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-14s %s\n", $$1, $$2}'
@@ -293,7 +296,7 @@ slr-check: ## CI gate: the service-linked role table must match the vendored AWS
 		exit 1; \
 	}
 
-slr-table: ## Regenerate the service-linked role table from the vendored recordings and policy documents
+slr-table: ## Regenerate the service-linked role table from the vendored recordings, policy documents and documentation
 	$(PYTHON) tools/slr/service_linked_roles.py --refresh
 
 slr-fetch: ## Copy the AWS-validated snapshot's service-role tests into tools/slr/recordings.json, then regenerate the table
@@ -301,6 +304,13 @@ slr-fetch: ## Copy the AWS-validated snapshot's service-role tests into tools/sl
 
 slr-verify: ## Fail when tools/slr/recordings.json no longer matches the AWS-validated snapshot (network)
 	$(PYTHON) tools/slr/service_linked_roles.py --verify
+
+slr-docs-fetch: ## Read AWS's service-linked role pages into tools/slr/docs.json, then regenerate the table (network)
+	$(PYTHON) tools/slr/fetch_slr_docs.py --previous tools/slr/docs.json --output tools/slr/docs.json.fetched
+	$(PYTHON) tools/slr/service_linked_roles.py --adopt-docs tools/slr/docs.json.fetched
+
+slr-docs-verify: ## Fail when a page tools/slr/docs.json vendors no longer says what the file does (network)
+	$(PYTHON) tools/slr/fetch_slr_docs.py --verify
 
 slr-audit: ## Print the service-linked role table, marking names that are not derivable
 	@$(PYTHON) tools/slr/service_linked_roles.py --audit
@@ -716,6 +726,8 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/test_fetch_s3_api_permissions.py \
 	tools/aws/sources/s3-encryption-context.json tools/aws/fetch_s3_encryption_context.py \
 	tools/aws/test_fetch_s3_encryption_context.py \
+	tools/aws/sources/stepfunctions-kms-permissions.json tools/aws/fetch_stepfunctions_kms_permissions.py \
+	tools/aws/test_fetch_stepfunctions_kms_permissions.py \
 	tools/aws/sources/sts-source-identity.json tools/aws/fetch_sts_source_identity.py \
 	tools/aws/test_fetch_sts_source_identity.py tools/aws/sources/sts-session-tags.json \
 	tools/aws/fetch_sts_session_tags.py tools/aws/test_fetch_sts_session_tags.py \
@@ -891,14 +903,23 @@ IOT_POLICY_VARIABLES_PATHS := src/main/resources/aws/iot-policy-variables.json \
 	tools/aws/sources/iot-policy-variables.json tools/aws/fetch_iot_policy_variables.py \
 	tools/aws/test_fetch_iot_policy_variables.py tools/aws/regen_iot_policy_variables.py \
 	tools/aws/test_regen_iot_policy_variables.py
+KMS_REQUEST_SHAPES_PATHS := src/main/resources/aws/kms-request-shapes.json \
+	tools/aws/sources/kms-parameter-windows.json tools/aws/fetch_kms_parameter_windows.py \
+	tools/aws/test_fetch_kms_parameter_windows.py tools/aws/regen_kms_shapes.py \
+	tools/aws/test_regen_kms_shapes.py tools/aws/fetch_iam_identifiers.py \
+	tools/aws/fetch_sqs_redrive_permissions.py
 SLR_RECORDINGS_PATHS := tools/slr/recordings.json tools/slr/service_linked_roles.py \
 	tools/slr/test_service_linked_roles.py
+# The fetcher keeps a policy its page names only when the managed policy catalog holds it, so the catalog and the
+# reader of it are its sources too.
+SLR_DOCS_PATHS := tools/slr/docs.json tools/slr/fetch_slr_docs.py tools/slr/test_fetch_slr_docs.py \
+	src/main/resources/iam/managed-policies.yaml tools/aws/regen_managed_policies.py
 
 iam-data-verify: ## CI gate (online): every vendored IAM file must still match AWS; CHANGED="<paths>" checks only the ones they cover
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; publicaccess=0; iotvariables=0; globalkeys=0; slrrecordings=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; slrrecordings=0; slrdocs=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	covers() { \
@@ -961,15 +982,21 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(IAM_GLOBAL_CONDITION_KEYS_PATHS)" "the global condition keys the IAM user guide describes"; then \
 		$(MAKE) --no-print-directory iam-global-condition-keys-verify || globalkeys=$$?; \
 	fi; \
+	if covers "$(KMS_REQUEST_SHAPES_PATHS)" "the values KMS takes in a request parameter"; then \
+		$(MAKE) --no-print-directory kms-request-shapes-verify || kmswindows=$$?; \
+	fi; \
 	if covers "$(SLR_RECORDINGS_PATHS)" "the recorded service-linked role creates"; then \
 		$(MAKE) --no-print-directory slr-verify || slrrecordings=$$?; \
+	fi; \
+	if covers "$(SLR_DOCS_PATHS)" "the service-linked role pages of AWS's documentation"; then \
+		$(MAKE) --no-print-directory slr-docs-verify || slrdocs=$$?; \
 	fi; \
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
 			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] \
 			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
-			|| [ $$slrrecordings -ne 0 ]; then \
+			|| [ $$kmswindows -ne 0 ] || [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ]; then \
 		echo ""; \
 		echo "error: vendored IAM data does not match upstream:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -1004,7 +1031,9 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$publicaccess -ne 0 ]; then echo "       the condition keys services trust to keep a policy private, see its message above"; fi; \
 		if [ $$iotvariables -ne 0 ]; then echo "       the policy variables AWS IoT Core gives a connection, see its message above"; fi; \
 		if [ $$globalkeys -ne 0 ]; then echo "       the global condition keys the IAM user guide describes, see its message above"; fi; \
+		if [ $$kmswindows -ne 0 ]; then echo "       the values KMS takes in a request parameter, see its message above"; fi; \
 		if [ $$slrrecordings -ne 0 ]; then echo "       the recorded service-linked role creates, see its message above"; fi; \
+		if [ $$slrdocs -ne 0 ]; then echo "       the service-linked role pages of AWS's documentation, see its message above"; fi; \
 		exit 1; \
 	fi
 
@@ -1037,7 +1066,8 @@ iam-authorized-actions-verify: ## CI gate (online): every vendored operation mus
 
 iam-authorized-actions-test: ## Run the IAM authorized-action generator's unit tests
 	$(PYTHON) -m pytest tools/aws/test_regen_iam_authorized_actions.py tools/aws/test_fetch_lambda_function_url_permissions.py \
-		tools/aws/test_fetch_iam_auth_token_permissions.py tools/aws/test_fetch_iam_bearer_token_permissions.py -q
+		tools/aws/test_fetch_iam_auth_token_permissions.py tools/aws/test_fetch_iam_bearer_token_permissions.py \
+		tools/aws/test_fetch_stepfunctions_kms_permissions.py -q
 
 iam-passed-roles-sync: ## Regenerate src/main/resources/aws/iam-passed-roles.json from AWS and botocore (commit the result)
 	$(PYTHON) tools/aws/regen_iam_passed_roles.py
@@ -1322,6 +1352,12 @@ iot-policy-variables-check: ## CI gate (offline): the IoT policy variables must 
 
 iot-policy-variables-verify: ## CI gate (online): the vendored IoT policy variable pages must still say what AWS's do
 	$(PYTHON) tools/aws/fetch_iot_policy_variables.py --verify
+
+kms-request-shapes-verify: ## CI gate (online): the vendored KMS API reference sentences must still say what AWS's do
+	$(PYTHON) tools/aws/fetch_kms_parameter_windows.py --verify
+
+kms-request-shapes-test: ## Run the KMS request shape generator's unit tests and those of the page it vendors
+	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(KMS_REQUEST_SHAPES_PATHS)) -q
 
 cloudwatch-otel-enrichment-sync: ## Regenerate src/main/resources/aws/cloudwatch-otel-enrichment.json (online; commit the result)
 	$(PYTHON) tools/aws/regen_cloudwatch_otel_enrichment.py
