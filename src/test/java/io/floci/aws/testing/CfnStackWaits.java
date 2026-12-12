@@ -321,6 +321,11 @@ public final class CfnStackWaits {
     }
 
     public static void deleteStack(String stackName, String authorization) {
+        deleteStack(stackName, authorization, Duration.ofSeconds(10));
+    }
+
+    /** Deletes in the caller's account and waits up to the specified duration for the stack name to disappear. */
+    public static void deleteStack(String stackName, String authorization, Duration deadline) {
         RequestSpecification request = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DeleteStack")
@@ -329,7 +334,7 @@ public final class CfnStackWaits {
             request.header("Authorization", authorization);
         }
         request.when().post("/").then().statusCode(200);
-        awaitStackDeleted(stackName, authorization);
+        awaitStackDeleted(stackName, authorization, deadline);
     }
 
     /**
