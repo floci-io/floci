@@ -40,6 +40,9 @@ and says in words which parameter of the request it reads, where it is not named
 
     If the request doesn't include the PolicyName parameter, the value of the condition key is default.
 
+    You can use this condition key to control access to the ReEncrypt operation based on whether the request specifies
+    a destination KMS key that is the same one used for the original encryption.
+
     https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html
 
 This script copies every row of the reference's table of condition keys as it stands (`rows`), and what a row says its
@@ -56,6 +59,10 @@ operations its sentence names, or else every operation its table gives (`operati
   - the value of the key when the request does not include the parameter (`default`), and, where the section says
     "These operations use only [...] the <value> algorithm" of the operations its table gives beyond the ones its
     sentence names, those operations, which always give the key that value (`always`).
+
+And for a key whose section reads no parameter but whether the request specifies a resource "that is the same one
+used for" another, with the operations its sentence names, that the key holds whether the resources the operation is
+checked on are the same one (`same`), which ones being left to the request resource table.
 
 Each entry keeps the sentences it is read from. Nothing in the output is written by hand;
 regen_request_condition_keys.py reads it.
@@ -111,6 +118,9 @@ DEFAULT_RE = re.compile(r"\bIf the request doesn't include the (?P<member>[A-Z]\
 DEFAULT_VALUE_RE = re.compile(r"\bthe (?P<value>[A-Z][A-Z0-9_]+) \w+, which might not be specified in a request "
                               r"because it's the default value\b")
 ALWAYS_RE = re.compile(r"\bThese operations use only [^.]* the (?P<value>[A-Z][A-Z0-9_]+) \w+\.")
+# Where a section's key holds whether two resources a request names are the same one.
+SAME_RE = re.compile(r"\bbased on whether the request specifies an? [a-z]+ [\w ]+? that is the same one used for the "
+                     r"[a-z]+ [a-z]+\.")
 
 
 def keys_section(page: str) -> str:
@@ -160,7 +170,11 @@ def named_operations(sentence: str, operations: list[str]) -> list[str]:
 
 
 def guide_entry(key: str, operations: list[str], said: list[str]) -> dict | None:
-    """What a key's section of the guide says its key reads, or None where it names no parameter."""
+    """What a key's section of the guide says its key reads, or None where it names no parameter and no resources."""
+    for sentence in said:
+        if SAME_RE.search(sentence):
+            return {"key": key, "same": True, "operations": named_operations(sentence, operations),
+                    "sentence": sentence}
     for sentence in said:
         matching = MATCHING_RE.search(sentence)
         if matching is None:
@@ -240,7 +254,7 @@ def build(fetch) -> dict:
         entry = guide_entry(key, operations, said)
         if entry is not None and key not in given:
             keys.append(entry)
-    for kind in ("prefix", "names", "default", "always"):
+    for kind in ("prefix", "names", "default", "always", "same"):
         if not any(kind in entry for entry in keys):
             raise ValueError(f"{GUIDE} gives no key a {kind}: its wording changed")
     return {
@@ -251,7 +265,7 @@ def build(fetch) -> dict:
             "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row "
                     "says it holds the caller's account, or the key of each pair another key's row says it holds "
                     "the key and value of, with that key, and each key whose section of the guide names the "
-                    "parameter it reads, with the sentences it is read from.",
+                    "parameter it reads, or the resources it compares, with the sentences it is read from.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
         "rows": [{"key": key, "row": row} for key, row in sorted(rows)],

@@ -6,7 +6,7 @@
     ],
     "fetcher": "tools/aws/fetch_kms_conditions.py",
     "retrieved": "2026-12-12",
-    "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row says it holds the caller's account, or the key of each pair another key's row says it holds the key and value of, with that key, and each key whose section of the guide names the parameter it reads, with the sentences it is read from."
+    "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row says it holds the caller's account, or the key of each pair another key's row says it holds the key and value of, with that key, and each key whose section of the guide names the parameter it reads, or the resources it compares, with the sentences it is read from."
   },
   "keys": [
     {
@@ -187,6 +187,14 @@
         "UpdatePrimaryRegion"
       ],
       "sentence": "The kms:PrimaryRegion condition key controls access to the UpdatePrimaryRegion operation based on the value of the PrimaryRegion parameter."
+    },
+    {
+      "key": "kms:ReEncryptOnSameKey",
+      "same": true,
+      "operations": [
+        "ReEncrypt"
+      ],
+      "sentence": "You can use this condition key to control access to the ReEncrypt operation based on whether the request specifies a destination KMS key that is the same one used for the original encryption."
     },
     {
       "key": "kms:ReplicaRegion",

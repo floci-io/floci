@@ -81,6 +81,12 @@ SECTIONS = (
               "matching alias name or alias ARN.</p><p>However this is permitted only when the value of the "
               "<code>KeyId</code> parameter in the request is <code>alias/finance-key</code> or an alias ARN with "
               "that alias name, such as <code>arn:aws:kms:us-west-2:111122223333:alias/finance-key</code> .</p>")
+    + section("kms:ReEncryptOnSameKey", ["ReEncrypt"],
+              "<p>You can use this condition key to control access to the <code>ReEncrypt</code> operation based on "
+              "whether the request specifies a destination KMS key that is the same one used for the original "
+              "encryption.</p><p>For example, the following key policy statement uses the "
+              "<code>kms:ReEncryptOnSameKey</code> condition key to to reencrypt only when the destination KMS key "
+              "is the same one used for the original encryption.</p>")
     + section("kms:ScheduleKeyDeletionPendingWindowInDays", ["ScheduleKeyDeletion"],
               "<p>You can use this condition key to limit the values that principals can specify in the "
               "<code>PendingWindowInDays</code> parameter of a <code>ScheduleKeyDeletion</code> request.</p>")
@@ -151,6 +157,15 @@ def test_a_name_or_arn_the_types_a_request_has_and_the_value_a_request_without_o
     assert "default" not in keys["kms:DataKeyPairSpec"]
 
 
+def test_a_key_of_whether_two_resources_are_the_same_one_is_read_as_such():
+    keys = {entry["key"]: entry for entry in f.build(pages())["keys"]}
+    # The key is read from no parameter: the resources it compares are left to the request resource table.
+    assert keys["kms:ReEncryptOnSameKey"] == {
+        "key": "kms:ReEncryptOnSameKey", "same": True, "operations": ["ReEncrypt"],
+        "sentence": "You can use this condition key to control access to the ReEncrypt operation based on whether the "
+                    "request specifies a destination KMS key that is the same one used for the original encryption."}
+
+
 def test_a_page_whose_layout_or_wording_changed_is_refused():
     with pytest.raises(ValueError, match="no section of condition keys"):
         f.build({f.PAGE: ROWS, f.GUIDE: guide()}.__getitem__)
@@ -174,7 +189,8 @@ def test_a_page_whose_layout_or_wording_changed_is_refused():
         f.build(pages(sections=SECTIONS.replace("doesn't include the <code>PolicyName</code>",
                                                 "doesn't include the <code>Name</code>")))
     for kind, wording in (("prefix", "must be a matching"), ("names", "can be one of two types"),
-                          ("default", "the value of the condition key is"), ("always", "These operations use only")):
+                          ("default", "the value of the condition key is"), ("always", "These operations use only"),
+                          ("same", "that is the same one used for")):
         with pytest.raises(ValueError, match=f"gives no key a {kind}"):
             changed = SECTIONS.replace(wording, "reworded")
             if kind == "default":

@@ -4170,9 +4170,9 @@ its `CiphertextBlob`. `CreateAlias`, `UpdateAlias` and `DeleteAlias` are evaluat
 ARN and the key it points at, `UpdateAlias` also against the key it will point at, the resource
 types the Service Authorization Reference lists for them. `CreateKey`, `GenerateRandom`, `ListKeys`,
 `ListAliases` and `ListRetirableGrants` name no key resource and are evaluated against `*`, the
-resource a policy must name for them on AWS. `ReEncrypt` is evaluated against both keys it acts on
-under the single `kms:ReEncrypt` action; AWS authorizes the two halves separately as
-`kms:ReEncryptFrom` and `kms:ReEncryptTo`, which Floci does not split yet. A request that names no
+resource a policy must name for them on AWS. `ReEncrypt` is evaluated as `kms:ReEncryptFrom` on the
+key it decrypts with and as `kms:ReEncryptTo` on the key it encrypts with, the two actions AWS
+authorizes it as; there is no `kms:ReEncrypt` action. A request that names no
 key the account holds is evaluated against every key the account holds, so a permissive `key/*`
 policy still matches it and the operation fails in the handler with its own error.
 
@@ -5039,8 +5039,18 @@ floci populates:
   `SYMMETRIC_DEFAULT` on an `Encrypt` or `Decrypt` giving no algorithm and on every data key operation, which "use
   only symmetric encryption KMS keys and the SYMMETRIC_DEFAULT algorithm". A parameter's own default is not the key's
   value where the guide does not say so: a `CreateKey` without `Origin` or `BypassPolicyLockoutSafetyCheck` carries
-  neither key. `ReEncrypt`, which the guide names for `kms:EncryptionAlgorithm` and which has a source and a
-  destination algorithm rather than one, carries it from neither.
+  neither key. `ReEncrypt`, which the guide names for `kms:EncryptionAlgorithm` "in the request" but whose request
+  has a source and a destination algorithm rather than one, and no `KeyId`, is read in its two parts, as the request
+  resources table checks it: each reads, of the members holding the shape of the one the guide names, the one
+  botocore documents as used to do what it documents the member its part's key is named in as used to do
+  (`kms:ReEncryptFrom`'s `SourceEncryptionAlgorithm`, "use to decrypt", as its `SourceKeyId`), or else the one the
+  other part leaves (`kms:ReEncryptTo`'s `DestinationEncryptionAlgorithm`, whose "use to reecrypt" names no verb its
+  `DestinationKeyId`'s "used to reencrypt" does); `kms:RequestAlias` is read the same way, from `SourceKeyId` and
+  `DestinationKeyId`. The guide gives `kms:ReEncryptOnSameKey` as "whether the request specifies a destination KMS
+  key that is the same one used for the original encryption", which the same fetcher vendors as a key of whether
+  the operation's resources are one (`sameResourceKeys`): each part holds `true` when the keys the two parts are
+  checked on, an alias's or a ciphertext's resolved to the key, are the same key, `false` when they are not, and
+  nothing when one of them names no one key.
 - `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
   access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
   on every operation acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,
