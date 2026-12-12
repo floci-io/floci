@@ -1999,7 +1999,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 // Their containers on the thread router set-ups run on, after those queued, which the store no longer
                 // has.
                 try {
-                    routerUpdates().execute(() -> routers.retainOnly(Set.of()));
+                    routerUpdates().execute(() -> {
+                        routers.retainOnly(Set.of());
+                        if (routers instanceof TransitGatewayRouters gatewayRouters) {
+                            gatewayRouters.retainLinks(Set.of());
+                        }
+                    });
                 } catch (RejectedExecutionException e) {
                     LOG.warnv("Could not remove the VPC routers: {0}", e.getMessage());
                 }
@@ -4094,6 +4099,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             getRequiredTransitGateway(region, attachment.getAccepterTgwInfo().getTransitGatewayId());
             attachment.setState("available");
             savePeeringAttachment(owned);
+            updatePeeredTransitGatewayRouters(attachment);
             return withStoredTags(attachment, region);
         }
         }
@@ -4134,15 +4140,19 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     public TransitGatewayPeeringAttachment deleteTransitGatewayPeeringAttachment(String region, String attachmentId) {
         requirePeeringAttachmentIdForm(attachmentId);
         TransitGatewayPeeringAttachment found = getRequiredPeeringAttachment(region, attachmentId, true).attachment();
-        blackholeRoutesOnBothSides(found);
+        boolean blackholed = blackholeRoutesOnBothSides(found);
         TransitGatewayPeeringAttachment deleteView;
+        boolean carried;
+        TransitGatewayPeeringAttachment attachment;
         synchronized (peeringAttachmentLock(attachmentId)) {
             OwnedPeeringAttachment owned = getRequiredPeeringAttachment(region, attachmentId, true);
-            TransitGatewayPeeringAttachment attachment = owned.attachment();
+            attachment = owned.attachment();
             if ("deleted".equals(attachment.getState())) {
                 // A repeat delete leaves the attachment as it is, as on AWS; answer with the caller's own tags.
                 deleteView = withStoredTags(attachment, region);
+                carried = false;
             } else {
+                carried = "available".equals(attachment.getState());
                 // Kept, like a rejected one, so the provider's delete waiter can still see "deleted".
                 attachment.setState("deleted");
                 attachment.getRequesterTgwInfo().setAssociationRouteTableId(null);
@@ -4157,36 +4167,46 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 removeTags(accepter.getOwnerId(), accepter.getRegion(), attachmentId);
             }
         }
-        blackholeRoutesOnBothSides(found);
+        blackholed |= blackholeRoutesOnBothSides(found);
+        if (carried || blackholed) {
+            updatePeeredTransitGatewayRouters(attachment);
+        }
         return deleteView;
     }
 
-    /** {@link #blackholeRoutesTo} in each side's Region of {@code attachment}, under that Region's lock alone. */
-    private void blackholeRoutesOnBothSides(TransitGatewayPeeringAttachment attachment) {
+    /**
+     * {@link #blackholeRoutesTo} in each side's Region of {@code attachment}, under that Region's lock alone; whether
+     * there was any route to it.
+     */
+    private boolean blackholeRoutesOnBothSides(TransitGatewayPeeringAttachment attachment) {
+        boolean blackholed = false;
         for (String sideRegion : Stream.of(attachment.getRequesterTgwInfo().getRegion(),
                 attachment.getAccepterTgwInfo().getRegion()).distinct().toList()) {
             synchronized (attachmentTopologyLock(sideRegion)) {
-                blackholeRoutesTo(sideRegion, attachment.getTransitGatewayAttachmentId());
+                blackholed |= blackholeRoutesTo(sideRegion, attachment.getTransitGatewayAttachmentId());
             }
         }
+        return blackholed;
     }
 
     /**
      * Turns every static route to the attachment {@code attachmentId} in {@code region}, in any account's route
-     * table, into a blackhole, as AWS shows a route to a deleted attachment.
+     * table, into a blackhole, as AWS shows a route to a deleted attachment; whether there was any.
      */
-    private void blackholeRoutesTo(String region, String attachmentId) {
-        inRegionInEveryAccount(transitGatewayRoutes, region, TransitGatewayRoute::getRegion).stream()
-                .filter(entry -> attachmentId.equals(entry.value().getTransitGatewayAttachmentId()))
-                .toList()
-                .forEach(entry -> {
-                    TransitGatewayRoute route = entry.value();
-                    route.setState("blackhole");
-                    route.setTransitGatewayAttachmentId(null);
-                    route.setResourceId(null);
-                    route.setResourceType(null);
-                    putInRecordAccount(transitGatewayRoutes, entry.accountId(), entry.key(), route);
-                });
+    private boolean blackholeRoutesTo(String region, String attachmentId) {
+        List<AccountAwareStorageBackend.AccountEntry<TransitGatewayRoute>> routes =
+                inRegionInEveryAccount(transitGatewayRoutes, region, TransitGatewayRoute::getRegion).stream()
+                        .filter(entry -> attachmentId.equals(entry.value().getTransitGatewayAttachmentId()))
+                        .toList();
+        routes.forEach(entry -> {
+            TransitGatewayRoute route = entry.value();
+            route.setState("blackhole");
+            route.setTransitGatewayAttachmentId(null);
+            route.setResourceId(null);
+            route.setResourceType(null);
+            putInRecordAccount(transitGatewayRoutes, entry.accountId(), entry.key(), route);
+        });
+        return !routes.isEmpty();
     }
 
     /** A peering attachment together with the account partition its storage entry lives under. */
@@ -4534,6 +4554,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             end.local().setAssociationRouteTableId(associate ? routeTableId : null);
             savePeeringAttachment(end.owned());
+            updateTransitGatewayRouter(region, routeTable.getTransitGatewayId());
             return peeringAssociation(routeTableId, attachmentId, end.remote());
         }
     }
@@ -15960,7 +15981,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * The address of the router of the transit gateway {@code transitGatewayId} on the network of {@code accountId}'s
      * (any account's, when null) VPC {@code vpcId} in {@code region}, which a route to the gateway goes through
      * ({@link TransitGatewayRouters}); empty while the gateway has none, or routes nothing of that VPC: it has no
-     * available attachment in it, or fewer than two attachments to route between.
+     * available attachment in it, or neither two attachments to route between nor one and a peering.
      */
     public Optional<String> transitGatewayRouterAddress(String transitGatewayId, String accountId, String region,
                                                         String vpcId) {
@@ -15978,6 +15999,36 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                  VpcRouters.Side other, long otherAddress) {
         return transitGatewayRouters != null
                 && transitGatewayRouters.carriesBothWays(transitGatewayId, side, address, other, otherAddress);
+    }
+
+    /**
+     * As {@link #transitGatewayCarriesBothWays}, from the VPC of {@code side}, attached to {@code transitGatewayId}, to
+     * that of {@code other}, attached to {@code peerTransitGatewayId}, over their peering attachment
+     * {@code attachmentId}, by both gateways' route tables as their routers run them
+     * ({@link TransitGatewayRouters#carriesBothWaysOverPeering}).
+     */
+    public boolean transitGatewayCarriesBothWaysOverPeering(String transitGatewayId, VpcRouters.Side side,
+                                                            long address, String attachmentId,
+                                                            String peerTransitGatewayId, VpcRouters.Side other,
+                                                            long otherAddress) {
+        return transitGatewayRouters != null && transitGatewayRouters.carriesBothWaysOverPeering(transitGatewayId,
+                side, address, attachmentId, peerTransitGatewayId, other, otherAddress);
+    }
+
+    /**
+     * The available peering attachments between the transit gateway {@code transitGatewayId} in {@code region} and
+     * {@code peerTransitGatewayId} in {@code peerRegion}, whichever requested it, in any account.
+     */
+    public List<String> availableTransitGatewayPeerings(String region, String transitGatewayId, String peerRegion,
+                                                        String peerTransitGatewayId) {
+        return allPeeringAttachments().stream()
+                .filter(attachment -> "available".equals(attachment.getState()))
+                .filter(attachment -> isGateway(attachment.getRequesterTgwInfo(), region, transitGatewayId)
+                        && isGateway(attachment.getAccepterTgwInfo(), peerRegion, peerTransitGatewayId)
+                        || isGateway(attachment.getAccepterTgwInfo(), region, transitGatewayId)
+                        && isGateway(attachment.getRequesterTgwInfo(), peerRegion, peerTransitGatewayId))
+                .map(TransitGatewayPeeringAttachment::getTransitGatewayAttachmentId)
+                .toList();
     }
 
     /** The transit gateway of the route table {@code routeTableId}, which exists. */
@@ -16067,7 +16118,46 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 .map(propagation -> new TransitGatewayRouters.Propagation(
                         propagation.getTransitGatewayRouteTableId(), propagation.getTransitGatewayAttachmentId()))
                 .toList();
-        return Optional.of(new TransitGatewayRouters.Topology(attachments, routes, propagations));
+        // Its available peering attachments, either side of which it may be, with the table its side associated.
+        List<TransitGatewayRouters.Peering> peerings = new ArrayList<>();
+        for (TransitGatewayPeeringAttachment peering : allPeeringAttachments()) {
+            if (!"available".equals(peering.getState())) {
+                continue;
+            }
+            for (TransitGatewayPeeringAttachment.TgwInfo side
+                    : List.of(peering.getRequesterTgwInfo(), peering.getAccepterTgwInfo())) {
+                if (isGateway(side, region, transitGatewayId)) {
+                    String associated = routeTableIds.contains(side.getAssociationRouteTableId())
+                            ? side.getAssociationRouteTableId() : null;
+                    peerings.add(new TransitGatewayRouters.Peering(peering.getTransitGatewayAttachmentId(),
+                            side == peering.getRequesterTgwInfo(), associated));
+                }
+            }
+        }
+        return Optional.of(new TransitGatewayRouters.Topology(attachments, routes, propagations, peerings));
+    }
+
+    /**
+     * Brings the routers of both gateways of the peering attachment {@code attachment} up to date, as it became
+     * available or was deleted, each in its own Region; once it is deleted, then removes the network that linked
+     * them, on the thread the updates run on, after them.
+     */
+    private void updatePeeredTransitGatewayRouters(TransitGatewayPeeringAttachment attachment) {
+        updateTransitGatewayRouter(attachment.getRequesterTgwInfo().getRegion(),
+                attachment.getRequesterTgwInfo().getTransitGatewayId());
+        updateTransitGatewayRouter(attachment.getAccepterTgwInfo().getRegion(),
+                attachment.getAccepterTgwInfo().getTransitGatewayId());
+        if (transitGatewayRouters == null || !transitGatewayRouters.enabled()
+                || !"deleted".equals(attachment.getState())) {
+            return;
+        }
+        String attachmentId = attachment.getTransitGatewayAttachmentId();
+        try {
+            routerUpdates().execute(() -> transitGatewayRouters.removeLink(attachmentId));
+        } catch (RejectedExecutionException e) {
+            LOG.warnv("Could not remove the link of transit gateway peering attachment {0}: {1}", attachmentId,
+                    e.getMessage());
+        }
     }
 
     /**
@@ -16104,6 +16194,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         Map<String, String> regions = new LinkedHashMap<>();
         Map<String, TransitGatewayRouters.Topology> active = new LinkedHashMap<>();
+        Set<String> peerings = new HashSet<>();
         if (transitGatewayRouters.enabled()) {
             for (TransitGateway gateway : entriesOnceInEveryAccount(transitGateways, defaultAccountId,
                     storeKey -> true).stream().map(AccountAwareStorageBackend.AccountEntry::value).toList()) {
@@ -16112,10 +16203,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         .ifPresent(topology -> {
                             regions.put(gateway.getTransitGatewayId(), gateway.getRegion());
                             active.put(gateway.getTransitGatewayId(), topology);
+                            topology.peerings().forEach(peering -> peerings.add(peering.attachmentId()));
                         });
             }
         }
         transitGatewayRouters.retainOnly(active.keySet());
+        transitGatewayRouters.retainLinks(peerings);
         active.forEach(transitGatewayRouters::restoring);
         regions.forEach((transitGatewayId, region) -> updateTransitGatewayRouter(region, transitGatewayId));
     }

@@ -10,6 +10,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,6 +21,7 @@ import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * The data plane of transit gateways: each gateway with VPC attachments to route between gets a router, a container of
@@ -34,8 +36,14 @@ import java.util.stream.Collectors;
  * association routes nothing. The router forwards from tunnel to tunnel only, from the sending attachment's block,
  * unchanged, so security groups see the sender's own address.
  *
+ * <p>An available peering attachment to another gateway, in any account and Region, is a link between the two
+ * gateways' routers ({@link TransitGatewayPeeringLinks}), with a tunnel over it on each side: a static route to the
+ * attachment sends into that tunnel, and what comes out of it is routed by the route table this side's association of
+ * the attachment names, and only into this gateway's VPC attachments: nothing goes on over another peering, or back.
+ * Nothing propagates over a peering, as on AWS. A gateway with one VPC attachment and a peering gets a router too.
+ *
  * <p>Not modelled: the Availability Zones of an attachment's subnets (every one reaches the whole VPC), appliance
- * mode, peering attachments to another gateway, Connect, VPN and Direct Connect attachments, and multicast.
+ * mode, Connect, VPN and Direct Connect attachments, and multicast.
  */
 @ApplicationScoped
 public class TransitGatewayRouters extends VpcRouters {
@@ -46,6 +54,8 @@ public class TransitGatewayRouters extends VpcRouters {
     static final String GATEWAY_LABEL = "io.floci.ec2.transit-gateway";
     /** The tunnel to an attachment: this and its position among the routed ones. */
     static final String TUNNEL_PREFIX = "tgw";
+    /** The tunnel to the other gateway of a peering attachment: this and its position among the peerings. */
+    static final String LINK_PREFIX = "tgwp";
     /** The routing table of the first route table; the others follow it. */
     static final int FIRST_TABLE = 100;
     /** The priority of every rule sending a tunnel's traffic to its route table. */
@@ -60,13 +70,29 @@ public class TransitGatewayRouters extends VpcRouters {
     /** An attachment propagating its VPC's block into a route table. */
     public record Propagation(String routeTableId, String attachmentId) {}
 
-    /** What a gateway routes: its available VPC attachments, and its route tables' routes and propagations. */
-    public record Topology(List<Attachment> attachments, List<StaticRoute> routes, List<Propagation> propagations) {
+    /**
+     * An available peering attachment of the gateway: whether the gateway is its requester, and the route table of the
+     * gateway this side's association names, null when none.
+     */
+    public record Peering(String attachmentId, boolean requester, String routeTableId) {}
+
+    /**
+     * What a gateway routes: its available VPC attachments, its route tables' routes and propagations, and its
+     * available peering attachments.
+     */
+    public record Topology(List<Attachment> attachments, List<StaticRoute> routes, List<Propagation> propagations,
+                           List<Peering> peerings) {
 
         public Topology {
             attachments = List.copyOf(attachments);
             routes = List.copyOf(routes);
             propagations = List.copyOf(propagations);
+            peerings = List.copyOf(peerings);
+        }
+
+        /** As above, with no peering attachment. */
+        public Topology(List<Attachment> attachments, List<StaticRoute> routes, List<Propagation> propagations) {
+            this(attachments, routes, propagations, List.of());
         }
 
         List<Side> sides() {
@@ -78,10 +104,16 @@ public class TransitGatewayRouters extends VpcRouters {
     private final Map<String, Map<String, String>> refused = new ConcurrentHashMap<>();
 
     /**
-     * What a router is configured with: its tunnels, the VPC each reaches, in the same order, and its route tables'
-     * routes ({@link #routingTables}).
+     * What a router is configured with: its tunnels, the VPC each reaches, in the same order, its links to peered
+     * gateways, and its route tables' routes ({@link #routingTables}).
      */
-    record Routing(List<Tunnel> tunnels, List<Side> sides, Map<String, Map<String, Integer>> tables) {
+    record Routing(List<Tunnel> tunnels, List<Side> sides, List<Link> links,
+                   Map<String, Map<String, Integer>> tables) {
+
+        /** As above, with no link. */
+        Routing(List<Tunnel> tunnels, List<Side> sides, Map<String, Map<String, Integer>> tables) {
+            this(tunnels, sides, List.of(), tables);
+        }
 
         /** The router's address on the network of {@code side}'s VPC; empty when it routes no such VPC. */
         Optional<String> addressOn(Side side) {
@@ -107,8 +139,61 @@ public class TransitGatewayRouters extends VpcRouters {
                     || !tunnels.get(out).block().containsAddress(toAddress)) {
                 return false;
             }
+            return routesInto(table, toAddress, out);
+        }
+
+        /**
+         * Whether it sends a packet from {@code fromAddress} in the VPC of {@code from} to {@code toAddress} over the
+         * link of the peering attachment {@code attachmentId}: the most specific route of the table associated with
+         * {@code from}'s attachment goes to that attachment.
+         */
+        boolean carriesOut(Side from, long fromAddress, String attachmentId, long toAddress) {
+            int in = sides.indexOf(from);
+            int link = linkIndex(attachmentId);
+            if (in < 0 || link < 0) {
+                return false;
+            }
+            Tunnel source = tunnels.get(in);
+            Map<String, Integer> table = source.routeTableId() == null ? null : tables.get(source.routeTableId());
+            return table != null && source.block().containsAddress(fromAddress)
+                    && routesInto(table, toAddress, tunnels.size() + link);
+        }
+
+        /**
+         * Whether a packet to {@code toAddress} in the VPC of {@code to} that comes out of the link of the peering
+         * attachment {@code attachmentId} is sent on into the tunnel of {@code to}'s attachment, by the most specific
+         * route of the table this side's association of the peering attachment names.
+         */
+        boolean carriesIn(String attachmentId, Side to, long toAddress) {
+            int link = linkIndex(attachmentId);
+            int out = sides.indexOf(to);
+            if (link < 0 || out < 0) {
+                return false;
+            }
+            String routeTableId = links.get(link).routeTableId();
+            Map<String, Integer> table = routeTableId == null ? null : tables.get(routeTableId);
+            return table != null && tunnels.get(out).block().containsAddress(toAddress)
+                    && routesInto(table, toAddress, out);
+        }
+
+        /** The router's link of the peering attachment {@code attachmentId}; empty when it has none. */
+        Optional<Link> link(String attachmentId) {
+            int index = linkIndex(attachmentId);
+            return index < 0 ? Optional.empty() : Optional.of(links.get(index));
+        }
+
+        private int linkIndex(String attachmentId) {
+            for (int i = 0; i < links.size(); i++) {
+                if (links.get(i).attachmentId().equals(attachmentId)) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private static boolean routesInto(Map<String, Integer> table, long toAddress, int device) {
             return Cidr4.mostSpecific(table.entrySet(), Map.Entry::getKey, toAddress)
-                    .map(route -> Integer.valueOf(out).equals(route.getValue()))
+                    .map(route -> Integer.valueOf(device).equals(route.getValue()))
                     .orElse(false);
         }
     }
@@ -119,20 +204,26 @@ public class TransitGatewayRouters extends VpcRouters {
      */
     private final Map<String, Routing> routing = new ConcurrentHashMap<>();
 
+    /** The networks linking the routers of peered gateways. */
+    private final TransitGatewayPeeringLinks links;
+
     /** For the client proxy. */
     protected TransitGatewayRouters() {
+        links = null;
     }
 
     @Inject
     public TransitGatewayRouters(EmulatorConfig config, DockerClient dockerClient,
                                  SecurityGroupFirewallManager firewall, VpcNetworkManager networks) {
         super(config, dockerClient, firewall, networks, COMPONENT, GATEWAY_LABEL, "transit gateway", "floci_tgw");
+        links = new TransitGatewayPeeringLinks(config, dockerClient);
     }
 
     /**
      * Brings the router of {@code transitGatewayId} to {@code topology}: set up, or adopted from a previous run of
-     * Floci, joined to the network of every attachment's VPC it can route and configured anew; taken off the networks
-     * of the VPCs no longer attached; removed when fewer than two attachments can be routed. An attachment whose VPC
+     * Floci, joined to the network of every attachment's VPC it can route and to the link of each peering attachment,
+     * and configured anew; taken off the networks of the VPCs no longer attached and the links of peerings gone;
+     * removed when it has neither two attachments to route between nor one and a peering. An attachment whose VPC
      * is deleted, has no Docker network, or one of another block than it declares, or whose block overlaps an
      * attachment's routed already, is left out and logged.
      *
@@ -170,11 +261,30 @@ public class TransitGatewayRouters extends VpcRouters {
         routing.clear();
     }
 
-    /** The attachments in the order of their ids, which numbers their tunnels. */
+    /** Removes the link of the peering attachment {@code attachmentId}, deleted, once both routers have left it. */
+    public void removeLink(String attachmentId) {
+        if (networks.enabled()) {
+            links.remove(attachmentId);
+        }
+    }
+
+    /**
+     * Removes the links of this deployment of peering attachments not among {@code active}: at startup, those of the
+     * attachments deleted while Floci was down, or every one, as Floci's state is reset. On the thread router updates
+     * run on.
+     */
+    public void retainLinks(Collection<String> active) {
+        if (networks.enabled()) {
+            links.retainOnly(active);
+        }
+    }
+
+    /** The attachments and peerings in the order of their ids, which numbers their tunnels and links. */
     private static Topology sorted(Topology topology) {
         return new Topology(topology.attachments().stream()
                 .sorted(Comparator.comparing(Attachment::attachmentId)).toList(),
-                topology.routes(), topology.propagations());
+                topology.routes(), topology.propagations(), topology.peerings().stream()
+                .sorted(Comparator.comparing(Peering::attachmentId)).toList());
     }
 
     /**
@@ -227,27 +337,49 @@ public class TransitGatewayRouters extends VpcRouters {
         });
         List<Attachment> routed = selection.routed();
         Map<String, Cidr4> blocks = selection.blocks();
-        if (routed.size() < 2) {
-            return new Refused("it has fewer than two attachments to route between", false);
+        List<Peering> peerings = topology.peerings();
+        if (routed.size() < 2 && (routed.isEmpty() || peerings.isEmpty())) {
+            return new Refused("it has neither two attachments to route between nor one and a peering", false);
         }
         List<Side> sides = routed.stream().map(Attachment::side).toList();
+        Map<String, Boolean> ends = new LinkedHashMap<>();
+        peerings.forEach(peering -> ends.put(peering.attachmentId(), peering.requester()));
+        // The links the router joined, once it is on its VPCs' networks.
+        List<Link> joined = new ArrayList<>();
         Function<Map<Side, String>, Routing> routingOf = addresses -> {
             List<Tunnel> tunnels = routed.stream().map(attachment -> new Tunnel(attachment.attachmentId(),
                     addresses.get(attachment.side()), blocks.get(attachment.attachmentId()),
                     attachment.routeTableId())).toList();
-            return new Routing(tunnels, sides, routingTables(tunnels, topology.routes(), topology.propagations()));
+            return new Routing(tunnels, sides, joined,
+                    routingTables(tunnels, joined, topology.routes(), topology.propagations()));
         };
         return new Routed(sides,
                 addresses -> {
                     Routing configuration = routingOf.apply(addresses);
-                    return script(configuration.tunnels(), configuration.tables());
+                    return script(configuration.tunnels(), configuration.links(), configuration.tables());
                 },
                 addresses -> "between " + routed.stream().map(attachment -> attachment.attachmentId() + " ("
                         + attachment.side().vpcId() + ", " + blocks.get(attachment.attachmentId()) + ", router "
-                        + addresses.get(attachment.side()) + ")").collect(Collectors.joining(", ")),
+                        + addresses.get(attachment.side()) + ")").collect(Collectors.joining(", "))
+                        + joined.stream().map(link -> ", peering " + link.attachmentId() + " (link " + link.address()
+                                + " to " + link.peerAddress() + ")").collect(Collectors.joining()),
                 // Only once the script has run: until then the router doesn't route as it says.
-                addresses -> routing.put(transitGatewayId, routingOf.apply(addresses)));
+                addresses -> routing.put(transitGatewayId, routingOf.apply(addresses)),
+                containerId -> {
+                    joined.clear();
+                    Map<String, String> associated = new LinkedHashMap<>();
+                    peerings.forEach(peering -> associated.put(peering.attachmentId(), peering.routeTableId()));
+                    links.join(containerId, ends).forEach((attachmentId, link) -> joined.add(new Link(attachmentId,
+                            link.own(ends.get(attachmentId)), link.peer(ends.get(attachmentId)),
+                            associated.get(attachmentId))));
+                });
     }
+
+    /**
+     * The tunnel to the router of the other gateway of a peering attachment, over their link: the router's address
+     * there, the other router's, and the route table this side's association names, null when none.
+     */
+    record Link(String attachmentId, String address, String peerAddress, String routeTableId) {}
 
     /** The tunnel to a routed attachment: the router's address on its VPC's network, the VPC's block, its table. */
     record Tunnel(String attachmentId, String address, Cidr4 block, String routeTableId) {}
@@ -268,14 +400,51 @@ public class TransitGatewayRouters extends VpcRouters {
      * address on either VPC's network isn't the one that configuration has there.
      */
     public boolean carriesBothWays(String transitGatewayId, Side side, long address, Side other, long otherAddress) {
-        Routing configured = transitGatewayId == null ? null : routing.get(transitGatewayId);
-        return configured != null && side != null && other != null
-                && configured.addressOn(side).equals(address(transitGatewayId, side.accountId(), side.region(),
-                        side.vpcId()))
-                && configured.addressOn(other).equals(address(transitGatewayId, other.accountId(), other.region(),
-                        other.vpcId()))
+        Routing configured = configured(transitGatewayId, side).orElse(null);
+        return configured != null && configured(transitGatewayId, other).isPresent()
                 && configured.carries(side, address, other, otherAddress)
                 && configured.carries(other, otherAddress, side, address);
+    }
+
+    /**
+     * As {@link #carriesBothWays}, from {@code address} in the VPC of {@code side}, attached to
+     * {@code transitGatewayId}, to {@code otherAddress} in the VPC of {@code other}, attached to
+     * {@code peerTransitGatewayId}, over the peering attachment {@code attachmentId} between the two gateways, and
+     * back: each router, as its last update that succeeded configured it, sends the packet from its VPC into their
+     * link, and the other sends it on into its VPC, where both routers are on that link at the ends its block gives
+     * them.
+     */
+    public boolean carriesBothWaysOverPeering(String transitGatewayId, Side side, long address, String attachmentId,
+                                              String peerTransitGatewayId, Side other, long otherAddress) {
+        Routing near = configured(transitGatewayId, side).orElse(null);
+        Routing far = configured(peerTransitGatewayId, other).orElse(null);
+        if (near == null || far == null || attachmentId == null) {
+            return false;
+        }
+        Optional<Link> nearEnd = near.link(attachmentId);
+        Optional<Link> farEnd = far.link(attachmentId);
+        return nearEnd.isPresent() && farEnd.isPresent()
+                && nearEnd.get().peerAddress().equals(farEnd.get().address())
+                && farEnd.get().peerAddress().equals(nearEnd.get().address())
+                && near.carriesOut(side, address, attachmentId, otherAddress)
+                && far.carriesIn(attachmentId, other, otherAddress)
+                && far.carriesOut(other, otherAddress, attachmentId, address)
+                && near.carriesIn(attachmentId, side, address);
+    }
+
+    /**
+     * What the router of {@code transitGatewayId} was configured with by its last update that succeeded, while it is
+     * still at that configuration's address on the network of {@code side}'s VPC; empty while an update changes it, or
+     * once it is gone.
+     */
+    private Optional<Routing> configured(String transitGatewayId, Side side) {
+        Routing configured = transitGatewayId == null ? null : routing.get(transitGatewayId);
+        if (configured == null || side == null) {
+            return Optional.empty();
+        }
+        Optional<String> address = configured.addressOn(side);
+        return address.isPresent() && address.equals(address(transitGatewayId, side.accountId(), side.region(),
+                side.vpcId())) ? Optional.of(configured) : Optional.empty();
     }
 
     /** What the router was configured with no longer holds once an update begins to change it. */
@@ -292,7 +461,17 @@ public class TransitGatewayRouters extends VpcRouters {
      * attachment's block. Run again, it sets them up anew.
      */
     static String script(List<Tunnel> tunnels, List<StaticRoute> routes, List<Propagation> propagations) {
-        return script(tunnels, routingTables(tunnels, routes, propagations));
+        return script(tunnels, List.of(), routes, propagations);
+    }
+
+    /**
+     * As above, with a tunnel to the other gateway's router over each of {@code links} ({@code tgwp0}, {@code tgwp1},
+     * ...): what a static route to the peering attachment sends goes into it; what comes out of it looks up the table
+     * this side's association names, and is let through into this gateway's VPC attachments' tunnels only.
+     */
+    static String script(List<Tunnel> tunnels, List<Link> links, List<StaticRoute> routes,
+                         List<Propagation> propagations) {
+        return script(tunnels, links, routingTables(tunnels, links, routes, propagations));
     }
 
     /**
@@ -305,12 +484,27 @@ public class TransitGatewayRouters extends VpcRouters {
      */
     static Map<String, Map<String, Integer>> routingTables(List<Tunnel> tunnels, List<StaticRoute> routes,
                                                           List<Propagation> propagations) {
+        return routingTables(tunnels, List.of(), routes, propagations);
+    }
+
+    /**
+     * As above, with {@code links}: a static route to a peering attachment goes into its link, numbered after the
+     * tunnels ({@code tunnels.size()} for the first link), whatever its destination, as the other gateway's tables
+     * decide where it goes from there; and the table each link's side associated is worked out too.
+     */
+    static Map<String, Map<String, Integer>> routingTables(List<Tunnel> tunnels, List<Link> links,
+                                                          List<StaticRoute> routes, List<Propagation> propagations) {
         Map<String, Integer> tunnelOf = new LinkedHashMap<>();
         for (int i = 0; i < tunnels.size(); i++) {
             tunnelOf.put(tunnels.get(i).attachmentId(), i);
         }
+        Map<String, Integer> linkOf = new LinkedHashMap<>();
+        for (int i = 0; i < links.size(); i++) {
+            linkOf.put(links.get(i).attachmentId(), tunnels.size() + i);
+        }
         TreeSet<String> routeTableIds = new TreeSet<>();
         tunnels.stream().map(Tunnel::routeTableId).filter(id -> id != null).forEach(routeTableIds::add);
+        links.stream().map(Link::routeTableId).filter(id -> id != null).forEach(routeTableIds::add);
         routes.forEach(route -> routeTableIds.add(route.routeTableId()));
         propagations.forEach(propagation -> routeTableIds.add(propagation.routeTableId()));
         Map<String, Map<String, Integer>> tables = new LinkedHashMap<>();
@@ -328,6 +522,10 @@ public class TransitGatewayRouters extends VpcRouters {
             for (StaticRoute route : routes) {
                 Optional<Cidr4> destination = Cidr4.parse(route.destinationCidrBlock());
                 if (!routeTableId.equals(route.routeTableId()) || destination.isEmpty()) {
+                    continue;
+                }
+                if (route.attachmentId() != null && linkOf.containsKey(route.attachmentId())) {
+                    via.put(destination.get().toString(), linkOf.get(route.attachmentId()));
                     continue;
                 }
                 Integer tunnel = route.attachmentId() == null ? null : tunnelOf.get(route.attachmentId());
@@ -360,14 +558,15 @@ public class TransitGatewayRouters extends VpcRouters {
     }
 
     /** As above, with each route table's routes worked out ({@link #routingTables}). */
-    private static String script(List<Tunnel> tunnels, Map<String, Map<String, Integer>> tables) {
+    private static String script(List<Tunnel> tunnels, List<Link> links, Map<String, Map<String, Integer>> tables) {
         Map<String, Integer> tableOf = new LinkedHashMap<>();
         for (String routeTableId : tables.keySet()) {
             tableOf.put(routeTableId, tableNumber(tableOf.size()));
         }
         StringBuilder script = new StringBuilder("set -e\n")
+                // The links' devices too: tgwp0, tgwp1, ...
                 .append("for device in $(ip -o link show type ipip | sed -n 's/^[0-9]*: \\(").append(TUNNEL_PREFIX)
-                .append("[0-9]*\\)[@:].*/\\1/p'); do ip link del \"$device\"; done\n")
+                .append("[p0-9]*\\)[@:].*/\\1/p'); do ip link del \"$device\"; done\n")
                 .append("ip route flush table all proto ").append(VpcRoutes.ROUTE_PROTOCOL).append(" 2>/dev/null")
                 .append(" || true\n")
                 .append("while ip rule del pref ").append(RULE_PRIORITY).append(" 2>/dev/null; do :; done\n");
@@ -375,6 +574,11 @@ public class TransitGatewayRouters extends VpcRouters {
             script.append("ip link add ").append(TUNNEL_PREFIX).append(i).append(" type ipip local ")
                     .append(tunnels.get(i).address()).append("\n")
                     .append("ip link set ").append(TUNNEL_PREFIX).append(i).append(" up\n");
+        }
+        for (int i = 0; i < links.size(); i++) {
+            script.append("ip link add ").append(LINK_PREFIX).append(i).append(" type ipip local ")
+                    .append(links.get(i).address()).append(" remote ").append(links.get(i).peerAddress()).append("\n")
+                    .append("ip link set ").append(LINK_PREFIX).append(i).append(" up\n");
         }
         for (Map.Entry<String, Map<String, Integer>> table : tables.entrySet()) {
             int number = tableOf.get(table.getKey());
@@ -390,6 +594,13 @@ public class TransitGatewayRouters extends VpcRouters {
                         .append(" pref ").append(RULE_PRIORITY).append("\n");
             }
         }
+        for (int i = 0; i < links.size(); i++) {
+            Integer table = links.get(i).routeTableId() == null ? null : tableOf.get(links.get(i).routeTableId());
+            if (table != null) {
+                script.append("ip rule add iif ").append(LINK_PREFIX).append(i).append(" lookup ").append(table)
+                        .append(" pref ").append(RULE_PRIORITY).append("\n");
+            }
+        }
         script.append("nft -f - <<'EOF'\n")
                 .append("table inet floci_tgw\n")
                 .append("delete table inet floci_tgw\n")
@@ -400,14 +611,27 @@ public class TransitGatewayRouters extends VpcRouters {
             script.append("    iifname \"").append(TUNNEL_PREFIX).append(i).append("\" oifname \"")
                     .append(TUNNEL_PREFIX).append("*\" ip saddr ").append(tunnels.get(i).block()).append(" accept\n");
         }
+        // From a link into this gateway's VPCs only: not on over another link, nor back.
+        String vpcTunnels = IntStream.range(0, tunnels.size())
+                .mapToObj(i -> "\"" + TUNNEL_PREFIX + i + "\"").collect(Collectors.joining(", "));
+        for (int i = 0; i < links.size() && !tunnels.isEmpty(); i++) {
+            script.append("    iifname \"").append(LINK_PREFIX).append(i).append("\" oifname { ").append(vpcTunnels)
+                    .append(" } accept\n");
+        }
         return script.append("  }\n")
                 .append("}\n")
                 .append("EOF\n")
                 .toString();
     }
 
-    /** The route through tunnel {@code index}: its device, from the router's address on that VPC's network. */
+    /**
+     * The route through tunnel {@code index}: its device, from the router's address on that VPC's network; past the
+     * tunnels, the device of a link.
+     */
     private static String device(List<Tunnel> tunnels, int index) {
+        if (index >= tunnels.size()) {
+            return "dev " + LINK_PREFIX + (index - tunnels.size());
+        }
         return "dev " + TUNNEL_PREFIX + index + " src " + tunnels.get(index).address();
     }
 }

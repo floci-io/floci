@@ -26,6 +26,7 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -37,6 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
  * address as its source: A and B, associated with the default table and propagating into it, reach each other, B from
  * another account through a RAM share; C, associated with a table whose only route is a static one to A, reaches A but
  * not B. A static route turned blackhole, and a disassociation, cut C off; once the gateway is gone, so is its router.
+ * Two gateways of two accounts in two Regions, peered, carry traffic between their VPCs once each side has associated
+ * the peering and routes to it.
  *
  * <p>The VPCs, the gateway and the routes are made through the EC2 API; the workloads are stand-ins on each VPC's
  * Docker network, each serving its client's address over HTTP, and given its subnet's routes as an EC2 instance is
@@ -67,6 +70,9 @@ class TransitGatewayDockerNightlyIntegrationTest {
     private static final String CIDR_A = "10.181.0.0/16";
     private static final String CIDR_B = "10.182.0.0/16";
     private static final String CIDR_C = "10.183.0.0/16";
+    private static final String PEER_REGION = "eu-west-1";
+    private static final String CIDR_HUB = "10.184.0.0/16";
+    private static final String CIDR_SPOKE = "10.185.0.0/16";
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -208,6 +214,105 @@ class TransitGatewayDockerNightlyIntegrationTest {
             consumer.close();
             ownerRam.close();
             consumerRam.close();
+        }
+    }
+
+    /**
+     * The owner's gateway in us-east-1, with the hub VPC, peered with the consumer's in eu-west-1, with the spoke VPC:
+     * nothing crosses until both sides have associated the peering and route to it; then each VPC reaches the other,
+     * which sees its own address; one side's route gone cuts both ways (the answers can't come back); once the peering
+     * is deleted, so are its link and both routers, each gateway left with one attachment.
+     */
+    @Test
+    void peeredGatewaysCarryTrafficBetweenTheirVpcsAsBothSidesSay() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        VpcWorkloads workloads = new VpcWorkloads(ec2, networks, firewall, lifecycle, builder, docker, "floci-tgw-it-",
+                "tgw-it");
+        List<Runnable> cleanup = new ArrayList<>();
+        Ec2Client owner = AwsTestClients.create(Ec2Client.builder(), OWNER, Region.of(REGION), endpoint);
+        Ec2Client consumer = AwsTestClients.create(Ec2Client.builder(), CONSUMER, Region.of(PEER_REGION), endpoint);
+        try {
+            String hub = owner.createVpc(r -> r.cidrBlock(CIDR_HUB)).vpc().vpcId();
+            cleanup.add(() -> owner.deleteVpc(r -> r.vpcId(hub)));
+            String hubSubnet = owner.createSubnet(r -> r.vpcId(hub).cidrBlock("10.184.1.0/24")).subnet().subnetId();
+            cleanup.add(() -> owner.deleteSubnet(r -> r.subnetId(hubSubnet)));
+            String spoke = consumer.createVpc(r -> r.cidrBlock(CIDR_SPOKE)).vpc().vpcId();
+            cleanup.add(() -> consumer.deleteVpc(r -> r.vpcId(spoke)));
+            String spokeSubnet = consumer.createSubnet(r -> r.vpcId(spoke).cidrBlock("10.185.1.0/24")).subnet()
+                    .subnetId();
+            cleanup.add(() -> consumer.deleteSubnet(r -> r.subnetId(spokeSubnet)));
+
+            TransitGateway hubGateway = owner.createTransitGateway(r -> r.description("tgw-it-hub-" + suffix))
+                    .transitGateway();
+            String hubTgw = hubGateway.transitGatewayId();
+            cleanup.add(() -> owner.deleteTransitGateway(r -> r.transitGatewayId(hubTgw)));
+            TransitGateway spokeGateway = consumer.createTransitGateway(r -> r.description("tgw-it-spoke-" + suffix))
+                    .transitGateway();
+            String spokeTgw = spokeGateway.transitGatewayId();
+            cleanup.add(() -> consumer.deleteTransitGateway(r -> r.transitGatewayId(spokeTgw)));
+            attach(owner, hubTgw, hub, hubSubnet, cleanup);
+            attach(consumer, spokeTgw, spoke, spokeSubnet, cleanup);
+            route(owner, hub, CIDR_SPOKE, hubTgw);
+            route(consumer, spoke, CIDR_HUB, spokeTgw);
+
+            String peering = owner.createTransitGatewayPeeringAttachment(r -> r.transitGatewayId(hubTgw)
+                    .peerTransitGatewayId(spokeTgw).peerAccountId(CONSUMER).peerRegion(PEER_REGION))
+                    .transitGatewayPeeringAttachment().transitGatewayAttachmentId();
+            cleanup.add(() -> owner.deleteTransitGatewayPeeringAttachment(r -> r.transitGatewayAttachmentId(peering)));
+            consumer.acceptTransitGatewayPeeringAttachment(r -> r.transitGatewayAttachmentId(peering));
+            String hubTable = hubGateway.options().associationDefaultRouteTableId();
+            String spokeTable = spokeGateway.options().associationDefaultRouteTableId();
+            owner.associateTransitGatewayRouteTable(r -> r.transitGatewayRouteTableId(hubTable)
+                    .transitGatewayAttachmentId(peering));
+            consumer.associateTransitGatewayRouteTable(r -> r.transitGatewayRouteTableId(spokeTable)
+                    .transitGatewayAttachmentId(peering));
+            ec2.awaitRouterUpdates();
+            assertEquals(Set.of(hubTgw, spokeTgw), Set.copyOf(routers(workloads)), "a router per peered gateway");
+
+            VpcWorkloads.Workload a = workloads.start("hub-" + suffix, OWNER, REGION, hub, hubSubnet);
+            VpcWorkloads.Workload b = workloads.start("spoke-" + suffix, CONSUMER, PEER_REGION, spoke, spokeSubnet);
+            workloads.program(a);
+            workloads.program(b);
+            // No static route to the peering on either side yet.
+            assertNotEquals(0, workloads.fetch(a, b).exitCode(), "the hub reached the spoke without routes");
+
+            owner.createTransitGatewayRoute(r -> r.transitGatewayRouteTableId(hubTable).destinationCidrBlock(CIDR_SPOKE)
+                    .transitGatewayAttachmentId(peering));
+            consumer.createTransitGatewayRoute(r -> r.transitGatewayRouteTableId(spokeTable)
+                    .destinationCidrBlock(CIDR_HUB).transitGatewayAttachmentId(peering));
+            cleanup.add(() -> consumer.deleteTransitGatewayRoute(r -> r.transitGatewayRouteTableId(spokeTable)
+                    .destinationCidrBlock(CIDR_HUB)));
+            ec2.awaitRouterUpdates();
+            assertEquals(a.address(), VpcWorkloads.seen(workloads.fetch(a, b)));
+            assertEquals(b.address(), VpcWorkloads.seen(workloads.fetch(b, a)));
+
+            // The hub's route to the spoke gone: neither reaches the other, as the spoke's answers can't come back.
+            owner.deleteTransitGatewayRoute(r -> r.transitGatewayRouteTableId(hubTable)
+                    .destinationCidrBlock(CIDR_SPOKE));
+            ec2.awaitRouterUpdates();
+            assertNotEquals(0, workloads.fetch(a, b).exitCode(), "the hub reached the spoke without its route");
+            assertNotEquals(0, workloads.fetch(b, a).exitCode(), "the spoke's answers came back without a route");
+
+            // Deleted: its link goes, and each gateway, left with one attachment, has no router.
+            owner.deleteTransitGatewayPeeringAttachment(r -> r.transitGatewayAttachmentId(peering));
+            ec2.awaitRouterUpdates();
+            assertEquals(List.of(), routers(workloads), "the routers of gateways with one attachment each");
+            assertEquals(List.of(), docker.listNetworksCmd().withFilter("label",
+                    List.of(TransitGatewayPeeringLinks.ATTACHMENT_LABEL + "=" + peering)).exec(), "its link");
+        } finally {
+            workloads.removeAll();
+            for (Runnable step : cleanup.reversed()) {
+                try {
+                    step.run();
+                } catch (RuntimeException e) {
+                    // Best effort, as above.
+                    LOG.warnv(e, "A cleanup step failed: {0}", e.getMessage());
+                }
+            }
+            ec2.awaitRouterUpdates();
+            assertEquals(List.of(), routers(workloads), "the deleted gateways' routers are gone");
+            owner.close();
+            consumer.close();
         }
     }
 

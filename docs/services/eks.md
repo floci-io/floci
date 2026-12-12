@@ -892,7 +892,7 @@ on, for every client, as public DNS resolves a private endpoint's name on AWS ("
 private IP address from the VPC", [cluster endpoint access](https://docs.aws.amazon.com/eks/latest/userguide/cluster-endpoint.html));
 the API server answers on port 443 of that address, and its certificate names the host. So an instance or a pod in the
 cluster's VPC, or in a VPC peered with it or attached to the same transit gateway whose route table routes to the
-cluster's (see [Traffic between peered VPCs](ec2.md#traffic-between-peered-vpcs) and
+cluster's, or to a transit gateway peered with the cluster's VPC's whose route tables route to it (see [Traffic between peered VPCs](ec2.md#traffic-between-peered-vpcs) and
 [Traffic through a transit gateway](ec2.md#traffic-through-a-transit-gateway)), reaches the API server by the endpoint's name
 when it resolves names through Floci's embedded DNS, as the containers Floci launches do.
 
@@ -909,7 +909,11 @@ when it resolves names through Floci's embedded DNS, as the containers Floci lau
   route tables must carry both ways too, as its router runs them (none while an update reconfigures it): the table associated with the
   instance's VPC's attachment sends the node's address into the cluster's VPC's attachment, and the table associated
   with that attachment sends the instance's address back (so in a hub-and-spoke layout an EC2 instance in the hub
-  VPC gets the private endpoints of the clusters in the spoke VPCs). Both
+  VPC gets the private endpoints of the clusters in the spoke VPCs). An EC2 instance in a VPC of any Region gets it
+  too through two [peered transit gateways](ec2.md#traffic-through-a-transit-gateway): its most specific route to the
+  node goes to the gateway of its VPC, the node's back to the gateway of the cluster's VPC, the two have an
+  `available` peering attachment, and both gateways' route tables, as their routers run them, carry the traffic over
+  it both ways. Both
   sides' routes are the ones their last programming reported it set (from the instance's subnet's route table, and
   from the tables of the cluster's subnets), not what the tables give them: a route the programming skipped, or kept
   as the guest's own, isn't among them. While one is being programmed again after a route table change, after it
