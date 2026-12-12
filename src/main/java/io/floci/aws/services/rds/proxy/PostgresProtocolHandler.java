@@ -258,9 +258,10 @@ public class PostgresProtocolHandler {
      * <p>{@code databaseFunctionsSql}, when not null, is run in the session's database before the session is
      * handed to the client, over a connection of its own as that superuser, wherever the built-in
      * {@code pg_create_logical_replication_slot} is still in place or the extension privilege trigger is missing:
-     * in a database created from {@code template0} after the instance started, for one. A replication connection
-     * skips the check. A failure of the check or of the install, whether PostgreSQL reports it or the connection
-     * fails or times out, is logged and the session goes ahead.
+     * in a database created from {@code template0} after the instance started, for one. A physical replication
+     * connection skips the check; a logical one ({@code replication=database}) accepts SQL and runs it. A failure
+     * of the check or of the install, whether PostgreSQL reports it or the connection fails or times out, refuses
+     * the login with FATAL 42501.
      */
     public static AuthenticatedSession authenticate(Socket client, BackendConnector backendConnector,
                                       String masterUsername, String masterPassword, String dbName,
@@ -654,7 +655,7 @@ public class PostgresProtocolHandler {
             }
 
             if (databaseFunctionsSql != null && !endsWithErrorResponse(bufferedMessages)
-                    && !requestsReplication(startup.parameters())
+                    && !requestsPhysicalReplication(startup.parameters())
                     && !ensureDatabaseFunctions(backendIn, backendOut, backendConnector,
                             handoverLogin != null ? handoverLogin : new BackendLogin(masterUsername, masterPassword),
                             effectiveDbName, databaseFunctionsSql, handshakeTimeoutMillis)) {
@@ -1338,6 +1339,10 @@ public class PostgresProtocolHandler {
     static boolean requestsReplication(Map<String, String> startupParameters) {
         String value = startupParameters.get("replication");
         return value != null && ("database".equals(value) || Boolean.TRUE.equals(parseBool(value)));
+    }
+
+    static boolean requestsPhysicalReplication(Map<String, String> startupParameters) {
+        return requestsReplication(startupParameters) && !"database".equals(startupParameters.get("replication"));
     }
 
     static String replicationPrivilegeQuery() {

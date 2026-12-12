@@ -400,23 +400,62 @@ class PostgresProtocolHandlerTest {
     }
 
     @Test
-    void aReplicationConnectionIsNotCheckedForTheDatabaseFunctions() throws Exception {
-        ByteArrayOutputStream input = new ByteArrayOutputStream();
-        DataOutputStream out = new DataOutputStream(input);
-        Map<String, String> startup = new LinkedHashMap<>();
-        startup.put("user", "dbadmin");
-        startup.put("database", "postgres");
-        startup.put("replication", "database");
-        writeStartup(out, startup);
-        writePassword(out, "adminpass");
-        MemorySocket client = new MemorySocket(input.toByteArray());
+    void aPhysicalReplicationConnectionIsNotCheckedForTheDatabaseFunctions() throws Exception {
+        MemorySocket client = new MemorySocket(replicationStartupAndPassword("true"));
         MemorySocket session = loggedInBackend(answers -> { });
 
         assertNotNull(authenticateWithDatabaseFunctions(client, backends(session), DATABASE_FUNCTIONS_SQL, null, 5000));
 
         assertLoggedIn(client);
-        assertEquals("database", frontendStartup(session).get("replication"));
+        assertEquals("true", frontendStartup(session).get("replication"));
         assertEquals(List.of("p:adminpass"), frontendMessages(session));
+    }
+
+    @Test
+    void aLogicalReplicationConnectionIsCheckedAndGivenTheDatabaseFunctions() throws Exception {
+        MemorySocket client = new MemorySocket(replicationStartupAndPassword("database"));
+        MemorySocket session = loggedInBackend(out -> {
+            writeDataRow(out, "1");
+            writeCommandComplete(out, "SELECT 1");
+            writeReadyForQuery(out);
+        });
+        MemorySocket installer = loggedInBackend(out -> {
+            writeCommandComplete(out, "COMMIT");
+            writeReadyForQuery(out);
+        });
+
+        assertNotNull(authenticateWithDatabaseFunctions(client, backends(session, installer), DATABASE_FUNCTIONS_SQL,
+                null, 5000));
+
+        assertLoggedIn(client);
+        assertEquals("database", frontendStartup(session).get("replication"));
+        assertEquals(List.of("p:adminpass", PostgresProtocolHandler.MISSING_DATABASE_FUNCTIONS_QUERY),
+                frontendMessages(session));
+        assertEquals(List.of("p:adminpass", DATABASE_FUNCTIONS_SQL, "X"), frontendMessages(installer));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"database,false", "DATABASE,false", "true,true", "t,true", "on,true", "1,true",
+            "false,false", "off,false", "maybe,false"})
+    void requestsPhysicalReplicationExcludesTheLogicalKind(String value, boolean expected) {
+        assertEquals(expected, PostgresProtocolHandler.requestsPhysicalReplication(Map.of("replication", value)));
+    }
+
+    @Test
+    void requestsPhysicalReplicationIsFalseWithoutTheParameter() {
+        assertEquals(false, PostgresProtocolHandler.requestsPhysicalReplication(Map.of("user", "approle")));
+    }
+
+    private static byte[] replicationStartupAndPassword(String replication) throws IOException {
+        ByteArrayOutputStream input = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(input);
+        Map<String, String> startup = new LinkedHashMap<>();
+        startup.put("user", "dbadmin");
+        startup.put("database", "postgres");
+        startup.put("replication", replication);
+        writeStartup(out, startup);
+        writePassword(out, "adminpass");
+        return input.toByteArray();
     }
 
     @Test
