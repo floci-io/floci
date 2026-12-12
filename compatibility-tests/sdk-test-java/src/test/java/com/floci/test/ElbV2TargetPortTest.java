@@ -9,6 +9,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.ElasticLoadBalancingV2Exception;
 import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetDescription;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetHealthDescription;
+import software.amazon.awssdk.services.elasticloadbalancingv2.model.TargetHealthStateEnum;
 
 import java.util.List;
 
@@ -68,11 +70,13 @@ class ElbV2TargetPortTest {
             client.registerTargets(r -> r.targetGroupArn(arn).targets(
                     TargetDescription.builder().id("10.0.0.5").build(),
                     TargetDescription.builder().id("10.0.0.5").port(port).build()));
-            assertThat(client.describeTargetHealth(r -> r.targetGroupArn(arn)).targetHealthDescriptions())
-                    .singleElement().satisfies(t -> assertThat(t.target().port()).isEqualTo(port));
+            assertThat(onlyTarget(arn).target().port()).isEqualTo(port);
             client.deregisterTargets(r -> r.targetGroupArn(arn)
                     .targets(TargetDescription.builder().id("10.0.0.5").build()));
-            assertThat(client.describeTargetHealth(r -> r.targetGroupArn(arn)).targetHealthDescriptions()).isEmpty();
+            // The deregistered target drains for the group's deregistration delay before it leaves.
+            TargetHealthDescription draining = onlyTarget(arn);
+            assertThat(draining.target().port()).isEqualTo(port);
+            assertThat(draining.targetHealth().state()).isEqualTo(TargetHealthStateEnum.DRAINING);
         } finally {
             client.deleteTargetGroup(r -> r.targetGroupArn(arn));
         }
@@ -113,14 +117,21 @@ class ElbV2TargetPortTest {
         try {
             client.registerTargets(r -> r.targetGroupArn(arn).targets(TargetDescription.builder()
                     .id("arn:aws:lambda:us-east-1:000000000000:function:absent").build()));
-            List<TargetDescription> described = client.describeTargetHealth(r -> r.targetGroupArn(arn))
-                    .targetHealthDescriptions().stream().map(t -> t.target()).toList();
-            assertThat(described).singleElement().satisfies(t -> assertThat(t.port()).isNull());
+            TargetDescription described = onlyTarget(arn).target();
+            assertThat(described.port()).isNull();
             client.deregisterTargets(r -> r.targetGroupArn(arn).targets(described));
             assertThat(client.describeTargetHealth(r -> r.targetGroupArn(arn)).targetHealthDescriptions()).isEmpty();
         } finally {
             client.deleteTargetGroup(r -> r.targetGroupArn(arn));
         }
+    }
+
+    /** The one target DescribeTargetHealth lists for the group {@code arn}. */
+    private static TargetHealthDescription onlyTarget(String arn) {
+        List<TargetHealthDescription> health = client.describeTargetHealth(r -> r.targetGroupArn(arn))
+                .targetHealthDescriptions();
+        assertThat(health).hasSize(1);
+        return health.get(0);
     }
 
     private void targetOperation(String operation, String arn, List<TargetDescription> targets) {

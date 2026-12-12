@@ -99,6 +99,7 @@ class ElbV2DedicatedListenerSocketTest {
         plane.elbV2Service = mock(ElbV2Service.class);
         plane.healthChecker = mock(ElbV2HealthChecker.class);
         plane.certificateResolver = mock(CertificateReferenceResolver.class);
+        plane.drains = new ElbV2TargetDrains(vertx);
         plane.init();
         sharedPort = FreePorts.anyInterfacePort();
     }

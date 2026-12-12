@@ -16,6 +16,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.time.Duration;
 import java.util.List;
@@ -31,6 +33,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /**
  * Component test for {@link EcsLoadBalancerRegistrar}: drives the register/deregister
@@ -58,10 +62,20 @@ class EcsLoadBalancerRegistrarTest {
         return createTargetGroup(name, "ip");
     }
 
+    /** A target group whose deregistered targets leave at once, so a test sees only what ECS changed. */
     private String createTargetGroup(String name, String targetType) {
+        return createTargetGroup(name, targetType, "0");
+    }
+
+    /** A target group with {@code deregistrationDelay} seconds of draining, or AWS's default when it is null. */
+    private String createTargetGroup(String name, String targetType, String deregistrationDelay) {
         TargetGroup tg = elbV2Service.createTargetGroup(REGION, name, "HTTP", "HTTP1",
                 8080, "vpc-regtest", targetType,
                 null, null, true, null, null, null, null, null, null, null, Map.of());
+        if (deregistrationDelay != null) {
+            elbV2Service.modifyTargetGroupAttributes(REGION, tg.getTargetGroupArn(),
+                    Map.of("deregistration_delay.timeout_seconds", deregistrationDelay));
+        }
         return tg.getTargetGroupArn();
     }
 
@@ -88,13 +102,35 @@ class EcsLoadBalancerRegistrarTest {
         return svc;
     }
 
+    /** A task serving container port 8080 of {@code web}, and the service that balances it through a target group. */
+    private record ServedTask(EcsTask task, EcsServiceModel service) {}
+
+    /** Registers a task serving web:8080 on {@code hostPort} through {@code tgArn}, as starting it does. */
+    private ServedTask registerTask(String tgArn, int hostPort) {
+        ServedTask served = new ServedTask(taskWithContainer("web", 8080, hostPort), serviceWithLb(tgArn, "web", 8080));
+        registrar.registerTask(served.task(), served.service(), REGION);
+        return served;
+    }
+
+    private Duration deregisterTask(ServedTask served) {
+        return registrar.deregisterTask(served.task(), served.service(), REGION);
+    }
+
+    /** Runs the eviction of a new task serving web:8080 on {@code hostPort} at {@code address} in {@code tgArn}. */
+    private void evictAt(String tgArn, int hostPort, EcsTaskAddress address) {
+        registrar.evictUnrecordedTargets(taskWithContainer("web", 8080, hostPort), List.of(tgArn), List.of(address),
+                REGION);
+    }
+
+    private void assertDraining(String tgArn) {
+        assertEquals("draining", elbV2Service.describeTargetHealth(REGION, tgArn, null).getFirst().getState());
+    }
+
     @Test
     void registerThenDeregisterTaskContainer() {
         String tgArn = createTargetGroup("reg-tg-1");
-        EcsTask task = taskWithContainer("web", 8080, 34567);
-        EcsServiceModel svc = serviceWithLb(tgArn, "web", 8080);
 
-        registrar.registerTask(task, svc, REGION);
+        ServedTask served = registerTask(tgArn, 34567);
 
         List<TargetHealth> health = elbV2Service.describeTargetHealth(REGION, tgArn, null);
         assertEquals(1, health.size(), "one target should be registered");
@@ -102,20 +138,20 @@ class EcsLoadBalancerRegistrarTest {
         assertEquals("127.0.0.1", health.get(0).getTarget().getId());
         assertEquals(34567, health.get(0).getTarget().getPort());
 
-        registrar.deregisterTask(task, svc, REGION);
+        deregisterTask(served);
         assertTrue(elbV2Service.describeTargetHealth(REGION, tgArn, null).isEmpty(),
                 "target should be deregistered");
     }
 
     @Test
     void deregisterTaskReportsTheLongestDeregistrationDelayOfItsTargetGroups() {
-        String defaultTg = createTargetGroup("reg-tg-drain-default");
-        String shortTg = createTargetGroup("reg-tg-drain-short");
-        elbV2Service.modifyTargetGroupAttributes(REGION, shortTg, Map.of("deregistration_delay.timeout_seconds", "3"));
-        EcsTask task = taskWithContainer("web", 8080, 34600);
+        String defaultTg = createTargetGroup("reg-tg-drain-default", "ip", null);
+        String shortTg = createTargetGroup("reg-tg-drain-short", "ip", "3");
+        ServedTask served = registerTask(shortTg, 34600);
 
-        registrar.registerTask(task, serviceWithLb(shortTg, "web", 8080), REGION);
-        assertEquals(Duration.ofSeconds(3), registrar.deregisterTask(task, serviceWithLb(shortTg, "web", 8080), REGION));
+        assertEquals(Duration.ofSeconds(3), deregisterTask(served));
+        // The load balancer drains the target for the same delay the task waits out before it stops.
+        assertDraining(shortTg);
 
         EcsServiceModel both = serviceWithLb(shortTg, "web", 8080);
         EcsLoadBalancer second = new EcsLoadBalancer();
@@ -123,9 +159,19 @@ class EcsLoadBalancerRegistrarTest {
         second.setContainerName("web");
         second.setContainerPort(8080);
         both.setLoadBalancers(List.of(both.getLoadBalancers().getFirst(), second));
-        registrar.registerTask(task, both, REGION);
-        assertEquals(Duration.ofSeconds(300), registrar.deregisterTask(task, both, REGION));
-        assertEquals(Duration.ZERO, registrar.deregisterTask(task, both, REGION), "nothing left to deregister");
+        ServedTask inBoth = new ServedTask(served.task(), both);
+        registrar.registerTask(inBoth.task(), both, REGION);
+        assertEquals(Duration.ofSeconds(300), deregisterTask(inBoth));
+        assertEquals(Duration.ZERO, deregisterTask(inBoth), "nothing left to deregister");
+    }
+
+    /** A task waits as long as the load balancer drains its target, whatever value the attribute holds. */
+    @ParameterizedTest
+    @CsvSource({"reg-tg-drain-day, 86400, 3600", "reg-tg-drain-negative, -5, 0", "reg-tg-drain-word, soon, 0"})
+    void deregisterTaskWaitsAsLongAsItsTargetDrains(String name, String delay, long seconds) {
+        ServedTask served = registerTask(createTargetGroup(name, "ip", delay), 34650);
+
+        assertEquals(Duration.ofSeconds(seconds), deregisterTask(served));
     }
 
     @Test
@@ -238,13 +284,11 @@ class EcsLoadBalancerRegistrarTest {
     @Test
     void deregisterTaskRemovesTheTargetItRecordedEvenAfterTheBindingChanged() {
         String tgArn = createTargetGroup("reg-tg-recorded");
-        EcsTask task = taskWithContainer("web", 8080, 35000);
-        EcsServiceModel svc = serviceWithLb(tgArn, "web", 8080);
-        registrar.registerTask(task, svc, REGION);
-        task.getContainers().getFirst().setNetworkBindings(List.of(
+        ServedTask served = registerTask(tgArn, 35000);
+        served.task().getContainers().getFirst().setNetworkBindings(List.of(
                 new NetworkBinding("0.0.0.0", 8080, 36000, "tcp")));
 
-        registrar.deregisterTask(task, svc, REGION);
+        deregisterTask(served);
 
         assertTrue(elbV2Service.describeTargetHealth(REGION, tgArn, null).isEmpty(),
                 "the recorded target should be deregistered");
@@ -281,12 +325,10 @@ class EcsLoadBalancerRegistrarTest {
         // Left by a task of a run that kept no record: the next task to take the address adopts it.
         String tgArn = createTargetGroup("reg-tg-preexisting");
         elbV2Service.registerTargets(REGION, tgArn, List.of(target("127.0.0.1", 39000)));
-        EcsTask task = taskWithContainer("web", 8080, 39000);
-        EcsServiceModel svc = serviceWithLb(tgArn, "web", 8080);
 
-        registrar.registerTask(task, svc, REGION);
+        ServedTask served = registerTask(tgArn, 39000);
         assertEquals(1, elbV2Service.describeTargetHealth(REGION, tgArn, null).size());
-        registrar.deregisterTask(task, svc, REGION);
+        deregisterTask(served);
 
         assertTrue(elbV2Service.describeTargetHealth(REGION, tgArn, null).isEmpty(),
                 "the target at the stopped task's address should be deregistered");
@@ -311,12 +353,24 @@ class EcsLoadBalancerRegistrarTest {
     }
 
     @Test
+    void evictUnrecordedTargetsLeavesADrainingTargetToDrain() {
+        String tgArn = createTargetGroup("reg-tg-evict-draining", "ip", "60");
+        List<TargetDescription> draining = List.of(target("172.19.0.6", 8080));
+        elbV2Service.registerTargets(REGION, tgArn, draining);
+        elbV2Service.deregisterTargets(REGION, tgArn, draining);
+
+        evictAt(tgArn, 8080, new EcsTaskAddress("172.19.0.6", 8080));
+
+        verify(elbV2Service, times(1)).deregisterTargets(eq(REGION), eq(tgArn), any());
+        assertDraining(tgArn);
+    }
+
+    @Test
     void evictUnrecordedTargetsKeepsATargetOnAPortTheTaskDoesNotServe() {
         String tgArn = createTargetGroup("reg-tg-evict-port");
         elbV2Service.registerTargets(REGION, tgArn, List.of(target("172.19.0.5", 8080), target("172.19.0.5", 9000)));
 
-        registrar.evictUnrecordedTargets(taskWithContainer("web", 8080, 8080), List.of(tgArn),
-                List.of(new EcsTaskAddress("172.19.0.5", 8080)), REGION);
+        evictAt(tgArn, 8080, new EcsTaskAddress("172.19.0.5", 8080));
 
         List<TargetHealth> health = elbV2Service.describeTargetHealth(REGION, tgArn, null);
         assertEquals(1, health.size(), "the target on a port the task does not serve should stay");
@@ -343,8 +397,7 @@ class EcsLoadBalancerRegistrarTest {
         String tgArn = createTargetGroup("reg-tg-evict-loopback");
         elbV2Service.registerTargets(REGION, tgArn, List.of(target("127.0.0.1", 41000), target("127.0.0.1", 41001)));
 
-        registrar.evictUnrecordedTargets(taskWithContainer("web", 8080, 41000), List.of(tgArn),
-                List.of(EcsTaskAddress.of("127.0.0.1", 41000)), REGION);
+        evictAt(tgArn, 41000, EcsTaskAddress.of("127.0.0.1", 41000));
 
         List<TargetHealth> health = elbV2Service.describeTargetHealth(REGION, tgArn, null);
         assertEquals(1, health.size(), "the loopback target on another host port should stay");
@@ -356,8 +409,7 @@ class EcsLoadBalancerRegistrarTest {
         String tgArn = createTargetGroup("reg-tg-evict-gone");
         elbV2Service.deleteTargetGroup(REGION, tgArn);
 
-        registrar.evictUnrecordedTargets(taskWithContainer("web", 8080, 42000), List.of(tgArn),
-                List.of(new EcsTaskAddress("172.19.0.9", 8080)), REGION);
+        evictAt(tgArn, 42000, new EcsTaskAddress("172.19.0.9", 8080));
     }
 
     @Test

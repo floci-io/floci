@@ -6,6 +6,7 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
@@ -302,7 +303,8 @@ class ElbV2DefaultAttributesIntegrationTest {
             .body("DescribeTargetGroupAttributesResponse.DescribeTargetGroupAttributesResult.Attributes.member.find { it.Key == 'load_balancing.algorithm.type' }.Value",
                     equalTo("round_robin"))
             .body("DescribeTargetGroupAttributesResponse.DescribeTargetGroupAttributesResult.Attributes.member.Key",
-                    not(hasItem("proxy_protocol_v2.enabled")));
+                    allOf(not(hasItem("proxy_protocol_v2.enabled")),
+                            not(hasItem("deregistration_delay.connection_termination.enabled"))));
     }
 
     @Test
@@ -331,6 +333,9 @@ class ElbV2DefaultAttributesIntegrationTest {
             .body("DescribeTargetGroupAttributesResponse.DescribeTargetGroupAttributesResult.Attributes.member.find { it.Key == 'stickiness.type' }.Value",
                     equalTo("source_ip"))
             .body("DescribeTargetGroupAttributesResponse.DescribeTargetGroupAttributesResult.Attributes.member.find { it.Key == 'proxy_protocol_v2.enabled' }.Value",
+                    equalTo("false"))
+            // A TCP target group leaves its connections open when a deregistration delay ends, unless asked to close them.
+            .body("DescribeTargetGroupAttributesResponse.DescribeTargetGroupAttributesResult.Attributes.member.find { it.Key == 'deregistration_delay.connection_termination.enabled' }.Value",
                     equalTo("false"))
             .body("DescribeTargetGroupAttributesResponse.DescribeTargetGroupAttributesResult.Attributes.member.Key",
                     not(hasItem("load_balancing.algorithm.type")));

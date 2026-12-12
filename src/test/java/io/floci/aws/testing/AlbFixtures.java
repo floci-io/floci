@@ -129,8 +129,18 @@ public final class AlbFixtures {
     }
 
     public static void registerTarget(String account, String targetGroupArn, String targetId, int targetPort) {
+        changeTarget(account, "RegisterTargets", targetGroupArn, targetId, targetPort);
+    }
+
+    /** Deregisters a target, which then drains for the group's deregistration delay before it leaves. */
+    public static void deregisterTarget(String targetGroupArn, String targetId, int targetPort) {
+        changeTarget(DEFAULT_ACCOUNT, "DeregisterTargets", targetGroupArn, targetId, targetPort);
+    }
+
+    private static void changeTarget(String account, String action, String targetGroupArn, String targetId,
+                                     int targetPort) {
         given()
-                .formParam("Action", "RegisterTargets")
+                .formParam("Action", action)
                 .formParam("TargetGroupArn", targetGroupArn)
                 .formParam("Targets.member.1.Id", targetId)
                 .formParam("Targets.member.1.Port", targetPort)
@@ -141,7 +151,28 @@ public final class AlbFixtures {
                 .statusCode(200);
     }
 
-    /** The ids of the targets registered with {@code targetGroupArn}, in the order DescribeTargetHealth lists them. */
+    /** Sets how long a target deregistered from {@code targetGroupArn} drains before it leaves. */
+    public static void setDeregistrationDelay(String targetGroupArn, long seconds) {
+        modifyTargetGroupAttribute(targetGroupArn, "deregistration_delay.timeout_seconds", String.valueOf(seconds));
+    }
+
+    public static void modifyTargetGroupAttribute(String targetGroupArn, String key, String value) {
+        given()
+                .formParam("Action", "ModifyTargetGroupAttributes")
+                .formParam("TargetGroupArn", targetGroupArn)
+                .formParam("Attributes.member.1.Key", key)
+                .formParam("Attributes.member.1.Value", value)
+                .header("Authorization", auth(DEFAULT_ACCOUNT))
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
+    }
+
+    /**
+     * The ids of the targets registered with {@code targetGroupArn}, in the order DescribeTargetHealth lists them.
+     * A draining target is deregistered already and is left out.
+     */
     public static List<String> targetIds(String account, String targetGroupArn) {
         return given()
                 .formParam("Action", "DescribeTargetHealth")
@@ -154,7 +185,7 @@ public final class AlbFixtures {
                 .extract()
                 .xmlPath()
                 .getList("DescribeTargetHealthResponse.DescribeTargetHealthResult.TargetHealthDescriptions.member"
-                        + ".Target.Id", String.class);
+                        + ".findAll { it.TargetHealth.State != 'draining' }.Target.Id", String.class);
     }
 
     /** An HTTP listener on {@code port} that forwards every request to {@code targetGroupArn}. */

@@ -13,6 +13,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.elbv2.model.Action;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
+import io.floci.aws.services.elbv2.model.DrainingTarget;
 import io.floci.aws.services.elbv2.model.Listener;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import io.floci.aws.services.elbv2.model.Rule;
@@ -53,6 +54,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
@@ -1650,6 +1652,258 @@ class ElbV2ServiceTest {
                 .getTargets().stream().map(TargetDescription::getId).toList();
     }
 
+    @Test
+    void aDeregisteredTargetDrainsForItsDelayThenLeaves() {
+        DrainingGroup group = drainingGroup("60");
+
+        service.deregisterTargets(REGION, group.arn(), List.of(target("i-draining", null)));
+
+        assertTrue(group.group().getTargets().isEmpty());
+        assertDraining(group.health());
+        assertDraining(group.targetHealth());
+        group.advance(59);
+        assertDraining(group.health());
+        group.advance(1);
+        assertTrue(group.health().isEmpty());
+        TargetHealth left = group.targetHealth().getFirst();
+        assertEquals("unused", left.getState());
+        assertEquals("Target.NotRegistered", left.getReason());
+    }
+
+    @Test
+    void theEndOfTheDelayClosesWhatIsStillOpenToTheTarget() {
+        DrainingGroup group = drainingGroup("60");
+        ElbV2TargetDrains.Connection finished = group.timers().drains.open(group.arn(), group.target(), group.group());
+        finished.closeWith(group.closed()::incrementAndGet);
+        finished.done();
+
+        group.deregister();
+        group.advance(59);
+        assertEquals(0, group.closed().get());
+        group.advance(1);
+
+        assertEquals(1, group.closed().get());
+    }
+
+    @Test
+    void registeringADrainingTargetRegistersItAgainAndKeepsWhatIsOpenToIt() {
+        DrainingGroup group = drainingGroup("60").deregister();
+        group.advance(30);
+
+        service.registerTargets(REGION, group.arn(), List.of(target("i-draining", null)));
+        group.advance(60);
+
+        assertEquals(0, group.closed().get());
+        assertEquals(List.of(9999), group.group().getTargets().stream().map(TargetDescription::getPort).toList());
+        assertTrue(group.group().getDrainingTargets().isEmpty());
+        verify(healthChecker, times(2)).addTargets(eq(group.arn()), anyList(), eq(group.group()));
+    }
+
+    @Test
+    void deregisteringADrainingTargetAgainKeepsItsDelay() {
+        DrainingGroup group = drainingGroup("60").deregister();
+        group.advance(30);
+
+        group.deregister();
+        assertDraining(group.health());
+        group.advance(30);
+
+        assertTrue(group.health().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-5", "soon"})
+    void withoutADelayATargetLeavesAtOnceAndWhatIsOpenToItCloses(String delay) {
+        DrainingGroup group = drainingGroup(delay).deregister();
+
+        assertTrue(group.health().isEmpty());
+        assertEquals(1, group.closed().get());
+        assertEquals(0, group.timers().pending());
+    }
+
+    @Test
+    void aDelayAboveAnHourDrainsForAnHour() {
+        DrainingGroup group = drainingGroup("86400").deregister();
+
+        group.advance(3599);
+        assertDraining(group.health());
+        group.advance(1);
+
+        assertTrue(group.health().isEmpty());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "HTTP, false, true",
+            "TCP, , false",
+            "TCP, true, true",
+            "UDP, , true",
+            "UDP, false, false"
+    })
+    void onlyANetworkTargetGroupWithoutConnectionTerminationLeavesConnectionsOpen(String protocol, String termination,
+                                                                                  boolean closes) {
+        String arn = healthCheckedGroup("drain-" + protocol.toLowerCase(), protocol, "instance", null, null, null)
+                .getTargetGroupArn();
+        if (termination != null) {
+            service.modifyTargetGroupAttributes(REGION, arn,
+                    Map.of("deregistration_delay.connection_termination.enabled", termination));
+        }
+
+        DrainingGroup group = drainingGroup(arn, "10").deregister();
+        assertEquals(0, group.closed().get());
+        group.advance(10);
+
+        assertEquals(closes ? 1 : 0, group.closed().get());
+        assertTrue(group.health().isEmpty());
+    }
+
+    @Test
+    void deletingTheGroupEndsTheDrainsOfItsTargets() {
+        DrainingGroup group = drainingGroup("60").deregister();
+        assertEquals(0, group.closed().get());
+
+        service.deleteTargetGroup(REGION, group.arn());
+
+        assertEquals(1, group.closed().get());
+    }
+
+    @Test
+    void deletingTheGroupClosesWhatIsOpenToItsRegisteredTargetsAndRefusesNewRequests() {
+        ElbV2DrainTimers timers = drainTimers(service);
+        String arn = createTargetGroup("deleted-with-open-connection");
+        TargetDescription target = target("i-open", 9999);
+        service.registerTargets(REGION, arn, List.of(target));
+        TargetGroup group = service.getTargetGroup(REGION, arn);
+        AtomicInteger closed = new AtomicInteger();
+        timers.drains.open(arn, target, group).closeWith(closed::incrementAndGet);
+
+        service.deleteTargetGroup(REGION, arn);
+
+        assertEquals(1, closed.get());
+        assertTrue(group.getTargets().isEmpty());
+        assertNull(timers.drains.open(arn, target, group));
+    }
+
+    @Test
+    void aLambdaTargetLeavesAtOnce() {
+        ElbV2DrainTimers timers = drainTimers(service);
+        String arn = lambdaGroup("lambda-drain", null, null).getTargetGroupArn();
+        // Floci stores the attribute, which AWS refuses for a Lambda target group; a Lambda target still never drains.
+        setDeregistrationDelay(service, arn, "60");
+        String function = "arn:aws:lambda:us-west-2:000000000000:function:target";
+        service.registerTargets(REGION, arn, List.of(target(function, null)));
+
+        service.deregisterTargets(REGION, arn, List.of(target(function, null)));
+
+        assertTrue(service.describeTargetHealth(REGION, arn, null).isEmpty());
+        assertEquals(0, timers.pending());
+    }
+
+    @Test
+    void aRestartTimesTheDrainsAgainAndEndsTheOnesThatRanOutMeanwhile(@TempDir Path dir) {
+        ElbV2Service first = persistentService(dir);
+        ElbV2DrainTimers timers = drainTimers(first);
+        String arn = createTargetGroup(first, "restarted-drains");
+        setDeregistrationDelay(first, arn, "60");
+        first.registerTargets(REGION, arn, List.of(target("i-early", 9999), target("i-late", 9999)));
+        first.deregisterTargets(REGION, arn, List.of(target("i-early", 9999)));
+        timers.clock.advance(Duration.ofSeconds(30));
+        first.deregisterTargets(REGION, arn, List.of(target("i-late", 9999)));
+        timers.stop();
+        timers.clock.advance(Duration.ofSeconds(40));
+
+        ElbV2Service restarted = persistentService(dir);
+        restarted.drains = timers.drains;
+        restarted.restorePersistedRuntime();
+
+        List<TargetHealth> health = restarted.describeTargetHealth(REGION, arn, null);
+        assertEquals(List.of("i-late"), health.stream().map(target -> target.getTarget().getId()).toList());
+        assertEquals("draining", health.getFirst().getState());
+        timers.advance(Duration.ofSeconds(19));
+        assertEquals(1, restarted.describeTargetHealth(REGION, arn, null).size());
+        timers.advance(Duration.ofSeconds(1));
+        assertTrue(restarted.describeTargetHealth(REGION, arn, null).isEmpty());
+        assertTrue(persistentService(dir).getTargetGroup(REGION, arn).getDrainingTargets().isEmpty());
+    }
+
+    @Test
+    void aDrainStoredWithoutItsEndEndsAtTheRestart(@TempDir Path dir) {
+        ElbV2Service first = persistentService(dir);
+        String arn = createTargetGroup(first, "damaged-drain");
+        first.getTargetGroup(REGION, arn)
+                .setDrainingTargets(List.of(new DrainingTarget(target("i-damaged", 9999), null)));
+        setDeregistrationDelay(first, arn, "60");
+
+        ElbV2Service restarted = persistentService(dir);
+        drainTimers(restarted);
+        restarted.restorePersistedRuntime();
+
+        assertTrue(restarted.describeTargetHealth(REGION, arn, null).isEmpty());
+    }
+
+    /**
+     * A target group whose targets drain for its {@code deregistration_delay.timeout_seconds} on a clock the test
+     * moves, with {@code target} registered and one connection open to it, which counts in {@code closed} how often
+     * the load balancer closes it.
+     */
+    private record DrainingGroup(ElbV2Service service, ElbV2DrainTimers timers, String arn, TargetGroup group,
+                                 TargetDescription target, AtomicInteger closed) {
+
+        DrainingGroup deregister() {
+            service.deregisterTargets(REGION, arn, List.of(target));
+            return this;
+        }
+
+        void advance(long seconds) {
+            timers.advance(Duration.ofSeconds(seconds));
+        }
+
+        List<TargetHealth> health() {
+            return service.describeTargetHealth(REGION, arn, null);
+        }
+
+        /** DescribeTargetHealth for {@code target} alone, named in the request. */
+        List<TargetHealth> targetHealth() {
+            return service.describeTargetHealth(REGION, arn, List.of(target));
+        }
+    }
+
+    private DrainingGroup drainingGroup(String delaySeconds) {
+        return drainingGroup(createTargetGroup("draining-tg"), delaySeconds);
+    }
+
+    private DrainingGroup drainingGroup(String arn, String delaySeconds) {
+        ElbV2DrainTimers timers = drainTimers(service);
+        setDeregistrationDelay(service, arn, delaySeconds);
+        TargetDescription target = target("i-draining", 9999);
+        service.registerTargets(REGION, arn, List.of(target));
+        TargetGroup group = service.getTargetGroup(REGION, arn);
+        AtomicInteger closed = new AtomicInteger();
+        timers.drains.open(arn, target, group).closeWith(closed::incrementAndGet);
+        return new DrainingGroup(service, timers, arn, group, target, closed);
+    }
+
+    /** Drains on a clock the test moves, for the targets {@code on} deregisters. */
+    private static ElbV2DrainTimers drainTimers(ElbV2Service on) {
+        ElbV2DrainTimers timers = new ElbV2DrainTimers();
+        on.drains = timers.drains;
+        return timers;
+    }
+
+    private static void setDeregistrationDelay(ElbV2Service on, String arn, String delaySeconds) {
+        on.modifyTargetGroupAttributes(REGION, arn, Map.of("deregistration_delay.timeout_seconds", delaySeconds));
+    }
+
+    private static void assertDraining(List<TargetHealth> health) {
+        assertEquals(1, health.size());
+        TargetHealth draining = health.getFirst();
+        assertEquals("i-draining", draining.getTarget().getId());
+        assertEquals("9999", draining.getHealthCheckPort());
+        assertEquals("draining", draining.getState());
+        assertEquals("Target.DeregistrationInProgress", draining.getReason());
+        assertEquals("Target deregistration is in progress", draining.getDescription());
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {0, -1, 65536, Integer.MAX_VALUE})
     void createTargetGroupRejectsOutOfRangePortBeforePublishing(int port) {
@@ -1728,8 +1982,7 @@ class ElbV2ServiceTest {
     @ParameterizedTest
     @CsvSource({"register,1", "register,65535", "deregister,1", "deregister,65535", "health,1", "health,65535"})
     void lambdaTargetPortsAreRejectedBeforeBatchMutation(String operation, int port) {
-        TargetGroup group = service.createTargetGroup(REGION, "lambda-port", null, null, null,
-                null, "lambda", null, null, false, null, null, null, null, null, null, null, Map.of());
+        TargetGroup group = lambdaGroup("lambda-port", null, false);
         String id = "arn:aws:lambda:us-west-2:000000000000:function:target";
         service.registerTargets(REGION, group.getTargetGroupArn(), List.of(target(id, null)));
         clearInvocations(healthChecker);
@@ -1745,8 +1998,7 @@ class ElbV2ServiceTest {
     @ParameterizedTest
     @ValueSource(strings = {"register", "deregister", "health"})
     void lambdaTargetPortRangeValidationPrecedesTargetTypeValidation(String operation) {
-        TargetGroup group = service.createTargetGroup(REGION, "lambda-range", null, null, null,
-                null, "lambda", null, null, false, null, null, null, null, null, null, null, Map.of());
+        TargetGroup group = lambdaGroup("lambda-range", null, false);
         clearInvocations(healthChecker);
         AwsException error = assertThrows(AwsException.class, () -> targetOperation(operation,
                 group.getTargetGroupArn(), List.of(target("lambda-target", 65536))));
@@ -1758,8 +2010,7 @@ class ElbV2ServiceTest {
     @ParameterizedTest
     @ValueSource(ints = {1, 65535})
     void lambdaTargetsDoNotInheritGroupPort(int port) {
-        TargetGroup group = service.createTargetGroup(REGION, "lambda-group-port", null, null, port,
-                null, "lambda", null, null, false, null, null, null, null, null, null, null, Map.of());
+        TargetGroup group = lambdaGroup("lambda-group-port", port, false);
         String arn = group.getTargetGroupArn();
         String id = "arn:aws:lambda:us-west-2:000000000000:function:target";
         service.registerTargets(REGION, arn, List.of(target(id, null)));
@@ -1771,8 +2022,7 @@ class ElbV2ServiceTest {
 
     @Test
     void lambdaHealthChecksDefaultDisabledAndDescribeUnavailable() {
-        TargetGroup group = service.createTargetGroup(REGION, "lambda-disabled", null, null, null,
-                null, "lambda", null, null, null, null, null, null, null, null, null, null, Map.of());
+        TargetGroup group = lambdaGroup("lambda-disabled", null, null);
         assertFalse(group.getHealthCheckEnabled());
         service.registerTargets(REGION, group.getTargetGroupArn(), List.of(target("function", null)));
         TargetHealth health = service.describeTargetHealth(REGION, group.getTargetGroupArn(), null).getFirst();
@@ -1783,8 +2033,7 @@ class ElbV2ServiceTest {
 
     @Test
     void lambdaHealthChecksCanBeDisabledAfterExplicitEnablement() {
-        TargetGroup group = service.createTargetGroup(REGION, "lambda-toggle", null, null, null,
-                null, "lambda", null, null, true, null, null, null, null, null, null, null, Map.of());
+        TargetGroup group = lambdaGroup("lambda-toggle", null, true);
         assertTrue(group.getHealthCheckEnabled());
         service.registerTargets(REGION, group.getTargetGroupArn(), List.of(target("function", null)));
         service.modifyTargetGroup(REGION, group.getTargetGroupArn(), null, null, false,
@@ -1843,7 +2092,7 @@ class ElbV2ServiceTest {
         request.run();
     }
 
-    private static TargetDescription target(String id, Integer port) {
+    static TargetDescription target(String id, Integer port) {
         TargetDescription target = new TargetDescription();
         target.setId(id);
         target.setPort(port);
@@ -2139,6 +2388,12 @@ class ElbV2ServiceTest {
         assertEquals(before, storedGroup(arn).getHealthCheckIntervalSeconds());
     }
 
+    /** A Lambda target group, with a {@code port} and {@code healthCheckEnabled} as the request gives them. */
+    private TargetGroup lambdaGroup(String name, Integer port, Boolean healthCheckEnabled) {
+        return service.createTargetGroup(REGION, name, null, null, port, null, "lambda", null, null,
+                healthCheckEnabled, null, null, null, null, null, null, null, Map.of());
+    }
+
     private TargetGroup healthCheckedGroup(String name, String protocol, String targetType,
                                            String healthCheckProtocol, String healthCheckPath, String matcher) {
         return service.createTargetGroup(REGION, name, protocol, null, 80, "vpc-a", targetType, healthCheckProtocol,
@@ -2150,7 +2405,11 @@ class ElbV2ServiceTest {
     }
 
     private String createTargetGroup(String name) {
-        return service.createTargetGroup(
+        return createTargetGroup(service, name);
+    }
+
+    private static String createTargetGroup(ElbV2Service on, String name) {
+        return on.createTargetGroup(
                 REGION, name, "HTTP", "HTTP1", 9999, "vpc-a", "instance",
                 "HTTP", "traffic-port", true, "/v1/ready", 30, 5, 5, 2, "200",
                 "ipv4", Map.of()).getTargetGroupArn();
@@ -2280,6 +2539,11 @@ class ElbV2ServiceTest {
         return subnet;
     }
 
+    /** A service that keeps its state in {@code dir}, as one Floci run does, so the next service reads it back. */
+    private ElbV2Service persistentService(Path dir) {
+        return serviceWithStorage(new PersistentStorageFactory(dir), dataPlane, healthChecker);
+    }
+
     /** Files in a directory, so a second service reads back what the first wrote as JSON. */
     private static final class PersistentStorageFactory extends StorageFactory {
         private final Path dir;
@@ -2343,13 +2607,13 @@ class ElbV2ServiceTest {
 
     @Test
     void subnetAndVpcDependenciesComeFromPersistedLoadBalancersOnly(@TempDir Path dir) {
-        ElbV2Service first = serviceWithStorage(new PersistentStorageFactory(dir), dataPlane, healthChecker);
+        ElbV2Service first = persistentService(dir);
         String arn = first.createLoadBalancer(REGION, "stored-dependency", "internal", "application", "ipv4",
                 ALB_SUBNETS, List.of(), Map.of()).getLoadBalancerArn();
         String targetGroup = first.createTargetGroup(REGION, "independent-group", "HTTP", "HTTP1", 80,
                 "vpc-a", "instance", "HTTP", "traffic-port", true, "/", 30, 5, 5, 2, "200",
                 "ipv4", Map.of()).getTargetGroupArn();
-        ElbV2Service restored = serviceWithStorage(new PersistentStorageFactory(dir), dataPlane, healthChecker);
+        ElbV2Service restored = persistentService(dir);
         assertTrue(restored.hasSubnetDependency(REGION, "subnet-a"));
         assertTrue(restored.hasSubnetDependency(REGION, "subnet-b"));
         assertTrue(restored.hasVpcDependency(REGION, "vpc-a"));
@@ -2357,7 +2621,7 @@ class ElbV2ServiceTest {
         assertFalse(restored.hasVpcDependency("us-east-1", "vpc-a"));
         assertFalse(restored.hasSubnetDependency(REGION, "subnet-unrelated"));
         restored.deleteLoadBalancer(REGION, arn);
-        ElbV2Service afterDelete = serviceWithStorage(new PersistentStorageFactory(dir), dataPlane, healthChecker);
+        ElbV2Service afterDelete = persistentService(dir);
         assertFalse(afterDelete.hasSubnetDependency(REGION, "subnet-a"));
         assertFalse(afterDelete.hasVpcDependency(REGION, "vpc-a"));
         assertEquals(targetGroup, afterDelete.describeTargetGroups(REGION, null,
