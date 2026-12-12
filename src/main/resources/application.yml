@@ -88,8 +88,9 @@ quarkus:
       # The IAM managed-policy catalog is not listed on purpose. AwsManagedPolicies
       # parses it while the image is built and the parsed catalog lives in the image
       # heap, so the 3.5 MB of source files would only be a second copy of the same
-      # data. The service-linked role table is listed, because at 13 KB that saving
-      # is not worth depending on the static initialiser running at build time.
+      # data. The service-linked role table and refusals are listed, because at their
+      # size that saving is not worth depending on the static initialiser running at
+      # build time.
       includes:
         - pricing-snapshots/**
         - ui/*.html
@@ -106,6 +107,7 @@ quarkus:
         - ssm/*.json
         - proto/**/*.proto
         - iam/service-linked-roles.tsv
+        - iam/service-linked-role-refusals.json
         - cloudformation/*.json
         - cloudformation/*.tsv
         - redshift/*.sql

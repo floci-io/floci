@@ -1885,6 +1885,63 @@ class IamServiceTest {
     }
 
     @Test
+    void createRoleRefusesThePathAndNamePrefixReservedForServiceLinkedRoles() {
+        // The messages are the ones AWS's fidelity checks recorded it answering.
+        AwsException path = assertThrows(AwsException.class, () -> iamService.createRole(
+                "Parked", "/aws-service-role/es.amazonaws.com/", EMPTY_POLICY_DOCUMENT, null, 0, null));
+        assertEquals("InvalidInput", path.getErrorCode());
+        assertEquals(400, path.getHttpStatus());
+        assertEquals("Paths beginning with '/aws-service-role' are reserved for AWS Service Linked Roles",
+                path.getMessage());
+
+        AwsException name = assertThrows(AwsException.class, () -> iamService.createRole(
+                "AWSServiceRoleForImpostor", "/", EMPTY_POLICY_DOCUMENT, null, 0, null));
+        assertEquals("InvalidInput", name.getErrorCode());
+        assertEquals(400, name.getHttpStatus());
+        assertEquals("Role name prefix AWSServiceRoleFor can only be used for AWS Service Linked Roles",
+                name.getMessage());
+
+        // A caller that gives no leading slash, as a CloudFormation template can, would still store it there.
+        AwsException slashless = assertThrows(AwsException.class, () -> iamService.createRole(
+                "Slashless", "aws-service-role/es.amazonaws.com/", EMPTY_POLICY_DOCUMENT, null, 0, null));
+        assertEquals("InvalidInput", slashless.getErrorCode());
+
+        assertThrows(AwsException.class, () -> iamService.getRole("Parked"));
+        assertThrows(AwsException.class, () -> iamService.getRole("AWSServiceRoleForImpostor"));
+        assertThrows(AwsException.class, () -> iamService.getRole("Slashless"));
+        // The service makes its own role under both, through the same creation.
+        IamRole linked = iamService.createServiceLinkedRole("es.amazonaws.com", null, null);
+        assertEquals("/aws-service-role/es.amazonaws.com/", linked.getPath());
+    }
+
+    @Test
+    void aServiceLinkedRoleIsRefusedInTheRecordedSentenceWhereOneWasRecorded() {
+        String roleName = iamService.createServiceLinkedRole("es.amazonaws.com", null, null).getRoleName();
+        String recorded = "Cannot perform the operation on the protected role '" + roleName
+                + "' - this role is only modifiable by AWS";
+
+        AwsException delete = assertThrows(AwsException.class, () -> iamService.deleteRole(roleName));
+        assertEquals("UnmodifiableEntity", delete.getErrorCode());
+        assertEquals(400, delete.getHttpStatus());
+        assertEquals(recorded, delete.getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class, () -> iamService.attachRolePolicy(roleName,
+                "arn:aws:iam::aws:policy/ReadOnlyAccess")).getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class, () -> iamService.putRolePolicy(roleName,
+                "inline", EMPTY_POLICY_DOCUMENT)).getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class, () -> iamService.updateAssumeRolePolicy(roleName,
+                EMPTY_POLICY_DOCUMENT)).getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class,
+                () -> iamService.deleteRolePermissionsBoundary(roleName)).getMessage());
+
+        // Nothing recorded DetachRolePolicy's refusal, so it keeps this emulator's own sentence.
+        AwsException detach = assertThrows(AwsException.class,
+                () -> iamService.detachRolePolicy(roleName, "arn:aws:iam::aws:policy/ReadOnlyAccess"));
+        assertEquals("UnmodifiableEntity", detach.getErrorCode());
+        assertEquals("Role " + roleName + " is a service-linked role for es.amazonaws.com; "
+                + "request the change through that service.", detach.getMessage());
+    }
+
+    @Test
     void aServiceLinkedRoleEnsuredTwiceIsCreatedOnceAndThenFound() {
         IamRole created = iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
         assertEquals("AWSServiceRoleForAmazonGuardDuty", created.getRoleName());

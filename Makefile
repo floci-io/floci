@@ -136,7 +136,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
+        slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test botocore-bump eks-addons-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -311,6 +311,12 @@ slr-docs-fetch: ## Read AWS's service-linked role pages into tools/slr/docs.json
 
 slr-docs-verify: ## Fail when a page tools/slr/docs.json vendors no longer says what the file does (network)
 	$(PYTHON) tools/slr/fetch_slr_docs.py --verify
+
+slr-refusals-fetch: ## Read what AWS's evaluation suite records IAM refusing around service-linked roles into src/main/resources/iam/service-linked-role-refusals.json (network; commit the result)
+	$(PYTHON) tools/aws/fetch_iam_slr_refusals.py
+
+slr-refusals-verify: ## Fail when a check src/main/resources/iam/service-linked-role-refusals.json vendors no longer asserts what the file does (network)
+	$(PYTHON) tools/aws/fetch_iam_slr_refusals.py --verify
 
 slr-audit: ## Print the service-linked role table, marking names that are not derivable
 	@$(PYTHON) tools/slr/service_linked_roles.py --audit
@@ -916,12 +922,17 @@ SLR_RECORDINGS_PATHS := tools/slr/recordings.json tools/slr/service_linked_roles
 # reader of it are its sources too.
 SLR_DOCS_PATHS := tools/slr/docs.json tools/slr/fetch_slr_docs.py tools/slr/test_fetch_slr_docs.py \
 	src/main/resources/iam/managed-policies.yaml tools/aws/regen_managed_policies.py
+# The fetcher names each operation and gives each code its status as botocore's IAM model does, so the modules that
+# read the model are its sources too.
+SLR_REFUSALS_PATHS := src/main/resources/iam/service-linked-role-refusals.json tools/aws/fetch_iam_slr_refusals.py \
+	tools/aws/test_fetch_iam_slr_refusals.py tools/aws/vendored_sources.py tools/aws/fetch_eks_conditions.py \
+	tools/aws/request_shapes.py tools/aws/regen_partitions.py tools/aws/requirements.txt
 
 iam-data-verify: ## CI gate (online): every vendored IAM file must still match AWS; CHANGED="<paths>" checks only the ones they cover
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; slrrecordings=0; slrdocs=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; publicaccess=0; iotvariables=0; globalkeys=0; kmswindows=0; slrrecordings=0; slrdocs=0; slrrefusals=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	covers() { \
@@ -993,12 +1004,16 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(SLR_DOCS_PATHS)" "the service-linked role pages of AWS's documentation"; then \
 		$(MAKE) --no-print-directory slr-docs-verify || slrdocs=$$?; \
 	fi; \
+	if covers "$(SLR_REFUSALS_PATHS)" "the refusals around service-linked roles AWS's evaluation suite records"; then \
+		$(MAKE) --no-print-directory slr-refusals-verify || slrrefusals=$$?; \
+	fi; \
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
 			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] \
 			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
-			|| [ $$kmswindows -ne 0 ] || [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ]; then \
+			|| [ $$kmswindows -ne 0 ] || [ $$slrrecordings -ne 0 ] || [ $$slrdocs -ne 0 ] \
+			|| [ $$slrrefusals -ne 0 ]; then \
 		echo ""; \
 		echo "error: vendored IAM data does not match upstream:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -1036,6 +1051,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$kmswindows -ne 0 ]; then echo "       the values KMS takes in a request parameter, see its message above"; fi; \
 		if [ $$slrrecordings -ne 0 ]; then echo "       the recorded service-linked role creates, see its message above"; fi; \
 		if [ $$slrdocs -ne 0 ]; then echo "       the service-linked role pages of AWS's documentation, see its message above"; fi; \
+		if [ $$slrrefusals -ne 0 ]; then echo "       the refusals around service-linked roles AWS's evaluation suite records, see its message above"; fi; \
 		exit 1; \
 	fi
 
