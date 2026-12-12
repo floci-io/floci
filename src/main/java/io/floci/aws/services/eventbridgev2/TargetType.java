@@ -10,21 +10,27 @@ import java.util.Arrays;
 import java.util.Optional;
 
 enum TargetType {
-    QUEUE("sqs", "SqsParameters", 10, SqsService.AWS_MAXIMUM_MESSAGE_SIZE * 95L / 100, "sqs:SendMessageBatch"),
-    TOPIC("sns", "SnsParameters", 10, SnsService.DEFAULT_MAX_MESSAGE_SIZE * 95L / 100, "sns:PublishBatch"),
-    FUNCTION("lambda", "LambdaParameters", 100, Long.MAX_VALUE, "lambda:Invoke");
+    QUEUE("sqs", "SqsParameters", 10, 10, SqsService.AWS_MAXIMUM_MESSAGE_SIZE * 95L / 100, "sqs:SendMessageBatch"),
+    TOPIC("sns", "SnsParameters", 10, 10, SnsService.DEFAULT_MAX_MESSAGE_SIZE * 95L / 100, "sns:PublishBatch"),
+    FUNCTION("lambda", "LambdaParameters", 100, 10, Long.MAX_VALUE, "lambda:Invoke"),
+    BUS("events", "EventBusV2Parameters", 100, 100, RawEvents.MAX_TOTAL_BYTES * 95L / 100, "events:PutRawEvents");
+
+    private static final String EVENT_BUS_V2 = "event-busv2";
 
     private final String service;
     private final String parametersBlock;
     private final int maxBatchSizeLimit;
+    private final int defaultMaxBatchSize;
     private final long maxBatchBytes;
     /** The call a delivery makes to the target, as {@code <namespace>:<Operation>}. */
     private final String operation;
 
-    TargetType(String service, String parametersBlock, int maxBatchSizeLimit, long maxBatchBytes, String operation) {
+    TargetType(String service, String parametersBlock, int maxBatchSizeLimit, int defaultMaxBatchSize,
+               long maxBatchBytes, String operation) {
         this.service = service;
         this.parametersBlock = parametersBlock;
         this.maxBatchSizeLimit = maxBatchSizeLimit;
+        this.defaultMaxBatchSize = defaultMaxBatchSize;
         this.maxBatchBytes = maxBatchBytes;
         this.operation = operation;
     }
@@ -41,12 +47,23 @@ enum TargetType {
         return maxBatchSizeLimit;
     }
 
+    int defaultMaxBatchSize() {
+        return defaultMaxBatchSize;
+    }
+
     long maxBatchBytes() {
         return maxBatchBytes;
     }
 
     static Optional<TargetType> of(AwsArnUtils.Arn target) {
-        return Arrays.stream(values()).filter(type -> type.service.equals(target.service())).findFirst();
+        return Arrays.stream(values()).filter(type -> type.service.equals(target.service()))
+                .filter(type -> type != BUS || EVENT_BUS_V2.equals(resourceType(target.resource())))
+                .findFirst();
+    }
+
+    private static String resourceType(String resource) {
+        int slash = resource.indexOf('/');
+        return slash < 0 ? resource : resource.substring(0, slash);
     }
 
     static TargetType of(SubscriberV2 subscriber) {

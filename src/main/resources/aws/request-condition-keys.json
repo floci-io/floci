@@ -1168,8 +1168,126 @@
     "route53:ListHostedZonesByVPC": [
       "route53:VPCs"
     ],
+    "s3:CompleteMultipartUpload": [
+      "s3:if-match",
+      "s3:if-none-match",
+      "s3:x-amz-server-side-encryption-customer-algorithm"
+    ],
+    "s3:CopyObject": [
+      "s3:if-match",
+      "s3:if-none-match",
+      "s3:x-amz-acl",
+      "s3:x-amz-copy-source",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write-acp",
+      "s3:x-amz-metadata-directive",
+      "s3:x-amz-object-annotation-directive",
+      "s3:x-amz-server-side-encryption",
+      "s3:x-amz-server-side-encryption-aws-kms-key-id",
+      "s3:x-amz-server-side-encryption-customer-algorithm",
+      "s3:x-amz-storage-class",
+      "s3:x-amz-website-redirect-location"
+    ],
     "s3:CreateBucket": [
-      "s3:locationconstraint"
+      "s3:locationconstraint",
+      "s3:x-amz-acl",
+      "s3:x-amz-bucket-namespace",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write",
+      "s3:x-amz-grant-write-acp",
+      "s3:x-amz-object-ownership"
+    ],
+    "s3:CreateMultipartUpload": [
+      "s3:x-amz-acl",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write-acp",
+      "s3:x-amz-server-side-encryption",
+      "s3:x-amz-server-side-encryption-aws-kms-key-id",
+      "s3:x-amz-server-side-encryption-customer-algorithm",
+      "s3:x-amz-storage-class",
+      "s3:x-amz-website-redirect-location"
+    ],
+    "s3:DeleteObject": [
+      "s3:if-match"
+    ],
+    "s3:DeleteObjectAnnotation": [
+      "s3:x-amz-object-if-match"
+    ],
+    "s3:HeadBucket": [],
+    "s3:ListBucket": [
+      "s3:delimiter",
+      "s3:max-keys",
+      "s3:prefix"
+    ],
+    "s3:ListBucketVersions": [
+      "s3:delimiter",
+      "s3:max-keys",
+      "s3:prefix"
+    ],
+    "s3:ListObjectAnnotations": [
+      "s3:annotation-prefix",
+      "s3:max-annotation-results"
+    ],
+    "s3:ListObjectVersions": [
+      "s3:delimiter",
+      "s3:max-keys",
+      "s3:prefix"
+    ],
+    "s3:ListObjects": [
+      "s3:delimiter",
+      "s3:max-keys",
+      "s3:prefix"
+    ],
+    "s3:ListObjectsV2": [
+      "s3:delimiter",
+      "s3:max-keys",
+      "s3:prefix"
+    ],
+    "s3:PutBucketAcl": [
+      "s3:x-amz-acl",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write",
+      "s3:x-amz-grant-write-acp"
+    ],
+    "s3:PutObject": [
+      "s3:if-match",
+      "s3:if-none-match",
+      "s3:x-amz-acl",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write-acp",
+      "s3:x-amz-server-side-encryption",
+      "s3:x-amz-server-side-encryption-aws-kms-key-id",
+      "s3:x-amz-server-side-encryption-customer-algorithm",
+      "s3:x-amz-storage-class",
+      "s3:x-amz-website-redirect-location"
+    ],
+    "s3:PutObjectAcl": [
+      "s3:x-amz-acl",
+      "s3:x-amz-grant-full-control",
+      "s3:x-amz-grant-read",
+      "s3:x-amz-grant-read-acp",
+      "s3:x-amz-grant-write",
+      "s3:x-amz-grant-write-acp"
+    ],
+    "s3:PutObjectAnnotation": [
+      "s3:x-amz-object-if-match"
+    ],
+    "s3:UploadPart": [
+      "s3:x-amz-server-side-encryption-customer-algorithm"
+    ],
+    "s3:UploadPartCopy": [
+      "s3:x-amz-copy-source",
+      "s3:x-amz-server-side-encryption-customer-algorithm"
     ],
     "s3tables:CompleteTableMigration": [
       "s3tables:tableName"
@@ -2352,7 +2470,79 @@
     "route53:VPCs": [
       "String"
     ],
+    "s3:annotation-prefix": [
+      "String"
+    ],
+    "s3:delimiter": [
+      "String"
+    ],
+    "s3:if-match": [
+      "String"
+    ],
+    "s3:if-none-match": [
+      "String"
+    ],
     "s3:locationconstraint": [
+      "String"
+    ],
+    "s3:max-annotation-results": [
+      "Numeric"
+    ],
+    "s3:max-keys": [
+      "Numeric"
+    ],
+    "s3:prefix": [
+      "String"
+    ],
+    "s3:x-amz-acl": [
+      "String"
+    ],
+    "s3:x-amz-bucket-namespace": [
+      "String"
+    ],
+    "s3:x-amz-copy-source": [
+      "String"
+    ],
+    "s3:x-amz-grant-full-control": [
+      "String"
+    ],
+    "s3:x-amz-grant-read": [
+      "String"
+    ],
+    "s3:x-amz-grant-read-acp": [
+      "String"
+    ],
+    "s3:x-amz-grant-write": [
+      "String"
+    ],
+    "s3:x-amz-grant-write-acp": [
+      "String"
+    ],
+    "s3:x-amz-metadata-directive": [
+      "String"
+    ],
+    "s3:x-amz-object-annotation-directive": [
+      "String"
+    ],
+    "s3:x-amz-object-if-match": [
+      "String"
+    ],
+    "s3:x-amz-object-ownership": [
+      "String"
+    ],
+    "s3:x-amz-server-side-encryption": [
+      "String"
+    ],
+    "s3:x-amz-server-side-encryption-aws-kms-key-id": [
+      "ARN"
+    ],
+    "s3:x-amz-server-side-encryption-customer-algorithm": [
+      "String"
+    ],
+    "s3:x-amz-storage-class": [
+      "String"
+    ],
+    "s3:x-amz-website-redirect-location": [
       "String"
     ],
     "s3tables:KMSKeyArn": [
@@ -4823,9 +5013,270 @@
         "VPCId={?vpcid},VPCRegion={?vpcregion}"
       ]
     },
+    "s3:CompleteMultipartUpload": {
+      "s3:if-match": [
+        "^If-Match"
+      ],
+      "s3:if-none-match": [
+        "^If-None-Match"
+      ],
+      "s3:x-amz-server-side-encryption-customer-algorithm": [
+        "^x-amz-server-side-encryption-customer-algorithm"
+      ]
+    },
+    "s3:CopyObject": {
+      "s3:if-match": [
+        "^If-Match"
+      ],
+      "s3:if-none-match": [
+        "^If-None-Match"
+      ],
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-copy-source": [
+        "^x-amz-copy-source"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ],
+      "s3:x-amz-metadata-directive": [
+        "^x-amz-metadata-directive"
+      ],
+      "s3:x-amz-object-annotation-directive": [
+        "^x-amz-object-annotation-directive"
+      ],
+      "s3:x-amz-server-side-encryption": [
+        "^x-amz-server-side-encryption"
+      ],
+      "s3:x-amz-server-side-encryption-aws-kms-key-id": [
+        "^x-amz-server-side-encryption-aws-kms-key-id"
+      ],
+      "s3:x-amz-server-side-encryption-customer-algorithm": [
+        "^x-amz-server-side-encryption-customer-algorithm"
+      ],
+      "s3:x-amz-storage-class": [
+        "^x-amz-storage-class"
+      ],
+      "s3:x-amz-website-redirect-location": [
+        "^x-amz-website-redirect-location"
+      ]
+    },
     "s3:CreateBucket": {
       "s3:locationconstraint": [
         "LocationConstraint"
+      ],
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-bucket-namespace": [
+        "^x-amz-bucket-namespace"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write": [
+        "^x-amz-grant-write"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ],
+      "s3:x-amz-object-ownership": [
+        "^x-amz-object-ownership"
+      ]
+    },
+    "s3:CreateMultipartUpload": {
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ],
+      "s3:x-amz-server-side-encryption": [
+        "^x-amz-server-side-encryption"
+      ],
+      "s3:x-amz-server-side-encryption-aws-kms-key-id": [
+        "^x-amz-server-side-encryption-aws-kms-key-id"
+      ],
+      "s3:x-amz-server-side-encryption-customer-algorithm": [
+        "^x-amz-server-side-encryption-customer-algorithm"
+      ],
+      "s3:x-amz-storage-class": [
+        "^x-amz-storage-class"
+      ],
+      "s3:x-amz-website-redirect-location": [
+        "^x-amz-website-redirect-location"
+      ]
+    },
+    "s3:DeleteObject": {
+      "s3:if-match": [
+        "^If-Match"
+      ]
+    },
+    "s3:DeleteObjectAnnotation": {
+      "s3:x-amz-object-if-match": [
+        "^x-amz-object-if-match"
+      ]
+    },
+    "s3:ListObjectAnnotations": {
+      "s3:annotation-prefix": [
+        "?annotation-prefix"
+      ],
+      "s3:max-annotation-results": [
+        "?max-annotation-results"
+      ]
+    },
+    "s3:ListObjectVersions": {
+      "s3:delimiter": [
+        "?delimiter"
+      ],
+      "s3:max-keys": [
+        "?max-keys"
+      ],
+      "s3:prefix": [
+        "?prefix"
+      ]
+    },
+    "s3:ListObjects": {
+      "s3:delimiter": [
+        "?delimiter"
+      ],
+      "s3:max-keys": [
+        "?max-keys"
+      ],
+      "s3:prefix": [
+        "?prefix"
+      ]
+    },
+    "s3:ListObjectsV2": {
+      "s3:delimiter": [
+        "?delimiter"
+      ],
+      "s3:max-keys": [
+        "?max-keys"
+      ],
+      "s3:prefix": [
+        "?prefix"
+      ]
+    },
+    "s3:PutBucketAcl": {
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write": [
+        "^x-amz-grant-write"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ]
+    },
+    "s3:PutObject": {
+      "s3:if-match": [
+        "^If-Match"
+      ],
+      "s3:if-none-match": [
+        "^If-None-Match"
+      ],
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ],
+      "s3:x-amz-server-side-encryption": [
+        "^x-amz-server-side-encryption"
+      ],
+      "s3:x-amz-server-side-encryption-aws-kms-key-id": [
+        "^x-amz-server-side-encryption-aws-kms-key-id"
+      ],
+      "s3:x-amz-server-side-encryption-customer-algorithm": [
+        "^x-amz-server-side-encryption-customer-algorithm"
+      ],
+      "s3:x-amz-storage-class": [
+        "^x-amz-storage-class"
+      ],
+      "s3:x-amz-website-redirect-location": [
+        "^x-amz-website-redirect-location"
+      ]
+    },
+    "s3:PutObjectAcl": {
+      "s3:x-amz-acl": [
+        "^x-amz-acl"
+      ],
+      "s3:x-amz-grant-full-control": [
+        "^x-amz-grant-full-control"
+      ],
+      "s3:x-amz-grant-read": [
+        "^x-amz-grant-read"
+      ],
+      "s3:x-amz-grant-read-acp": [
+        "^x-amz-grant-read-acp"
+      ],
+      "s3:x-amz-grant-write": [
+        "^x-amz-grant-write"
+      ],
+      "s3:x-amz-grant-write-acp": [
+        "^x-amz-grant-write-acp"
+      ]
+    },
+    "s3:PutObjectAnnotation": {
+      "s3:x-amz-object-if-match": [
+        "^x-amz-object-if-match"
+      ]
+    },
+    "s3:UploadPart": {
+      "s3:x-amz-server-side-encryption-customer-algorithm": [
+        "^x-amz-server-side-encryption-customer-algorithm"
+      ]
+    },
+    "s3:UploadPartCopy": {
+      "s3:x-amz-copy-source": [
+        "^x-amz-copy-source"
+      ],
+      "s3:x-amz-server-side-encryption-customer-algorithm": [
+        "^x-amz-server-side-encryption-customer-algorithm"
       ]
     },
     "s3tables:CreateTable": {
@@ -6670,8 +7121,115 @@
       "ChangeBatch.Changes.Change.ResourceRecordSet.Name": "DNSName",
       "ChangeBatch.Changes.Change.ResourceRecordSet.Type": "RRType"
     },
+    "s3:CompleteMultipartUpload": {
+      "^If-Match": "IfMatch",
+      "^If-None-Match": "IfNoneMatch",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
+    },
+    "s3:CopyObject": {
+      "^If-Match": "IfMatch",
+      "^If-None-Match": "IfNoneMatch",
+      "^x-amz-acl": "ObjectCannedACL",
+      "^x-amz-copy-source": "CopySource",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-metadata-directive": "MetadataDirective",
+      "^x-amz-object-annotation-directive": "AnnotationDirective",
+      "^x-amz-server-side-encryption": "ServerSideEncryption",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm",
+      "^x-amz-storage-class": "StorageClass",
+      "^x-amz-website-redirect-location": "WebsiteRedirectLocation"
+    },
     "s3:CreateBucket": {
-      "LocationConstraint": "BucketLocationConstraint"
+      "LocationConstraint": "BucketLocationConstraint",
+      "^x-amz-acl": "BucketCannedACL",
+      "^x-amz-bucket-namespace": "BucketNamespace",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-object-ownership": "ObjectOwnership"
+    },
+    "s3:CreateMultipartUpload": {
+      "^x-amz-acl": "ObjectCannedACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-server-side-encryption": "ServerSideEncryption",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm",
+      "^x-amz-storage-class": "StorageClass",
+      "^x-amz-website-redirect-location": "WebsiteRedirectLocation"
+    },
+    "s3:DeleteObject": {
+      "^If-Match": "IfMatch"
+    },
+    "s3:DeleteObjectAnnotation": {
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:ListObjectAnnotations": {
+      "?annotation-prefix": "AnnotationPrefix",
+      "?max-annotation-results": "MaxAnnotationResults"
+    },
+    "s3:ListObjectVersions": {
+      "?delimiter": "Delimiter",
+      "?max-keys": "MaxKeys",
+      "?prefix": "Prefix"
+    },
+    "s3:ListObjects": {
+      "?delimiter": "Delimiter",
+      "?max-keys": "MaxKeys",
+      "?prefix": "Prefix"
+    },
+    "s3:ListObjectsV2": {
+      "?delimiter": "Delimiter",
+      "?max-keys": "MaxKeys",
+      "?prefix": "Prefix"
+    },
+    "s3:PutBucketAcl": {
+      "^x-amz-acl": "BucketCannedACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutObject": {
+      "^If-Match": "IfMatch",
+      "^If-None-Match": "IfNoneMatch",
+      "^x-amz-acl": "ObjectCannedACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write-acp": "GrantWriteACP",
+      "^x-amz-server-side-encryption": "ServerSideEncryption",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "SSEKMSKeyId",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm",
+      "^x-amz-storage-class": "StorageClass",
+      "^x-amz-website-redirect-location": "WebsiteRedirectLocation"
+    },
+    "s3:PutObjectAcl": {
+      "^x-amz-acl": "ObjectCannedACL",
+      "^x-amz-grant-full-control": "GrantFullControl",
+      "^x-amz-grant-read": "GrantRead",
+      "^x-amz-grant-read-acp": "GrantReadACP",
+      "^x-amz-grant-write": "GrantWrite",
+      "^x-amz-grant-write-acp": "GrantWriteACP"
+    },
+    "s3:PutObjectAnnotation": {
+      "^x-amz-object-if-match": "ObjectIfMatch"
+    },
+    "s3:UploadPart": {
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
+    },
+    "s3:UploadPartCopy": {
+      "^x-amz-copy-source": "CopySource",
+      "^x-amz-server-side-encryption-customer-algorithm": "SSECustomerAlgorithm"
     },
     "s3tables:CreateTable": {
       "/namespace": "NamespaceName",
@@ -8157,8 +8715,115 @@
       "ChangeBatch.Changes.Change.ResourceRecordSet.Name": "string",
       "ChangeBatch.Changes.Change.ResourceRecordSet.Type": "string"
     },
+    "s3:CompleteMultipartUpload": {
+      "^If-Match": "string",
+      "^If-None-Match": "string",
+      "^x-amz-server-side-encryption-customer-algorithm": "string"
+    },
+    "s3:CopyObject": {
+      "^If-Match": "string",
+      "^If-None-Match": "string",
+      "^x-amz-acl": "string",
+      "^x-amz-copy-source": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write-acp": "string",
+      "^x-amz-metadata-directive": "string",
+      "^x-amz-object-annotation-directive": "string",
+      "^x-amz-server-side-encryption": "string",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "string",
+      "^x-amz-server-side-encryption-customer-algorithm": "string",
+      "^x-amz-storage-class": "string",
+      "^x-amz-website-redirect-location": "string"
+    },
     "s3:CreateBucket": {
-      "LocationConstraint": "string"
+      "LocationConstraint": "string",
+      "^x-amz-acl": "string",
+      "^x-amz-bucket-namespace": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write": "string",
+      "^x-amz-grant-write-acp": "string",
+      "^x-amz-object-ownership": "string"
+    },
+    "s3:CreateMultipartUpload": {
+      "^x-amz-acl": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write-acp": "string",
+      "^x-amz-server-side-encryption": "string",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "string",
+      "^x-amz-server-side-encryption-customer-algorithm": "string",
+      "^x-amz-storage-class": "string",
+      "^x-amz-website-redirect-location": "string"
+    },
+    "s3:DeleteObject": {
+      "^If-Match": "string"
+    },
+    "s3:DeleteObjectAnnotation": {
+      "^x-amz-object-if-match": "string"
+    },
+    "s3:ListObjectAnnotations": {
+      "?annotation-prefix": "string",
+      "?max-annotation-results": "integer"
+    },
+    "s3:ListObjectVersions": {
+      "?delimiter": "string",
+      "?max-keys": "integer",
+      "?prefix": "string"
+    },
+    "s3:ListObjects": {
+      "?delimiter": "string",
+      "?max-keys": "integer",
+      "?prefix": "string"
+    },
+    "s3:ListObjectsV2": {
+      "?delimiter": "string",
+      "?max-keys": "integer",
+      "?prefix": "string"
+    },
+    "s3:PutBucketAcl": {
+      "^x-amz-acl": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write": "string",
+      "^x-amz-grant-write-acp": "string"
+    },
+    "s3:PutObject": {
+      "^If-Match": "string",
+      "^If-None-Match": "string",
+      "^x-amz-acl": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write-acp": "string",
+      "^x-amz-server-side-encryption": "string",
+      "^x-amz-server-side-encryption-aws-kms-key-id": "string",
+      "^x-amz-server-side-encryption-customer-algorithm": "string",
+      "^x-amz-storage-class": "string",
+      "^x-amz-website-redirect-location": "string"
+    },
+    "s3:PutObjectAcl": {
+      "^x-amz-acl": "string",
+      "^x-amz-grant-full-control": "string",
+      "^x-amz-grant-read": "string",
+      "^x-amz-grant-read-acp": "string",
+      "^x-amz-grant-write": "string",
+      "^x-amz-grant-write-acp": "string"
+    },
+    "s3:PutObjectAnnotation": {
+      "^x-amz-object-if-match": "string"
+    },
+    "s3:UploadPart": {
+      "^x-amz-server-side-encryption-customer-algorithm": "string"
+    },
+    "s3:UploadPartCopy": {
+      "^x-amz-copy-source": "string",
+      "^x-amz-server-side-encryption-customer-algorithm": "string"
     },
     "s3tables:CreateTable": {
       "/namespace": "string",
@@ -8852,7 +9517,22 @@
     "route53:DeleteVPCAssociationAuthorization": "rest-xml",
     "route53:DisassociateVPCFromHostedZone": "rest-xml",
     "route53:ListHostedZonesByVPC": "rest-xml",
+    "s3:CompleteMultipartUpload": "rest-xml",
+    "s3:CopyObject": "rest-xml",
     "s3:CreateBucket": "rest-xml",
+    "s3:CreateMultipartUpload": "rest-xml",
+    "s3:DeleteObject": "rest-xml",
+    "s3:DeleteObjectAnnotation": "rest-xml",
+    "s3:ListObjectAnnotations": "rest-xml",
+    "s3:ListObjectVersions": "rest-xml",
+    "s3:ListObjects": "rest-xml",
+    "s3:ListObjectsV2": "rest-xml",
+    "s3:PutBucketAcl": "rest-xml",
+    "s3:PutObject": "rest-xml",
+    "s3:PutObjectAcl": "rest-xml",
+    "s3:PutObjectAnnotation": "rest-xml",
+    "s3:UploadPart": "rest-xml",
+    "s3:UploadPartCopy": "rest-xml",
     "s3tables:CreateTable": "rest-json",
     "s3tables:CreateTableBucket": "rest-json",
     "s3tables:DeleteNamespace": "rest-json",

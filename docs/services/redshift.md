@@ -978,7 +978,12 @@ scratch bucket; because AWS Spectrum performs no S3 write and realistic role pol
 boundaries or SCPs follow AWS's read-only permissions on source data, this internal scratch write
 is authorized ahead of the role's policies directly for the minted transfer session key and scratch key,
 verifying Floci's internal tag on the bucket. Reads of the scratch bucket and every other bucket stay under
-normal policy evaluation.
+normal policy evaluation. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` alone, the role is checked for each
+listing and object before the transfer, its identity policy together with the bucket policy, but the floci-duck
+transfer itself is signed with the account's key, so it is the up-front checks that hold the role to its
+permissions. Those checks see the keys S3 offers a request on the bucket, such as `aws:ResourceAccount`, the bucket
+owner's account, the bucket's tags and, for a read of an object, its tags as `s3:ExistingObjectTag/<key>`, so a policy
+matching on them decides as it would at S3.
 
 With `floci.services.redshift.spectrum-lake-formation-enforcement=true`
 (`FLOCI_SERVICES_REDSHIFT_SPECTRUM_LAKE_FORMATION_ENFORCEMENT`, default `false`), a query on an external

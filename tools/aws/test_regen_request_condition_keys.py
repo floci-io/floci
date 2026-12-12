@@ -202,6 +202,102 @@ def test_a_member_of_the_query_string_and_a_list_in_a_json_body_are_read():
     assert named_member("svc:CreateThing", "svc:Names", {"svc": listed}) == ("svc", "Names")
 
 
+def s3_listing_model() -> dict:
+    """S3's ListObjectsV2 and HeadBucket, as botocore gives them: the listing sends MaxKeys and Prefix in the query
+    string as `max-keys` and `prefix`, and HeadBucket names the bucket alone."""
+    return {"metadata": {"protocol": "rest-xml"},
+            "operations": {"ListObjectsV2": {"input": {"shape": "ListInput"}},
+                           "HeadBucket": {"input": {"shape": "HeadInput"}}},
+            "shapes": {"ListInput": {"members": {
+                "Bucket": {"shape": "String", "location": "uri", "locationName": "Bucket"},
+                "MaxKeys": {"shape": "Integer", "location": "querystring", "locationName": "max-keys"},
+                "Prefix": {"shape": "String", "location": "querystring", "locationName": "prefix"}}},
+                       "HeadInput": {"members": {
+                           "Bucket": {"shape": "String", "location": "uri", "locationName": "Bucket"}}},
+                       "Integer": {"type": "integer"}, "String": {"type": "string"}}}
+
+
+def test_an_s3_key_is_read_from_the_query_member_sent_under_its_name_in_the_operations_authorized_as_it(monkeypatch):
+    # s3:ListBucket names no operation: its keys are read in the requests of the operations AWS authorizes as it, and
+    # s3:max-keys from MaxKeys, which botocore sends as `max-keys`. Each operation's own entry carries its members, and
+    # HeadBucket, authorized the same, carries none.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "SERVICES", {})
+    monkeypatch.setattr(r, "authorized_as", lambda: {"s3": {"ListObjectsV2": "s3:ListBucket",
+                                                            "HeadBucket": "s3:ListBucket"}})
+    models = {"s3": s3_listing_model()}
+    assert r.request_operations("s3:ListBucket", models["s3"]) == ["HeadBucket", "ListObjectsV2"]
+    assert named_member("s3:ListBucket", "s3:max-keys", models) == ("s3", "MaxKeys")
+    assert named_member("s3:ListObjectsV2", "s3:max-keys", models) == ("s3", "MaxKeys")
+    assert named_carried(models["s3"], "ListInput", "MaxKeys") == ("?max-keys", "Integer")
+    assert named_member("s3:HeadBucket", "s3:max-keys", models) is None
+    actions = {"s3:ListBucket": ["s3:max-keys", "s3:prefix"]}
+    assert r.operation_entries(actions, {}, lambda namespace: models) == {
+        "s3:HeadBucket": [], "s3:ListObjectsV2": ["s3:max-keys", "s3:prefix"]}
+
+
+def s3_copy_model() -> dict:
+    """PutObject and CopyObject as botocore models them, each header under its own name."""
+    def header(name: str) -> dict:
+        return {"shape": "String", "location": "header", "locationName": name}
+    return {"metadata": {"protocol": "rest-xml"},
+            "operations": {"PutObject": {"input": {"shape": "PutInput"}},
+                           "CopyObject": {"input": {"shape": "CopyInput"}}},
+            "shapes": {"PutInput": {"members": {"ACL": header("x-amz-acl")}},
+                       "CopyInput": {"members": {"ACL": header("x-amz-acl"),
+                                                 "CopySource": header("x-amz-copy-source"),
+                                                 "MetadataDirective": header("x-amz-metadata-directive")}},
+                       "String": {"type": "string"}}}
+
+
+def test_an_s3_key_is_read_from_the_header_sent_under_its_name(monkeypatch):
+    # s3:x-amz-acl is read from PutObject's ACL, which botocore sends as the x-amz-acl header. s3:PutObject also takes
+    # s3:x-amz-copy-source, which only CopyObject's request sends: CopyObject, authorized as s3:PutObject, takes it in
+    # its own entry, and PutObject's own request is not read for it.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "SERVICES", {})
+    monkeypatch.setattr(r, "authorized_as", lambda: {"s3": {"CopyObject": "s3:PutObject"}})
+    models = {"s3": s3_copy_model()}
+    assert named_member("s3:PutObject", "s3:x-amz-acl", models) == ("s3", "ACL")
+    assert named_carried(models["s3"], "PutInput", "ACL") == ("^x-amz-acl", "String")
+    assert named_member("s3:PutObject", "s3:x-amz-copy-source", models) is None
+    assert named_member("s3:CopyObject", "s3:x-amz-copy-source", models) == ("s3", "CopySource")
+    actions = {"s3:PutObject": ["s3:x-amz-acl"]}
+    candidates = {"s3:PutObject": {"s3:x-amz-acl", "s3:x-amz-copy-source", "s3:x-amz-metadata-directive",
+                                   "s3:x-amz-storage-class"}}
+    assert r.operation_entries(actions, {}, lambda namespace: models, candidates) == {
+        "s3:CopyObject": ["s3:x-amz-acl", "s3:x-amz-copy-source", "s3:x-amz-metadata-directive"]}
+    assert r.operation_entries(actions, {}, lambda namespace: models) == {"s3:CopyObject": ["s3:x-amz-acl"]}
+
+
+def test_another_namespace_reads_no_key_from_a_header_by_its_name(monkeypatch):
+    # A namespace HEADER_NAMED_NAMESPACES does not grant reads no member under its header's name.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "SERVICES", {})
+    assert named_member("svc:PutObject", "svc:x-amz-acl", {"svc": s3_copy_model()}) is None
+    assert named_member("svc:PutObject", "svc:acl", {"svc": s3_copy_model()}) == ("svc", "ACL")
+
+
+def test_the_vendored_table_reads_s3_keys_from_their_headers():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["s3:PutObjectAcl"]["s3:x-amz-acl"] == ["^x-amz-acl"]
+    assert document["members"]["s3:PutBucketAcl"]["s3:x-amz-grant-read"] == ["^x-amz-grant-read"]
+    assert document["members"]["s3:CopyObject"]["s3:x-amz-copy-source"] == ["^x-amz-copy-source"]
+    assert document["members"]["s3:CopyObject"]["s3:x-amz-metadata-directive"] == ["^x-amz-metadata-directive"]
+    assert "s3:x-amz-copy-source" not in document["members"].get("s3:PutObject", {})
+
+
+def test_another_namespace_reads_a_key_under_its_members_own_name_alone(monkeypatch):
+    # A namespace QUERY_NAMED_NAMESPACES does not grant reads no member under its query string name, and no action
+    # through the operations authorized as it.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "authorized_as", lambda: {"svc": {"ListObjectsV2": "svc:ListBucket"}})
+    model = s3_listing_model()
+    assert r.request_operations("svc:ListBucket", model) == []
+    assert named_member("svc:ListObjectsV2", "svc:max-keys", {"svc": model}) is None
+    assert named_member("svc:ListObjectsV2", "svc:prefix", {"svc": model}) == ("svc", "Prefix")
+
+
 @pytest.mark.parametrize("protocol", ["rest-json", "rest-xml"])
 def test_a_member_in_a_header_holding_one_value_is_read_from_the_header_in_any_protocol(protocol):
     model = json_model({"Mode": {"shape": "String", "location": "header", "locationName": "X-Amzn-Mode"}}, protocol)

@@ -2613,9 +2613,12 @@ Setting `enforcement-enabled: true` activates the policy evaluator as a JAX-RS r
 
 The startup banner reports the effective state (`IAM: policy enforcement enabled` / `disabled`). If requests you expect to be denied keep succeeding, check that line first: the flag is only read under the name below, and any other spelling (for example `FLOCI_IAM_STRICT_VALIDATION`, which does not exist) is silently ignored, leaving the permissive default in place.
 
-Direct calls include `aws:ViaAWSService=false` in the shared authorization context,
-including calls made with service-role credentials or directly by service principals.
-This makes Boolean conditions distinguish direct access from forward access sessions.
+Direct calls include `aws:ViaAWSService=false` and `aws:ViaAWSMCPService=false` in the shared authorization
+context, including calls made with service-role credentials or directly by service principals: the IAM User Guide
+says of each that "The request context key also returns false when the principal makes the call directly", and the
+generated `iam-global-condition-keys.json` gives each key the value its entry states for a direct call and for one a
+service makes with forward access sessions. This makes Boolean conditions distinguish direct access from forward
+access sessions.
 Forward access session propagation is not implemented by this context default.
 
 ### Enable enforcement
@@ -3185,8 +3188,12 @@ that configures the new bucket, as the CreateBucket API reference lists them:
 `s3:PutBucketAcl` for a canned ACL other than `private` or a grant header,
 `s3:PutBucketObjectLockConfiguration` and `s3:PutBucketVersioning` for
 `x-amz-bucket-object-lock-enabled: true`, and `s3:PutBucketOwnershipControls` for
-`x-amz-object-ownership`. They are checked before the bucket is created, so a denied request
-creates nothing.
+`x-amz-object-ownership`. The S3 API reference's permissions, which their own script vendors
+(`tools/aws/fetch_s3_api_permissions.py`), are read into the authorized-actions table's companions, each naming
+the request member it is set by, the header botocore sends that member in and, where the reference names them, the
+values that need it (`public-read`, `public-read-write` and `authenticated-read` for the canned ACL). They are
+checked with the request's condition keys, so an allow of `s3:PutBucketAcl` conditioned on `s3:x-amz-acl` decides
+by the ACL the request sends, and before the bucket is created, so a denied request creates nothing.
 
 An S3 object operation is checked as the action the S3 documentation gives it:
 - **Multipart uploads:**
@@ -3200,13 +3207,23 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   - `s3:PutObjectTagging` for tags: the `x-amz-tagging` header, read from the tag-on-create
     table, which a copy applies only with `x-amz-tagging-directive: REPLACE`, or a tagged source's
     tags, which a copy keeps under the default `COPY`;
-  - `s3:PutObjectAcl` for a canned ACL or a grant header;
+  - `s3:PutObjectAcl` for a canned ACL, the companion the table gives the operation's `ACL` member from the
+    user guide's "(ACL)" row, or a grant header;
   - `s3:PutObjectRetention` for `x-amz-object-lock-mode` or `x-amz-object-lock-retain-until-date`;
   - `s3:PutObjectLegalHold` for `x-amz-object-lock-legal-hold`.
 
+  The table's `conditionallyRequired` lists each action the user guide marks so for an operation; the retention
+  and legal hold rows name no member of the request, so the headers that set them are read as they are named.
   S3's own access check under `floci.services.s3.enforce-auth`, which evaluates bucket policies
   and ACLs, checks the same actions, and offers the bucket policy the tag and Object Lock keys the
-  request sets; `s3:PutObjectTagging` is offered the tag keys alone, as for identity policies.
+  request sets and the keys the request carries for its own action, its `s3:x-amz-acl` included, as the
+  enforcement filter offers them; `s3:PutObjectTagging` is offered the tag keys alone, as for identity policies.
+- **Object Lock in a response:** `HeadObject` returns `x-amz-object-lock-mode`,
+  `x-amz-object-lock-retain-until-date` and `x-amz-object-lock-legal-hold` only to a caller allowed the action its
+  API reference names for each ("This header is only returned if the requester has the s3:GetObjectRetention
+  permission"), and `GetObject` returns the legal hold only with `s3:GetObjectLegalHold`, which the user guide marks
+  conditionally required "if you want to get an object's current Object Lock legal hold status". These are the
+  table's `returnedOnlyIf` entries, each naming the header botocore returns its member in.
 - **Restore and select:** `RestoreObject` is checked as `s3:RestoreObject`, and
   `SelectObjectContent` as `s3:GetObject`, which the S3 user guide's permissions table requires for it
   alone; botocore gives its request no version.
@@ -3214,13 +3231,41 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   API reference says.
 - **Copying:** `CopyObject` and `UploadPartCopy` also need `s3:GetObject` on the source object, or
   `s3:GetObjectVersion` when `x-amz-copy-source` names a version, as their API references say. It
-  is checked against the request's credential, a presigned URL's included.
+  is checked against the request's credential, a presigned URL's included. A `CopyObject` under the `COPY`
+  annotation directive, which one naming none is under ("If this header isn't specified, COPY is the default
+  behavior."), also needs `s3:GetObjectAnnotation` on the source and `s3:PutObjectAnnotation` on the destination,
+  as its API reference says, when the source has annotations to carry over. Each read of the source, its data and
+  its annotations, carries the tags of the version it reads as `s3:ExistingObjectTag/<key>`, in the caller's policy
+  and in the source bucket's, as the version's own read does. The directive is read from
+  `x-amz-object-annotation-directive`, from the query parameter of that name a presigned URL sends it in, or from
+  `x-amz-annotation-directive`; `EXCLUDE` carries none. These are the table's companions of `CopyObject`, with the
+  directive's default and marked `copied`: only the source tells whether a copy carries any, so S3 checks them
+  where it reads the source, against IAM and against the bucket policy.
+- **Encryption keys:** an operation reading or writing an object encrypted with an AWS KMS customer managed key
+  also needs the KMS action the S3 user guide's permissions table marks conditionally required for it, on that
+  key: `kms:GenerateDataKey` for `PutObject`, `CopyObject`'s destination, `CreateMultipartUpload`, `UploadPart`
+  and `UploadPartCopy`'s destination, and `kms:Decrypt` for `GetObject`, `GetObjectAttributes`,
+  `SelectObjectContent`, `ListParts`, `CompleteMultipartUpload` and a copy's source. They are the table's
+  `forwarded` entries: S3 asks KMS as the caller, so each is checked with `aws:ViaAWSService` true and
+  `kms:ViaService` naming S3's endpoint in the bucket's Region, against the key's policy and the caller's. Each also
+  carries the encryption context S3 sends, which the user guide gives as the object's ARN under `aws:s3:arn` ("If you
+  use SSE-KMS without enabling an S3 Bucket Key, the object ARN is used as the encryption context"), read through
+  KMS's request condition key table as `kms:EncryptionContext:aws:s3:arn`, so a grant limited to one object's context
+  holds for that object; `tools/aws/fetch_s3_encryption_context.py` vendors the guide's sentences. The key's own
+  keys, its `aws:ResourceTag/<key>` among them, are read as for a request naming the key directly. The key
+  is the one the request's `x-amz-server-side-encryption-aws-kms-key-id` names, else the bucket's default
+  encryption's, for a write, and the one the object or upload recorded for the rest. A name that is no ARN is read
+  in the caller's account, as the `PutBucketEncryption` reference says AWS KMS resolves a default's alias "within
+  the requester's account", an upload's in its initiator's and an object's in its owner's. The AWS managed key needs
+  neither action, a disabled key is refused, and a key KMS holds nothing under is left to S3, as with IAM
+  enforcement off.
 - **Object lock:**
   - Object retention and legal hold use their own actions: `s3:GetObjectRetention`,
     `s3:PutObjectRetention`, `s3:GetObjectLegalHold` and `s3:PutObjectLegalHold`.
   - A request that sends `x-amz-bypass-governance-retention: true` and overrides a governance-mode
     retention also needs `s3:BypassGovernanceRetention`: a `PutObjectRetention` that shortens or
-    removes one, or a `DeleteObject` or `DeleteObjects` entry that removes a version under one. The
+    removes one, or a `DeleteObject` or `DeleteObjects` entry that removes a version under one, the
+    operations the table's `conditionallyRequired` gives it. The
     S3 user guide's permissions table requires it "if you want to delete an object that's
     protected by governance mode" and to "bypass the governance mode of an Object Lock retention
     configuration", so the header on a request that overrides no lock asks for nothing more. A
@@ -4040,7 +4085,7 @@ These identities always bypass enforcement (backward-compatible defaults):
 | Expired session credentials | **Rejected** with `403 ExpiredTokenException`, or `400 ExpiredToken` for S3, rather than as a key that exists nowhere, for as long as Floci still holds the session |
 | `Authorization` header with no readable credential: no access key (a Bearer token, SigV2, a credential without the SigV4 scheme or without its key), or a scope missing a part such as its `aws4_request` terminator, or an empty header. An empty header next to a presigned URL's `X-Amz-Credential` defers to that credential | **Rejected** with `400`: `AuthorizationHeaderMalformed` for S3 (`AuthorizationQueryParametersError` when the credential is a presigned URL's `X-Amz-Credential`), `IncompleteSignature` for Query services, `IncompleteSignatureException` for JSON services. A REST request is rejected when the header claims SigV4, and otherwise where an unsigned one is (see [Unsigned requests](#unsigned-requests)) |
 | Credential the filter cannot map to policies, such as a session carrying no role ARN | Allowed: it is a real credential, so rejecting it would refuse an authenticated caller |
-| No `Authorization` header | **Rejected** for a JSON, CBOR or Query management call, and for a REST request on a route of a service's model, unless AWS serves the operation without credentials. Allowed for S3, and for a REST request no model's route takes, such as a health check (see [Unsigned requests](#unsigned-requests)) |
+| No `Authorization` header | **Rejected** for a JSON, CBOR or Query management call, and for a REST request on a route of a service's model, unless AWS serves the operation without credentials. Passed to S3, which decides it as anonymous from the bucket policy, ACLs and Block Public Access, and allowed for a REST request no model's route takes, such as a health check (see [Unsigned requests](#unsigned-requests)) |
 | Unresolvable IAM action for the request | Allowed — unknown mappings are permissive |
 
 **CloudWatch Logs streams.** `logs:CreateLogStream`, `logs:DeleteLogStream`, `logs:PutLogEvents` and
@@ -4501,7 +4546,13 @@ floci populates:
   A request without the parameter carries no value for the key, and the target remains the
   authorized resource. Every other pair the reference lists is in the table's `notRead` with
   its reason. Regenerate with `make iam-condition-keys-sync`.
-- `s3:prefix`, `s3:delimiter`, `s3:max-keys`: from the S3 request parameters.
+- `s3:prefix`, `s3:delimiter`, `s3:max-keys`: from the query string of a `ListObjects`,
+  `ListObjectsV2` or `ListObjectVersions` request, which AWS authorizes as `s3:ListBucket` or
+  `s3:ListBucketVersions`, as the request condition key table gives them: the Service Reference
+  gives those actions the keys, and botocore sends each operation's `Prefix`, `Delimiter` and
+  `MaxKeys` in the query string under the key's own name. A `HeadBucket`, authorized as
+  `s3:ListBucket` too, carries none of them. An anonymous listing carries them in S3's own
+  bucket policy check, as a signed one does in the filter's.
 - `aws:RequestTag/<key>`: the tags named in the request itself, before they are applied, for
   every create and tagging operation in the tag-on-create table whose action takes it, IAM's
   `TagRole` and EC2's `RunInstances` and `CreateTags` among them, as described under the
@@ -4638,6 +4689,16 @@ floci populates:
   carries neither key, where S3 gives it the bucket's default. A part naming an upload floci does
   not hold answers `NoSuchUpload`, as on AWS, whatever the policy says, unless it copies from a
   source.
+- The other keys the Service Reference names after a header, `s3:x-amz-acl`, the
+  `s3:x-amz-grant-*` keys, `s3:x-amz-storage-class`, `s3:x-amz-website-redirect-location`,
+  `s3:x-amz-copy-source`, `s3:x-amz-metadata-directive`, `s3:x-amz-object-ownership`,
+  `s3:if-match` and `s3:if-none-match` among them: from the header botocore sends under the key's
+  own name, letter case aside, as the request condition key table gives them for each action
+  whose request sends it (the Service Authorization Reference gives `s3:x-amz-acl` as "Filters
+  access by canned ACL in the request's x-amz-acl header"). A `CopyObject` or `UploadPartCopy`,
+  which AWS authorizes as `s3:PutObject`, carries its `x-amz-copy-source` and copy directives,
+  which a `PutObject` never sends. `s3:x-amz-content-sha256`, the signature's payload hash, is no
+  member of any request, and is not read.
 - An object creation offers its tag and Object Lock keys to each action it is checked as: its
   `s3:PutObject` and the extra actions its settings need.
 - `iam:PassedToService`: the service principal a request passes a role to, for the
@@ -4686,10 +4747,10 @@ floci populates:
   an EC2 instance is `role-id:instance-id`. The guide renders the role-session type both as
   `AssumedRole` and as "Assumed role"; floci uses the unspaced form, which is the one that fits
   the vocabulary of every other value in that list and the one AWS publishes machine-side. The
-  guide's fifth value, `Anonymous`, is **not** populated: it applies to unsigned callers on S3,
-  SQS and SNS, which reach a resource policy through its own evaluation path rather than through
-  the enforcement filter, so a bucket policy conditioned on `aws:PrincipalType` being `Anonymous`
-  does not match an unsigned request.
+  guide's fifth value, `Anonymous`, is the one S3 gives an unsigned request it decides from the
+  bucket policy, with `aws:userid` `anonymous` and `aws:PrincipalAccount` `anonymous`, the values
+  the generated `iam-global-condition-keys.json` gives an anonymous request from the guide's
+  principal key values and its `aws:PrincipalAccount` entry.
 - `aws:username`: the IAM user's name, and **only** for an IAM user, whether it signed with its
   own access key or with a session token it minted. The guide is explicit that it is "always
   included in the request context for IAM users" while "anonymous requests and requests that are
@@ -4743,8 +4804,37 @@ floci populates:
   included in the request context": `aws:CurrentTime` as an ISO 8601 date, `aws:EpochTime` as
   whole seconds since January 1, 1970, so it matches the `Date` and the `Numeric` operators.
   They are on every request the enforcement filter checks, its `iam:PassRole` checks included,
-  in the context S3 builds when it evaluates a bucket policy itself under `s3.enforce-auth`, in a
+  in the context S3 builds when it evaluates a bucket policy itself, in a
   role trust policy's context, and in that of a call an AWS service makes on its own behalf.
+- `aws:SourceIp`: the address the request was made from, which the guide says "is included in the
+  request context, except when the requester uses a VPC endpoint": the remote address of the
+  connection, or with TLS on that of the client Floci's TLS proxy accepted. The generated
+  `iam-global-condition-keys.json` gives the address to each key whose entry says "Use this key to compare the
+  requester's IP address", and whether the request came over TLS to each whose entry says "Use this key to check
+  whether the request was sent using TLS". It is on every request
+  the enforcement filter checks and in the context S3 builds when it evaluates a bucket policy
+  itself. A check whose `aws:ViaAWSService` is true has none, since the guide says of the key that on
+  a call a service makes on a caller's behalf "certain network-specific authorization context is
+  redacted"; the generated `iam-global-condition-keys.json` marks each key whose entry says so. Nor
+  does a request Floci makes for a service, such as a Redshift `COPY` or a CloudFront origin read,
+  or a check made off a request. A local client usually connects from a loopback or private address,
+  which AWS never offers, since "aws:SourceIp works only for public IP address ranges", so a public
+  range a policy names holds no local client's address.
+- `aws:SecureTransport`: whether the request was sent over TLS, which the guide says "is always
+  included in the request context": true on Floci's HTTPS endpoint, false over plain HTTP, Floci's
+  default. It is on the same requests as `aws:SourceIp`, and on a check whose `aws:ViaAWSService` is
+  true too, as the guide redacts only network-specific keys from it. A policy denying requests not sent
+  over TLS, as CDK's `enforceSSL`
+  writes one for a bucket, a queue or a topic, refuses every plain HTTP request while enforcement is
+  on, as AWS refuses it; call Floci over HTTPS ([TLS](../configuration/tls.md)) to keep such a policy.
+- `aws:referer`: the `Referer` header the client sent, when it sent one. The guide says "The aws:referer
+  request context value is provided by the caller in an HTTP header" and "The Referer header is
+  included in a web browser request when you select a link on a web page". A key whose entry names its
+  header that way is read from it, as the generated `iam-global-condition-keys.json` gives it. It is on
+  the same requests as `aws:SecureTransport`. `aws:UserAgent` is the `User-Agent` header the client sent: the
+  guide says its value "is provided by the caller in an HTTP header" without naming the header, and the Athena ODBC
+  driver's release notes name it, "If you match the driver's User-Agent in IAM aws:UserAgent policy conditions, ...
+  update the pattern", so the generated table takes the header from them.
 - `aws:TagKeys`: the case-sensitive requested tag keys for every operation in the tag-on-create table
   whose action takes it: a create such as EC2's `RunInstances`, a tagging operation such as SQS's
   `TagQueue`, IAM's `TagRole` or EC2's `CreateTags`, and one removing tags, such as SQS's `UntagQueue`
@@ -5116,8 +5206,11 @@ OIDC endpoints and Floci's own health endpoint, all of which are unsigned by des
 takes any of them, so they still reach the service. These REST requests are not refused either:
 
 - An unsigned S3 call reaches S3, which decides an anonymous request from the bucket policy, the ACLs
-  and Block Public Access under `floci.services.s3.enforce-auth`. S3 Control's routes are signed for S3
-  too, but are refused as above.
+  and Block Public Access, as AWS does, under IAM enforcement as under `floci.services.s3.enforce-auth`.
+  The bucket policy is offered the condition keys the filter reads from a signed request for the same
+  action, a `PutBucketTagging`'s tags and a listing's query string among them, so a statement limited
+  by one decides an anonymous request as it decides a signed one.
+  S3 Control's routes are signed for S3 too, but are refused as above.
 - A route several services share, which only the signing scope tells apart, names no service when
   unsigned. GuardDuty, Macie and Security Hub all route `/admin`.
 - A token Floci mints for its own Athena query engine is resolved to its account on the Glue Iceberg REST

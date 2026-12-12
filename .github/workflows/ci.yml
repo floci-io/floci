@@ -13,6 +13,7 @@ on:
       - '.github/scripts/nightly-images-*'
       - '.github/workflows/nightly.yml'
       - '.github/release-tooling/contributors*'
+      - '.github/workflows/build-images.yml'
       - '.github/workflows/ci.yml'
   pull_request:
     # ready_for_review is not a default type: without it, marking a draft ready
@@ -27,6 +28,7 @@ on:
       - '.github/scripts/nightly-images-*'
       - '.github/workflows/nightly.yml'
       - '.github/release-tooling/contributors*'
+      - '.github/workflows/build-images.yml'
       - '.github/workflows/ci.yml'
 
 permissions:
@@ -120,6 +122,7 @@ jobs:
           python3 -m unittest discover -s .github/ci -p test_partition.py
           python3 -m unittest discover -s .github/ci -p test_release_binaries.py
           python3 -m unittest discover -s .github/ci -p test_release_images.py
+          python3 -m unittest discover -s .github/ci -p test_image_project_version.py
           python3 -m unittest discover -s .github/ci -p test_nightly_images.py
           python3 -m unittest discover -s .github/ci -p test_prefetch_images.py
           node --test .github/release-tooling/contributors.test.mjs

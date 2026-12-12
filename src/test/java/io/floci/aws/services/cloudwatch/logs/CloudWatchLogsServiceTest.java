@@ -338,6 +338,21 @@ class CloudWatchLogsServiceTest {
     }
 
     @Test
+    void pagedDescribeLogGroupsRetainsTheServiceLimitGuard() {
+        AwsException below = assertThrows(AwsException.class,
+                () -> service.describeLogGroups(null, REGION, 0, null));
+        assertEquals("InvalidParameterException", below.getErrorCode());
+        assertEquals("1 validation error detected: Value '0' at 'limit' failed to satisfy constraint: "
+                + "Member must have value greater than or equal to 1", below.getMessage());
+
+        AwsException above = assertThrows(AwsException.class,
+                () -> service.describeLogGroups(null, REGION, 51, null));
+        assertEquals("InvalidParameterException", above.getErrorCode());
+        assertEquals("1 validation error detected: Value '51' at 'limit' failed to satisfy constraint: "
+                + "Member must have value less than or equal to 50", above.getMessage());
+    }
+
+    @Test
     void putAndDeleteRetentionPolicy() {
         service.createLogGroup("/app/logs", null, null, REGION);
         service.putRetentionPolicy("/app/logs", 30, REGION);

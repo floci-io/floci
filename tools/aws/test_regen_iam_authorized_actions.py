@@ -1733,3 +1733,237 @@ def test_a_malformed_bearer_token_section_is_rejected(tokens):
     document = anchored()
     document["bearerTokens"] = tokens
     assert any(problem.startswith("bearerTokens") for problem in r.validate(document, []))
+
+
+# The S3 API reference's clauses (fetch_s3_api_permissions.py) and the S3 user guide's conditionally required rows
+# (fetch_s3_required_actions.py), read against botocore's members and the headers it sends them in.
+S3_CLAUSE_DOCUMENT = service("s3", {
+    "CreateBucket": ["s3:CreateBucket", "s3:PutBucketAcl", "s3:PutBucketOwnershipControls"],
+    "PutObject": ["s3:PutObject", "s3:PutObjectAcl", "s3:PutObjectRetention", "s3:PutObjectTagging"],
+    "CopyObject": ["s3:PutObject", "s3:GetObject", "s3:GetObjectAnnotation", "s3:PutObjectAnnotation"],
+    "DeleteObject": ["s3:DeleteObject", "s3:BypassGovernanceRetention"],
+    "HeadObject": ["s3:GetObject", "s3:GetObjectLegalHold", "s3:GetObjectRetention"]},
+    ["CreateBucket", "PutBucketAcl", "PutBucketOwnershipControls", "PutObject", "PutObjectAcl", "PutObjectRetention",
+     "GetObject", "GetObjectAnnotation", "PutObjectAnnotation", "DeleteObject", "BypassGovernanceRetention",
+     "GetObjectLegalHold", "GetObjectRetention"])
+S3_CLAUSE_DOCUMENT["Actions"].append({"Name": "PutObjectTagging", "Annotations": {"Properties": {"IsTaggingOnly": True}}})
+S3_CLAUSE_REQUESTS = {"s3": {
+    "CreateBucket": {"ACL": "x-amz-acl", "Bucket": None, "ObjectOwnership": "x-amz-object-ownership"},
+    "PutObject": {"ACL": "x-amz-acl", "Body": None, "Bucket": None, "Key": None, "Tagging": "x-amz-tagging"},
+    "CopyObject": {"AnnotationDirective": "x-amz-object-annotation-directive", "Bucket": None, "Key": None}}}
+S3_CLAUSE_RESPONSES = {"s3": {"HeadObject": {"ObjectLockLegalHoldStatus": "x-amz-object-lock-legal-hold",
+                                      "ObjectLockMode": "x-amz-object-lock-mode"}}}
+S3_CLAUSES = {
+    "required": [
+        {"operation": "CopyObject", "permissions": [
+            {"action": "s3:GetObjectAnnotation", "member": "AnnotationDirective", "values": ["COPY"],
+             "default": "COPY", "source": True},
+            {"action": "s3:PutObjectAnnotation", "member": "AnnotationDirective", "values": ["COPY"],
+             "default": "COPY"}]},
+        {"operation": "CreateBucket", "permissions": [
+            {"action": "s3:PutBucketAcl", "when": "ACL", "values": ["public-read"]}]},
+        {"operation": "CreateBucket", "permissions": [
+            {"action": "s3:PutBucketOwnershipControls", "header": "x-amz-object-ownership"}]},
+        {"operation": "PutObject", "permissions": [{"action": "s3:PutObjectTagging", "when": "tag-set"}]}],
+    "returnedOnlyIf": [{"operation": "HeadObject", "element": "ObjectLockMode", "action": "s3:GetObjectRetention",
+                        "sentence": "This header is only returned if the requester has the s3:GetObjectRetention "
+                                    "permission."}]}
+S3_GUIDE_ROWS = {
+    "CreateBucket": {"conditional": [{"actions": ["s3:PutBucketAcl"], "when": "ACL",
+                                      "sentence": "Required if you want to use access control list (ACL)."}]},
+    "PutObject": {"conditional": [
+        {"actions": ["s3:PutObjectAcl"], "when": "ACL",
+         "sentence": "Required if you want to put the object access control list (ACL)."},
+        {"actions": ["s3:PutObjectRetention"],
+         "sentence": "Required if you want to set an Object Lock retention configuration on an object."}]},
+    "DeleteObject": {"conditional": [
+        {"actions": ["s3:BypassGovernanceRetention"],
+         "sentence": "Required if you want to delete an object that's protected by governance mode."}]},
+    "HeadObject": {"conditional": [
+        {"actions": ["s3:GetObjectLegalHold"], "when": "Object Lock legal hold status",
+         "sentence": "Required if you want to get an object's current Object Lock legal hold status."},
+        {"actions": ["kms:Decrypt"], "sentence": "Required if you want to get and decrypt an object."}]}}
+
+
+def test_an_s3_clause_names_its_member_by_name_header_or_words_with_its_values_and_the_source_it_is_needed_on():
+    # The API reference's clause names the values the guide's row does not, so the guide's row adds nothing to it; a
+    # row whose words name no member, and a tagging action, give none. Each companion names its member's header.
+    assert r.companions([S3_CLAUSE_DOCUMENT], None, S3_CLAUSE_REQUESTS, required=S3_CLAUSES, s3_page=S3_GUIDE_ROWS) == {"s3": {
+        "CopyObject": [
+            {"action": "s3:GetObjectAnnotation", "member": "AnnotationDirective",
+             "header": "x-amz-object-annotation-directive", "values": ["COPY"], "default": "COPY", "source": True,
+             "copied": True, "callerPolicyWhenChained": False},
+            {"action": "s3:PutObjectAnnotation", "member": "AnnotationDirective",
+             "header": "x-amz-object-annotation-directive", "values": ["COPY"], "default": "COPY", "copied": True,
+             "callerPolicyWhenChained": False}],
+        "CreateBucket": [
+            {"action": "s3:PutBucketAcl", "member": "ACL", "header": "x-amz-acl", "values": ["public-read"],
+             "callerPolicyWhenChained": False},
+            {"action": "s3:PutBucketOwnershipControls", "member": "ObjectOwnership",
+             "header": "x-amz-object-ownership", "callerPolicyWhenChained": False}],
+        "PutObject": [{"action": "s3:PutObjectAcl", "member": "ACL", "header": "x-amz-acl",
+                       "callerPolicyWhenChained": False}]}}
+    document = anchored()
+    document["companions"] = r.companions([S3_CLAUSE_DOCUMENT], None, S3_CLAUSE_REQUESTS, required=S3_CLAUSES, s3_page=S3_GUIDE_ROWS)
+    assert r.validate(document, []) == []
+
+
+def test_an_s3_clause_whose_action_the_reference_lacks_or_whose_member_botocore_lacks_gives_none():
+    unlisted = service("s3", {"CopyObject": ["s3:PutObject", "s3:GetObject"]}, ["PutObject", "GetObject"])
+    assert r.companions([unlisted], None, S3_CLAUSE_REQUESTS, required=S3_CLAUSES) == {}
+    assert r.companions([S3_CLAUSE_DOCUMENT], None, {"s3": {"CopyObject": {"Bucket": None}, "CreateBucket": {},
+                                                      "PutObject": {}}}, required=S3_CLAUSES, s3_page=S3_GUIDE_ROWS) == {}
+
+
+def test_a_clause_naming_its_member_gives_an_action_the_reference_lists_but_not_among_the_operations():
+    # The API reference's CopyObject page names the annotation actions, which the Service Reference lists but not
+    # among CopyObject's; a clause naming its member only by words still needs the operation to list its action.
+    document = service("s3", {"CopyObject": ["s3:PutObject", "s3:GetObject"],
+                              "CreateBucket": ["s3:CreateBucket", "s3:PutBucketOwnershipControls"]},
+                       ["PutObject", "GetObject", "GetObjectAnnotation", "PutObjectAnnotation", "CreateBucket",
+                        "PutBucketAcl", "PutBucketOwnershipControls"])
+    found = r.companions([document], None, S3_CLAUSE_REQUESTS, required=S3_CLAUSES)["s3"]
+    assert [each["action"] for each in found["CopyObject"]] == ["s3:GetObjectAnnotation", "s3:PutObjectAnnotation"]
+    assert [each["action"] for each in found["CreateBucket"]] == ["s3:PutBucketOwnershipControls"]
+
+
+def test_a_default_without_values_or_a_copied_mark_that_is_not_true_is_refused():
+    document = anchored()
+    document["companions"] = {"s3": {"CopyObject": [
+        {"action": "s3:PutObjectAnnotation", "member": "AnnotationDirective", "default": "COPY",
+         "callerPolicyWhenChained": False},
+        {"action": "s3:PutObjectAnnotation", "member": "AnnotationDirective", "values": ["COPY"], "copied": False,
+         "callerPolicyWhenChained": False}]}}
+    assert len(r.validate(document, [])) == 2
+
+
+def test_an_s3_response_element_and_a_guide_row_naming_a_response_member_gate_it_with_its_header():
+    assert r.returned_only_if([S3_CLAUSE_DOCUMENT], S3_CLAUSES, S3_CLAUSE_RESPONSES, S3_GUIDE_ROWS) == {"s3": {"HeadObject": [
+        {"member": "ObjectLockLegalHoldStatus", "action": "s3:GetObjectLegalHold",
+         "header": "x-amz-object-lock-legal-hold"},
+        {"member": "ObjectLockMode", "action": "s3:GetObjectRetention", "header": "x-amz-object-lock-mode"}]}}
+    document = anchored()
+    document["returnedOnlyIf"] = r.returned_only_if([S3_CLAUSE_DOCUMENT], S3_CLAUSES, S3_CLAUSE_RESPONSES, S3_GUIDE_ROWS)
+    assert r.validate(document, []) == []
+    document["returnedOnlyIf"] = {"s3": {"HeadObject": [{"member": "ObjectLockMode", "action": "s3:GetObjectRetention",
+                                                         "header": "x amz"}]}}
+    assert any("returnedOnlyIf s3:HeadObject" in problem for problem in r.validate(document, []))
+
+
+def test_the_guides_conditionally_required_actions_are_kept_where_the_reference_lists_them_for_the_operation():
+    # kms:Decrypt is not among HeadObject's actions in the reference, so it is left out.
+    assert r.conditionally_required([S3_CLAUSE_DOCUMENT], S3_GUIDE_ROWS) == {"s3": {
+        "CreateBucket": ["s3:PutBucketAcl"], "DeleteObject": ["s3:BypassGovernanceRetention"],
+        "HeadObject": ["s3:GetObjectLegalHold"], "PutObject": ["s3:PutObjectAcl", "s3:PutObjectRetention"]}}
+    assert r.conditionally_required([SECRETS], S3_GUIDE_ROWS) == {}
+    document = anchored()
+    document["conditionallyRequired"] = r.conditionally_required([S3_CLAUSE_DOCUMENT], S3_GUIDE_ROWS)
+    assert r.validate(document, []) == []
+    document["conditionallyRequired"] = {"s3": {"DeleteObject": ["BypassGovernanceRetention"]}}
+    assert any("conditionallyRequired s3:DeleteObject" in problem for problem in r.validate(document, []))
+
+
+KMS_KEY_ACTIONS = {"Name": "kms", "Operations": [], "Actions": [
+    {"Name": "Decrypt", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]},
+    {"Name": "GenerateDataKey", "Resources": [{"Name": "key"}], "ActionConditionKeys": ["kms:ViaService"]}]}
+ORGANIZATIONS_ACCOUNT = {"Name": "organizations", "Operations": [], "Actions": [
+    {"Name": "DescribeAccount", "Resources": [{"Name": "account"}]}]}
+FORWARDING_ROWS = {
+    "CopyObject": {"conditional": [
+        {"actions": ["kms:Decrypt"], "sentence": "Required if you want to copy an AWS KMS customer managed key "
+                                                 "encrypted object from the source bucket."},
+        {"actions": ["s3:PutObjectTagging"], "sentence": "Required if you want to put the copied object with tags."},
+        {"actions": ["kms:GenerateDataKey"], "sentence": "Required if you want to encrypt the copied object with an AWS "
+                                                         "KMS customer managed key and put it to the destination "
+                                                         "bucket."}]},
+    "PutObject": {"conditional": [
+        {"actions": ["organizations:DescribeAccount"], "sentence": "If you're using AWS Organizations, you must have "
+                                                                   "the organizations:DescribeAccount permission."}]}}
+
+
+# The S3 user guide's sentences on the encryption context, as tools/aws/fetch_s3_encryption_context.py copies them.
+ENCRYPTION_CONTEXT = {
+    "values": [
+        {"bucketKey": False, "arn": "object", "sentence": "If you use SSE-KMS without enabling an S3 Bucket Key, the "
+                                                          "object ARN is used as the encryption context."},
+        {"bucketKey": True, "arn": "bucket", "sentence": "If you use SSE-KMS and enable an S3 Bucket Key, the bucket "
+                                                         "ARN is used as the encryption context."}],
+    "key": {"key": "aws:s3:arn", "sentence": "When it processes your PUT request, Amazon S3 appends the default "
+                                             "encryption context of aws:s3:arn to the one that you provide."},
+}
+# KMS's requests in botocore: Decrypt's and GenerateDataKey's carry an EncryptionContext.
+KMS_REQUESTS = {"kms": {"Decrypt": {"CiphertextBlob": None, "EncryptionContext": None},
+                        "GenerateDataKey": {"KeyId": None, "EncryptionContext": None}}}
+OBJECT_CONTEXT = {"member": "EncryptionContext", "key": "aws:s3:arn", "arn": "object"}
+
+
+def test_a_guide_row_naming_a_customer_managed_keys_action_is_forwarded_to_the_target_or_the_copys_source():
+    # The S3 rows are the companions' and conditionally required actions'; a row on an account is about no key.
+    documents = [service("s3", {"CopyObject": ["s3:PutObject", "s3:GetObject"], "PutObject": ["s3:PutObject"]}),
+                 KMS_KEY_ACTIONS, ORGANIZATIONS_ACCOUNT]
+    found = r.forwarded(documents, FORWARDING_ROWS, "s3", ENCRYPTION_CONTEXT, KMS_REQUESTS)
+    assert found == {"s3": {"CopyObject": [
+        {"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "s3", "source": True,
+         "context": OBJECT_CONTEXT},
+        {"action": "kms:GenerateDataKey", "type": "key", "viaService": "kms:ViaService", "endpoint": "s3",
+         "context": OBJECT_CONTEXT}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert r.forwarded([KMS_KEY_ACTIONS], FORWARDING_ROWS, "s3", ENCRYPTION_CONTEXT, KMS_REQUESTS) == {}
+
+
+def test_a_forwarded_request_sends_the_context_only_where_its_request_has_the_member_the_guide_names(monkeypatch):
+    documents = [service("s3", {"CopyObject": ["s3:PutObject", "s3:GetObject"]}), KMS_KEY_ACTIONS]
+    without = {"kms": {"Decrypt": {"CiphertextBlob": None}, "GenerateDataKey": {"KeyId": None}}}
+    assert all("context" not in use for use in
+               r.forwarded(documents, FORWARDING_ROWS, "s3", ENCRYPTION_CONTEXT, without)["s3"]["CopyObject"])
+    monkeypatch.setattr(r, "load_s3_encryption_context", lambda: None)
+    assert all("context" not in use for use in
+               r.forwarded(documents, FORWARDING_ROWS, "s3", None, KMS_REQUESTS)["s3"]["CopyObject"])
+    unnamed = {**ENCRYPTION_CONTEXT, "values": [{"bucketKey": False, "arn": "object", "sentence": "The object ARN."}]}
+    with pytest.raises(ValueError, match="encryption context without an S3 Bucket Key"):
+        r.forwarded(documents, FORWARDING_ROWS, "s3", unnamed, KMS_REQUESTS)
+
+
+@pytest.mark.parametrize("rows, kms", [
+    # A key's action needed for a key the row does not call customer managed.
+    ({"PutObject": {"conditional": [{"actions": ["kms:GenerateDataKey"],
+                                     "sentence": "Required if you want to encrypt an object."}]}}, KMS_KEY_ACTIONS),
+    # An action the reference does not list.
+    ({"PutObject": {"conditional": [{"actions": ["kms:Encrypt"], "sentence": "Required if you want to encrypt an "
+                                                                            "object with an AWS KMS customer managed "
+                                                                            "key."}]}}, KMS_KEY_ACTIONS),
+])
+def test_a_forwarded_row_the_generator_cannot_read_fails_rather_than_dropping_a_check(rows, kms):
+    with pytest.raises(ValueError, match="customer managed key"):
+        r.forwarded([service("s3", {"PutObject": ["s3:PutObject"]}), kms], rows, "s3")
+
+
+@pytest.mark.parametrize("use", [
+    {"action": "s3:GetObject", "type": "object", "endpoint": "s3"},
+    {"action": "kms:Decrypt", "type": "key"},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "viaService": "s3:ViaService"},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "source": False},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "member": "SSEKMSKeyId"},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "context": {**OBJECT_CONTEXT, "arn": "key"}},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "context": {"member": "EncryptionContext"}},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "context": {**OBJECT_CONTEXT, "key": "aws s3 arn"}},
+])
+def test_a_forwarded_use_that_is_not_another_namespaces_action_on_a_type_is_refused(use):
+    document = anchored()
+    document["forwarded"] = {"s3": {"PutObject": [use]}}
+    assert any("forwarded s3:PutObject" in problem for problem in r.validate(document, []))
+
+
+@pytest.mark.parametrize("companion", [
+    {"action": "s3:PutObjectAcl", "member": "ACL", "header": "x amz acl", "callerPolicyWhenChained": False},
+    {"action": "s3:PutObjectAcl", "member": "ACL", "values": [], "callerPolicyWhenChained": False},
+    {"action": "s3:PutObjectAcl", "member": "ACL", "values": "public-read", "callerPolicyWhenChained": False},
+    {"action": "s3:PutObjectAcl", "member": "ACL", "source": False, "callerPolicyWhenChained": False},
+    {"action": "s3:PutObjectAcl", "header": "x-amz-acl", "callerPolicyWhenChained": False},
+])
+def test_a_malformed_s3_companion_is_rejected(companion):
+    document = anchored()
+    document["companions"] = {"s3": {"PutObject": [companion]}}
+    assert any("companions s3:PutObject" in problem for problem in r.validate(document, []))

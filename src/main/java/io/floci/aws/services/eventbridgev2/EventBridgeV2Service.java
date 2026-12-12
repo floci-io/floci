@@ -85,6 +85,8 @@ public class EventBridgeV2Service implements Resettable {
             "KinesisParameters", "StepFunctionsParameters", "HttpParameters", "UniversalTargetParameters",
             "EventBusV2Parameters", "MskParameters");
     private static final Pattern EXPRESSION_PATTERN = Pattern.compile("\\{%[\\s\\S]+?%\\}(?![\\s\\S]).*");
+    private static final Pattern EVENT_BUS_RESOURCE = Pattern.compile("event-busv2/[^/]+/[^/]+");
+    private static final int MAX_BUS_METADATA_ENTRIES = 100;
     private static final Pattern LAMBDA_FUNCTION_RESOURCE = Pattern.compile("function:[^:]+(:[^:]+)?");
     private static final String ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
     static final int ID_LENGTH = 25;
@@ -950,10 +952,7 @@ public class EventBridgeV2Service implements Resettable {
         for (JsonNode entry : entries) {
             totalSize += RawEvents.size(entry);
         }
-        if (totalSize > RawEvents.MAX_TOTAL_BYTES) {
-            throw new AwsException("InvalidInputException",
-                    "Total size of the entries in the request is over the limit.", 400);
-        }
+        requireTotalSize(totalSize);
         boolean contentBased = contentBasedDeduplication(request);
         List<Draft> drafts = new ArrayList<>();
         for (JsonNode entry : entries) {
@@ -967,6 +966,52 @@ public class EventBridgeV2Service implements Resettable {
                     clock.instant(), UUID.randomUUID().toString(), sequenceNumber)));
         }
         return publish(eventBusArn, region, drafts);
+    }
+
+    /** Publishes events a subscriber forwards from another bus, as {@code PutRawEvents} publishes its entries. */
+    List<PutEventsResult> forwardEvents(String eventBusArn, List<ForwardedEvent> events, boolean contentBased) {
+        String region = AwsArnUtils.parse(eventBusArn).region();
+        long totalSize = 0;
+        for (ForwardedEvent forwarded : events) {
+            totalSize += RawEvents.size(forwarded.data(), forwarded.metadata());
+        }
+        requireTotalSize(totalSize);
+        List<Draft> drafts = new ArrayList<>();
+        for (ForwardedEvent forwarded : events) {
+            RawEvents.Entry read = RawEvents.readForwarded(forwarded.contentType(), forwarded.data());
+            if (read.refusal() != null) {
+                drafts.add(Draft.refused("ValidationError", read.refusal()));
+                continue;
+            }
+            String deduplicationId;
+            if (contentBased) {
+                deduplicationId = WebhookEvents.contentHash(forwarded.data(), forwarded.metadata());
+            } else if (forwarded.deduplicationId() != null) {
+                deduplicationId = forwarded.deduplicationId();
+            } else {
+                deduplicationId = UUID.randomUUID().toString();
+            }
+            EventIds ids = new EventIds(forwarded.groupId() == null ? deduplicationId : forwarded.groupId(),
+                    deduplicationId);
+            drafts.add(new Draft(null, ids, (bus, sequenceNumber) -> {
+                PublishedEvent event = WebhookEvents.event(read.data(), read.rawData(), forwarded.metadata(), ids,
+                        forwarded.contentType(), forwarded.source(), forwarded.detailType(), clock.instant(),
+                        UUID.randomUUID().toString(), sequenceNumber);
+                return new PublishedEvent(event.data(), event.metadata(), event.systemMetadata(), event.rawData(),
+                        forwarded.forwardedFrom(), forwarded.awsService());
+            }));
+        }
+        if (drafts.stream().anyMatch(draft -> draft.refusal() == null)) {
+            EventBridgeV2EventSources.requireBus(eventBusArn, name -> buses.get(storageKey(region, name)));
+        }
+        return publish(eventBusArn, region, drafts);
+    }
+
+    private static void requireTotalSize(long totalSize) {
+        if (totalSize > RawEvents.MAX_TOTAL_BYTES) {
+            throw new AwsException("InvalidInputException",
+                    "Total size of the entries in the request is over the limit.", 400);
+        }
     }
 
     /** An entry ready to publish, or the refusal that stands for it in the results. */
@@ -1117,7 +1162,7 @@ public class EventBridgeV2Service implements Resettable {
         system.put("aws:EventId", UUID.randomUUID().toString());
         system.put("aws:SequenceNumber", sequenceNumber);
         system.put("aws:DeliveryType", "LIVE");
-        return new PublishedEvent(data, JsonNodeFactory.instance.objectNode(), system);
+        return new PublishedEvent(data, JsonNodeFactory.instance.objectNode(), system, null, List.of(), true);
     }
 
     /** AWS starts a new bus at 3000 and moves it by 1000 per publish. */
@@ -1195,6 +1240,7 @@ public class EventBridgeV2Service implements Resettable {
             case FUNCTION -> "eventbridgev2-lambda-delivery";
             case QUEUE -> "eventbridgev2-queue-delivery";
             case TOPIC -> "eventbridgev2-topic-delivery";
+            case BUS -> "eventbridgev2-bus-delivery";
         };
         invocations.drainInBackground(batch -> delivery.invoke(batch, invocations), name);
     }
@@ -1378,7 +1424,7 @@ public class EventBridgeV2Service implements Resettable {
     private void applySettings(SubscriberV2 subscriber, JsonNode request, JsonNode filterConfiguration,
                                String region) {
         subscriber.setDescription(optionalDescription(request));
-        subscriber.setInvokeConfiguration(invokeConfiguration(request, region));
+        subscriber.setInvokeConfiguration(invokeConfiguration(request, region, subscriber.getEventBusArn()));
         subscriber.setFilterConfiguration(filterConfiguration);
         subscriber.setTransformer(transformer(request));
         JsonNode batchConfiguration = boundedIntegers(request, "BatchConfiguration",
@@ -1406,10 +1452,11 @@ public class EventBridgeV2Service implements Resettable {
 
     /**
      * The target and its parameters. Floci delivers to an Amazon SQS queue, an Amazon SNS topic or an AWS Lambda
-     * function in the caller's account and Region, so a target of another service is refused, and a parameter block
-     * must be the one of the target's service. A parameter is a literal or a JSONata expression.
+     * function in the caller's account and Region, or to an EventBridge V2 event bus in the caller's account, so a
+     * target of another service is refused, and a parameter block must be the one of the target's service. A
+     * parameter is a literal or a JSONata expression.
      */
-    private JsonNode invokeConfiguration(JsonNode request, String region) {
+    private JsonNode invokeConfiguration(JsonNode request, String region, String ownBusArn) {
         JsonNode configuration = optionalStructure(request, "InvokeConfiguration");
         if (configuration == null) {
             throw invalidInput("InvokeConfiguration is required.");
@@ -1424,20 +1471,24 @@ public class EventBridgeV2Service implements Resettable {
             throw invalidInput("InvokeConfiguration.TargetArn must be an ARN.");
         }
         TargetType type = TargetType.of(target).orElseThrow(() -> invalidInput("Floci delivers EventBridge V2 "
-                + "events only to Amazon SQS queues, Amazon SNS topics and AWS Lambda functions; " + targetArn
-                + " is not one."));
+                + "events only to Amazon SQS queues, Amazon SNS topics, AWS Lambda functions and EventBridge V2 "
+                + "event buses; " + targetArn + " is not one."));
         if (type == TargetType.FUNCTION && !LAMBDA_FUNCTION_RESOURCE.matcher(target.resource()).matches()) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
                     + "function:{name}[:{qualifier}]");
         }
-        if (type != TargetType.FUNCTION
+        if (type == TargetType.BUS && !EVENT_BUS_RESOURCE.matcher(target.resource()).matches()) {
+            throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
+                    + "event-busv2/{name}/{id}");
+        }
+        if (type != TargetType.FUNCTION && type != TargetType.BUS
                 && (target.resource().indexOf(':') >= 0 || target.resource().indexOf('/') >= 0)) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form {"
                     + (type == TargetType.TOPIC ? "topicName" : "queueName") + "}");
         }
         requireCallerPartition(target.partition(), region,
                 (given, partition) -> "InvokeConfiguration.TargetArn: TargetArn must be in partition " + partition);
-        if (!region.equals(target.region())) {
+        if (type != TargetType.BUS && !region.equals(target.region())) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn must be in region " + region);
         }
         if (!regionResolver.getAccountId().equals(target.accountId())) {
@@ -1451,8 +1502,12 @@ public class EventBridgeV2Service implements Resettable {
                         + expectedBlock);
             }
         }
+        if (type == TargetType.BUS && targetArn.equals(ownBusArn)) {
+            throw invalidInput("InvokeConfiguration.TargetArn must not reference the subscriber's own event bus");
+        }
         JsonNode parameters = optionalStructure(configuration, expectedBlock);
         switch (type) {
+            case BUS -> requireBusParameters(parameters);
             case FUNCTION -> requireLambdaParameters(parameters);
             case QUEUE -> requireMessageParameters(parameters, expectedBlock,
                     List.of("MessageGroupId", "MessageDeduplicationId", "DelaySeconds"),
@@ -1462,6 +1517,53 @@ public class EventBridgeV2Service implements Resettable {
                     List.of("MessageAttributes"));
         }
         return configuration;
+    }
+
+    /** {@code EventBusV2Parameters.Metadata} in the order AWS walks it, that of a hash map sized to it. */
+    static Map<String, String> configuredBusMetadata(JsonNode parameters) {
+        Map<String, String> configured = new HashMap<>();
+        for (Map.Entry<String, JsonNode> entry : parameters.path("Metadata").properties()) {
+            configured.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
+        }
+        return new HashMap<>(configured);
+    }
+
+    private static void requireBusParameters(JsonNode parameters) {
+        if (parameters == null) {
+            return;
+        }
+        List<String> violations = new ArrayList<>();
+        JsonNode metadata = parameters.path("Metadata");
+        if (metadata.size() > MAX_BUS_METADATA_ENTRIES) {
+            violations.add(SmithyValidationErrors.Violations.WITHOUT_VALUES.constraint(
+                    "invokeConfiguration.eventBusV2Parameters.metadata", null,
+                    "Member must have length less than or equal to " + MAX_BUS_METADATA_ENTRIES));
+        }
+        JsonNode deduplication = parameters.get("DeduplicationConfiguration");
+        if (deduplication != null && !deduplication.isNull()) {
+            String path = "invokeConfiguration.eventBusV2Parameters.deduplicationConfiguration.deduplicationType";
+            String type = text(deduplication, "DeduplicationType");
+            if (type == null) {
+                violations.add(SmithyValidationErrors.Violations.WITHOUT_VALUES.notNull(path));
+            } else if (!WebhookEvents.CONTENT_BASED.equals(type)) {
+                violations.add(SmithyValidationErrors.Violations.WITHOUT_VALUES.notInEnum(type, path,
+                        List.of(WebhookEvents.CONTENT_BASED)));
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.exception("InvalidInputException", violations);
+        }
+        for (Map.Entry<String, String> entry : configuredBusMetadata(parameters).entrySet()) {
+            requireTrimmedExpression(entry.getKey());
+            requireTrimmedExpression(entry.getValue());
+        }
+        JsonNode system = parameters.path("SystemMetadata");
+        for (String name : List.of("DeduplicationId", "EventGroupId")) {
+            String value = text(system, name);
+            if (value != null) {
+                requireTrimmedExpression(value);
+            }
+        }
     }
 
     private static void requireLambdaParameters(JsonNode parameters) {
@@ -1486,18 +1588,7 @@ public class EventBridgeV2Service implements Resettable {
         }
         String stripped = timeout.strip();
         if (EventExpressions.isExpression(stripped)) {
-            boolean leading = timeout.stripLeading().length() != timeout.length();
-            boolean trailing = timeout.stripTrailing().length() != timeout.length();
-            if (leading && trailing) {
-                throw invalidInput("Expression must start with '{%' and end with '%}' with no leading or trailing "
-                        + "spaces");
-            }
-            if (leading) {
-                throw invalidInput("Expression must start with '{%' with no leading spaces");
-            }
-            if (trailing) {
-                throw invalidInput("Expression must end with '%}' with no trailing spaces");
-            }
+            requireTrimmedExpression(timeout);
             Optional<String> error = JsonataEvaluator.syntaxError(stripped);
             if (error.isPresent()) {
                 throw invalidInput("Invalid JSONata syntax: " + error.get());
@@ -1512,6 +1603,24 @@ public class EventBridgeV2Service implements Resettable {
         }
         if (seconds < 1 || seconds > 30) {
             throw invalidInput("InvocationTimeoutSeconds must be between 1 and 30");
+        }
+    }
+
+    private static void requireTrimmedExpression(String value) {
+        if (!EventExpressions.isExpression(value.strip())) {
+            return;
+        }
+        boolean leading = value.stripLeading().length() != value.length();
+        boolean trailing = value.stripTrailing().length() != value.length();
+        if (leading && trailing) {
+            throw invalidInput("Expression must start with '{%' and end with '%}' with no leading or trailing "
+                    + "spaces");
+        }
+        if (leading) {
+            throw invalidInput("Expression must start with '{%' with no leading spaces");
+        }
+        if (trailing) {
+            throw invalidInput("Expression must end with '%}' with no trailing spaces");
         }
     }
 

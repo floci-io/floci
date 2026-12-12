@@ -308,6 +308,21 @@ HEADER_TYPES = {"string", "boolean", "integer", "long"}
 # (`/things/{thingName}/jobs/{jobId}`). Granted for each namespace whose path members a key is read from, by the
 # namespace of the action taking the key; another's are not read.
 PATH_MEMBER_NAMESPACES = ("eks", "iotjobsdata", "s3tables")
+# The namespaces whose keys are read from the member of the query string botocore sends under the key's own name, its
+# `locationName`, letter case aside, and, for an action no operation bears the name of, from the requests of the
+# operations AWS authorizes as it (`authorized_as`). Granted for S3: the Service Authorization Reference gives
+# `s3:ListBucket` and `s3:ListBucketVersions` the keys `s3:delimiter` ("Filters access by delimiter parameter"),
+# `s3:max-keys` ("Filters access by maximum number of keys returned in a ListBucket request") and `s3:prefix` ("Filters
+# access by key name prefix"), and botocore sends the Delimiter, MaxKeys and Prefix of ListObjects, ListObjectsV2 and
+# ListObjectVersions, which AWS authorizes as those actions, in the query string as `delimiter`, `max-keys` and
+# `prefix`. Another namespace's keys are read under its members' own names alone.
+QUERY_NAMED_NAMESPACES = ("s3",)
+# The namespaces whose keys are also read from the header botocore sends under the key's own name, its `locationName`,
+# letter case aside. Granted for S3: the Service Authorization Reference names the header a key is read from
+# (`s3:x-amz-acl`, "Filters access by canned ACL in the request's x-amz-acl header"; `s3:x-amz-grant-read`, "Filters
+# access by x-amz-grant-read (read access) header"), and botocore sends PutObjectAcl's ACL and GrantRead as the
+# `x-amz-acl` and `x-amz-grant-read` headers. Another namespace's keys are read under its members' own names alone.
+HEADER_NAMED_NAMESPACES = ("s3",)
 # The namespaces whose actions' keys of another service's prefix the namespace's own reference defines are read by name
 # as its own keys are: the IoT Jobs data plane defines `iot:JobId` ("AWS IoT Jobs DataPlane defines the following
 # condition keys", `iot:JobId` alone), the `jobId` of its requests. Another namespace's keys of another prefix are not
@@ -434,32 +449,65 @@ def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, s
     are, as in the requests of an operation served without credentials, which no identity-based policy is checked on.
     A member in the URI's path is read only for an action of a namespace `PATH_MEMBER_NAMESPACES` grants. A key naming
     a path of members, in a namespace `PATH_KEY_NAMESPACES` grants, is read from the member at that path
-    (`path_member`)."""
+    (`path_member`). In a namespace `QUERY_NAMED_NAMESPACES` or `HEADER_NAMED_NAMESPACES` grants, a member botocore
+    sends in the query string or a header under the key's own name is named as the key too."""
     namespace, local = key.split(":", 1)
     path_labels = action.split(":", 1)[0] in PATH_MEMBER_NAMESPACES
     pathed = namespace in PATH_KEY_NAMESPACES and ("." in local or "${" in local)
+    query_named = action.split(":", 1)[0] in QUERY_NAMED_NAMESPACES
+    header_named = action.split(":", 1)[0] in HEADER_NAMED_NAMESPACES
     found: dict[str, set[str]] = {}
     clients: dict[str, str] = {}
     for client, model in sorted(models.items()):
-        operation = model["operations"].get(action.split(":", 1)[1])
-        if operation is None or "input" not in operation or unsigned(model, action):
-            continue
-        shape = operation["input"]["shape"]
-        if pathed:
-            stepped = path_member(model, shape, local)
-            paths = [stepped] if stepped else []
-        else:
-            names = {name for name in _member_names(model, shape) if name.lower() == local.lower()}
-            paths = member_paths(model, shape, names) if names else []
-        for path in paths:
-            path = _wrapped_value(model, shape, path)
-            if _named_readable(model, shape, path, path_labels):
-                found.setdefault(path, set()).add(model["metadata"]["protocol"])
-                clients.setdefault(path, client)
+        for name in request_operations(action, model):
+            operation = model["operations"][name]
+            if "input" not in operation or served_unsigned(operation):
+                continue
+            shape = operation["input"]["shape"]
+            if pathed:
+                stepped = path_member(model, shape, local)
+                paths = [stepped] if stepped else []
+            else:
+                names = {member for member in _member_names(model, shape) if member.lower() == local.lower()}
+                if query_named:
+                    names |= query_named_members(model, shape, local)
+                if header_named:
+                    names |= header_named_members(model, shape, local)
+                paths = member_paths(model, shape, names) if names else []
+            for path in paths:
+                path = _wrapped_value(model, shape, path)
+                if _named_readable(model, shape, path, path_labels):
+                    found.setdefault(path, set()).add(model["metadata"]["protocol"])
+                    clients.setdefault(path, client)
     if len(found) != 1 or len(next(iter(found.values()))) != 1:
         return None
     path = next(iter(found))
     return clients[path], path
+
+
+def request_operations(action: str, model: dict) -> list[str]:
+    """The botocore operations whose requests carry the action's keys: the one of its own name, or, in a namespace
+    `QUERY_NAMED_NAMESPACES` grants, where no operation bears its name, each the model has that AWS authorizes as the
+    action (`authorized_as`: `s3:ListBucket`'s ListObjects and ListObjectsV2, and HeadBucket, which carries none)."""
+    namespace, name = action.split(":", 1)
+    if name in model["operations"] or namespace not in QUERY_NAMED_NAMESPACES:
+        return [name] if name in model["operations"] else []
+    return sorted(operation for operation, authorized in authorized_as().get(namespace, {}).items()
+                  if authorized == action and operation in model["operations"])
+
+
+def query_named_members(model: dict, shape: str, local: str) -> set[str]:
+    """The members at the top level of the request that botocore sends in the query string under `local`, letter case
+    aside: MaxKeys, as `max-keys`."""
+    return {name for name, member in model["shapes"][shape]["members"].items()
+            if member.get("location") == "querystring" and member.get("locationName", "").lower() == local.lower()}
+
+
+def header_named_members(model: dict, shape: str, local: str) -> set[str]:
+    """The members at the top level of the request that botocore sends as a header named `local`, letter case aside:
+    PutObjectAcl's ACL, as `x-amz-acl`."""
+    return {name for name, member in model["shapes"][shape]["members"].items()
+            if member.get("location") == "header" and member.get("locationName", "").lower() == local.lower()}
 
 
 def _wrapped_value(model: dict, shape: str, path: str) -> str:
@@ -826,6 +874,8 @@ def validate(document: dict) -> list[str]:
     if members.get("ec2-instance-connect:OpenTunnel", {}).get("ec2-instance-connect:remotePort") != ["?remotePort"]:
         problems.append("ec2-instance-connect:OpenTunnel does not read ec2-instance-connect:remotePort from its "
                         "remotePort query parameter")
+    if members.get("s3:ListObjectsV2", {}).get("s3:max-keys") != ["?max-keys"]:
+        problems.append("s3:ListObjectsV2 does not read s3:max-keys from its max-keys query parameter")
     record_name = "ChangeBatch.Changes.Change.ResourceRecordSet.Name"
     if members.get("route53:ChangeResourceRecordSets", {}).get(
             "route53:ChangeResourceRecordSetsNormalizedRecordNames") != [record_name]:
@@ -902,16 +952,21 @@ def _actions(source_dir: Path | None, botocore_data: Path | None) -> tuple[dict[
     `MaxTunnelDuration`, its list of keys gives `maxTunnelDuration`)."""
     data, _ = resolve_botocore_data(botocore_data)
     actions, types = {}, {}
+    candidates: dict[str, set[str]] = {}
     loaded: dict[str, dict[str, dict]] = {}
     for namespace in sorted(set(SERVICES) | set(named_namespaces()) | set(PARAMETER_SOURCES)):
         reference = _reference(namespace, source_dir)
         loaded[namespace] = _models(data, namespace)
         actions.update(action_keys(namespace, reference, loaded[namespace]))
-        types.update({entry["Name"].lower(): list(entry.get("Types") or [])
-                      for entry in reference.get("ConditionKeys", [])
-                      if isinstance(entry, dict) and isinstance(entry.get("Name"), str)})
+        defined = {entry["Name"].lower(): list(entry.get("Types") or [])
+                   for entry in reference.get("ConditionKeys", [])
+                   if isinstance(entry, dict) and isinstance(entry.get("Name"), str)}
+        types.update(defined)
+        candidates.update({f"{namespace}:{action['Name']}": set(named_candidates(namespace, action, frozenset(defined)))
+                           for action in reference["Actions"]})
     actions.update(operation_entries(actions, types, lambda namespace: loaded.get(namespace) or _models(data,
-                                                                                                         namespace)))
+                                                                                                         namespace),
+                                     candidates))
     unread = unread_operations(actions)
     if unread:
         raise ValueError(f"a vendored page names {', '.join(unread)} for its key, but no action taking it is that "
@@ -927,10 +982,14 @@ def authorized_as() -> dict[str, dict]:
 
 
 def operation_entries(actions: dict[str, list[str]], key_types: dict[str, list[str]],
-                      models: Callable[[str], dict[str, dict]]) -> dict[str, list[str]]:
+                      models: Callable[[str], dict[str, dict]],
+                      candidates: dict[str, set[str]] | None = None) -> dict[str, list[str]]:
     """Each operation AWS authorizes under another action's name taking a key read from requests, under its own name,
     with the keys of that action its own request carries, none included: its request is not the action's own
-    operation's, so the table gives its members apart. A vendored key is the operation's where its page names the
+    operation's, so the table gives its members apart. Those are the keys read from the action's own requests, and
+    any other the action takes that the operation's request names by the key's own name (`candidates`, the keys
+    `named_candidates` gives each action): `s3:PutObject` takes `s3:x-amz-copy-source`, which only CopyObject's and
+    UploadPartCopy's requests send. A vendored key is the operation's where its page names the
     operation (Converse's `bedrock:GuardrailIdentifier`, in its `guardrailConfig`), and another where the operation's
     request names it as `named_member` reads it (Converse's `bedrock:ServiceTier`, its `serviceTier`'s one `type`);
     StartAsyncInvoke, which carries no tier, takes none of InvokeModel's `X-Amzn-Bedrock-Service-Tier` header."""
@@ -945,7 +1004,7 @@ def operation_entries(actions: dict[str, list[str]], key_types: dict[str, list[s
                     or action.split(":", 1)[1] == operation:
                 continue
             keys = []
-            for key in actions[action]:
+            for key in sorted(set(actions[action]) | (candidates or {}).get(action, set())):
                 if key in service["request"] or key in service["stored"]:
                     if operation in service.get("operations", {}).get(key, ()):
                         keys.append(key)
@@ -1024,6 +1083,10 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple
                 raise ValueError(f"{action} takes {key}, but its request names no one member "
                                  f"{key.split(':', 1)[1]}")
             model = models[found[0]]
+            if operation not in model["operations"]:
+                # An action no operation bears the name of is read from the entries of the operations AWS authorizes
+                # as it (`operation_entries`), each request its own.
+                continue
             protocol = model["metadata"]["protocol"]
             carried, shape = named_carried(model, model["operations"][action.split(":", 1)[1]]["input"]["shape"],
                                            found[1])

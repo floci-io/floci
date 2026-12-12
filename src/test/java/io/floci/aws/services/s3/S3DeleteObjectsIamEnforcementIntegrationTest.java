@@ -21,6 +21,7 @@ import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
@@ -225,10 +226,14 @@ class S3DeleteObjectsIamEnforcementIntegrationTest {
                 .formParam("UserName", user).formParam("ServiceSpecificCredentialId", credentialId)
                 .header("Authorization", auth(ADMIN, "iam")).when().post("/"));
 
-        XmlPath result = deleteObjects(credentialId, "s3", bucket, false, entry("a.txt"));
-
-        assertEquals(List.of(), result.getList("DeleteResult.Deleted.Key"));
-        assertEquals(List.of("InvalidAccessKeyId"), result.getList("DeleteResult.Error.Code"));
+        // The key is refused before any entry is read, as S3 refuses a request whose key it does not hold.
+        given().header("Authorization", auth(credentialId, "s3")).contentType("application/xml")
+                .body(deleteBody(false, entry("a.txt")))
+        .when()
+                .post("/" + bucket + "?delete")
+        .then()
+                .statusCode(403)
+                .body("Error.Code", equalTo("InvalidAccessKeyId"));
         assertPresent(bucket, "a.txt");
     }
 
