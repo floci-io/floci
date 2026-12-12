@@ -68,7 +68,7 @@ class AppConfigDeploymentLifecycleTest {
         assertEquals("2", service.getActiveVersion(scope.env(), scope.profile()));
         Deployment stopped = service.stopDeployment(scope.app(), scope.env(), baking.getDeploymentNumber(), true);
         assertEquals("ROLLED_BACK", stopped.getState());
-        assertEquals(START.plusSeconds(30).toString(), stopped.getCompletedAt());
+        assertNull(stopped.getCompletedAt());
         assertEquals("1", service.getActiveVersion(scope.env(), scope.profile()));
         close(second);
 
