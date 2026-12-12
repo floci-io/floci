@@ -119,10 +119,10 @@ class RdsEndpointsInVpcTest {
         when(ec2Service.resolveDefaultVpcId(any())).thenReturn("vpc-default");
         when(ec2Service.describeSubnets(any(), anyList(), any())).thenAnswer(invocation -> {
             List<String> ids = invocation.getArgument(1);
-            // The default VPC's subnets are a and b; c and d are only reached by naming them.
+            // Both groups cover the primary zones, but their subnet IDs do not overlap.
             List<Subnet> defaults = List.of(subnet(SUBNET_A, "us-east-1a"), subnet(SUBNET_B, "us-east-1b"));
-            List<Subnet> all = List.of(defaults.get(0), defaults.get(1), subnet(SUBNET_C, "us-east-1c"),
-                    subnet(SUBNET_D, "us-east-1d"), subnet(SUBNET_E, "us-east-1a", "vpc-other"),
+            List<Subnet> all = List.of(defaults.get(0), defaults.get(1), subnet(SUBNET_C, "us-east-1a"),
+                    subnet(SUBNET_D, "us-east-1b"), subnet(SUBNET_E, "us-east-1a", "vpc-other"),
                     subnet(SUBNET_F, "us-east-1b", "vpc-other"));
             return ids == null || ids.isEmpty() ? defaults
                     : all.stream().filter(subnet -> ids.contains(subnet.getSubnetId())).toList();
