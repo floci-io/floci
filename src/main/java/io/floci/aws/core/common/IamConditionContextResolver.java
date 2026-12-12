@@ -136,7 +136,8 @@ public class IamConditionContextResolver {
 
     /**
      * The system clock, not the CDI one: Object Lock's remaining retention days has to count from the
-     * same now as S3Service, which checks retention against {@code Instant.now()}.
+     * same now as S3Service, which checks retention against {@code Instant.now()}, and the days without a KMS key's use
+     * from the same now as KmsService, which records the use with it.
      */
     @Inject
     public IamConditionContextResolver(Instance<DynamoDbFacade> dynamoDbFacade,
@@ -288,10 +289,11 @@ public class IamConditionContextResolver {
      * The condition keys the tables read from the record of the resource {@code resource} names for
      * {@code action}: what the service holding that resource keeps in the member a table asks for, by key, the IAM
      * condition key table's for the action ({@link StoredResourceArns#recorded}) and the request-resource table's for
-     * the resource's type, each value of a list ({@link StoredResourceArns#recordedValues}). Null when the action takes
-     * none, the ARN is of no type a table gives such a key, or the record holds nothing there, which is every resource
-     * a request names before the value is set on it. Read for each ARN on its own, as the stored tags are, and
-     * {@link #withResourceTags} puts them in that ARN's context.
+     * the resource's type, each value of a list ({@link StoredResourceArns#recordedValues}), and the request condition
+     * key table's keys holding the time since a date of the record, of the resource's namespace
+     * ({@link ElapsedConditionKeys}). Null when the action takes none, the ARN is of no type a table gives such a key,
+     * or the record holds nothing there, which is every resource a request names before the value is set on it. Read
+     * for each ARN on its own, as the stored tags are, and {@link #withResourceTags} puts them in that ARN's context.
      */
     public Map<String, List<String>> resourceKeys(String action, String resource) {
         if (!AwsArnUtils.isArn(resource)) {
@@ -300,7 +302,10 @@ public class IamConditionContextResolver {
         String namespace = AwsArnUtils.parse(resource).service();
         Map<String, IamConditionKeys.Resource> keys = IamConditionKeys.resources(action);
         Map<String, String> recordKeys = recordKeys(namespace, resource);
-        StoredResourceArns stored = keys.isEmpty() && recordKeys.isEmpty() ? null : storedResourceArns(namespace);
+        List<ElapsedConditionKeys.Elapsed> elapsed = ElapsedConditionKeys.of(action).stream()
+                .filter(key -> key.key().startsWith(namespace + ":")).toList();
+        StoredResourceArns stored = keys.isEmpty() && recordKeys.isEmpty() && elapsed.isEmpty()
+                ? null : storedResourceArns(namespace);
         if (stored == null) {
             return null;
         }
@@ -318,6 +323,12 @@ public class IamConditionContextResolver {
                 conditions.put(key, values);
             }
         });
+        for (ElapsedConditionKeys.Elapsed key : elapsed) {
+            String value = key.value(stored.recordedValues(resource, key.members()), clock.instant());
+            if (value != null) {
+                conditions.put(key.key(), List.of(value));
+            }
+        }
         return conditions.isEmpty() ? null : conditions;
     }
 

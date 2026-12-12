@@ -40,8 +40,10 @@ class KmsKeyOfAccountTest {
         AccountAwareStorageBackend<KmsKey> keys = new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, OWNER);
         AccountAwareStorageBackend<KmsAlias> aliases = new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null,
                 OWNER);
-        owners = new KmsService(keys, aliases, new InMemoryStorage<>(), new RegionResolver(REGION, OWNER));
-        callers = new KmsService(keys, aliases, new InMemoryStorage<>(), new RegionResolver(REGION, CALLER));
+        owners = new KmsService(keys, aliases, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, OWNER));
+        callers = new KmsService(keys, aliases, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, CALLER));
         key = owners.createKey("snapshot key", REGION);
         owners.createAlias("alias/snapshots", key.getKeyId(), REGION);
     }
@@ -155,7 +157,8 @@ class KmsKeyOfAccountTest {
         AccountAwareStorageBackend<KmsKey> keys = new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, OWNER);
         AccountAwareStorageBackend<KmsAlias> aliases = new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null,
                 OWNER);
-        KmsService fresh = new KmsService(keys, aliases, new InMemoryStorage<>(), new RegionResolver(REGION, OWNER));
+        KmsService fresh = new KmsService(keys, aliases, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, OWNER));
         KmsStoredResourceArns stored = new KmsStoredResourceArns(fresh, new RegionResolver(REGION, OWNER));
         String managed = stored.find("key", List.of("arn:aws:kms:" + REGION + ":" + OWNER + ":alias/aws/redshift"),
                 REGION).orElseThrow();

@@ -454,6 +454,37 @@ class NamedRequestConditionKeysIntegrationTest {
     }
 
     /**
+     * {@code kms:TrailingDaysWithoutKeyUsage} is read from the record of the key DisableKey and ScheduleKeyDeletion act
+     * on: the whole days since its last use, none for a key just used. A deny on DisableKey below one day refuses it,
+     * one from one day on lets it through, and a deny on ScheduleKeyDeletion below 90 days refuses it. The days a used
+     * key's record gives from its last use are read in {@code IamConditionContextResolverTest}, at a fixed clock.
+     */
+    @Test
+    void aKmsKeysTrailingDaysWithoutUsageAreReadFromItsRecord() {
+        UserCredentials recent = deniedWhen("kms:DisableKey",
+                "{\"NumericLessThan\":{\"kms:TrailingDaysWithoutKeyUsage\":\"1\"}}");
+        UserCredentials idle = deniedWhen("kms:DisableKey",
+                "{\"NumericGreaterThanEquals\":{\"kms:TrailingDaysWithoutKeyUsage\":\"1\"}}");
+        UserCredentials deleting = deniedWhen("kms:ScheduleKeyDeletion",
+                "{\"NumericLessThan\":{\"kms:TrailingDaysWithoutKeyUsage\":\"90\"}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient recentCaller = kms(recent);
+             KmsClient idleCaller = kms(idle);
+             KmsClient deletingCaller = kms(deleting)) {
+            String keyId = admin.createKey(r -> r.description("trailing days")).keyMetadata().keyId();
+            try {
+                admin.encrypt(r -> r.keyId(keyId).plaintext(SdkBytes.fromUtf8String("used")));
+                denied(() -> recentCaller.disableKey(r -> r.keyId(keyId)));
+                idleCaller.disableKey(r -> r.keyId(keyId));
+                admin.enableKey(r -> r.keyId(keyId));
+                denied(() -> deletingCaller.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7)));
+            } finally {
+                admin.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7));
+            }
+        }
+    }
+
+    /**
      * A ReEncrypt's parts each read their own side of it: {@code kms:ReEncryptOnSameKey} is whether its destination
      * key, by ID or by alias, is the key its ciphertext was encrypted under, as the KMS developer guide says ("the same
      * one used for the original encryption"); {@code kms:ReEncryptFrom} takes {@code kms:RequestAlias} from its

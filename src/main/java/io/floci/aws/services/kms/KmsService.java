@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SignedMarkers;
@@ -14,6 +15,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.kms.keytype.KmsKeyType;
 import io.floci.aws.services.kms.keytype.KmsKeyTypes;
@@ -21,6 +23,7 @@ import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsImportParameters;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.services.kms.model.KmsKeyLastUse;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
 import io.floci.aws.services.kms.model.KmsMessageType;
@@ -67,6 +70,8 @@ public class KmsService implements ResourceProvider {
     private final StorageBackend<String, KmsKey> keyStore;
     private final StorageBackend<String, KmsAlias> aliasStore;
     private final StorageBackend<String, KmsGrant> grantStore;
+    // Each key's last use, by the key's storage key; every tracked cryptographic operation writes one.
+    private final StorageBackend<String, KmsKeyLastUse> usageStore;
     private final RegionResolver regionResolver;
     private final SecureRandom secureRandom;
     private final KmsKeyTypes keyTypes;
@@ -90,6 +95,7 @@ public class KmsService implements ResourceProvider {
                         new TypeReference<>() {}),
                 storageFactory.create("kms", "kms-grants.json",
                         new TypeReference<>() {}),
+                usageStore(storageFactory),
                 regionResolver, new SecureRandom(),
                 arn -> iamService.matchHeldPrincipalArn(arn) == IamService.PrincipalArnMatch.EXACT);
     }
@@ -97,35 +103,48 @@ public class KmsService implements ResourceProvider {
     public KmsService(StorageFactory storageFactory, RegionResolver regionResolver) {
         this(storageFactory.create("kms", "kms-keys.json", new TypeReference<>() {}),
                 storageFactory.create("kms", "kms-aliases.json", new TypeReference<>() {}),
-                storageFactory.create("kms", "kms-grants.json", new TypeReference<>() {}), regionResolver);
+                storageFactory.create("kms", "kms-grants.json", new TypeReference<>() {}),
+                usageStore(storageFactory), regionResolver, new SecureRandom(), arn -> false);
     }
 
     KmsService(StorageBackend<String, KmsKey> keyStore,
                StorageBackend<String, KmsAlias> aliasStore,
                StorageBackend<String, KmsGrant> grantStore,
+               StorageBackend<String, KmsKeyLastUse> usageStore,
                RegionResolver regionResolver) {
-        this(keyStore, aliasStore, grantStore, regionResolver, new SecureRandom());
+        this(keyStore, aliasStore, grantStore, usageStore, regionResolver, new SecureRandom());
     }
 
     KmsService(StorageBackend<String, KmsKey> keyStore,
                StorageBackend<String, KmsAlias> aliasStore,
                StorageBackend<String, KmsGrant> grantStore,
+               StorageBackend<String, KmsKeyLastUse> usageStore,
                RegionResolver regionResolver,
                SecureRandom secureRandom) {
-        this(keyStore, aliasStore, grantStore, regionResolver, secureRandom, arn -> false);
+        this(keyStore, aliasStore, grantStore, usageStore, regionResolver, secureRandom, arn -> false);
     }
 
     KmsService(StorageBackend<String, KmsKey> keyStore,
                StorageBackend<String, KmsAlias> aliasStore,
                StorageBackend<String, KmsGrant> grantStore,
+               StorageBackend<String, KmsKeyLastUse> usageStore,
                RegionResolver regionResolver, SecureRandom secureRandom, Predicate<String> principalExists) {
         this.keyStore = keyStore;
         this.aliasStore = aliasStore;
         this.grantStore = grantStore;
+        this.usageStore = usageStore;
         this.regionResolver = regionResolver;
         this.secureRandom = secureRandom;
         this.keyTypes = new KmsKeyTypes(secureRandom);
         this.principalExists = principalExists;
+    }
+
+    /**
+     * Each key's last use. Every tracked cryptographic operation writes one, so under persistent mode the store is
+     * journaled.
+     */
+    private static StorageBackend<String, KmsKeyLastUse> usageStore(StorageFactory storageFactory) {
+        return storageFactory.create("kms", "kms-key-usage.json", new TypeReference<>() {}, WriteProfile.APPEND_HEAVY);
     }
 
     public byte[] generateRandom(int numberOfBytes) {
@@ -184,6 +203,7 @@ public class KmsService implements ResourceProvider {
         validateKeyUsageForSpec(effectiveUsage, effectiveSpec);
 
         KmsKey key = new KmsKey();
+        key.setTrackingStartDate(key.getCreationDate());
         key.setKeyId(keyId);
         key.setArn(arn);
         key.setDescription(description == null ? "" : description);
@@ -357,6 +377,7 @@ public class KmsService implements ResourceProvider {
             }
 
             KmsKey replica = new KmsKey();
+            replica.setTrackingStartDate(replica.getCreationDate());
             replica.setKeyId(primary.getKeyId());
             replica.setArn(regionResolver.buildArn("kms", replicaRegion, "key/" + primary.getKeyId()));
             replica.setDescription(description == null ? "" : description);
@@ -1491,6 +1512,7 @@ public class KmsService implements ResourceProvider {
                 }
                 String keyId = UUID.randomUUID().toString();
                 KmsKey key = new KmsKey();
+                key.setTrackingStartDate(key.getCreationDate());
                 key.setKeyId(keyId);
                 key.setArn(regionResolver.buildArn("kms", region, "key/" + keyId));
                 key.setDescription(def.description());
@@ -1694,12 +1716,20 @@ public class KmsService implements ResourceProvider {
     static final int MAX_CIPHERTEXT_BYTES = 6144;
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
+    /** Encrypts for another service, recording the use as {@link #encrypt(String, byte[], Map, String)} does. */
     public byte[] encrypt(String keyId, byte[] plaintext, String region) {
         return encrypt(keyId, plaintext, Map.of(), region);
     }
 
+    /**
+     * Encrypts for another service using the key on its caller's behalf (SSM's SecureString, Glue's connection
+     * password), recording the use as the key's last one, as KMS records each successful cryptographic operation,
+     * whoever calls it. The handler records the operations its own requests perform, a dry run none.
+     */
     public byte[] encrypt(String keyId, byte[] plaintext, Map<String, String> encryptionContext, String region) {
-        return encrypt(keyId, plaintext, encryptionContext, null, region).ciphertext();
+        EncryptResult result = encrypt(keyId, plaintext, encryptionContext, null, region);
+        recordUse("Encrypt", result.keyArn());
+        return result.ciphertext();
     }
 
     public EncryptResult encrypt(String keyId, byte[] plaintext, Map<String, String> encryptionContext,
@@ -1726,21 +1756,31 @@ public class KmsService implements ResourceProvider {
         return new EncryptResult(envelope, kmsKey.getArn(), algorithm.getAlgName());
     }
 
+    /** Decrypts for another service, recording the use as {@link #decrypt(byte[], Map, String)} does. */
     public byte[] decrypt(byte[] ciphertext, String region) {
         return decrypt(ciphertext, Map.of(), region);
     }
 
+    /**
+     * Decrypts for another service using the key on its caller's behalf (a Glue crawler's connection password),
+     * recording the use as the last one of the key the ciphertext was encrypted under, as
+     * {@link #encrypt(String, byte[], Map, String)} does.
+     */
     public byte[] decrypt(byte[] ciphertext, Map<String, String> encryptionContext, String region) {
         if (isEnvelopeV3(ciphertext)) {
             EnvelopeV3 envelope = parseEnvelopeV3(ciphertext);
             KmsKey key = resolveEnvelopeKey(envelope.keyId(), region);
-            return decryptEnvelopeV3(envelope, key, encryptionContext);
+            byte[] plaintext = decryptEnvelopeV3(envelope, key, encryptionContext);
+            recordUse("Decrypt", key.getArn());
+            return plaintext;
         }
         ParsedBlob parsed = parseBlob(ciphertext);
         if (!parsed.contextFingerprint.equals(contextFingerprint(encryptionContext))) {
             throw new AwsException("InvalidCiphertextException", null, 400);
         }
-        return decodePayload(parsed);
+        byte[] plaintext = decodePayload(parsed);
+        recordUse("Decrypt", decryptToKeyArn(ciphertext, region));
+        return plaintext;
     }
 
     public String decryptToKeyArn(byte[] ciphertext, String region) {
@@ -1860,6 +1900,12 @@ public class KmsService implements ResourceProvider {
                               String keyArn, String keyPairSpec) {}
 
     public record VerifyMacResult(String keyArn) {}
+
+    /** A signature, and the ARN of the key that made it. */
+    public record SignResult(byte[] signature, String keyArn) {}
+
+    /** The ARN of the key that verified a signature. */
+    public record VerifyResult(String keyArn) {}
 
     /**
      * A parsed v3 envelope. {@code aadHeader} is every byte of the blob up to and including the
@@ -2159,6 +2205,11 @@ public class KmsService implements ResourceProvider {
     }
 
     public byte[] sign(String keyId, byte[] message, String algorithm, KmsMessageType messageType, String region) {
+        return signAndResolveKey(keyId, message, algorithm, messageType, region).signature();
+    }
+
+    public SignResult signAndResolveKey(String keyId, byte[] message, String algorithm, KmsMessageType messageType,
+                                        String region) {
         KmsKeySpec.Algorithm signingAlgorithm = resolveSigningAlgorithm(algorithm);
         KmsKey kmsKey = resolveKey(keyId, region);
         validateKeyUsage(kmsKey, KmsKeyUsage.SIGN_VERIFY, "Sign");
@@ -2166,7 +2217,8 @@ public class KmsService implements ResourceProvider {
         validateAlgorithmForSpec(signingAlgorithm, kmsKey.getKeySpec());
         validateDigestLength(signingAlgorithm, messageType, message);
         try {
-            return keyTypes.of(kmsKey.getKeySpec()).sign(kmsKey, message, signingAlgorithm, messageType);
+            return new SignResult(keyTypes.of(kmsKey.getKeySpec()).sign(kmsKey, message, signingAlgorithm, messageType),
+                    kmsKey.getArn());
         } catch (AwsException e) {
             throw e;
         } catch (Exception e) {
@@ -2208,6 +2260,11 @@ public class KmsService implements ResourceProvider {
     }
 
     public void verify(String keyId, byte[] message, byte[] signature, String algorithm, KmsMessageType messageType, String region) {
+        verifyAndResolveKey(keyId, message, signature, algorithm, messageType, region);
+    }
+
+    public VerifyResult verifyAndResolveKey(String keyId, byte[] message, byte[] signature, String algorithm,
+                                            KmsMessageType messageType, String region) {
         KmsKeySpec.Algorithm signingAlgorithm = resolveSigningAlgorithm(algorithm);
         KmsKey kmsKey = resolveKey(keyId, region);
         validateKeyUsage(kmsKey, KmsKeyUsage.SIGN_VERIFY, "Verify");
@@ -2225,6 +2282,7 @@ public class KmsService implements ResourceProvider {
         if (!valid) {
             throw new AwsException("KMSInvalidSignatureException", null, 400);
         }
+        return new VerifyResult(kmsKey.getArn());
     }
 
     public byte[] generateMac(String keyId, byte[] message, String algorithm, String region) {
@@ -2279,13 +2337,21 @@ public class KmsService implements ResourceProvider {
     }
 
 
+    /** Generates a data key for another service, recording the use as the overload with a context does. */
     public Map<String, Object> generateDataKey(String keyId, String keySpec, Integer numberOfBytes, String region) {
         return generateDataKey(keyId, keySpec, numberOfBytes, Map.of(), region);
     }
 
+    /**
+     * Generates a data key for another service using the key on its caller's behalf (Cognito's custom sender codes),
+     * recording the use as {@link #encrypt(String, byte[], Map, String)} does.
+     */
     public Map<String, Object> generateDataKey(String keyId, String keySpec, Integer numberOfBytes,
                                                Map<String, String> encryptionContext, String region) {
-        return generateDataKey(keyId, keySpec, numberOfBytes, encryptionContext, region, "GenerateDataKey");
+        Map<String, Object> dataKey = generateDataKey(keyId, keySpec, numberOfBytes, encryptionContext, region,
+                "GenerateDataKey");
+        recordUse("GenerateDataKey", (String) dataKey.get("KeyId"));
+        return dataKey;
     }
 
     Map<String, Object> generateDataKeyWithoutPlaintext(String keyId, String keySpec, Integer numberOfBytes,
@@ -2296,9 +2362,11 @@ public class KmsService implements ResourceProvider {
         return dataKey;
     }
 
-    private Map<String, Object> generateDataKey(String keyId, String keySpec, Integer numberOfBytes,
-                                                Map<String, String> encryptionContext, String region,
-                                                String operation) {
+    /**
+     * A data key for the handler's {@code operation}, whose use the handler records unless the request is a dry run.
+     */
+    Map<String, Object> generateDataKey(String keyId, String keySpec, Integer numberOfBytes,
+                                        Map<String, String> encryptionContext, String region, String operation) {
         KmsKey key = resolveKey(keyId, region);
         if ((keySpec == null) == (numberOfBytes == null)) {
             throw new AwsException("ValidationException", "Please specify either number of bytes or key spec.", 400);
@@ -2468,6 +2536,80 @@ public class KmsService implements ResourceProvider {
      */
     public boolean isEnabledKey(String keyArn) {
         return keyAt(keyArn).map(key -> "Enabled".equals(key.getKeyState())).orElse(false);
+    }
+
+    /**
+     * Records a successful use of the key {@code keyArn} by {@code operation} as its last one, at the present time,
+     * where the request condition key table gives the operation's use as one the key's record holds
+     * ({@link ElapsedConditionKeys#recordedResources}), in the account and Region of the ARN. The use is a value of its
+     * own, apart from the key, which the next use replaces whole: a policy check reading it
+     * meanwhile reads the last use before or after this one, never this one's operation with another one's date, and
+     * a later use already recorded is kept.
+     */
+    public void recordUse(String operation, String keyArn) {
+        if (keyArn == null || ElapsedConditionKeys.recordedResources("kms:" + operation).isEmpty()) {
+            return;
+        }
+        Optional<KmsKey> key = keyAt(keyArn);
+        if (key.isEmpty()) {
+            LOG.warnv("No KMS key {0} to record its use by {1} on", keyArn, operation);
+            return;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+        String storageKey = arn.region() + "::" + key.get().getKeyId();
+        synchronized (backingKeyMaterialLocks.lockFor(key.get().getKeyId())) {
+            long now = Instant.now().toEpochMilli();
+            if (ofAccount(usageStore, arn.accountId(), storageKey).map(KmsKeyLastUse::getDate).orElse(0L) <= now) {
+                AccountAwareStorageBackend.putInAccount(usageStore, arn.accountId(), storageKey,
+                        new KmsKeyLastUse(operation, now));
+            }
+        }
+    }
+
+    /**
+     * The record GetKeyLastUsage gives the key {@code keyArn} names, read in the account and Region of the ARN, by
+     * member as botocore names it, its dates as ISO-8601 instants: its creation date, the date tracking started, which
+     * botocore gives as that date "or the date the KMS key was created, whichever is later", and its last use, where it
+     * was used since. Empty when that account holds no such key, or for an alias.
+     */
+    public Map<String, String> keyRecord(String keyArn) {
+        Optional<KmsKey> found = keyAt(keyArn);
+        if (found.isEmpty()) {
+            return Map.of();
+        }
+        KmsKey key = found.get();
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+        Map<String, String> record = new LinkedHashMap<>();
+        record.put("KeyCreationDate", Instant.ofEpochSecond(key.getCreationDate()).toString());
+        record.put("TrackingStartDate",
+                Instant.ofEpochSecond(Math.max(trackingStart(key, arn), key.getCreationDate())).toString());
+        ofAccount(usageStore, arn.accountId(), arn.region() + "::" + key.getKeyId()).ifPresent(used -> {
+            record.put("KeyLastUsage.Operation", used.getOperation());
+            record.put("KeyLastUsage.Timestamp", Instant.ofEpochMilli(used.getDate()).toString());
+        });
+        return record;
+    }
+
+    /**
+     * When KMS began recording the use of {@code key}, in epoch seconds: its creation for a key made since, and for a
+     * key stored before, the first time its record is read, which is stored with the key so that it holds across
+     * restarts.
+     */
+    private long trackingStart(KmsKey key, AwsArnUtils.Arn arn) {
+        if (key.getTrackingStartDate() > 0) {
+            return key.getTrackingStartDate();
+        }
+        String storageKey = arn.region() + "::" + key.getKeyId();
+        synchronized (backingKeyMaterialLocks.lockFor(key.getKeyId())) {
+            KmsKey current = ofAccount(keyStore, arn.accountId(), storageKey).orElse(key);
+            if (current.getTrackingStartDate() > 0) {
+                return current.getTrackingStartDate();
+            }
+            KmsKey stamped = new KmsKey(current);
+            stamped.setTrackingStartDate(Instant.now().getEpochSecond());
+            AccountAwareStorageBackend.putInRecordAccount(keyStore, arn.accountId(), storageKey, stamped);
+            return stamped.getTrackingStartDate();
+        }
     }
 
     /** The key a key ARN names, read in the account and Region of the ARN, whoever is calling. */

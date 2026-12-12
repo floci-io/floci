@@ -90,6 +90,20 @@ SECTIONS = (
     + section("kms:ScheduleKeyDeletionPendingWindowInDays", ["ScheduleKeyDeletion"],
               "<p>You can use this condition key to limit the values that principals can specify in the "
               "<code>PendingWindowInDays</code> parameter of a <code>ScheduleKeyDeletion</code> request.</p>")
+    + section("kms:TrailingDaysWithoutKeyUsage", ["DisableKey", "ScheduleKeyDeletion"],
+              "<p>The <code>kms:TrailingDaysWithoutKeyUsage</code> condition key represents the number of trailing "
+              "days without cryptographic operations on a KMS key, calculated from the last successful cryptographic "
+              "operation, or from the KMS key's creation date or <code>TrackingStartDate</code> if the key has never "
+              "been used.</p><p>You can use this condition key in key policies and IAM policies to control access to "
+              "the <code>ScheduleKeyDeletion</code> and <code>DisableKey</code> operations.</p><p>The trailing days "
+              "value is always rounded down. For example, if a key was last used 89.9 days ago, the value is 89.</p>"
+              "<p>The <code>kms:TrailingDaysWithoutKeyUsage</code> is calculated as follows:</p><ul><li><p>For keys "
+              "created on or after the <code>TrackingStartDate</code> that have not been used since tracking "
+              "started:</p><p>Formula: Present Date - <code>KeyCreationDate</code></p></li><li><p>For keys created "
+              "before the <code>TrackingStartDate</code> that have not been used since tracking started:</p><p>"
+              "Formula: Present Date - <code>TrackingStartDate</code></p></li><li><p>For keys that have been used "
+              "since tracking started, irrespective of when the key was created:</p><p>Formula: Present Date - "
+              "<code>Timestamp</code> of <code>KeyLastUsage</code></p></li></ul>")
     # A key whose section names no parameter is not read from the guide.
     + section("kms:MultiRegionKeyType", ["CreateKey", "KMS key resource operations"],
               "<p>The <code>kms:MultiRegionKeyType</code> condition key controls access based on the "
@@ -103,8 +117,25 @@ def guide(sections: str = SECTIONS) -> str:
     return f"<h1>AWS KMS condition keys</h1><p>Intro.</p>{sections}<h2>Related</h2>"
 
 
-def pages(rows: str = ROWS, sections: str = SECTIONS):
-    return {f.PAGE: page(rows), f.GUIDE: guide(sections)}.__getitem__
+def listed(operations: list[str]) -> str:
+    items = "".join(f'<li class="listitem">\n<p><code class="code">{name}</code></p>\n</li>' for name in operations)
+    return f'<div class="itemizedlist"><ul class="itemizedlist">{items}</ul></div>'
+
+
+# The page on a key's last usage, as the guide marks it up.
+USAGE = ('<h2 id="last-usage">Last usage</h2><p>Intro.</p><h3 id="tracked-crypto-operations">Tracked cryptographic '
+         "operations</h3><p>Only the following successful cryptographic operations are tracked and recorded for "
+         "reporting the last usage information. Non-cryptographic operations are excluded.</p>"
+         + listed(["Decrypt", "Encrypt", "ReEncrypt", "Sign"])
+         + '<h3 id="last-usage-considerations">Other considerations</h3><ul class="itemizedlist"><li class="listitem">'
+           "<p><b>Multi-Region KMS keys</b> \u2014 Each key in a multi-Region key set maintains its own last usage "
+           'information.</p></li><li class="listitem"><p><b>ReEncrypt operations</b> \u2014 The <code class="code">'
+           "ReEncrypt</code> operation uses two keys: a source key for decryption and a destination key for "
+           "encryption. Last usage information is recorded for both keys independently.</p></li></ul>")
+
+
+def pages(rows: str = ROWS, sections: str = SECTIONS, usage: str = USAGE):
+    return {f.PAGE: page(rows), f.GUIDE: guide(sections), f.USAGE: usage}.__getitem__
 
 
 def test_each_key_the_rows_give_the_caller_s_account_or_the_key_of_each_pair_is_read():
@@ -166,6 +197,40 @@ def test_a_key_of_whether_two_resources_are_the_same_one_is_read_as_such():
                     "request specifies a destination KMS key that is the same one used for the original encryption."}
 
 
+def test_a_key_of_the_time_since_a_recorded_date_is_read_from_each_formula():
+    entry = {entry["key"]: entry for entry in f.build(pages())["keys"]}["kms:TrailingDaysWithoutKeyUsage"]
+    # The member each formula takes its date from, a field of a record as the record's member, and its case.
+    assert [{name: value for name, value in case.items() if name != "sentence"} for case in entry["since"]] == [
+        {"member": "KeyCreationDate", "used": False, "created": "on or after", "than": "TrackingStartDate"},
+        {"member": "TrackingStartDate", "used": False, "created": "before", "than": "TrackingStartDate"},
+        {"member": "KeyLastUsage.Timestamp", "used": True}]
+    assert (entry["unit"], entry["rounding"], entry["operations"]) == (
+        "day", "down", ["DisableKey", "ScheduleKeyDeletion"])
+    assert entry["since"][2]["sentence"].endswith("Formula: Present Date - Timestamp of KeyLastUsage")
+    assert entry["roundingSentence"] == "The trailing days value is always rounded down."
+    assert "member" not in entry
+    # The operations the record holds the use of, as the usage page lists them, and the one it says records its use for
+    # both of the two keys it uses.
+    assert entry["tracked"]["operations"] == ["Decrypt", "Encrypt", "ReEncrypt", "Sign"]
+    assert entry["tracked"]["sentence"].startswith("Only the following successful cryptographic operations are tracked")
+    assert list(entry["tracked"]["twoKeys"]) == ["ReEncrypt"]
+    assert entry["tracked"]["twoKeys"]["ReEncrypt"].endswith("Last usage information is recorded for both keys "
+                                                             "independently.")
+
+
+def test_a_usage_page_whose_layout_or_wording_changed_is_refused():
+    for changed in (USAGE.replace("Only the following", "The following"),
+                    USAGE.replace('<code class="code">Sign</code>', "Sign"),
+                    USAGE.replace('id="tracked-crypto-operations"', 'id="tracked"')):
+        with pytest.raises(ValueError, match="lists no operations whose use it tracks"):
+            f.build(pages(usage=changed))
+    for changed in (USAGE.replace("recorded for both keys", "recorded for the source key"),
+                    USAGE.replace("operation uses two keys", "operation uses keys"),
+                    USAGE.replace(listed(["Decrypt", "Encrypt", "ReEncrypt", "Sign"]), listed(["Decrypt"]))):
+        with pytest.raises(ValueError, match="records its use for both"):
+            f.build(pages(usage=changed))
+
+
 def test_a_page_whose_layout_or_wording_changed_is_refused():
     with pytest.raises(ValueError, match="no section of condition keys"):
         f.build({f.PAGE: ROWS, f.GUIDE: guide()}.__getitem__)
@@ -188,9 +253,18 @@ def test_a_page_whose_layout_or_wording_changed_is_refused():
     with pytest.raises(ValueError, match="a default for Name"):
         f.build(pages(sections=SECTIONS.replace("doesn't include the <code>PolicyName</code>",
                                                 "doesn't include the <code>Name</code>")))
+    for wording in ("always rounded down", "to control access to the", "created before the", "that have been used"):
+        with pytest.raises(ValueError, match="no one rounding"):
+            f.build(pages(sections=SECTIONS.replace(wording, "reworded")))
+    # A formula given a term after its member is refused, not read as the formula it was.
+    for member, changed in (("<code>KeyCreationDate</code></p>", "<code>KeyCreationDate</code> + 1</p>"),
+                            ("<code>KeyLastUsage</code></p>", "<code>KeyLastUsage</code> of <code>Grant</code></p>"),
+                            ("<code>TrackingStartDate</code></p>", "<code>TrackingStartDate</code> minus one</p>")):
+        with pytest.raises(ValueError, match="no one rounding"):
+            f.build(pages(sections=SECTIONS.replace(member, changed)))
     for kind, wording in (("prefix", "must be a matching"), ("names", "can be one of two types"),
                           ("default", "the value of the condition key is"), ("always", "These operations use only"),
-                          ("same", "that is the same one used for")):
+                          ("same", "that is the same one used for"), ("since", "represents the number of trailing")):
         with pytest.raises(ValueError, match=f"gives no key a {kind}"):
             changed = SECTIONS.replace(wording, "reworded")
             if kind == "default":
@@ -200,6 +274,7 @@ def test_a_page_whose_layout_or_wording_changed_is_refused():
 
 def test_the_file_is_stale_when_a_page_says_something_else():
     vendored = f.build(pages())
-    assert not f.stale(vendored, page(), guide())
-    assert f.stale(vendored, page(ROWS.replace("KeySpec property", "KeySpec value")), guide())
-    assert f.stale(vendored, page(), guide(SECTIONS.replace("PendingWindowInDays", "PendingWindow")))
+    assert not f.stale(vendored, page(), guide(), USAGE)
+    assert f.stale(vendored, page(ROWS.replace("KeySpec property", "KeySpec value")), guide(), USAGE)
+    assert f.stale(vendored, page(), guide(SECTIONS.replace("PendingWindowInDays", "PendingWindow")), USAGE)
+    assert f.stale(vendored, page(), guide(), USAGE.replace(">Sign<", ">Verify<"))
