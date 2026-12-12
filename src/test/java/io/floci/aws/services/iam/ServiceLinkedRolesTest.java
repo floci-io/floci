@@ -6,8 +6,10 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -141,24 +143,42 @@ class ServiceLinkedRolesTest {
     }
 
     /**
-     * A recorded permissions policy names a role the table mints and a policy the catalog serves as
-     * a service-linked role policy. A name that misses the catalog would leave the role without its
-     * policy, and one outside {@code /aws-service-role/} is not a service-linked role policy at all.
+     * The one recorded policy the vendored catalog does not carry, so its role starts with no policy
+     * here. A policy joining this list is a catalog gap to fix there, not a pairing to drop.
+     */
+    private static final Set<String> RECORDED_POLICIES_MISSING_FROM_THE_CATALOG = Set.of("AmazonLexBotPolicy");
+
+    /**
+     * A recorded policy is one the catalog serves as a service-linked role policy: under
+     * {@code /aws-service-role/} and not attachable by hand. One it does not serve leaves the role
+     * without its policy, since {@code CreateServiceLinkedRole} attaches only what the catalog holds.
      */
     @Test
-    void everyPermissionsPolicyIsAServiceLinkedRolePolicyInTheCatalog() {
+    void everyRecordedPolicyIsAServiceLinkedRolePolicyInTheCatalog() {
         List<String> wrong = new ArrayList<>();
-        for (Map.Entry<String, String> mapping : ServiceLinkedRoles.permissionsPolicies().entrySet()) {
-            if (ServiceLinkedRoles.find(mapping.getKey()).isEmpty()) {
-                wrong.add(mapping.getKey() + " has no row in the table");
+        int recorded = 0;
+        for (ServiceLinkedRoles.Entry entry : ServiceLinkedRoles.all().values()) {
+            if (entry.policyName() == null) {
+                continue;
             }
+            recorded++;
             boolean served = AwsManagedPolicies.POLICIES.stream()
-                    .anyMatch(policy -> policy.name().equals(mapping.getValue())
+                    .anyMatch(policy -> policy.name().equals(entry.policyName())
                             && policy.path().equals(ServiceLinkedRoles.PATH) && !policy.attachable());
-            if (!served) {
-                wrong.add(mapping.getValue() + " is not an unattachable /aws-service-role/ policy in the catalog");
+            if (served == RECORDED_POLICIES_MISSING_FROM_THE_CATALOG.contains(entry.policyName())) {
+                wrong.add(entry.principal() + " -> " + entry.policyName());
             }
         }
-        assertTrue(wrong.isEmpty(), String.join("; ", wrong));
+        assertTrue(recorded > 50, "the table should carry the recorded policies, got " + recorded);
+        assertTrue(wrong.isEmpty(), "served when listed as missing, or missing when not listed: " + wrong);
+    }
+
+    @Test
+    void onlyARecordingNamesAPolicy() {
+        for (ServiceLinkedRoles.Entry entry : ServiceLinkedRoles.all().values()) {
+            if (!"recording".equals(entry.source())) {
+                assertNull(entry.policyName(), entry.principal());
+            }
+        }
     }
 }

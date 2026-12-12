@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Generate and check the service-linked role table in src/main/resources/iam.
 
-CreateServiceLinkedRole has to know two things per service principal that cannot be
-derived from the principal: the role name AWS mints, and whether the service takes a
-CustomSuffix. Capitalising the principal gets the name wrong for most of the services
+CreateServiceLinkedRole has to know three things per service principal that cannot be
+derived from the principal: the role name AWS mints, whether the service takes a
+CustomSuffix, and the managed policy the new role starts with. Capitalising the principal gets the name wrong for most of the services
 covered here, and the API Reference says only that "some services do not support the
 CustomSuffix parameter" without listing them. The counts live in the generated table's
 own header, where this script keeps them right; quoting them here only creates a second
@@ -13,8 +13,9 @@ Two sources, in order of authority:
 
   recording         An AWS-validated LocalStack snapshot. These are recorded create
                     responses, so the role name is what AWS actually returned, and the
-                    test parameterisation says whether the suffix was accepted. Highest
-                    authority, and the only source for the suffix column.
+                    test parameterisation says whether the suffix was accepted, and the
+                    recorded ListAttachedRolePolicies names the role's policy. Highest
+                    authority, and the only source for the suffix and policy columns.
   policy-documents  src/main/resources/iam/managed-policy-documents.json, which is
                     vendored AWS data. Role ARNs there carry the principal and the role
                     name together. Names only: a policy document says nothing about
@@ -66,6 +67,9 @@ ROLE_ARN_RE = re.compile(
 SUFFIX_ALLOWED = "allowed"
 SUFFIX_REFUSED = "refused"
 SUFFIX_UNKNOWN = "unknown"
+
+# The policy column on a row with no recorded policy: every row that is not a recording.
+NO_POLICY = "-"
 
 # Where both sources name a service and disagree, the recording wins: it is an actual
 # create response, where a policy document may reference a related or superseded role.
@@ -157,6 +161,28 @@ def rows_from_snapshot(path: Path) -> dict[str, tuple[str | None, str]]:
     }
 
 
+def policies_from_snapshot(path: Path) -> dict[str, str]:
+    """Principal to the managed policy the recorded ListAttachedRolePolicies found on its new role."""
+    snapshot = json.loads(path.read_text())
+    policies: dict[str, str] = {}
+    for key, value in snapshot.items():
+        principal = re.search(r"\[([a-z0-9.\-]+\.amazonaws\.com)\]", key)
+        if not principal:
+            continue
+        for body in (value.get("recorded-content") or {}).values():
+            if not isinstance(body, dict) or not isinstance(body.get("AttachedPolicies"), list):
+                continue
+            names = sorted({policy["PolicyName"] for policy in body["AttachedPolicies"]})
+            if len(names) == 1:
+                policies.setdefault(principal.group(1), names[0])
+            elif names:
+                raise ValueError(
+                    f"{principal.group(1)}: the recording attaches {', '.join(names)}, and the "
+                    f"table holds one policy per role"
+                )
+    return policies
+
+
 def derived_name(principal: str) -> str:
     """What CreateServiceLinkedRole falls back to when the table does not cover a service."""
     core = principal
@@ -169,18 +195,20 @@ def derived_name(principal: str) -> str:
 
 
 class Row:
-    """One service: its principal, the role name AWS mints, suffix support, and provenance."""
+    """One service: its principal, the role name AWS mints, suffix support, provenance and policy."""
 
-    __slots__ = ("principal", "role", "suffix", "source")
+    __slots__ = ("principal", "role", "suffix", "source", "policy")
 
-    def __init__(self, principal: str, role: str, suffix: str, source: str) -> None:
+    def __init__(self, principal: str, role: str, suffix: str, source: str,
+                 policy: str = NO_POLICY) -> None:
         self.principal = principal
         self.role = role
         self.suffix = suffix
         self.source = source
+        self.policy = policy
 
     def as_tsv(self) -> str:
-        return "\t".join((self.principal, self.role, self.suffix, self.source))
+        return "\t".join((self.principal, self.role, self.suffix, self.source, self.policy))
 
 
 def build(policy_documents: Path, snapshot: Path | None,
@@ -200,6 +228,7 @@ def build(policy_documents: Path, snapshot: Path | None,
     notes: list[str] = []
     vendored = names_from_policy_documents(policy_documents)
     recorded = rows_from_snapshot(snapshot) if snapshot else {}
+    recorded_policies = policies_from_snapshot(snapshot) if snapshot else {}
 
     rows: list[Row] = []
     for principal in sorted(set(vendored) | set(recorded) | set(documented)):
@@ -217,7 +246,8 @@ def build(policy_documents: Path, snapshot: Path | None,
                 )
 
         if recorded_name:
-            rows.append(Row(principal, recorded_name, suffix, "recording"))
+            rows.append(Row(principal, recorded_name, suffix, "recording",
+                            recorded_policies.get(principal, NO_POLICY)))
         elif vendored_name:
             rows.append(Row(principal, vendored_name, suffix, "policy-documents"))
         else:
@@ -267,10 +297,10 @@ def build(policy_documents: Path, snapshot: Path | None,
 
 
 HEADER = """\
-# Service-linked roles: the role name AWS mints for a principal, and whether the service
-# takes a CustomSuffix.
+# Service-linked roles: the role name AWS mints for a principal, whether the service
+# takes a CustomSuffix, and the AWS managed policy the new role starts with.
 #
-# Columns: principal, role name, suffix support, source.
+# Columns: principal, role name, suffix support, source, policy.
 #
 # Generated by tools/slr/service_linked_roles.py. Do not hand-edit: run
 # `make slr-table` to regenerate, or `make slr-check` to see what drifted.
@@ -281,9 +311,12 @@ HEADER = """\
 #
 # Suffix support is only ever known from a recorded create: `unknown` means no recording
 # covers it, and CreateServiceLinkedRole keeps taking a suffix there rather than refusing
-# on an inference. Source is the authority the row rests on, weakest last:
+# on an inference. The policy is what the recorded ListAttachedRolePolicies returned for
+# the new role, so it too comes from recordings only: `-` means none was recorded, and the
+# role then starts with no attached policy. Source is the authority the row rests on, weakest last:
 #
 #   recording         an AWS-validated create response, and the only source for suffix
+#                     and policy
 #   policy-documents  a role ARN in vendored AWS managed policy documents, name only
 #   docs              AWS's own service-linked role page for that service, cited in
 #                     DOCUMENTED in the generator so the claim can be rechecked
@@ -355,8 +388,8 @@ def parse_table(path: Path) -> list[Row]:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        principal, role, suffix, source = stripped.split("\t")
-        rows.append(Row(principal, role, suffix, source))
+        principal, role, suffix, source, policy = stripped.split("\t")
+        rows.append(Row(principal, role, suffix, source, policy))
     return rows
 
 
@@ -390,6 +423,11 @@ def check(table: Path, policy_documents: Path,
             problems.append(
                 f"{row.principal}: suffix support is {row.suffix} on a {row.source} row, but only "
                 f"a recording can establish it."
+            )
+        if row.source != "recording" and row.policy != NO_POLICY:
+            problems.append(
+                f"{row.principal}: policy {row.policy} on a {row.source} row, but only a recording "
+                f"can establish it."
             )
 
     if sorted(seen) != [row.principal for row in rows]:

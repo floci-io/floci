@@ -5244,11 +5244,11 @@ Five deviations to be aware of:
   64-character `RoleName` limit, which is `InvalidInput` for the length rather than for the suffix.
   Creating the same service-linked role twice is `InvalidInput` naming the role, "Service role name
   `<name>` has been taken in this account, please try a different suffix."
-- **Only some services get their permissions policy.** The service each policy belongs to is not in
-  the managed policy catalog, so `ServiceLinkedRoles` lists the pairings the services' user guides
-  give: Amazon EC2 Auto Scaling, Application Auto Scaling for DynamoDB tables, Amazon ECS, Amazon EKS
-  and its node groups, Elastic Load Balancing, Amazon OpenSearch Service, AWS RAM and Amazon RDS. The
-  role of any other service starts with no attached policy.
+- **Only services with a recorded create get their policy.** Nothing in the managed policy catalog
+  says which service a service-role policy belongs to, so the policy comes from the same
+  AWS-validated recording as the role name: the `ListAttachedRolePolicies` it captured after each
+  create, kept as the last column of `service-linked-roles.tsv`. A service with no recording, and
+  Amazon Lex, whose `AmazonLexBotPolicy` the vendored catalog lacks, starts with no attached policy.
 - **Deletion is synchronous.** `DeleteServiceLinkedRole` completes before it returns, so the
   task id it hands back is already finished and `GetServiceLinkedRoleDeletionStatus` always
   reports `SUCCEEDED`. The `IN_PROGRESS`, `NOT_STARTED` and `FAILED` states never occur, and no

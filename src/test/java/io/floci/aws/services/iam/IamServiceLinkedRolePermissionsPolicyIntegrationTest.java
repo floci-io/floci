@@ -31,9 +31,8 @@ class IamServiceLinkedRolePermissionsPolicyIntegrationTest {
             "111122220001, ecs.amazonaws.com, AWSServiceRoleForECS, AmazonECSServiceRolePolicy",
             "111122220002, opensearchservice.amazonaws.com, AWSServiceRoleForAmazonOpenSearchService,"
                     + " AmazonOpenSearchServiceRolePolicy",
-            "111122220003, dynamodb.application-autoscaling.amazonaws.com,"
-                    + " AWSServiceRoleForApplicationAutoScaling_DynamoDBTable,"
-                    + " AWSApplicationAutoscalingDynamoDBTablePolicy",
+            "111122220003, acm.amazonaws.com, AWSServiceRoleForCertificateManager,"
+                    + " CertificateManagerServiceRolePolicy",
     })
     void theLinkedServicesPolicyIsAttachedToTheRole(String account, String service, String roleName,
                                                      String policyName) {
@@ -79,7 +78,7 @@ class IamServiceLinkedRolePermissionsPolicyIntegrationTest {
     }
 
     @Test
-    void aServiceMissingFromTheMappingHasNoAttachedPolicy() {
+    void aServiceNoRecordingCoversHasNoAttachedPolicy() {
         try (IamClient iam = iam("111122220005")) {
             iam.createServiceLinkedRole(r -> r.awsServiceName("nopolicyprobe.amazonaws.com"));
 

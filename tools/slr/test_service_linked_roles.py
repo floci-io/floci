@@ -42,6 +42,15 @@ def with_suffix(service: str, role: str) -> tuple[str, dict]:
     return key, {"recorded-content": {"describe-response": {"Role": {"RoleName": role}}}}
 
 
+def attached(service: str, *policies: str) -> tuple[str, dict]:
+    key = f"tests/aws/services/iam/test_iam.py::T::test_service_role_lifecycle[{service}]"
+    return key, {"recorded-content": {
+        "describe-response": {"Role": {"RoleName": "AWSServiceRoleFor" + service.split(".")[0].title()}},
+        "attached-role-policies": {"AttachedPolicies": [
+            {"PolicyName": name, "PolicyArn": f"arn:<partition>:iam::aws:policy/aws-service-role/{name}"}
+            for name in policies]}}}
+
+
 def suffix_refused(service: str) -> tuple[str, dict]:
     key = (f"tests/aws/services/iam/test_iam.py::T::"
            f"test_service_role_lifecycle_custom_suffix_not_allowed[{service}]")
@@ -89,6 +98,30 @@ class TestSnapshotExtraction:
         assert slr.rows_from_snapshot(path)["acm.amazonaws.com"][1] == slr.SUFFIX_UNKNOWN
 
 
+class TestPolicyExtraction:
+    def test_the_recorded_policy_is_read_per_principal(self, tmp_path):
+        path = snapshot(tmp_path, dict([attached("ecs.amazonaws.com", "AmazonECSServiceRolePolicy")]))
+        assert slr.policies_from_snapshot(path) == {"ecs.amazonaws.com": "AmazonECSServiceRolePolicy"}
+
+    def test_a_recording_with_no_attached_policy_records_none(self, tmp_path):
+        path = snapshot(tmp_path, dict([attached("ecs.amazonaws.com")]))
+        assert slr.policies_from_snapshot(path) == {}
+
+    def test_two_attached_policies_are_refused_rather_than_one_picked(self, tmp_path):
+        path = snapshot(tmp_path, dict([attached("ecs.amazonaws.com", "One", "Two")]))
+        with pytest.raises(ValueError, match="one policy per role"):
+            slr.policies_from_snapshot(path)
+
+    def test_a_recording_row_carries_its_policy_and_other_rows_none(self, tmp_path):
+        documents = policy_documents(
+            tmp_path, "arn:aws:iam::*:role/aws-service-role/aaa.amazonaws.com/AWSServiceRoleForAaa")
+        snap = snapshot(tmp_path, dict([attached("ecs.amazonaws.com", "AmazonECSServiceRolePolicy")]))
+        rows, problems, _notes = slr.build(documents, snap, conflicts={}, documented={})
+        assert problems == []
+        assert [(r.principal, r.policy) for r in rows] == [
+            ("aaa.amazonaws.com", slr.NO_POLICY), ("ecs.amazonaws.com", "AmazonECSServiceRolePolicy")]
+
+
 class TestBuild:
     def test_a_recording_outranks_a_policy_document(self, tmp_path):
         documents = policy_documents(tmp_path, "arn:aws:iam::*:role/aws-service-role/"
@@ -131,7 +164,8 @@ def table(tmp_path: Path, *rows: str, recordings: str = "none") -> Path:
     return write(tmp_path, "table.tsv", header + "".join(row + "\n" for row in rows))
 
 
-ROW = "{}\t{}\t{}\t{}".format
+def ROW(principal: str, role: str, suffix: str, source: str, policy: str = slr.NO_POLICY) -> str:
+    return "\t".join((principal, role, suffix, source, policy))
 
 
 class TestCheck:
@@ -207,6 +241,15 @@ class TestCheck:
         assert any("is not a suffix state" in problem for problem in problems)
         assert any("is not a source" in problem for problem in problems)
 
+    def test_a_policy_claimed_without_a_recording_is_caught(self, tmp_path):
+        _, documents = self.clean(tmp_path)
+        tsv = table(tmp_path,
+                    ROW("aaa.amazonaws.com", "AWSServiceRoleForAaa", "unknown", "policy-documents",
+                        "SomePolicy"),
+                    ROW("bbb.amazonaws.com", "AWSServiceRoleForBbb", "unknown", "policy-documents"))
+        problems = slr.check(tsv, documents, documented={})
+        assert any("policy SomePolicy" in problem for problem in problems)
+
     def test_a_missing_table_says_how_to_make_one(self, tmp_path):
         _, documents = self.clean(tmp_path)
         problems = slr.check(tmp_path / "absent.tsv", documents, documented={})
@@ -225,8 +268,8 @@ class TestRoundTrip:
 
         rendered = write(tmp_path, "rendered.tsv", slr.render(rows))
         read_back = slr.parse_table(rendered)
-        assert [(r.principal, r.role, r.suffix, r.source) for r in read_back] == [
-            (r.principal, r.role, r.suffix, r.source) for r in rows]
+        assert [(r.principal, r.role, r.suffix, r.source, r.policy) for r in read_back] == [
+            (r.principal, r.role, r.suffix, r.source, r.policy) for r in rows]
 
     def test_the_header_counts_what_it_wrote(self, tmp_path):
         """The header states totals, and a header that counts wrong is how a table starts lying."""
