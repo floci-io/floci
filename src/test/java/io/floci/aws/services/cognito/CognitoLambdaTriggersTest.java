@@ -813,6 +813,35 @@ class CognitoLambdaTriggersTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"email", "phone_number"})
+    void federatedPreSignUpCannotVerifyMissingContact(String contact) {
+        assertFederatedAutoVerificationRejects(contact, Map.of());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"email", "phone_number"})
+    void federatedPreSignUpCannotVerifyMalformedContact(String contact) {
+        assertFederatedAutoVerificationRejects(contact, Map.of(contact, "not-a-contact"));
+    }
+
+    private void assertFederatedAutoVerificationRejects(String contact, Map<String, String> attributes) {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        IdentityProvider provider = new IdentityProvider();
+        provider.setUserPoolId(pool.getId());
+        provider.setProviderName("ExampleOidc");
+        provider.setProviderType("OIDC");
+        String flag = "email".equals(contact) ? "autoVerifyEmail" : "autoVerifyPhone";
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(ok(Map.of(flag, true)));
+
+        AwsException failure = assertThrows(AwsException.class, () -> service.provisionFederatedUser(
+                pool.getId(), provider, "provider-subject", "https://issuer.example.test", attributes));
+        assertEquals(400, failure.getHttpStatus());
+        assertTrue(service.listUsers(pool.getId(), null).isEmpty());
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"Google", "SAML"})
     void deletedCallbackLinkDoesNotOverwriteGeneratedUsernameOwner(String providerType) {
         UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));

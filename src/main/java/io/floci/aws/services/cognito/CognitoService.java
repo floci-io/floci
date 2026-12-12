@@ -3203,9 +3203,17 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                     CognitoAuthFlowHandler.PreSignUpResponse response = authFlowHandler.firePreSignUp(
                             pool, client, newUser, Map.of(), Map.of(), "PreSignUp_ExternalProvider");
                     if (response.autoVerifyEmail()) {
+                        if (blankToNull(mappedAttributes.get("email")) == null) {
+                            throw new AwsException("InvalidParameterException", "Email is required for auto-verification", 400);
+                        }
+                        validateEmailAttribute(mappedAttributes, false);
                         newUser.getAttributes().put("email_verified", "true");
                     }
                     if (response.autoVerifyPhone()) {
+                        if (!SnsService.isPublishablePhoneNumber(mappedAttributes.get("phone_number"))) {
+                            throw new AwsException("InvalidParameterException",
+                                    "Valid phone_number is required for auto-verification", 400);
+                        }
                         newUser.getAttributes().put("phone_number_verified", "true");
                     }
                 }
