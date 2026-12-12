@@ -90,7 +90,11 @@ public class S3TablesService {
     }
 
     public synchronized Object getTableBucketEncryption(String tableBucketArn, String region) {
-        Object configuration = getTableBucket(tableBucketArn, region).getEncryptionConfiguration();
+        return bucketEncryption(getTableBucket(tableBucketArn, region));
+    }
+
+    private static Object bucketEncryption(TableBucket bucket) {
+        Object configuration = bucket.getEncryptionConfiguration();
         return configuration == null ? Map.of("sseAlgorithm", "AES256") : configuration;
     }
 
@@ -99,7 +103,7 @@ public class S3TablesService {
                                                   String region) {
         TableBucket bucket = getTableBucket(tableBucketArn, region);
         Object configuration = getTable(bucket, namespaceName, name).getEncryptionConfiguration();
-        return configuration == null ? getTableBucketEncryption(tableBucketArn, region) : configuration;
+        return configuration == null ? bucketEncryption(bucket) : configuration;
     }
 
     public synchronized List<TableBucket> listTableBuckets(String prefix, String region) {
