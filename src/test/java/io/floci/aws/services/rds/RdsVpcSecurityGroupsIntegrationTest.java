@@ -9,9 +9,11 @@ import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.rds.model.DbInstanceNotFoundException;
 
 import java.util.List;
+import java.util.Map;
 
 import static io.floci.aws.testing.AwsSdkErrors.assertAwsError;
 import static io.floci.aws.testing.Ec2Requests.defaultSecurityGroupId;
@@ -83,6 +85,97 @@ class RdsVpcSecurityGroupsIntegrationTest {
             rds.modifyDBInstance(request -> request.dbInstanceIdentifier(INSTANCE)
                     .dbSubnetGroupName("vpc-groups-elsewhere"));
             assertEquals(List.of(defaultSecurityGroupId(ec2, otherVpcId)), vpcSecurityGroupIds(rds, INSTANCE));
+        }
+    }
+
+    @Test
+    void multiAzMoveRefusesOneZoneWithoutApplyingOtherSettings() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1);
+             RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
+            String vpc = ec2.createVpc(request -> request.cidrBlock("10.43.0.0/16")).vpc().vpcId();
+            String a = subnet(ec2, vpc, "10.43.1.0/24", "us-east-1a");
+            String b = subnet(ec2, vpc, "10.43.2.0/24", "us-east-1b");
+            String both = "placement-two-zones";
+            String one = "placement-one-zone";
+            String id = "placement-multi-az";
+            try {
+                rds.createDBSubnetGroup(request -> request.dbSubnetGroupName(both)
+                        .dbSubnetGroupDescription(both).subnetIds(a, b));
+                rds.createDBSubnetGroup(request -> request.dbSubnetGroupName(one)
+                        .dbSubnetGroupDescription(one).subnetIds(a));
+                rds.createDBInstance(request -> request.dbInstanceIdentifier(id).engine("postgres")
+                        .dbInstanceClass("db.t3.micro").allocatedStorage(20).masterUsername("dbadmin")
+                        .masterUserPassword("password123").dbSubnetGroupName(both).multiAZ(true));
+                String standby = rds.describeDBInstances(request -> request.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst().secondaryAvailabilityZone();
+
+                assertAwsError("InvalidVPCNetworkStateFault", 400, () -> rds.modifyDBInstance(request -> request
+                        .dbInstanceIdentifier(id).dbSubnetGroupName(one).enableIAMDatabaseAuthentication(true)));
+
+                assertEquals(both, rds.describeDBInstances(request -> request.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst().dbSubnetGroup().dbSubnetGroupName());
+                assertEquals(false, rds.describeDBInstances(request -> request.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst().iamDatabaseAuthenticationEnabled());
+                assertEquals(standby, rds.describeDBInstances(request -> request.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst().secondaryAvailabilityZone());
+                rds.modifyDBInstance(request -> request.dbInstanceIdentifier(id).dbSubnetGroupName(both)
+                        .enableIAMDatabaseAuthentication(true));
+                assertEquals(true, rds.describeDBInstances(request -> request.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst().iamDatabaseAuthenticationEnabled());
+            } finally {
+                rds.deleteDBInstance(request -> request.dbInstanceIdentifier(id).skipFinalSnapshot(true));
+                rds.deleteDBSubnetGroup(request -> request.dbSubnetGroupName(one));
+                rds.deleteDBSubnetGroup(request -> request.dbSubnetGroupName(both));
+                ec2.deleteSubnet(request -> request.subnetId(b));
+                ec2.deleteSubnet(request -> request.subnetId(a));
+                ec2.deleteVpc(request -> request.vpcId(vpc));
+            }
+        }
+    }
+
+    @Test
+    void subnetGroupCannotRemoveAnOccupiedStandbyZone() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1);
+             RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
+            String vpc = ec2.createVpc(request -> request.cidrBlock("10.44.0.0/16")).vpc().vpcId();
+            String a = subnet(ec2, vpc, "10.44.1.0/24", "us-east-1a");
+            String b = subnet(ec2, vpc, "10.44.2.0/24", "us-east-1b");
+            String c = subnet(ec2, vpc, "10.44.3.0/24", "us-east-1c");
+            String name = "occupied-standby-group";
+            String id = "occupied-standby-db";
+            try {
+                rds.createDBSubnetGroup(request -> request.dbSubnetGroupName(name)
+                        .dbSubnetGroupDescription(name).subnetIds(a, b, c));
+                rds.createDBInstance(request -> request.dbInstanceIdentifier(id).engine("postgres")
+                        .dbInstanceClass("db.t3.micro").allocatedStorage(20).masterUsername("dbadmin")
+                        .masterUserPassword("password123").dbSubnetGroupName(name).multiAZ(true));
+                DBInstance before = rds.describeDBInstances(request -> request.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst();
+                String standby = before.secondaryAvailabilityZone();
+                Map<String, String> idsByZone = Map.of("us-east-1a", a, "us-east-1b", b, "us-east-1c", c);
+                List<String> withoutStandby = idsByZone.entrySet().stream()
+                        .filter(entry -> !entry.getKey().equals(standby)).map(Map.Entry::getValue).toList();
+                assertEquals(2, withoutStandby.size());
+
+                assertAwsError("SubnetAlreadyInUse", 400, () -> rds.modifyDBSubnetGroup(request -> request
+                        .dbSubnetGroupName(name).subnetIds(withoutStandby)));
+
+                assertEquals(3, rds.describeDBSubnetGroups(request -> request.dbSubnetGroupName(name))
+                        .dbSubnetGroups().getFirst().subnets().size());
+                assertEquals(standby, rds.describeDBInstances(request -> request.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst().secondaryAvailabilityZone());
+                rds.modifyDBSubnetGroup(request -> request.dbSubnetGroupName(name)
+                        .subnetIds(idsByZone.get(before.availabilityZone()), idsByZone.get(standby)));
+                assertEquals(2, rds.describeDBSubnetGroups(request -> request.dbSubnetGroupName(name))
+                        .dbSubnetGroups().getFirst().subnets().size());
+            } finally {
+                rds.deleteDBInstance(request -> request.dbInstanceIdentifier(id).skipFinalSnapshot(true));
+                rds.deleteDBSubnetGroup(request -> request.dbSubnetGroupName(name));
+                ec2.deleteSubnet(request -> request.subnetId(c));
+                ec2.deleteSubnet(request -> request.subnetId(b));
+                ec2.deleteSubnet(request -> request.subnetId(a));
+                ec2.deleteVpc(request -> request.vpcId(vpc));
+            }
         }
     }
 

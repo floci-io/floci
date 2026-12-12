@@ -4737,6 +4737,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // A new subnet group can move the instance to another VPC, so the groups are checked against that VPC.
         DbSubnetGroup newSubnetGroup = isBlank(dbSubnetGroupName)
                 ? null : getDbSubnetGroup(dbSubnetGroupName, effectiveRegion);
+        if (newSubnetGroup != null && instance.isMultiAz() && !isClusterMember(instance)) {
+            Collection<String> zones = newSubnetGroup.getSubnetAvailabilityZones().values();
+            if (!zones.contains(instance.getAvailabilityZone())
+                    || zones.stream().filter(Objects::nonNull).distinct().count() < 2) {
+                throw new AwsException("InvalidVPCNetworkStateFault",
+                        "DB subnet group " + dbSubnetGroupName
+                                + " must cover the primary and a secondary Availability Zone.", 400);
+            }
+        }
         String vpcIdAfter = newSubnetGroup != null ? newSubnetGroup.getVpcId() : instance.getVpcId();
         RdsSecurityGroups.requireInVpc(ec2Service, effectiveRegion, vpcSecurityGroupIds, vpcIdAfter);
         // The old VPC's groups cannot follow the instance to another one, so it gets the groups the request
@@ -9484,6 +9493,18 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                     "SubnetIds must contain at least one subnet.", 400);
         }
         DbSubnetGroup group = buildSubnetGroup(name, existing.getDescription(), subnetIds, effectiveRegion(region));
+        Collection<String> zones = group.getSubnetAvailabilityZones().values();
+        for (DbInstance instance : listDbInstances(null, region)) {
+            if (!name.equals(instance.getDbSubnetGroupName()) || isClusterMember(instance)) {
+                continue;
+            }
+            String standby = standbyAvailabilityZone(instance);
+            if (!zones.contains(instance.getAvailabilityZone())
+                    || (standby != null && !zones.contains(standby))) {
+                throw new AwsException("SubnetAlreadyInUse",
+                        "The DB subnet is already in use in the Availability Zone.", 400);
+            }
+        }
         group.setTags(existing.getTags());
         putSubnetGroupForScope(
                 currentAccountId(), effectiveRegion(region), name, group);
