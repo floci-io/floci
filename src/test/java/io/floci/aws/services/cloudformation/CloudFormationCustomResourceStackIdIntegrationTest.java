@@ -78,7 +78,7 @@ class CloudFormationCustomResourceStackIdIntegrationTest {
     }
 
     @Test
-    void customResourceInANestedStackGetsTheNestedStacksStackId() {
+    void customResourceInANestedStackGetsTheNestedStacksStackId() throws Exception {
         String suffix = Long.toString(System.nanoTime(), 36);
         String bucket = "cr-stack-id-templates-" + suffix;
         String childKey = "child-" + suffix + ".json";
@@ -102,17 +102,19 @@ class CloudFormationCustomResourceStackIdIntegrationTest {
                 """.formatted(bucket, childKey);
         String parentName = "cr-nested-stack-id-" + suffix;
         String parentStackId = createStack(parentName, parentTemplate);
-        XmlPath parent = awaitStackStatus(parentStackId, "CREATE_COMPLETE");
+        String childStackId;
+        try (AutoCloseable parentCleanup = () -> CfnStackWaits.deleteStackAndVerifyStatus(parentName, parentStackId, null)) {
+            XmlPath parent = awaitStackStatus(parentStackId, "CREATE_COMPLETE");
 
-        String childStackId = CfnRequests.output(parent, "ChildStackId");
-        assertNotEquals(parentStackId, childStackId);
-        assertEquals(childStackId, CfnRequests.output(parent, "ChildEventStackId"));
-        XmlPath child = awaitStackStatus(childStackId, "CREATE_COMPLETE");
-        assertEquals(childStackId, CfnRequests.output(child, "RefStackId"));
-        assertEquals(1, probe.events().size());
-        assertEquals(childStackId, probe.events().get(0).get("StackId").asString());
+            childStackId = CfnRequests.output(parent, "ChildStackId");
+            assertNotEquals(parentStackId, childStackId);
+            assertEquals(childStackId, CfnRequests.output(parent, "ChildEventStackId"));
+            XmlPath child = awaitStackStatus(childStackId, "CREATE_COMPLETE");
+            assertEquals(childStackId, CfnRequests.output(child, "RefStackId"));
+            assertEquals(1, probe.events().size());
+            assertEquals(childStackId, probe.events().get(0).get("StackId").asString());
+        }
 
-        CfnStackWaits.deleteStackAndVerifyStatus(parentName, parentStackId, null);
         CfnStackWaits.awaitStatus(childStackId, "DELETE_COMPLETE");
         assertEquals(List.of("Create", "Delete"),
                 probe.events().stream().map(event -> event.get("RequestType").asString()).toList());
