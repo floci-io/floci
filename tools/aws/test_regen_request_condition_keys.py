@@ -101,6 +101,54 @@ def test_a_key_two_pages_give_is_refused(monkeypatch, tmp_path):
         r.vendored_service("lambda")
 
 
+def test_a_key_a_page_gives_the_caller_s_account_or_the_key_of_each_pair_is_read_from_no_member_of_its_own(
+        monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [
+        {"key": "kms:CallerAccount", "callerAccount": True},
+        {"key": "kms:EncryptionContextKeys", "keysOf": "kms:EncryptionContext:${EncryptionContextKey}"}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "kms", [{"model": "kms", "source": page}])
+    service = r.vendored_service("kms")
+    assert service["caller"] == ("kms:CallerAccount",)
+    assert service["keysOf"] == {"kms:EncryptionContextKeys": "kms:EncryptionContext:${EncryptionContextKey}"}
+    assert service["request"] == {} and service["stored"] == ()
+    monkeypatch.setitem(r.SERVICES, "kms", service)
+    # Neither is read by name, nor refused for having no member of its name.
+    assert r.page_reads("kms", "kms:CallerAccount", "DescribeKey")
+    assert r.page_reads("kms", "kms:EncryptionContextKeys", "Encrypt")
+    model = {"metadata": {"protocol": "json"}, "operations": {
+        "Encrypt": {"input": {"shape": "EncryptInput"}}, "DescribeKey": {"input": {"shape": "DescribeInput"}}},
+        "shapes": {"EncryptInput": {"type": "structure", "members": {"KeyId": {"shape": "String"},
+                                                                     "EncryptionContext": {"shape": "Context"}}},
+                   "DescribeInput": {"type": "structure", "members": {"KeyId": {"shape": "String"}}},
+                   "Context": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+                   "String": {"type": "string"}}}
+    context = "kms:EncryptionContext:${EncryptionContextKey}"
+    reference = {"Name": "kms", "Resources": [{"Name": "key"}], "Actions": [
+        {"Name": "Encrypt", "ActionConditionKeys": ["kms:CallerAccount", context, "kms:EncryptionContextKeys"],
+         "Resources": [{"Name": "key"}]},
+        # A key of each pair is taken only where the action reads the pairs.
+        {"Name": "DescribeKey", "ActionConditionKeys": ["kms:CallerAccount", "kms:EncryptionContextKeys"],
+         "Resources": [{"Name": "key"}]}]}
+    assert action_keys("kms", reference, {"kms": model}) == {
+        "kms:DescribeKey": ["kms:CallerAccount"],
+        "kms:Encrypt": ["kms:CallerAccount", context, "kms:EncryptionContextKeys"]}
+
+
+def test_the_vendored_table_reads_the_kms_caller_s_account_and_the_key_of_each_encryption_context_pair():
+    document = json.loads(OUTPUT.read_text())
+    assert document["callerAccountKeys"] == ["kms:CallerAccount"]
+    assert "kms:CallerAccount" in document["actions"]["kms:Decrypt"]
+    # The caller's account is no member's.
+    assert "kms:CallerAccount" not in document["members"].get("kms:DescribeKey", {})
+    for operation in ("Encrypt", "Decrypt", "GenerateDataKey", "GenerateDataKeyWithoutPlaintext", "GenerateDataKeyPair",
+                      "GenerateDataKeyPairWithoutPlaintext"):
+        read = document["members"][f"kms:{operation}"]
+        assert read["kms:EncryptionContextKeys"] == read["kms:EncryptionContext:${EncryptionContextKey}"] == [
+            "EncryptionContext.*()"]
+
+
 def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others_where_granted():
     # Lambda's guide gives lambda:FunctionUrlAuthType the AuthType of the two requests configuring a URL; AddPermission's
     # request names it FunctionUrlAuthType, which is read by name.

@@ -871,7 +871,10 @@ public class IamConditionContextResolver {
      * {@code spelling} as the namespace's service spells the member's shape; null when there are none. A key holding a
      * variable takes the values {@code filled} reads for its member under the name each fills its variable with
      * ({@code kms:EncryptionContext:AppName} for an encryption context pair {@code AppName}), a blank one included: the
-     * pair is in the request, and its service acts on it as given.
+     * pair is in the request, and its service acts on it as given; a blank name fills no key's variable, and a name
+     * holding no value gives no value. A key holding no variable read from such a member takes every name itself,
+     * blank or holding no value alike, as the request's service keeps every one: {@code kms:EncryptionContextKeys}, the
+     * key of each encryption context pair.
      */
     private static Map<String, List<String>> requestConditions(String action, Function<String, List<String>> values,
                                                                Function<String, Map<String, List<String>>> filled,
@@ -886,9 +889,18 @@ public class IamConditionContextResolver {
                     addConditions(conditions, key, values.apply(member), arns, shape, spelling, false);
                     continue;
                 }
-                filled.apply(member).forEach((variable, found) -> addConditions(conditions,
-                        KEY_VARIABLE.matcher(key).replaceFirst(Matcher.quoteReplacement(variable)), found, arns,
-                        shape, spelling, true));
+                Map<String, List<String>> pairs = filled.apply(member);
+                if (!KEY_VARIABLE.matcher(key).find()) {
+                    addConditions(conditions, key, List.copyOf(pairs.keySet()), arns, null, null, true);
+                    continue;
+                }
+                pairs.forEach((variable, found) -> {
+                    if (!variable.isBlank()) {
+                        addConditions(conditions,
+                                KEY_VARIABLE.matcher(key).replaceFirst(Matcher.quoteReplacement(variable)), found,
+                                arns, shape, spelling, true);
+                    }
+                });
             }
         }
         return conditions.isEmpty() ? null : conditions;
@@ -908,10 +920,11 @@ public class IamConditionContextResolver {
      * The scalar values at a member of the table that fills a key's variable, by the name each fills it with: its step
      * {@code *()} steps into each entry of a map, whose key fills it (KMS's {@code EncryptionContext.*()}), and
      * {@code *(name)} into each element of a list, whose member {@code name} fills it (CodeBuild's
-     * {@code secondarySources.*(sourceIdentifier).location}); an element whose member holds no value, a JSON null or a
-     * blank one fills nothing. A later element of a name replaces an earlier one, as a map built from the list holds
-     * it: CodeBuild's build runs with the last of its environment variables of a name. The steps around it are read as
-     * {@link #jsonValues} reads them.
+     * {@code secondarySources.*(sourceIdentifier).location}); an element whose member holds no value or a JSON null
+     * fills nothing. Every name is kept, a blank one and one holding no value included, the latter with no values, as
+     * the request's service keeps the entry ({@link #requestConditions} decides what each key takes of them). A later
+     * element of a name replaces an earlier one, as a map built from the list holds it: CodeBuild's build runs with the
+     * last of its environment variables of a name. The steps around it are read as {@link #jsonValues} reads them.
      */
     private static Map<String, List<String>> filledValues(JsonNode body, String member, boolean bool) {
         Map<String, List<String>> found = new LinkedHashMap<>();
@@ -947,14 +960,8 @@ public class IamConditionContextResolver {
 
     private static void fill(Map<String, List<String>> found, String variable, JsonNode node, String[] path,
                              int step, boolean bool) {
-        if (variable.isBlank()) {
-            return;
-        }
-        List<String> values = jsonValues(node, path, step + 1, new ArrayList<>(), bool);
         found.remove(variable);
-        if (!values.isEmpty()) {
-            found.put(variable, values);
-        }
+        found.put(variable, jsonValues(node, path, step + 1, new ArrayList<>(), bool));
     }
 
     /**
@@ -999,6 +1006,11 @@ public class IamConditionContextResolver {
                 : new LinkedHashMap<>(serviceContext);
         putResourceAccount(conditions, resourceArn, resourceOwnerAccountId, action);
         putIfPresent(conditions, "aws:PrincipalAccount", accountId);
+        if (action != null) {
+            for (String key : RequestConditionKeys.callerAccountKeys(action)) {
+                putIfPresent(conditions, key, accountId);
+            }
+        }
         putRegionCalled(conditions, region);
         putDirectCallValues(conditions);
         // Enforcement evaluates signed IAM credentials, not direct AWS service principals.

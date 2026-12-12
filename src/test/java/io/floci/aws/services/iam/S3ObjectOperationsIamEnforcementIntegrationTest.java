@@ -577,6 +577,22 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
     }
 
     @Test
+    void aKeyUseThroughS3CarriesTheCallersAccountAndTheKeysOfItsContext() {
+        // A request S3 sends KMS as the caller carries kms:CallerAccount, the caller's account, and
+        // kms:EncryptionContextKeys, the key of each pair of the encryption context S3 sends, as the caller's own does.
+        Fixture f = new Fixture("kms-caller", false);
+        String keyArn = f.kmsKey();
+        String grant = ",{\"Effect\":\"Allow\",\"Action\":[\"kms:GenerateDataKey\",\"kms:Decrypt\"],\"Resource\":\""
+                + keyArn + "\",\"Condition\":{\"StringEquals\":{\"kms:CallerAccount\":\"%s\"},"
+                + "\"ForAnyValue:StringEquals\":{\"kms:EncryptionContextKeys\":\"aws:s3:arn\"}}}";
+        f.policy(f.allow("s3:PutObject", "s3:GetObject") + grant.formatted("000000000000"));
+        f.encrypted(keyArn).body("x").when().put(f.path("a/ours")).then().statusCode(200);
+        f.user().when().get(f.path("a/ours")).then().statusCode(200);
+        f.policy(f.allow("s3:PutObject", "s3:GetObject") + grant.formatted("111122223333"));
+        denied(f.encrypted(keyArn).body("x").when().put(f.path("a/theirs")).then(), "kms:GenerateDataKey");
+    }
+
+    @Test
     void aKeyUseThroughS3CarriesTheKeysTags() {
         // A key's tags are read for a request S3 sends KMS as for the caller's own request naming the key, so a grant
         // limited to keys tagged team=a holds for a key so tagged and for no other.

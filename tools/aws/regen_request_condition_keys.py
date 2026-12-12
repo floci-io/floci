@@ -52,6 +52,10 @@ it. Two readings say which, and where:
     `guardrailVersion` for a numeric version, and alone for the DRAFT version, from the headers of the first two and
     the `guardrailConfig` of the others. Converse and ConverseStream, which AWS authorizes as InvokeModel and
     InvokeModelWithResponseStream, carry it apart, so the table gives their members under their own names.
+  - `kms`: a request is checked with the caller's account as `kms:CallerAccount`, where the action takes it, and with
+    the key of each encryption context pair as `kms:EncryptionContextKeys`, read where
+    `kms:EncryptionContext:${EncryptionContextKey}` is (`EncryptionContext.*()`), each pair's key in place of its
+    value. `callerAccountKeys` names the keys holding the caller's account.
 
 The table comes from two sources:
 
@@ -119,6 +123,7 @@ import fetch_bedrock_guardrail_conditions
 import fetch_eic_tunnel_parameters
 import fetch_eks_conditions
 import fetch_eventbridge_conditions
+import fetch_kms_conditions
 import fetch_lambda_conditions
 import fetch_lambda_function_url_permissions
 import fetch_route53_conditions
@@ -175,8 +180,12 @@ FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
 # page gives `guardrailVersion` as "the version number for the guardrail. The value can also be DRAFT", and the user
 # guide's page on enforcing guardrails names the inference APIs the key applies to and shows a numeric version's value
 # as the ARN followed by `:1` and the DRAFT version's as the ARN alone; tools/aws/fetch_bedrock_guardrail_conditions.py
-# vendors the three pages and `vendored_service` reads them. Each file is written by its own script from the page,
-# unchanged, and nothing about an operation is stated here.
+# vendors the three pages and `vendored_service` reads them. And granted for KMS: the Service Authorization Reference's
+# table of the keys KMS defines gives `kms:CallerAccount` as "based on the AWS account ID of the caller", and
+# `kms:EncryptionContextKeys` as evaluating "only the key in each key-value encryption context pair", where
+# `kms:EncryptionContext:${EncryptionContextKey}` "evaluates the key and value in each key-value encryption context
+# pair"; tools/aws/fetch_kms_conditions.py vendors that page and `vendored_service` reads it. Each file is written by
+# its own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, list[dict]] = {
     "eks": [{"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
              "fetcher": fetch_eks_conditions}],
@@ -195,6 +204,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
     "bedrock": [{"model": "bedrock-runtime",
                  "source": REPO_ROOT / "tools/aws/sources/bedrock-guardrail-condition-keys.json",
                  "fetcher": fetch_bedrock_guardrail_conditions}],
+    "kms": [{"model": "kms", "source": REPO_ROOT / "tools/aws/sources/kms-condition-keys.json",
+             "fetcher": fetch_kms_conditions}],
 }
 
 # PARAMETER_SOURCES: the namespaces with an operation botocore does not model, with the vendored source of the
@@ -221,23 +232,32 @@ def vendored_service(namespace: str) -> dict:
     whose version's place, and the separator before it, a version the page names (`unversioned`) leaves out (`omitted`):
     `{guardrailIdentifier}:{guardrailVersion}`, the identifier alone for `DRAFT`. The page gives what a request carries,
     so a key is read from an action's request only where the reference lists it on that action, not only on a resource
-    type, whose key is the stored resource's value (`vendored`). A namespace may have several pages, each read in the
-    botocore model of its own SDK client (`models`, by key); a key two pages give is refused."""
-    request, operations, stored, omitted, models = {}, {}, [], {}, {}
+    type, whose key is the stored resource's value (`vendored`). A key the page gives the caller's account is read from
+    no member (`caller`), nor is one it gives the key of each pair another key holds the key and value of (`keysOf`),
+    which is read from that key's members, its variable's name in place of its value. A namespace may have several
+    pages, each read in the botocore model of its own SDK client (`models`, by key); a key two pages give is refused."""
+    request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
     for granted in CONDITION_SOURCES[namespace]:
         document = json.loads(granted["source"].read_text(encoding="utf-8"))
         for entry in document["keys"]:
             if entry["key"] in models:
                 raise ValueError(f"{entry['key']} is given by two vendored pages")
             models[entry["key"]] = granted["model"]
-        _vendored_entries(document, request, operations, stored, omitted)
+        _vendored_entries(document, request, operations, stored, omitted, caller, keys_of)
     return {"models": models, "request": request, "stored": tuple(stored), "operations": operations,
-            "omitted": omitted, "vendored": frozenset(models)}
+            "omitted": omitted, "vendored": frozenset(models), "caller": tuple(caller), "keysOf": keys_of}
 
 
-def _vendored_entries(document: dict, request: dict, operations: dict, stored: list, omitted: dict) -> None:
+def _vendored_entries(document: dict, request: dict, operations: dict, stored: list, omitted: dict,
+                      caller: list, keys_of: dict) -> None:
     """Adds what one vendored page gives (`vendored_service`) to what a namespace's pages give."""
     for entry in document["keys"]:
+        if entry.get("callerAccount"):
+            caller.append(entry["key"])
+            continue
+        if "keysOf" in entry:
+            keys_of[entry["key"]] = entry["keysOf"]
+            continue
         if "stored" in entry:
             stored.append(entry["key"])
             continue
@@ -256,7 +276,7 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
 # For each namespace a vendored page gives keys of: its botocore model, each key read from the request with the member
 # that carries it, each key read from the stored resource, and the operations each is read from.
 SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES}
-NO_SERVICE = {"request": {}, "stored": ()}
+NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}}
 # The namespaces whose key a vendored page gives for the operations it names is read by name, as any other key, on the
 # namespace's other actions taking it; in another namespace, a key a page gives is read from no other action's request.
 # Granted for Lambda: its developer guide gives `lambda:FunctionUrlAuthType` the `AuthType` of CreateFunctionUrlConfig
@@ -271,6 +291,8 @@ def page_reads(namespace: str, key: str, operation: str) -> bool:
     `key`: for every operation taking a key the page gives, but, in a namespace `NAMED_BESIDE_PAGE_NAMESPACES` grants,
     only for the operations the page names for it, where it names them."""
     service = SERVICES.get(namespace, NO_SERVICE)
+    if key in service.get("caller", ()) or key in service.get("keysOf", {}):
+        return True
     if key not in service["request"] and key not in service["stored"]:
         return False
     named = service.get("operations", {}).get(key)
@@ -362,7 +384,9 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
     """Every action of the namespace that takes a key it reads, with the ones it takes: those a vendored page gives
     (`SERVICES`), and
     those its request names by their own names in the namespace's SDK clients' `models` (`named_member`), a key the
-    reference types as a boolean only from a boolean member (`BOOLEAN_KEY_TYPES`)."""
+    reference types as a boolean only from a boolean member (`BOOLEAN_KEY_TYPES`). A key a page gives the caller's
+    account is taken where the action lists it, and one a page gives the key of each pair another key holds where the
+    action lists it and takes that key."""
     service = SERVICES.get(namespace, NO_SERVICE)
     read = set(service["request"]) | set(service["stored"])
     vendored = service.get("vendored", frozenset())
@@ -382,6 +406,8 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
             if member is not None and (not types.get(key.lower()) or not types[key.lower()] <= BOOLEAN_KEY_TYPES
                                        or named_type(name, member, models or {}) == "boolean"):
                 keys.add(key)
+        keys |= {key for key in service["caller"] if key in own}
+        keys |= {key for key, paired in service["keysOf"].items() if key in own and paired in keys}
         if keys:
             found[name] = sorted(keys)
     return found
@@ -904,6 +930,12 @@ def validate(document: dict) -> list[str]:
     if members.get("kms:Encrypt", {}).get("kms:EncryptionContext:${EncryptionContextKey}") != ["EncryptionContext.*()"]:
         problems.append("kms:Encrypt does not read kms:EncryptionContext:${EncryptionContextKey} from each pair of its "
                         "EncryptionContext")
+    if members.get("kms:Decrypt", {}).get("kms:EncryptionContextKeys") != ["EncryptionContext.*()"]:
+        problems.append("kms:Decrypt does not read kms:EncryptionContextKeys from the key of each pair of its "
+                        "EncryptionContext")
+    if "kms:CallerAccount" not in document.get("callerAccountKeys", []) \
+            or "kms:CallerAccount" not in actions.get("kms:DescribeKey", []):
+        problems.append("kms:DescribeKey does not carry kms:CallerAccount, the caller's account")
     if members.get("cloudwatch:CreateResourceMetricsConfiguration", {}).get("cloudwatch:ResourceArn") != [
             "ResourceArn"]:
         problems.append("cloudwatch:CreateResourceMetricsConfiguration does not read cloudwatch:ResourceArn from "
@@ -1049,9 +1081,9 @@ def omitted_places(namespace: str, model: dict, actions: dict[str, list[str]],
 
 
 def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple[dict, str]:
-    """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces` and `protocols` sections botocore gives, and its
-    provenance. `protocols` gives the protocol each action's request is read in: the one of the client whose model
-    gives its members."""
+    """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `protocols` and `callerAccountKeys` sections
+    botocore and the vendored pages give, and botocore's provenance. `protocols` gives the protocol each action's
+    request is read in: the one of the client whose model gives its members."""
     data, provenance = resolve_botocore_data(botocore_data)
     members, shapes, types, omitted, protocols = {}, {}, {}, {}, {}
     for namespace, service in SERVICES.items():
@@ -1097,12 +1129,21 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple
                 types.setdefault(action, {})[carried] = model["shapes"][shape]["type"]
             if protocols.setdefault(action, protocol) != protocol:
                 raise ValueError(f"{action} is read in {protocols[action]} and in {protocol}")
+    for action, keys in actions.items():
+        keys_of = SERVICES.get(action.split(":", 1)[0], NO_SERVICE)["keysOf"]
+        for key in keys:
+            if key in keys_of:
+                # The key of each pair is read where its key and value are, its variable's name in place of its value.
+                members[action][key] = list(members[action][keys_of[key]])
+    caller = sorted({key for keys in actions.values() for key in keys
+                     if key in SERVICES.get(key.split(":", 1)[0], NO_SERVICE)["caller"]})
     # An operation a vendored source gives the parameters of is read in no protocol botocore names.
     return {"members": {action: dict(sorted(read.items())) for action, read in sorted(members.items())},
             "memberShapes": {action: dict(sorted(read.items())) for action, read in sorted(shapes.items())},
             "memberTypes": {action: dict(sorted(read.items())) for action, read in sorted(types.items())},
             "omittedPlaces": {action: dict(sorted(read.items())) for action, read in sorted(omitted.items())},
-            "protocols": {action: protocol for action, protocol in sorted(protocols.items()) if protocol}}, provenance
+            "protocols": {action: protocol for action, protocol in sorted(protocols.items()) if protocol},
+            "callerAccountKeys": caller}, provenance
 
 
 def verify_condition_sources() -> list[str]:
