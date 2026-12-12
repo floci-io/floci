@@ -3240,6 +3240,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                         // Release locks and retry with the new destination user's lock stripe.
                         continue;
                     }
+                    if (existing.isEmpty() && newUser != null
+                            && !newUser.getUsername().equals(targetUsername)) {
+                        // The linked destination disappeared while choosing its lock. Retry under
+                        // the provisional user's lock before checking or writing its storage key.
+                        continue;
+                    }
                     CognitoUser user;
                     if (existing.isPresent()) {
                         user = existing.get();

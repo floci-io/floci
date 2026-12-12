@@ -52,6 +52,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -61,6 +62,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
@@ -82,9 +84,11 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -806,6 +810,49 @@ class CognitoLambdaTriggersTest {
         assertEquals("updated@example.test", user.getAttributes().get("email"));
         verify(lambdaService, times(1)).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
                 any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Google", "SAML"})
+    void deletedCallbackLinkDoesNotOverwriteGeneratedUsernameOwner(String providerType) {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(ok(Map.of()));
+        service.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.test"), null, "SUPPRESS");
+        String providerName = "SAML".equals(providerType) ? "ExampleSaml" : "Google";
+        String generatedUsername = providerName + "_provider-subject";
+        CognitoUser existing = service.adminCreateUser(pool.getId(), generatedUsername,
+                Map.of("email", "existing@example.test"), null, "SUPPRESS");
+        reset(lambdaService);
+        service = spy(service);
+        IdentityProvider provider = new IdentityProvider();
+        provider.setUserPoolId(pool.getId());
+        provider.setProviderName(providerName);
+        provider.setProviderType(providerType);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenAnswer(invocation -> {
+                    service.adminLinkProviderForUser(pool.getId(), "alice", providerName, "provider-subject");
+                    return ok(Map.of());
+                });
+        AtomicBoolean deleted = new AtomicBoolean();
+        doAnswer(invocation -> {
+            @SuppressWarnings("unchecked")
+            Optional<CognitoUser> found = (Optional<CognitoUser>) invocation.callRealMethod();
+            if (found.isPresent() && deleted.compareAndSet(false, true)) {
+                service.adminDeleteUser(pool.getId(), "alice");
+            }
+            return found;
+        }).when(service).findFederatedUser(pool.getId(), providerName, "provider-subject");
+
+        AwsException collision = assertThrows(AwsException.class, () -> service.provisionFederatedUser(
+                pool.getId(), provider, "provider-subject", "https://issuer.example.test",
+                Map.of("email", "new@example.test")));
+        assertEquals("UsernameExistsException", collision.getErrorCode());
+        assertTrue(deleted.get(), "the linked destination must disappear between reconciliation lookups");
+        assertEquals(existing.getAttributes().get("sub"),
+                service.adminGetUser(pool.getId(), generatedUsername).getAttributes().get("sub"));
     }
 
     @Test
