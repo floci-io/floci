@@ -367,6 +367,38 @@ class CognitoOAuthControllerTest {
     }
 
     @Test
+    void idpResponseRedirectsPreSignUpRejectionWithOriginalState() {
+        String state = putTransaction("relying-party-state");
+        when(federationService.completeAuthorization(any(CognitoAuthorizationTransaction.class), eq("provider-code")))
+                .thenThrow(new AwsException("UserLambdaValidationException", "Invitations are closed", 400));
+
+        Response response = controller.idpResponse(requestContext(null), state, "provider-code", null, null);
+
+        assertEquals(302, response.getStatus());
+        assertEquals(CALLBACK_URI + "?error=access_denied&error_description=Invitations+are+closed"
+                        + "&state=relying-party-state", response.getHeaderString("Location"));
+        assertOAuthError(controller.idpResponse(requestContext(null), state, "provider-code", null, null),
+                "invalid_request");
+    }
+
+    @Test
+    void samlIdpResponseRedirectsPreSignUpRejectionWithOriginalState() {
+        String state = putTransaction("relying-party-state");
+        when(federationService.completeSamlAuthorization(any(CognitoAuthorizationTransaction.class),
+                eq(state), eq("assertion")))
+                .thenThrow(new AwsException("UserLambdaValidationException", "Invitations are closed", 400));
+
+        Response response = controller.samlIdpResponse(requestContext(null),
+                form("RelayState", state, "SAMLResponse", "assertion"));
+
+        assertEquals(302, response.getStatus());
+        assertEquals(CALLBACK_URI + "?error=access_denied&error_description=Invitations+are+closed"
+                        + "&state=relying-party-state", response.getHeaderString("Location"));
+        assertOAuthError(controller.samlIdpResponse(requestContext(null),
+                form("RelayState", state, "SAMLResponse", "assertion")), "invalid_request");
+    }
+
+    @Test
     void tokenRedeemsAuthorizationCodeOnce() throws Exception {
         String code = stateStore.putAuthorizationCode(new CognitoAuthorizationCode(
                 POOL_ID, CLIENT_ID, "federated-user", CALLBACK_URI, List.of("openid"), null, null,
