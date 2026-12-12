@@ -22,6 +22,7 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
+import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
@@ -47,6 +48,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -54,6 +57,10 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -523,6 +530,59 @@ class RdsContainerManagerTest {
         } finally {
             assertTrue(extension.toFile().setWritable(true));
         }
+    }
+
+    @Test
+    void controlsFailureLeavesThemUntrustedWarnsAndRunsTheScriptOnce() {
+        RdsContainerManager manager = Mockito.spy(new RdsContainerManager(
+                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), mock(EmulatorConfig.class),
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class)));
+        Mockito.doReturn(new ContainerExec.Result(127, "", "sh: pg_config: not found", false))
+                .when(manager).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+        List<String> warnings = new ArrayList<>();
+        Logger logger = Logger.getLogger(RdsContainerManager.class.getName());
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (record.getLevel().intValue() >= Level.WARNING.intValue()) {
+                    warnings.add(record.getMessage() + " " + Arrays.toString(record.getParameters()));
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        logger.addHandler(handler);
+        try {
+            assertDoesNotThrow(() -> manager.prepareUntrustedExtensionControls("floci-rds-db1", "container-id", "admin"));
+        } finally {
+            logger.removeHandler(handler);
+        }
+
+        verify(manager, times(1)).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains("floci-rds-db1") && warnings.getFirst().contains("pg_config: not found"),
+                warnings.getFirst());
+    }
+
+    @Test
+    void controlsExecExceptionDoesNotFailTheStartEither() {
+        RdsContainerManager manager = Mockito.spy(new RdsContainerManager(
+                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), mock(EmulatorConfig.class),
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class)));
+        Mockito.doThrow(new IllegalStateException("exec refused"))
+                .when(manager).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+
+        assertDoesNotThrow(() -> manager.prepareUntrustedExtensionControls("floci-rds-db1", "container-id", "admin"));
+
+        verify(manager, times(1)).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
     }
 
     @Test

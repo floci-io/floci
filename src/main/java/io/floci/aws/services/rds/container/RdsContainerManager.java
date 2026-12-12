@@ -1482,10 +1482,32 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         execUntilSuccess(containerName, containerId,
                 new String[]{"sh", "-c", postgresDatabaseFunctionsScript(), "sh", superuser},
                 "PostgreSQL database functions");
-        execUntilSuccess(containerName, containerId,
-                new String[]{"sh", "-c", postgresUntrustedExtensionControlsScript(), "sh", superuser},
-                "PostgreSQL untrusted extension controls");
+        prepareUntrustedExtensionControls(containerName, containerId, superuser);
         return new RdsContainerHandle.PostgresSuperuser(superuser, password);
+    }
+
+    /**
+     * Runs {@link #postgresUntrustedExtensionControlsScript} once, the server being up by now. An image that runs as
+     * a non-root user or lacks {@code pg_config} fails the same way on every attempt, so a failure is logged and
+     * the controls stay untrusted: the master then gets PostgreSQL's own refusal for the extensions, and the
+     * instance still starts.
+     */
+    void prepareUntrustedExtensionControls(String containerName, String containerId, String superuser) {
+        String[] cmd = {"sh", "-c", postgresUntrustedExtensionControlsScript(), "sh", superuser};
+        String output;
+        try {
+            ContainerExec.Result result = execInContainer(containerId, cmd, 60);
+            if (result.exitCode() == 0) {
+                LOG.infov("Initialized PostgreSQL untrusted extension controls in RDS container {0}",
+                        containerName);
+                return;
+            }
+            output = result.stdout() + (result.stderr().isEmpty() ? "" : "\n" + result.stderr());
+        } catch (RuntimeException e) {
+            output = e.getMessage();
+        }
+        LOG.warnv("Could not mark the untrusted PostgreSQL extensions trusted in RDS container {0}, so the master"
+                + " user cannot create them: {1}", containerName, output);
     }
 
     private static String randomPostgresPassword() {
@@ -2169,7 +2191,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
         tar.closeArchiveEntry();
     }
 
-    private ContainerExec.Result execInContainer(String containerId, String[] cmd, int timeoutSeconds) {
+    ContainerExec.Result execInContainer(String containerId, String[] cmd, int timeoutSeconds) {
         return ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, timeoutSeconds);
     }
 

@@ -1520,7 +1520,9 @@ session that cannot be given the guard is refused at login. The guard checks the
 restored it when the command ends, so a role set with `SET ROLE` or the owner of a `SECURITY DEFINER` function that
 runs the command is the one judged. `vector` only where the image ships it, and
 `pg_stat_statements` only collects statistics with `shared_preload_libraries` set in the DB parameter group. An image
-without `pg_config` or with read-only control files fails the instance's start instead of leaving them untrusted.
+without `pg_config`, or with read-only control files, still starts: the control files stay untrusted, Floci logs a
+warning with the script's output, and the master gets PostgreSQL's own `must be superuser` refusal for these
+extensions.
 
 Like any role that is not a superuser, it also cannot set a parameter PostgreSQL leaves to superusers, such as
 `log_min_duration_statement`, nor store a custom placeholder parameter as a role default.
