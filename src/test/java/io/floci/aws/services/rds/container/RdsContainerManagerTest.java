@@ -497,7 +497,7 @@ class RdsContainerManagerTest {
     }
 
     @Test
-    void untrustedExtensionControlsScriptFailsWhereTheControlsCannotBeWritten() throws Exception {
+    void untrustedExtensionControlsScriptFailsWherePgConfigFails() throws Exception {
         Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
         Files.writeString(extension.resolve("dblink.control"), "relocatable = true\n");
         writeStubPsql("printf '160004\\n'\n");
@@ -506,6 +506,30 @@ class RdsContainerManagerTest {
 
         assertNotEquals(0, runControlsScript());
         assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink.control")));
+    }
+
+    @Test
+    void untrustedExtensionControlsScriptFailsWhereTheExtensionDirectoryIsReadOnly() throws Exception {
+        Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
+        Files.writeString(extension.resolve("dblink.control"), "relocatable = true\n");
+        writeStubPsql("printf '160004\\n'\n");
+        writeStubPgConfig();
+        assertTrue(extension.toFile().setWritable(false));
+        try {
+            assertNotEquals(0, runControlsScript());
+            assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink.control")));
+        } finally {
+            assertTrue(extension.toFile().setWritable(true));
+        }
+    }
+
+    @Test
+    void extensionGuardNamesExactlyTheUntrustedExtensions() {
+        String sql = RdsContainerManager.postgresExtensionPrivilegeSql();
+
+        assertTrue(sql.contains("ANY ('{" + String.join(",", RdsContainerManager.UNTRUSTED_EXTENSIONS)
+                + "}'::name[])"));
+        assertFalse(sql.contains("@UNTRUSTED_EXTENSIONS@"));
     }
 
     private void writeStubPgConfig() throws IOException {

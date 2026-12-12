@@ -1240,7 +1240,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
      * are serialized by a transaction-level advisory lock, waited for at most five seconds.
      */
     static String postgresExtensionPrivilegeSql() {
-        return """
+        String sql = """
                 BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE;
                 SET LOCAL search_path = pg_catalog, pg_temp;
                 SET LOCAL lock_timeout = '5s';
@@ -1286,7 +1286,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 BEGIN
                     IF EXISTS (SELECT FROM pg_event_trigger_ddl_commands() c JOIN pg_extension e
                                 ON c.classid = 'pg_extension'::regclass AND e.oid = c.objid
-                            WHERE e.extname = ANY ('{dblink,pg_stat_statements,vector}'::name[]))
+                            WHERE e.extname = ANY ('{@UNTRUSTED_EXTENSIONS@}'::name[]))
                             AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = actor AND rolsuper)
                             AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'rds_superuser'
                                 AND pg_has_role(actor, oid, 'USAGE')) THEN
@@ -1331,6 +1331,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 $floci$;
                 COMMIT;
                 """;
+        return sql.replace("@UNTRUSTED_EXTENSIONS@", String.join(",", UNTRUSTED_EXTENSIONS));
     }
 
     /**
