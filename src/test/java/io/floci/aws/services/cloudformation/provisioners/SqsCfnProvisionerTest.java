@@ -442,6 +442,21 @@ class SqsCfnProvisionerTest {
     }
 
     @Test
+    void aQueuePolicyUpdateKeepsAQueueListedUnderAnotherUrlForm() {
+        String first = "http://localhost:4566/000000000000/first";
+        String second = "http://localhost:4566/000000000000/second";
+        String firstAwsForm = "https://sqs.us-east-1.amazonaws.com/000000000000/first";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        provisioner.provision(r, queuePolicyProps(List.of(first, second), "2012-10-17"), ctx());
+
+        provisioner.provision(r, queuePolicyProps(List.of(firstAwsForm), "2012-10-17"), updateCtx(r.getPhysicalId()));
+
+        verify(sqs).setQueueAttributes(firstAwsForm, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
+        verify(sqs).setQueueAttributes(second, Map.of("Policy", ""), "us-east-1");
+        verify(sqs, never()).setQueueAttributes(first, Map.of("Policy", ""), "us-east-1");
+    }
+
+    @Test
     void queuePolicySetsPolicyOnEveryListedQueueAndGetsAPhysicalId() {
         String queueA = "http://localhost:4566/000000000000/queue-a";
         String queueB = "http://localhost:4566/000000000000/queue-b";

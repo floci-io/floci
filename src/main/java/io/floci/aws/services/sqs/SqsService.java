@@ -2473,7 +2473,7 @@ public class SqsService implements Resettable, ResourceProvider {
      * Extracts the path portion from a queue URL so that lookups work regardless
      * of which hostname the client used (e.g. localhost vs localhost.localstack.cloud).
      */
-    private static String extractQueuePath(String queueUrl) {
+    public static String extractQueuePath(String queueUrl) {
         if (queueUrl == null) {
             return "";
         }

@@ -312,9 +312,13 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         for (String queueUrl : queues) {
             sqsService.setQueueAttributes(queueUrl, Map.of("Policy", policy), ctx.region());
         }
-        Set<String> currentQueues = new HashSet<>(queues);
+        // SQS keys a queue on the path of its URL, so the same queue under another host is still listed.
+        Set<String> currentQueues = new HashSet<>();
+        for (String queueUrl : queues) {
+            currentQueues.add(SqsService.extractQueuePath(queueUrl));
+        }
         for (String priorQueue : priorQueues) {
-            if (!currentQueues.contains(priorQueue)) {
+            if (!currentQueues.contains(SqsService.extractQueuePath(priorQueue))) {
                 clearQueuePolicy(priorQueue, ctx.region());
             }
         }
