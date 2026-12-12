@@ -772,14 +772,22 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .body("{\"repositoryName\":\"" + name + "\",\"force\":true}").post("/"));
         User user = user("res-repo-registry");
         user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + other + ":repository/" + name));
-        describeRepositoriesWith(user, inOther).statusCode(400).body(containsString("RepositoryNotFoundException"));
+        // The repository holds no policy, so the owner's side allows nothing.
+        String ownerSide = "on resource: arn:aws:ecr:" + REGION + ":" + other + ":repository/" + name
+                + " because no resource-based policy allows";
+        refusedJson(describeRepositoriesWith(user, inOther).body(containsString(ownerSide)), "ecr:DescribeRepositories");
         refusedJson(describeRepositories(user, name), "ecr:DescribeRepositories");
+        String missing = "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name + "-missing\"]}";
+        user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + other + ":repository/*"));
+        describeRepositoriesWith(user, missing).statusCode(400).body(containsString("RepositoryNotFoundException"));
 
         // Its policy allows another account, not the caller's, so the owner's side allows nothing.
         allowDescribeRepositories(other, name, "444455556666");
-        refusedJson(describeRepositoriesWith(user, inOther), "ecr:DescribeRepositories");
+        refusedJson(describeRepositoriesWith(user, inOther).body(containsString(ownerSide)), "ecr:DescribeRepositories");
         allowDescribeRepositories(other, name, ACCOUNT);
-        describeRepositoriesWith(user, inOther).body(not(containsString("AccessDeniedException")));
+        describeRepositoriesWith(user, inOther).statusCode(200)
+                .body("repositories[0].registryId", equalTo(other))
+                .body("repositories[0].repositoryName", equalTo(name));
 
         user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + ACCOUNT + ":repository/" + name));
         refusedJson(describeRepositoriesWith(user, inOther), "ecr:DescribeRepositories");

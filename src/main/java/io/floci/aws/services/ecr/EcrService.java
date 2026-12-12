@@ -589,7 +589,7 @@ public class EcrService implements ResourceProvider, Resettable {
         registryManager.tryEnsureStarted();
         String account = effectiveAccount(registryId);
         String key = key(region, account, repositoryName);
-        if (repoStore.get(key).isPresent()) {
+        if (repositoryInAccount(account, key).isPresent()) {
             throw new AwsException("RepositoryAlreadyExistsException",
                     "The repository with name '" + repositoryName + "' already exists in the registry with id '"
                             + account + "'", 400);
@@ -615,7 +615,7 @@ public class EcrService implements ResourceProvider, Resettable {
             repo.getTags().putAll(tags);
         }
 
-        repoStore.put(key, repo);
+        storeRepository(repo, region);
         LOG.infov("Created ECR repository {0}/{1}/{2}", region, account, repositoryName);
         return repo;
     }
@@ -631,16 +631,14 @@ public class EcrService implements ResourceProvider, Resettable {
         String prefix = region + "::" + account + "::";
 
         if (repositoryNames == null || repositoryNames.isEmpty()) {
-            return repoStore.scan(k -> k.startsWith(prefix)).stream()
+            return AccountAwareStorageBackend.readAllInAccount(repoStore, account, k -> k.startsWith(prefix)).stream()
                     .map(repo -> refreshRepositoryUri(repo, region))
                     .toList();
         }
 
         List<Repository> out = new ArrayList<>();
         for (String name : repositoryNames) {
-            String key = key(region, account, name);
-            Repository repo = repoStore.get(key).orElseThrow(() -> notFound(name, account));
-            out.add(refreshRepositoryUri(repo, region));
+            out.add(requireRepo(name, account, region));
         }
         return out;
     }
@@ -677,7 +675,7 @@ public class EcrService implements ResourceProvider, Resettable {
         List<Repository> repositories = new ArrayList<>();
         List<ScanningConfigurationFailure> failures = new ArrayList<>();
         for (String name : repositoryNames) {
-            Optional<Repository> repository = repoStore.get(key(region, account, name));
+            Optional<Repository> repository = repositoryInAccount(account, key(region, account, name));
             if (repository.isPresent()) {
                 repositories.add(refreshRepositoryUri(repository.get(), region));
             } else {
@@ -709,7 +707,7 @@ public class EcrService implements ResourceProvider, Resettable {
                                                           String region) {
         String account = effectiveAccount(registryId);
         String key = key(region, account, repositoryName);
-        Repository repo = repoStore.get(key).orElseThrow(() -> notFound(repositoryName, account));
+        Repository repo = repositoryInAccount(account, key).orElseThrow(() -> notFound(repositoryName, account));
 
         // Check whether the registry has any images for this repo, tagged or not.
         // A test double with no HTTP client means no backing registry exists,
@@ -757,7 +755,7 @@ public class EcrService implements ResourceProvider, Resettable {
             deleteRepositoryStorageResolved(account, region, repositoryName);
         }
 
-        repoStore.delete(key);
+        AccountAwareStorageBackend.deleteInAccount(repoStore, account, key);
         lifecycleEvaluations.remove(key);
         // Drop cached image metadata for this repo.
         String metaPrefix = key + "::";
@@ -1861,7 +1859,7 @@ public class EcrService implements ResourceProvider, Resettable {
                                                     boolean scanOnPush, String region) {
         Repository repo = requireRepo(repositoryName, registryId, region);
         repo.setScanOnPush(scanOnPush);
-        repoStore.put(key(region, repo.getRegistryId(), repositoryName), repo);
+        storeRepository(repo, region);
         return repo;
     }
 
@@ -1874,7 +1872,7 @@ public class EcrService implements ResourceProvider, Resettable {
         }
         Repository repo = requireRepo(repositoryName, registryId, region);
         repo.setImageTagMutability(mutability);
-        repoStore.put(key(region, repo.getRegistryId(), repositoryName), repo);
+        storeRepository(repo, region);
         return repo;
     }
 
@@ -1925,7 +1923,7 @@ public class EcrService implements ResourceProvider, Resettable {
                 tags.forEach(updated::put);
                 repo.setTags(updated);
             }
-            repoStore.put(key(region, repo.getRegistryId(), repoName), repo);
+            storeRepository(repo, region);
         }
     }
 
@@ -1938,7 +1936,7 @@ public class EcrService implements ResourceProvider, Resettable {
                 tagKeys.forEach(updated::remove);
                 repo.setTags(updated);
             }
-            repoStore.put(key(region, repo.getRegistryId(), repoName), repo);
+            storeRepository(repo, region);
         }
     }
 
@@ -1987,6 +1985,15 @@ public class EcrService implements ResourceProvider, Resettable {
      * hold, or one with no policy.
      */
     public Optional<String> storedRepositoryPolicy(String arn) {
+        return storedRepository(arn).map(Repository::getRepositoryPolicyText);
+    }
+
+    /** Whether a repository is stored under {@code arn} in the account and Region it names. */
+    public boolean holdsRepository(String arn) {
+        return storedRepository(arn).isPresent();
+    }
+
+    private Optional<Repository> storedRepository(String arn) {
         if (!AwsArnUtils.isArnFor(arn, "ecr")) {
             return Optional.empty();
         }
@@ -1997,8 +2004,7 @@ public class EcrService implements ResourceProvider, Resettable {
         }
         return AccountAwareStorageBackend.readInAccount(repoStore, parsed.accountId(),
                         key(parsed.region(), parsed.accountId(), resource.substring(REPOSITORY_RESOURCE.length())))
-                .filter(repo -> arn.equals(repo.getRepositoryArn()))
-                .map(Repository::getRepositoryPolicyText);
+                .filter(repo -> arn.equals(repo.getRepositoryArn()));
     }
 
     /**
@@ -2018,7 +2024,7 @@ public class EcrService implements ResourceProvider, Resettable {
         try {
             Repository repo = requireRepo(repoName, registryId, region);
             repo.setLifecyclePolicyText(policyText);
-            repoStore.put(key(region, repo.getRegistryId(), repoName), repo);
+            storeRepository(repo, region);
             return repo;
         } finally {
             unlockLifecycle(lifecycleKey);
@@ -2065,7 +2071,7 @@ public class EcrService implements ResourceProvider, Resettable {
             String text = repo.getLifecyclePolicyText();
             Instant lastEvaluatedAt = lifecyclePolicyEvaluatedAt(repo, region);
             repo.setLifecyclePolicyText(null);
-            repoStore.put(key(region, repo.getRegistryId(), repoName), repo);
+            storeRepository(repo, region);
             lifecycleEvaluations.remove(key(region, repo.getRegistryId(), repoName));
             return new DeletedLifecyclePolicy(repo.getRegistryId(), repoName, text, lastEvaluatedAt);
         } finally {
@@ -2301,7 +2307,7 @@ public class EcrService implements ResourceProvider, Resettable {
     public Repository setRepositoryPolicy(String repoName, String registryId, String policyText, String region) {
         Repository repo = requireRepo(repoName, registryId, region);
         repo.setRepositoryPolicyText(policyText);
-        repoStore.put(key(region, repo.getRegistryId(), repoName), repo);
+        storeRepository(repo, region);
         return repo;
     }
 
@@ -2317,7 +2323,7 @@ public class EcrService implements ResourceProvider, Resettable {
     public Repository deleteRepositoryPolicy(String repoName, String registryId, String region) {
         Repository repo = getRepositoryPolicy(repoName, registryId, region);
         repo.setRepositoryPolicyText(null);
-        repoStore.put(key(region, repo.getRegistryId(), repoName), repo);
+        storeRepository(repo, region);
         return repo;
     }
 
@@ -2362,7 +2368,8 @@ public class EcrService implements ResourceProvider, Resettable {
 
     private Repository requireRepo(String name, String registryId, String region) {
         String account = effectiveAccount(registryId);
-        Repository repo = repoStore.get(key(region, account, name)).orElseThrow(() -> notFound(name, account));
+        Repository repo = repositoryInAccount(account, key(region, account, name))
+                .orElseThrow(() -> notFound(name, account));
         return refreshRepositoryUri(repo, region);
     }
 
@@ -2446,8 +2453,14 @@ public class EcrService implements ResourceProvider, Resettable {
 
     private Repository refreshRepositoryUri(Repository repo, String region) {
         repo.setRepositoryUri(registryManager.getRepositoryUri(repo.getRegistryId(), region, repo.getRepositoryName()));
-        repoStore.put(key(region, repo.getRegistryId(), repo.getRepositoryName()), repo);
+        storeRepository(repo, region);
         return repo;
+    }
+
+    /** Writes {@code repo} in the account whose registry holds it, which a call naming its registryId need not be. */
+    private void storeRepository(Repository repo, String region) {
+        AccountAwareStorageBackend.putInAccount(repoStore, repo.getRegistryId(),
+                key(region, repo.getRegistryId(), repo.getRepositoryName()), repo);
     }
 
     private String registryRepositoryName(Repository repo, String region) {
