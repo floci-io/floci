@@ -695,11 +695,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // A member sent in a header is read from it, to one of the companion's values where it names any
         // (Companion#setIn): an S3 CreateBucket with x-amz-bucket-object-lock-enabled true needs
         // s3:PutBucketObjectLockConfiguration. One needed on a copy's source is checked where the source's read is,
-        // and one needed for what a copy carries over from its source where the copy reads the source.
+        // and one needed for what a copy carries over from its source where the copy reads the source. One checked on
+        // * (Companion#anyResource) is so checked whatever the operation acts on, with the keys the request carries
+        // for it: a CodeArtifact GetAuthorizationToken needs sts:GetServiceBearerToken.
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
         for (Companion companion : companions) {
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()) {
+                continue;
+            }
+            if (companion.anyResource()) {
+                if (abortIfAnywhereDenied(ctx, caller, principal, callerArns.orElse(null), companion, action,
+                        credentialScope, region, accountId, akid)) {
+                    return;
+                }
                 continue;
             }
             boolean sets = companion.always() || (companion.header() != null ? companion.setIn(ctx::getHeaderString)
@@ -1275,16 +1284,48 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (bearer.isEmpty()) {
             return false;
         }
-        Map<String, List<String>> resolved = conditionContextResolver.resolve(credentialScope, bearer.get().action(),
-                ctx);
-        Map<String, List<String>> context = resolved == null ? new HashMap<>() : new HashMap<>(resolved);
-        if (callerArns != null) {
-            callerArns.putPrincipalKeys(context);
-        }
+        Map<String, List<String>> context = anyResourceContext(credentialScope, bearer.get().action(), callerArns, ctx);
         context.put(bearer.get().conditionKey(),
                 List.of(apiKey.shortTerm() ? bearer.get().shortTerm() : bearer.get().longTerm()));
         return abortIfDenied(ctx, caller, principal, bearer.get().action(), operationAction, credentialScope,
                 List.of("*"), List.of(context), region, accountId, akid);
+    }
+
+    /**
+     * Checks a companion the operation's every request needs on {@code *} ({@link Companion#anyResource}), as
+     * {@link #abortIfApiKeyDenied} checks the action controlling an API key's use: with the request's own keys for it,
+     * the caller's, and each key the table says the request carries for it ({@link Companion#keys}), from the request's
+     * member or as its one value. CodeArtifact's GetAuthorizationToken so needs {@code sts:GetServiceBearerToken} with
+     * {@code sts:AWSServiceName} {@code codeartifact.amazonaws.com} and, where the request gives a duration,
+     * {@code sts:DurationSeconds}. Returns true when the request was aborted.
+     */
+    private boolean abortIfAnywhereDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                          CallerArns callerArns, Companion companion, String operationAction,
+                                          String credentialScope, String region, String accountId, String akid) {
+        Map<String, List<String>> context = anyResourceContext(credentialScope, companion.action(), callerArns, ctx);
+        companion.keys().forEach((key, given) -> {
+            List<String> values = given.value() != null ? List.of(given.value())
+                    : IamConditionContextResolver.requestValues(credentialScope, given.member(), ctx);
+            if (!values.isEmpty()) {
+                context.put(key, values);
+            }
+        });
+        return abortIfDenied(ctx, caller, principal, companion.action(), operationAction, credentialScope,
+                List.of("*"), List.of(context), region, accountId, akid);
+    }
+
+    /**
+     * The context an action checked on {@code *} beside the operation's own starts from: the keys the request carries
+     * for it and the caller's principal keys.
+     */
+    private Map<String, List<String>> anyResourceContext(String credentialScope, String action, CallerArns callerArns,
+                                                         ContainerRequestContext ctx) {
+        Map<String, List<String>> resolved = conditionContextResolver.resolve(credentialScope, action, ctx);
+        Map<String, List<String>> context = resolved == null ? new HashMap<>() : new HashMap<>(resolved);
+        if (callerArns != null) {
+            callerArns.putPrincipalKeys(context);
+        }
+        return context;
     }
 
     /**

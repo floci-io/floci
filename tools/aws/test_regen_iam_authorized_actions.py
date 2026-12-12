@@ -1140,6 +1140,114 @@ def test_a_malformed_always_companion_is_rejected(companion):
     assert any("companions cloudwatch:QueryMetrics" in problem for problem in r.validate(document, []))
 
 
+# CodeArtifact's GetAuthorizationToken, listed with no authorized actions, and STS's bearer token action, with the keys
+# the reference lists for it and no resource type.
+CODEARTIFACT_TOKEN = {"Name": "codeartifact", "Operations": [{"Name": "GetAuthorizationToken"}],
+                      "Actions": [{"Name": "GetAuthorizationToken", "Resources": [{"Name": "domain"}]}]}
+STS_BEARER = {"Name": "sts", "Operations": [], "Actions": [
+    {"Name": "GetServiceBearerToken", "ActionConditionKeys": ["sts:AWSServiceName", "sts:DurationSeconds"]}]}
+# GetAuthorizationToken's request members, as the request carries them.
+TOKEN_PLACEMENTS = {"codeartifact": {"GetAuthorizationToken": {
+    "domain": "?domain", "domainOwner": "?domain-owner", "durationSeconds": "?duration"}}}
+TOKENS_PAGE = "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html"
+
+
+def together(sentences: list[tuple[str, list[str]]] | None = None, examples: list[dict] | None = None) -> dict:
+    """The vendored permissions required together: each sentence's operation and actions, and the example statements."""
+    if sentences is None:
+        sentences = [("GetAuthorizationToken", ["sts:GetServiceBearerToken", "codeartifact:GetAuthorizationToken"])]
+    if examples is None:
+        examples = [{"page": TOKENS_PAGE, "action": "sts:GetServiceBearerToken",
+                     "condition": {"StringEquals": {"sts:AWSServiceName": "codeartifact.amazonaws.com"}}},
+                    {"page": TOKENS_PAGE, "action": "sts:GetServiceBearerToken",
+                     "condition": {"NumericLessThanEquals": {"sts:DurationSeconds": 3600},
+                                   "StringEquals": {"sts:AWSServiceName": "codeartifact.amazonaws.com"}}}]
+    return {"requiredTogether": [{"page": TOKENS_PAGE, "sentence": "s", "operation": operation, "actions": actions}
+                                 for operation, actions in sentences],
+            "examples": examples}
+
+
+def test_an_action_another_namespace_s_operation_needs_is_checked_on_any_resource_with_the_keys_its_request_carries():
+    assert r.required_together([CODEARTIFACT_TOKEN, STS_BEARER], together(), TOKEN_PLACEMENTS) == {
+        "codeartifact": {"GetAuthorizationToken": [
+            {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+             "keys": {"sts:AWSServiceName": {"value": "codeartifact.amazonaws.com"},
+                      "sts:DurationSeconds": {"member": "?duration"}},
+             "callerPolicyWhenChained": False}]}}
+    # The generated companions carry it beside the others, and the document validates.
+    assert r.companions([CODEARTIFACT_TOKEN, STS_BEARER], None, together=together(), placements=TOKEN_PLACEMENTS) \
+        == r.required_together([CODEARTIFACT_TOKEN, STS_BEARER], together(), TOKEN_PLACEMENTS)
+    document = anchored()
+    document["companions"] = r.required_together([CODEARTIFACT_TOKEN, STS_BEARER], together(), TOKEN_PLACEMENTS)
+    assert r.validate(document, []) == []
+
+
+def test_a_key_no_member_names_and_the_examples_give_no_one_value_is_carried_by_no_request():
+    examples = [{"page": TOKENS_PAGE, "action": "sts:GetServiceBearerToken",
+                 "condition": {"StringEquals": {"sts:AWSServiceName": name}}}
+                for name in ("codeartifact.amazonaws.com", "ecr-public.amazonaws.com")]
+    found = r.required_together([CODEARTIFACT_TOKEN, STS_BEARER], together(examples=examples),
+                                {"codeartifact": {"GetAuthorizationToken": {}}})
+    assert found["codeartifact"]["GetAuthorizationToken"][0]["keys"] == {}
+    # A namespace the reference gives no document for, or no source, gives nothing.
+    assert r.required_together([STS_BEARER], together(), TOKEN_PLACEMENTS) == {}
+    assert r.required_together([CODEARTIFACT_TOKEN, STS_BEARER], None, TOKEN_PLACEMENTS) == {}
+
+
+@pytest.mark.parametrize("sentences, documents, message", [
+    ([("GetAuthorizationToken", ["sts:GetServiceBearerToken", "codeartifact:GetToken"])],
+     [CODEARTIFACT_TOKEN, STS_BEARER], "not one action of its name"),
+    ([("GetAuthorizationToken", ["sts:GetServiceBearerToken", "codeartifact:GetAuthorizationToken"]),
+      ("GetAuthorizationToken", ["sts:GetCallerIdentity", "codeartifact:GetAuthorizationToken"])],
+     [CODEARTIFACT_TOKEN, STS_BEARER], "beside its own action"),
+    (None, [{**CODEARTIFACT_TOKEN, "Operations": []}, STS_BEARER], "lists no codeartifact operation"),
+    (None, [{**CODEARTIFACT_TOKEN, "Actions": []}, STS_BEARER], "lists no codeartifact operation"),
+    (None, [{**CODEARTIFACT_TOKEN, "Operations": [{"Name": "GetAuthorizationToken", "AuthorizedActions": [
+        {"Service": "codeartifact", "Name": "ReadFromRepository"}]}]}, STS_BEARER], "lists no codeartifact operation"),
+    (None, [CODEARTIFACT_TOKEN], "no document for its namespace"),
+    (None, [CODEARTIFACT_TOKEN, {**STS_BEARER, "Actions": []}], "which the reference does not list"),
+    (None, [CODEARTIFACT_TOKEN, {**STS_BEARER, "Actions": [{"Name": "GetServiceBearerToken",
+                                                             "Resources": [{"Name": "role"}]}]}],
+     "gives a resource type"),
+])
+def test_permissions_required_together_that_no_longer_say_one_thing_fail_the_generation(sentences, documents,
+                                                                                         message):
+    with pytest.raises(ValueError, match=message):
+        r.required_together(documents, together(sentences), TOKEN_PLACEMENTS)
+
+
+@pytest.mark.parametrize("companion", [
+    {"action": "sts:GetServiceBearerToken", "always": True, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": False, "keys": {},
+     "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True, "keys": [],
+     "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {"sts:DurationSeconds": {"member": "?duration", "value": "3600"}}, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {"sts:DurationSeconds": {"member": ""}}, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {"sts:DurationSeconds": {"member": "  "}}, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {"sts:AWSServiceName": {"value": " "}}, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {"DurationSeconds": {"member": "?duration"}}, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {":DurationSeconds": {"member": "?duration"}}, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {"sts:": {"member": "?duration"}}, "callerPolicyWhenChained": False},
+    {"action": "GetServiceBearerToken", "always": True, "anyResource": True, "keys": {},
+     "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "member": "durationSeconds", "anyResource": True, "keys": {},
+     "callerPolicyWhenChained": False},
+])
+def test_a_malformed_companion_checked_on_any_resource_is_rejected(companion):
+    document = anchored()
+    document["companions"] = {"codeartifact": {"GetAuthorizationToken": [companion]}}
+    assert any("companions codeartifact:GetAuthorizationToken" in problem for problem in r.validate(document, []))
+
+
 FEDERATED_PAGE = {**SOURCE_IDENTITY,
                   "federated": [{"operation": "AssumeRoleWithSAML", "key": "sts:SourceIdentity",
                                  "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity"},

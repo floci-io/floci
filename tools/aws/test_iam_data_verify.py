@@ -123,6 +123,21 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assert_covers_every_source_vendored("regen_iam_request_resources", "iam-request-resources",
                                                  "fetch_dms_tag_keys")
 
+    def test_the_authorized_actions_check_covers_the_pages_of_permissions_required_together(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
+        tests = subprocess.run(["make", "--no-print-directory", "-n", "iam-authorized-actions-test"], cwd=root,
+                               text=True, capture_output=True, check=True).stdout.split()
+        self.assertIn("tools/aws/test_fetch_required_together_permissions.py", tests)
+        for path in ("tools/aws/sources/required-together-permissions.json",
+                     "tools/aws/fetch_required_together_permissions.py",
+                     "tools/aws/test_fetch_required_together_permissions.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("iam-authorized-actions-verify", calls, path)
+            self.assertIn(f"      - '{path}'\n", workflow, path)
+
     def test_the_kms_request_shapes_check_covers_the_page_its_generator_vendors(self):
         self.assert_covers_every_source_vendored("regen_kms_shapes", "kms-request-shapes",
                                                  "fetch_kms_parameter_windows")

@@ -200,6 +200,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * Where a companion's condition key takes its value from: the request's {@code member}, as the request carries it
+     * ({@code ?duration} for the {@code duration} query parameter, as in the request condition key table), or else the
+     * one {@code value} every request gives it.
+     */
+    public record CompanionKey(String member, String value) {
+    }
+
+    /**
      * The claims a web identity token names, limits and authorizes its session with, as the AWS STS API reference gives
      * them beside AssumeRoleWithWebIdentity's RoleSessionName, DurationSeconds and RoleArn parameters.
      */
@@ -317,11 +325,18 @@ public final class IamAuthorizedActions {
      * target: a CopyObject copying annotations needs {@code s3:GetObjectAnnotation} "on the source object". With
      * {@code copied}, the action is needed for what a copy carries over from its source, which only the source holds,
      * so the copy's handler checks it where it reads the source, and only where the copy carries any: annotations.
+     *
+     * <p>With {@code anyResource}, the action is checked on {@code *}, as the Service Reference gives it no resource
+     * type, so no resource's policy grants it, and may be another namespace's, with each condition key the request
+     * carries for it ({@code keys}): CodeArtifact's GetAuthorizationToken needs {@code sts:GetServiceBearerToken}, as
+     * the user guide says ("Both the sts:GetServiceBearerToken and the codeartifact:GetAuthorizationToken permissions
+     * are required to call the CodeArtifact GetAuthorizationToken API"), with {@code sts:AWSServiceName} and
+     * {@code sts:DurationSeconds}.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
                             String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
                             String header, List<String> values, boolean source, String defaultValue,
-                            boolean copied) {
+                            boolean copied, boolean anyResource, Map<String, CompanionKey> keys) {
 
         /**
          * A companion every request of an operation needs, whatever it sets, of no one's carried value, on resources of
@@ -329,7 +344,16 @@ public final class IamAuthorizedActions {
          */
         public static Companion onEveryRequest(String action, List<String> types) {
             return new Companion(action, null, null, null, null, null, false, true, List.copyOf(types), null,
-                    List.of(), false, null, false);
+                    List.of(), false, null, false, false, Map.of());
+        }
+
+        /**
+         * A companion every request of an operation needs, whatever it sets, checked on {@code *} with each of
+         * {@code keys}.
+         */
+        public static Companion onEveryRequestAnywhere(String action, Map<String, CompanionKey> keys) {
+            return new Companion(action, null, null, null, null, null, false, true, List.of(), null, List.of(), false,
+                    null, false, true, Map.copyOf(keys));
         }
 
         /**
@@ -1061,14 +1085,26 @@ public final class IamAuthorizedActions {
                 String key = JsonNodes.asText(companion.path("key"), null);
                 String carried = JsonNodes.asText(companion.path("carried"), null);
                 boolean always = JsonNodes.asBoolean(companion.path("always"), false);
+                boolean anyResource = JsonNodes.asBoolean(companion.path("anyResource"), false);
                 if (always) {
-                    if (member != null || attribute != null || claim != null || key != null || carried != null) {
+                    if (member != null || attribute != null || claim != null || key != null || carried != null
+                            || !anyResource && companion.has("keys")) {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                                 + operation.getKey() + " a companion every request needs that also names a source");
                     }
-                    needed.add(Companion.onEveryRequest(
-                            actionOf(namespace.getKey(), operation.getKey(), companion.path("action")), List.of()));
+                    needed.add(anyResource
+                            ? Companion.onEveryRequestAnywhere(anyAction(namespace.getKey(), operation.getKey(),
+                                    companion.path("action")), companionKeys(namespace.getKey() + ":"
+                                    + operation.getKey(), companion.path("keys")))
+                            : Companion.onEveryRequest(
+                                    actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
+                                    List.of()));
                     continue;
+                }
+                if (anyResource || companion.has("keys")) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a companion checked on * or with keys that not every request "
+                            + "needs");
                 }
                 boolean fromMember = member != null && attribute == null && claim == null;
                 boolean fromProvider = member == null && key != null && (attribute == null) != (claim == null);
@@ -1092,7 +1128,7 @@ public final class IamAuthorizedActions {
                         member, attribute, claim, key, carried,
                         JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false, List.of(),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
-                        defaultValue, JsonNodes.asBoolean(companion.path("copied"), false)));
+                        defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of()));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));
@@ -1137,6 +1173,42 @@ public final class IamAuthorizedActions {
             found.put(namespace.getKey() + ":" + operation.getKey(), action);
         }));
         return Map.copyOf(found);
+    }
+
+    /** The action a value names, of any namespace, refused unless it is one. */
+    private static String anyAction(String namespace, String operation, JsonNode value) {
+        String action = JsonNodes.asText(value, "");
+        int colon = action.indexOf(':');
+        if (colon < 1 || colon == action.length() - 1) {
+            throw new IllegalStateException(RESOURCE_NAME + " maps " + namespace + ":" + operation + " to " + value
+                    + ", which is no action");
+        }
+        return action;
+    }
+
+    /**
+     * The condition keys a companion of {@code operation} is checked with, each from a member of the request or a
+     * value; refused unless each names exactly one of them.
+     */
+    private static Map<String, CompanionKey> companionKeys(String operation, JsonNode keys) {
+        if (!keys.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + " a companion checked on * with no "
+                    + "keys");
+        }
+        Map<String, CompanionKey> found = new LinkedHashMap<>();
+        keys.properties().forEach(entry -> {
+            String member = JsonNodes.asText(entry.getValue().path("member"), null);
+            String value = JsonNodes.asText(entry.getValue().path("value"), null);
+            int colon = entry.getKey().indexOf(':');
+            if (colon < 1 || colon == entry.getKey().length() - 1 || entry.getValue().size() != 1
+                    || (member == null) == (value == null)
+                    || (member != null ? member : value).isBlank()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + operation + " a companion key "
+                        + entry.getKey() + " not read from one member or one value");
+            }
+            found.put(entry.getKey(), new CompanionKey(member, value));
+        });
+        return found;
     }
 
     /** The action a value names, refused unless it is one of the namespace's. */
