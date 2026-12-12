@@ -436,6 +436,23 @@ class S3VectorsIntegrationTest {
     }
 
     @Test
+    @Order(15)
+    void listVectorsRejectsOutOfRangeMaxResults() {
+        for (int maxResults : new int[] {0, -1, 1001}) {
+            given()
+                .contentType(JSON_CONTENT_TYPE)
+                .body("""
+                    {"vectorBucketName":"%s","indexName":"%s","maxResults":%d}
+                    """.formatted(BUCKET_NAME, INDEX_NAME, maxResults))
+            .when()
+                .post("/ListVectors")
+            .then()
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"));
+        }
+    }
+
+    @Test
     @Order(16)
     void deleteVectors() {
         given()
