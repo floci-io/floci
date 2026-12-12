@@ -62,6 +62,21 @@ class CodePipelineIntegrationTest {
     }
 
     @Test
+    void pollOperationsRejectNonPositiveMaxBatchSizeOverTheWire() {
+        for (String operation : List.of("PollForJobs", "PollForThirdPartyJobs")) {
+            String owner = "PollForJobs".equals(operation) ? "Custom" : "ThirdParty";
+            for (int maxBatchSize : List.of(0, -1)) {
+                post(operation, """
+                        {"actionTypeId":{"category":"Build","owner":"%s","provider":"Test","version":"1"},
+                         "maxBatchSize":%d}
+                        """.formatted(owner, maxBatchSize))
+                        .then().statusCode(400)
+                        .body("__type", containsString("ValidationException"));
+            }
+        }
+    }
+
+    @Test
     void getPipelineReturnsCurrentStructureAndMetadata() {
         String pipelineName = "get-pipeline-it";
         post("CreatePipeline", pipeline(pipelineName, """
