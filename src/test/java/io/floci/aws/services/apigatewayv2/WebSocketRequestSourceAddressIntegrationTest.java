@@ -2,12 +2,11 @@ package io.floci.aws.services.apigatewayv2;
 
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.ProxyPeerAddresses;
-import io.floci.aws.config.ProxyPeerRegistrations;
+import io.floci.aws.config.ProxyPeerConnections;
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
-import io.vertx.core.net.SocketAddress;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -181,25 +180,16 @@ class WebSocketRequestSourceAddressIntegrationTest {
      * until the test ends.
      */
     private String upgradeAs(String client) throws IOException {
-        Socket socket = new Socket();
-        sockets.add(socket);
-        socket.bind(new InetSocketAddress("127.0.0.1", 0));
-        SocketAddress proxyEnd = SocketAddress.inetSocketAddress(socket.getLocalPort(), "127.0.0.1");
-        SocketAddress quarkus = SocketAddress.inetSocketAddress(baseUri.getPort(), "127.0.0.1");
-        Runnable unregister = client == null ? () -> { }
-                : ProxyPeerRegistrations.register(peers, proxyEnd, quarkus,
-                        SocketAddress.inetSocketAddress(40000, client));
-        try {
-            socket.connect(new InetSocketAddress("127.0.0.1", baseUri.getPort()), 5000);
-            socket.setSoTimeout(60000);
+        try (ProxyPeerConnections.Connection connection = ProxyPeerConnections.connect(peers, baseUri.getPort(),
+                client)) {
+            Socket socket = connection.socket();
+            sockets.add(socket);
             String upgrade = "GET /ws/" + apiId + "/dev HTTP/1.1\r\nHost: 127.0.0.1:" + baseUri.getPort() + "\r\n"
                     + "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
                     + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nX-Forwarded-For: " + FORWARDED_FOR + "\r\n\r\n";
             socket.getOutputStream().write(upgrade.getBytes(StandardCharsets.US_ASCII));
             return new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))
                     .readLine();
-        } finally {
-            unregister.run();
         }
     }
 

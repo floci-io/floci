@@ -1,7 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.ProxyPeerAddresses;
-import io.floci.aws.config.ProxyPeerRegistrations;
+import io.floci.aws.config.ProxyPeerConnections;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -9,7 +9,6 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
-import io.vertx.core.net.SocketAddress;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,7 +16,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -91,27 +89,16 @@ class LambdaUrlRequestSourceAddressIntegrationTest {
      * {@link #FORWARDED_FOR}, and returns the source IP of the event the function was invoked with.
      */
     private String eventSourceIp(String client, String path, String host) throws IOException {
-        try (Socket socket = new Socket()) {
-            socket.bind(new InetSocketAddress("127.0.0.1", 0));
-            SocketAddress proxyEnd = SocketAddress.inetSocketAddress(socket.getLocalPort(), "127.0.0.1");
-            SocketAddress quarkus = SocketAddress.inetSocketAddress(baseUri.getPort(), "127.0.0.1");
-            Runnable unregister = client == null ? () -> { }
-                    : ProxyPeerRegistrations.register(peers, proxyEnd, quarkus,
-                            SocketAddress.inetSocketAddress(40000, client));
-            String response;
-            try {
-                socket.connect(new InetSocketAddress("127.0.0.1", baseUri.getPort()), 5000);
-                socket.setSoTimeout(60000);
-                String request = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\n"
-                        + "X-Forwarded-For: " + FORWARDED_FOR + "\r\nConnection: close\r\n\r\n";
-                socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
-                response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            } finally {
-                unregister.run();
-            }
-            assertTrue(response.startsWith("HTTP/1.1 200"), response);
-            JsonNode event = MAPPER.readTree(response.substring(response.indexOf("\r\n\r\n") + 4));
-            return event.path("requestContext").path("http").path("sourceIp").asString();
+        String response;
+        try (ProxyPeerConnections.Connection connection = ProxyPeerConnections.connect(peers, baseUri.getPort(),
+                client); Socket socket = connection.socket()) {
+            String request = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\n"
+                    + "X-Forwarded-For: " + FORWARDED_FOR + "\r\nConnection: close\r\n\r\n";
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+            response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         }
+        assertTrue(response.startsWith("HTTP/1.1 200"), response);
+        JsonNode event = MAPPER.readTree(response.substring(response.indexOf("\r\n\r\n") + 4));
+        return event.path("requestContext").path("http").path("sourceIp").asString();
     }
 }
