@@ -8,6 +8,7 @@ import io.vertx.core.WorkerExecutor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -22,6 +23,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 
+import static io.floci.aws.testing.LocaleTestSupport.withTurkishLocale;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -55,8 +57,9 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void matchesSuffix_caseInsensitive() {
-        assertTrue(dns.matchesSuffix("My-Bucket.Localhost.Floci.IO"));
+        withTurkishLocale(() -> assertTrue(dns.matchesSuffix("My-Bucket.Localhost.Floci.IO")));
     }
 
     @Test
