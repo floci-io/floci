@@ -94,6 +94,14 @@ public class S3TablesService {
         return configuration == null ? Map.of("sseAlgorithm", "AES256") : configuration;
     }
 
+    /** A table's own encryption, or the default of the table bucket it was created in when it set none. */
+    public synchronized Object getTableEncryption(String tableBucketArn, String namespaceName, String name,
+                                                  String region) {
+        TableBucket bucket = getTableBucket(tableBucketArn, region);
+        Object configuration = getTable(bucket, namespaceName, name).getEncryptionConfiguration();
+        return configuration == null ? getTableBucketEncryption(tableBucketArn, region) : configuration;
+    }
+
     public synchronized List<TableBucket> listTableBuckets(String prefix, String region) {
         return store.scan(key -> key.startsWith(region + "::")).stream()
                 .filter(bucket -> prefix == null || bucket.getName().startsWith(prefix))

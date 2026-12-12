@@ -257,6 +257,14 @@ public class S3TablesController {
         return Response.ok(response).build();
     }
 
+    @GET
+    @Path("/tables/{tableBucketARN}/{namespace}/{name}/encryption")
+    public Response getTableEncryption(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+                                       @PathParam("namespace") String namespace, @PathParam("name") String name) {
+        return Response.ok(Map.of("encryptionConfiguration",
+                service.getTableEncryption(decode(tableBucketArn), namespace, name, region(headers)))).build();
+    }
+
     @PUT
     @Path("/tables/{tableBucketARN}/{namespace}/{name}/policy")
     public Response putTablePolicy(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,

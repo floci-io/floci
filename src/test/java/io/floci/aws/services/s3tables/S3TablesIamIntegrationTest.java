@@ -342,6 +342,23 @@ class S3TablesIamIntegrationTest {
         }
     }
 
+    @Test
+    void tableEncryptionReadbackIsCheckedOnTheTableItsPathNames() throws Exception {
+        String bucket = createBucket();
+        String events = createTable(bucket, "analytics", "events");
+        createTable(bucket, "analytics", "orders");
+        String path = "/tables/" + encoded(bucket) + "/analytics/";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-enc-", "read",
+                allow("\"s3tables:GetTableEncryption\"", events))) {
+            send(user.signer("s3tables"), "GET", path + "events/encryption", null).then().statusCode(200)
+                    .body("encryptionConfiguration.sseAlgorithm", equalTo("AES256"));
+            denied(send(user.signer("s3tables"), "GET", path + "orders/encryption", null),
+                    "s3tables:GetTableEncryption");
+        } finally {
+            deleteBucket(bucket, "analytics");
+        }
+    }
+
     private S3TablesClient encryptionClient(SignedIamUsers.User user) {
         return AwsTestClients.create(S3TablesClient.builder(), user.accessKeyId(), user.secretAccessKey(),
                 Region.US_EAST_1, endpoint);
