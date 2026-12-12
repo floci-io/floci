@@ -3,23 +3,30 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
+import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class DynamoDbTableArnIntegrationTest {
 
     private static final String DYNAMODB_CONTENT_TYPE = "application/x-amz-json-1.0";
+    private static final String SINGLE_ACCOUNT =
+            "Invalid request! All tables in the request must be from a single account.";
     private static final String KINESIS_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String AUTH_DDB_EU_WEST_2 =
             "AWS4-HMAC-SHA256 Credential=AKID/20260215/eu-west-2/dynamodb/aws4_request, "
@@ -582,6 +589,194 @@ class DynamoDbTableArnIntegrationTest {
                 .body("__type", equalTo("ValidationException"))
                 .body("message", equalTo(call[2]));
         }
+    }
+
+    @Test
+    void batchWriteItemRefusesAnotherAccountAheadOfEveryOtherFault() {
+        String tableName = tableName("bw-other-account");
+        String own = createTable(tableName);
+        String other = own.replace(":000000000000:", ":111111111111:");
+        String put = "{\"PutRequest\": {\"Item\": {\"pk\": {\"S\": \"a\"}}}}";
+        String otherTables = IntStream.range(0, 26)
+                .mapToObj(i -> "\"arn:aws:dynamodb:us-east-1:111111111111:table/table" + i + "\": [" + put + "]")
+                .collect(Collectors.joining(", "));
+        List<String> bodies = List.of(
+                batchWrite("\"" + other + "\": [" + put + "]", ""),
+                batchWrite("\"" + other + "\": [" + put + "]", ", \"ReturnConsumedCapacity\": \"BOGUS\""),
+                batchWrite("\"" + other + "\": [" + put + "]", ", \"ReturnItemCollectionMetrics\": \"BOGUS\""),
+                batchWrite("\"" + other + "\": []", ""),
+                batchWrite("\"" + other + "\": [" + String.join(", ", Collections.nCopies(26, put)) + "]", ""),
+                batchWrite("\"" + other + "\": [" + put + ", " + put + "]", ""),
+                batchWrite("\"" + other + "\": [{\"PutRequest\": {\"Item\": {\"nope\": {\"S\": \"x\"}}}}]", ""),
+                batchWrite(otherTables, ""),
+                batchWrite("\"arn:aws:dynamodb:us-east-1:12345:table/" + tableName + "\": [" + put + "]", ""),
+                batchWrite("\"arn:aws:dynamodb:us-east-1::table/" + tableName + "\": [" + put + "]", ""));
+        for (String body : bodies) {
+            ddb("BatchWriteItem", body)
+                .statusCode(400)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", equalTo("Access is denied"));
+        }
+        assertTableEmpty(tableName);
+    }
+
+    @Test
+    void batchWriteItemRefusesTablesOfTwoAccounts() {
+        String tableName = tableName("bw-two-accounts");
+        String own = createTable(tableName);
+        String other = own.replace(":000000000000:", ":111111111111:");
+        String second = own.replace(":000000000000:", ":222222222222:");
+        String put = "{\"PutRequest\": {\"Item\": {\"pk\": {\"S\": \"a\"}}}}";
+        List<String> bodies = List.of(
+                batchWrite("\"" + tableName + "\": [" + put + "], \"" + other + "\": [" + put + "]", ""),
+                batchWrite("\"" + other + "\": [" + put + "], \"" + own + "\": [" + put + "]", ""),
+                batchWrite("\"" + other + "\": [" + put + "], \"" + second + "\": [" + put + "]", ""),
+                batchWrite("\"" + tableName + "\": [" + put + "], \"arn:aws:dynamodb:us-east-1:12345:table/"
+                        + tableName + "x\": [" + put + "]", ""),
+                batchWrite("\"\": [" + put + "], \"" + other + "\": [" + put + "]", ""),
+                batchWrite("\"" + "a".repeat(1025) + "\": [" + put + "], \"" + other + "\": [" + put + "]", ""),
+                batchWrite("\"" + tableName + "\": [" + put + "], \"" + other + "\": [" + put + "]",
+                        ", \"ReturnConsumedCapacity\": \"BOGUS\""));
+        for (String body : bodies) {
+            ddb("BatchWriteItem", body)
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(SINGLE_ACCOUNT));
+        }
+        assertTableEmpty(tableName);
+    }
+
+    @Test
+    void batchGetItemRefusesTablesOfTwoAccountsAfterTheChecksOfTheEntriesBefore() {
+        String tableName = tableName("bg-two-accounts");
+        String own = createTable(tableName);
+        String other = own.replace(":000000000000:", ":111111111111:");
+        String second = own.replace(":000000000000:", ":222222222222:");
+        String key = "{\"pk\": {\"S\": \"a\"}}";
+        String missing = tableName("bg-missing");
+        List<String> bodies = List.of(
+                batchGet(getEntry(tableName, key, "") + ", " + getEntry(other, key, "")),
+                batchGet(getEntry(other, key, "") + ", " + getEntry(second, key, "")),
+                batchGet(getEntry(own, key, "") + ", " + getEntry(other, key, "")),
+                batchGet(getEntry(tableName, key, ", \"AttributesToGet\": [\"pk\"]") + ", "
+                        + getEntry(other, key, ", \"ProjectionExpression\": \"pk\"")),
+                batchGet(getEntry(missing, key, "") + ", " + getEntry(other, key, "")),
+                batchGet(getEntry(tableName, key, "") + ", " + getEntry(other, "{}", "")),
+                batchGet(getEntry(tableName, key, "") + ", " + getEntry(other, key + ", " + key, "")),
+                batchGet(getEntry(tableName, key, "") + ", "
+                        + getEntry(other, key, ", \"ProjectionExpression\": \"a,,b\"")));
+        for (String body : bodies) {
+            ddb("BatchGetItem", body)
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(SINGLE_ACCOUNT));
+        }
+
+        ddb("BatchGetItem", "{\"RequestItems\": {" + getEntry(tableName, key, "") + ", " + getEntry(other, key, "")
+                + "}, \"ReturnConsumedCapacity\": \"BOGUS\"}")
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value 'BOGUS' at 'returnConsumedCapacity' "
+                    + "failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]"));
+        for (String body : List.of(
+                batchGet(getEntry(other, key + ", " + key, "") + ", " + getEntry(tableName, key, "")),
+                batchGet(getEntry(tableName, key + ", " + key, "") + ", " + getEntry(other, key, "")))) {
+            ddb("BatchGetItem", body)
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("Provided list of item keys contains duplicates"));
+        }
+    }
+
+    @Test
+    void transactionsRefuseTablesOfTwoAccountsAfterTheRequestChecks() {
+        String tableName = tableName("tx-two-accounts");
+        String own = createTable(tableName);
+        String other = own.replace(":000000000000:", ":111111111111:");
+        String second = own.replace(":000000000000:", ":222222222222:");
+        String malformed = "arn:aws:dynamodb:us-east-1:12345:table/" + tableName;
+        String missing = tableName("tx-missing");
+        String syntax = "Invalid ConditionExpression: Syntax error; token: \"=\", near: \"= = b\"";
+
+        List<String> writes = List.of(
+                transact(txPut(tableName, ""), txPut(other, "")),
+                transact(txPut(other, ""), txPut(tableName, "")),
+                transact(txPut(other, ""), txPut(second, "")),
+                transact(txPut(own, ""), txPut(other, "")),
+                transact(txPut(tableName, ", \"ExpressionAttributeValues\": {\":v\": {\"S\": \"x\"}}"),
+                        txPut(other, "")),
+                transact(txPut(tableName, ""), txPut(tableName, ""), txPut(other, "")),
+                transact(txPut(missing, ""), txPut(other, "")),
+                transact("{\"Put\": {\"TableName\": \"" + tableName + "\", \"Item\": {\"nope\": {\"S\": \"x\"}}}}",
+                        txPut(other, "")));
+        for (String body : writes) {
+            txAnswers("TransactWriteItems", body, "ValidationException", equalTo(SINGLE_ACCOUNT));
+        }
+        String key = "{\"pk\": {\"S\": \"a\"}}";
+        List<String> reads = List.of(
+                transact(txGet(tableName, key, ""), txGet(other, key, "")),
+                transact(txGet(tableName, key, ""), txGet(tableName, key, ""), txGet(other, key, "")),
+                transact(txGet(tableName, "{}", ""), txGet(other, key, "")));
+        for (String body : reads) {
+            txAnswers("TransactGetItems", body, "ValidationException", equalTo(SINGLE_ACCOUNT));
+        }
+
+        String conditionFault = ", \"ConditionExpression\": \"a = = b\"";
+        txAnswers("TransactWriteItems", transact(txPut(tableName, conditionFault), txPut(other, "")),
+                "ValidationException", equalTo(syntax));
+        txAnswers("TransactWriteItems", transact(txPut(tableName, ""), txPut(other, conditionFault)),
+                "ValidationException", equalTo(syntax));
+        txAnswers("TransactWriteItems", transact("{\"Update\": {\"TableName\": \"" + tableName
+                        + "\", \"Key\": " + key + ", \"UpdateExpression\": \"SET v = :missing\"}}",
+                        txPut(other, "")),
+                "ValidationException", equalTo("Invalid UpdateExpression: An expression attribute value "
+                        + "used in expression is not defined; attribute value: :missing"));
+        txAnswers("TransactGetItems", transact(txGet(tableName, key, ", \"ProjectionExpression\": \"a,,b\""),
+                        txGet(other, key, "")),
+                "ValidationException",
+                equalTo("Invalid ProjectionExpression: Syntax error; token: \",\", near: \",,b\""));
+        txAnswers("TransactWriteItems", transact(txPut(tableName, ""), txPut(malformed, "")),
+                "ValidationException", startsWith("Table ARN has invalid account id"));
+        assertTableEmpty(tableName);
+    }
+
+    private static void txAnswers(String action, String body, String type, Matcher<String> message) {
+        ddb(action, body)
+            .statusCode(400)
+            .body("__type", equalTo(type))
+            .body("message", message);
+    }
+
+    private static String batchWrite(String tables, String extra) {
+        return "{\"RequestItems\": {" + tables + "}" + extra + "}";
+    }
+
+    private static String batchGet(String entries) {
+        return "{\"RequestItems\": {" + entries + "}}";
+    }
+
+    private static String getEntry(String table, String keys, String extra) {
+        return "\"" + table + "\": {\"Keys\": [" + keys + "]" + extra + "}";
+    }
+
+    private static String transact(String... items) {
+        return "{\"TransactItems\": [" + String.join(", ", items) + "]}";
+    }
+
+    private static String txPut(String table, String extra) {
+        return "{\"Put\": {\"TableName\": \"" + table + "\", \"Item\": {\"pk\": {\"S\": \"a\"}}" + extra + "}}";
+    }
+
+    private static String txGet(String table, String key, String extra) {
+        return "{\"Get\": {\"TableName\": \"" + table + "\", \"Key\": " + key + extra + "}}";
+    }
+
+    private static void assertTableEmpty(String tableName) {
+        ddb("Scan", """
+                {"TableName": "%s", "Select": "COUNT"}
+                """.formatted(tableName))
+            .statusCode(200)
+            .body("Count", equalTo(0));
     }
 
     @Test
