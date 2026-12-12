@@ -1083,5 +1083,115 @@
         "KeyId"
       ]
     }
+  },
+  "keyPolicyNames": {
+    "GetKeyPolicy": {
+      "member": "PolicyName",
+      "valid": [
+        "default",
+        "AWS_RAM"
+      ],
+      "default": "default"
+    },
+    "PutKeyPolicy": {
+      "member": "PolicyName",
+      "valid": [
+        "default",
+        "AWS_RAM"
+      ],
+      "default": "default",
+      "settable": [
+        "default"
+      ]
+    }
+  },
+  "ranges": {
+    "DescribeCustomKeyStores": {
+      "Limit": {
+        "min": 1,
+        "max": 1000
+      }
+    },
+    "EnableKeyRotation": {
+      "RotationPeriodInDays": {
+        "min": 90,
+        "max": 2560
+      }
+    },
+    "GenerateDataKey": {
+      "NumberOfBytes": {
+        "min": 1,
+        "max": 1024
+      }
+    },
+    "GenerateDataKeyWithoutPlaintext": {
+      "NumberOfBytes": {
+        "min": 1,
+        "max": 1024
+      }
+    },
+    "GenerateRandom": {
+      "NumberOfBytes": {
+        "min": 1,
+        "max": 1024
+      }
+    },
+    "ListAliases": {
+      "Limit": {
+        "min": 1,
+        "max": 1000
+      }
+    },
+    "ListGrants": {
+      "Limit": {
+        "min": 1,
+        "max": 1000
+      }
+    },
+    "ListKeyPolicies": {
+      "Limit": {
+        "min": 1,
+        "max": 1000
+      }
+    },
+    "ListKeyRotations": {
+      "Limit": {
+        "min": 1,
+        "max": 1000
+      }
+    },
+    "ListKeys": {
+      "Limit": {
+        "min": 1,
+        "max": 1000
+      }
+    },
+    "ListResourceTags": {
+      "Limit": {
+        "min": 1,
+        "max": 1000
+      }
+    },
+    "ListRetirableGrants": {
+      "Limit": {
+        "min": 1,
+        "max": 1000
+      }
+    },
+    "ScheduleKeyDeletion": {
+      "PendingWindowInDays": {
+        "min": 1,
+        "max": 365
+      }
+    }
+  },
+  "parameterWindows": {
+    "ScheduleKeyDeletion": {
+      "PendingWindowInDays": {
+        "min": 7,
+        "max": 30,
+        "default": 30
+      }
+    }
   }
 }
