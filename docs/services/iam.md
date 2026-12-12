@@ -5023,6 +5023,24 @@ floci populates:
   "evaluates the key and value in each key-value encryption context pair". The table's `callerAccountKeys` names the
   keys holding the caller's account, which a request carries beside `aws:PrincipalAccount`, a request a service sends
   KMS as the caller included.
+- The KMS keys the
+  [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html) names the parameter
+  of: the same fetcher vendors each key whose section says "based on the value of the KeyPairSpec parameter", "the
+  values that principals can specify in the PendingWindowInDays parameter of a ScheduleKeyDeletion request", or "the
+  SourceArn value in the Constraints parameter of the request", read on the operations its sentence names
+  (`kms:DataKeyPairSpec`, `kms:KeyOrigin` on `CreateKey`, `kms:ScheduleKeyDeletionPendingWindowInDays`,
+  `kms:GrantOperations`, `kms:GrantConstraintSourceArn`, and the keys already read by name). Three sentences give
+  more than a member, each read into its own section of the table: `kms:RequestAlias` holds the alias a `KeyId` gives
+  as "a matching alias name or alias ARN", the start of the name its example gives (`namePrefixes`, `alias/`), and
+  nothing for a key ID or key ARN; `kms:GrantConstraintType` holds the name of each of the constraint types "one type
+  or the other" of which a request contains (`memberNames`), read from the one member of `CreateGrant`'s request
+  holding both, not its `SourceArn`; and a key holds the value the guide gives it where the request gives none
+  (`memberDefaults`): `kms:PolicyName` is `default` without a `PolicyName`, and `kms:EncryptionAlgorithm` is
+  `SYMMETRIC_DEFAULT` on an `Encrypt` or `Decrypt` giving no algorithm and on every data key operation, which "use
+  only symmetric encryption KMS keys and the SYMMETRIC_DEFAULT algorithm". A parameter's own default is not the key's
+  value where the guide does not say so: a `CreateKey` without `Origin` or `BypassPolicyLockoutSafetyCheck` carries
+  neither key. `ReEncrypt`, which the guide names for `kms:EncryptionAlgorithm` and which has a source and a
+  destination algorithm rather than one, carries it from neither.
 - `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
   access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
   on every operation acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,

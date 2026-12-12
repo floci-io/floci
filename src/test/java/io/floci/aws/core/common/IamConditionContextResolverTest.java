@@ -215,19 +215,21 @@ class IamConditionContextResolverTest {
      * context by each pair's key, CodeBuild's secondary sources by each source's identifier. A blank key, an element
      * with no identifier or a null one, and an entry holding no value fill nothing; a blank value is a value. A later
      * element of a name replaces an earlier one, as CodeBuild's build takes the last environment variable of a name.
-     * A key holding no variable read from the same member takes every name itself, a blank one and one holding no
-     * value included, as KMS keeps each pair: {@code kms:EncryptionContextKeys}, the key of each pair.
+     * A key holding no variable read from the same member takes every name itself, a blank one, one holding no value
+     * and one holding a JSON null included, as KMS keeps each pair: {@code kms:EncryptionContextKeys}, the key of each
+     * pair. An Encrypt giving no algorithm uses {@code SYMMETRIC_DEFAULT}.
      */
     @Test
     void aPathKeyReadsItsMemberAndAVariableIsFilledByEachEntryOrElement() {
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
                 {"KeyId":"k","EncryptionContext":{"AppName":"ExampleApp","Stage":"prod","":"blank",
-                 "Owner":" ","Nested":{"a":"b"}}}"""));
+                 "Owner":" ","Nested":{"a":"b"},"Nulled":null}}"""));
         Map<String, List<String>> encrypt = resolver.resolve("kms", "kms:Encrypt", request);
         assertEquals(Map.of("kms:EncryptionContext:AppName", List.of("ExampleApp"),
                 "kms:EncryptionContext:Stage", List.of("prod"), "kms:EncryptionContext:Owner", List.of(" "),
-                "kms:EncryptionContextKeys", List.of("AppName", "Stage", "", "Owner", "Nested")), encrypt);
+                "kms:EncryptionContextKeys", List.of("AppName", "Stage", "", "Owner", "Nested", "Nulled"),
+                "kms:EncryptionAlgorithm", List.of("SYMMETRIC_DEFAULT")), encrypt);
         when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
                 {"name":"p","vpcConfig":{"vpcId":"vpc-1"},
                  "environment":{"environmentVariables":[{"name":"MODE","value":"safe"},{"name":"MODE","value":"open"}]},
@@ -241,6 +243,53 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("open"), project.get("codebuild:environment.environmentVariables/MODE.value"));
         assertFalse(project.keySet().stream().anyMatch(key -> key.contains("${") || key.contains("/null.")),
                 project.toString());
+    }
+
+    /**
+     * A key holding a name takes it from an alias name or an alias ARN, and nothing from a key ID, a key ARN or another
+     * service's ARN; a key holding the names of some members takes those its request has, not the others its member
+     * holds nor one that is a JSON null, which KMS reads as no constraint; and a key the request gives no value for
+     * holds the value the table gives it: {@code SYMMETRIC_DEFAULT} on a data key request, {@code default} for a
+     * GetKeyPolicy without a PolicyName, but the algorithm an Encrypt names where it names one.
+     */
+    @Test
+    void aKeyTakesTheNameOfAnAliasTheTypesOfAGrantAndTheValueTheRequestGivesNone() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("{\"KeyId\":\"alias/finance-key\"}"));
+        assertEquals(Map.of("kms:RequestAlias", List.of("alias/finance-key")),
+                resolver.resolve("kms", "kms:DescribeKey", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"KeyId":"arn:aws:kms:us-west-2:111122223333:alias/finance-key"}"""));
+        assertEquals(Map.of("kms:RequestAlias", List.of("alias/finance-key")),
+                resolver.resolve("kms", "kms:DescribeKey", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"KeyId":"arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"}"""));
+        assertNull(resolver.resolve("kms", "kms:DescribeKey", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"KeyId":"arn:aws:sns:us-west-2:111122223333:alias/finance-key"}"""));
+        assertNull(resolver.resolve("kms", "kms:DescribeKey", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"KeyId":"k","GranteePrincipal":"arn:aws:iam::111122223333:root","Operations":["Encrypt","Decrypt"],
+                 "Constraints":{"EncryptionContextEquals":{"Team":"a"},
+                                "SourceArn":"arn:aws:dynamodb:us-east-1:111122223333:table/t"}}"""));
+        Map<String, List<String>> grant = resolver.resolve("kms", "kms:CreateGrant", request);
+        assertEquals(List.of("EncryptionContextEquals"), grant.get("kms:GrantConstraintType"));
+        assertEquals(List.of("arn:aws:dynamodb:us-east-1:111122223333:table/t"),
+                grant.get("kms:GrantConstraintSourceArn"));
+        assertEquals(List.of("Encrypt", "Decrypt"), grant.get("kms:GrantOperations"));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"KeyId":"k","GranteePrincipal":"arn:aws:iam::111122223333:root","Operations":["Encrypt"],
+                 "Constraints":{"EncryptionContextEquals":null}}"""));
+        assertNull(resolver.resolve("kms", "kms:CreateGrant", request).get("kms:GrantConstraintType"));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("{\"KeyId\":\"k\",\"NumberOfBytes\":32}"));
+        assertEquals(Map.of("kms:EncryptionAlgorithm", List.of("SYMMETRIC_DEFAULT")),
+                resolver.resolve("kms", "kms:GenerateDataKey", request));
+        assertEquals(Map.of("kms:PolicyName", List.of("default")),
+                resolver.resolve("kms", "kms:GetKeyPolicy", request));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"KeyId":"k","Plaintext":"eA==","EncryptionAlgorithm":"RSAES_OAEP_SHA_256"}"""));
+        assertEquals(Map.of("kms:EncryptionAlgorithm", List.of("RSAES_OAEP_SHA_256")),
+                resolver.resolve("kms", "kms:Encrypt", request));
     }
 
     @SuppressWarnings("unchecked")

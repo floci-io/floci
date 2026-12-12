@@ -149,6 +149,75 @@ def test_the_vendored_table_reads_the_kms_caller_s_account_and_the_key_of_each_e
             "EncryptionContext.*()"]
 
 
+def test_a_page_s_names_name_prefix_and_default_are_read_where_it_says(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [
+        {"key": "kms:GrantConstraintType", "names": ["EncryptionContextEquals", "EncryptionContextSubset"],
+         "operations": ["CreateGrant"]},
+        {"key": "kms:RequestAlias", "member": "KeyId", "prefix": "alias/"},
+        {"key": "kms:EncryptionAlgorithm", "member": "EncryptionAlgorithm", "operations": ["Encrypt", "ReEncrypt"],
+         "default": "SYMMETRIC_DEFAULT", "always": ["GenerateDataKey"], "alwaysValue": "SYMMETRIC_DEFAULT"}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "kms", [{"model": "kms", "source": page}])
+    service = r.vendored_service("kms")
+    assert service["names"] == {"kms:GrantConstraintType": ["EncryptionContextEquals", "EncryptionContextSubset"]}
+    assert service["prefixes"] == {"kms:RequestAlias": "alias/"}
+    assert service["request"] == {"kms:RequestAlias": "KeyId", "kms:EncryptionAlgorithm": "EncryptionAlgorithm"}
+    # An operation always giving the key its value is one of the key's, though its request carries no member of it.
+    assert service["operations"]["kms:EncryptionAlgorithm"] == {"Encrypt", "ReEncrypt", "GenerateDataKey"}
+    assert service["defaults"]["kms:EncryptionAlgorithm"]["value"] == "SYMMETRIC_DEFAULT"
+    monkeypatch.setitem(r.SERVICES, "kms", service)
+    # The names are read on the operation the page names alone.
+    assert r.page_reads("kms", "kms:GrantConstraintType", "CreateGrant")
+    assert not r.page_reads("kms", "kms:GrantConstraintType", "RetireGrant")
+    model = {"metadata": {"protocol": "json"}, "operations": {
+        "CreateGrant": {"input": {"shape": "GrantInput"}}, "ReEncrypt": {"input": {"shape": "ReEncryptInput"}}},
+        "shapes": {"GrantInput": {"type": "structure", "members": {"Constraints": {"shape": "Constraints"},
+                                                                   "Name": {"shape": "String"}}},
+                   "Constraints": {"type": "structure", "members": {
+                       "EncryptionContextEquals": {"shape": "String"}, "EncryptionContextSubset": {"shape": "String"},
+                       "SourceArn": {"shape": "String"}}},
+                   "ReEncryptInput": {"type": "structure", "members": {
+                       "SourceEncryptionAlgorithm": {"shape": "String"}}},
+                   "String": {"type": "string"}}}
+    assert r.names_member("kms:CreateGrant", model, ["EncryptionContextEquals", "EncryptionContextSubset"]) == \
+        "Constraints"
+    with pytest.raises(ValueError, match="0 members holding"):
+        r.names_member("kms:CreateGrant", model, ["EncryptionContextEquals", "Missing"])
+    # ReEncrypt, which botocore models with no EncryptionAlgorithm, is no name the page misspells; one botocore does
+    # not have is.
+    assert [unread for unread in r.unread_operations({}, lambda namespace: {"kms": model})
+            if unread.split(" on ")[1].startswith("kms:")] == [
+        "kms:EncryptionAlgorithm on kms:Encrypt", "kms:EncryptionAlgorithm on kms:GenerateDataKey",
+        "kms:GrantConstraintType on kms:CreateGrant"]
+
+
+def test_the_vendored_table_reads_the_kms_keys_the_developer_guide_names_the_parameters_of():
+    document = json.loads(OUTPUT.read_text())
+    members = document["members"]
+    assert members["kms:GenerateDataKeyPair"]["kms:DataKeyPairSpec"] == ["KeyPairSpec"]
+    assert members["kms:CreateKey"]["kms:KeyOrigin"] == ["Origin"]
+    assert members["kms:ScheduleKeyDeletion"]["kms:ScheduleKeyDeletionPendingWindowInDays"] == ["PendingWindowInDays"]
+    assert members["kms:CreateGrant"]["kms:GrantOperations"] == ["Operations.*"]
+    assert members["kms:CreateGrant"]["kms:GrantConstraintSourceArn"] == ["Constraints.SourceArn"]
+    assert members["kms:CreateGrant"]["kms:GrantConstraintType"] == ["Constraints.*()"]
+    assert document["memberNames"] == {"kms:GrantConstraintType": ["EncryptionContextEquals",
+                                                                   "EncryptionContextSubset"]}
+    assert document["namePrefixes"] == {"kms:RequestAlias": "alias/"}
+    for operation in ("Decrypt", "DescribeKey", "GetPublicKey", "Sign"):
+        assert members[f"kms:{operation}"]["kms:RequestAlias"] == ["KeyId"]
+    defaults = document["memberDefaults"]
+    for operation in ("Encrypt", "Decrypt", "GenerateDataKey", "GenerateDataKeyPair",
+                      "GenerateDataKeyPairWithoutPlaintext", "GenerateDataKeyWithoutPlaintext"):
+        assert defaults[f"kms:{operation}"] == {"kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"}
+    # A data key's request carries no algorithm; ReEncrypt's two are not the one the guide names.
+    assert "kms:EncryptionAlgorithm" not in members["kms:GenerateDataKey"]
+    assert "kms:ReEncryptFrom" not in defaults and "kms:ReEncryptFrom" not in members
+    assert defaults["kms:GetKeyPolicy"] == defaults["kms:PutKeyPolicy"] == {"kms:PolicyName": "default"}
+    # A parameter's default the guide does not give the key is not its value: BypassPolicyLockoutSafetyCheck's.
+    assert "kms:CreateKey" not in defaults
+
+
 def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others_where_granted():
     # Lambda's guide gives lambda:FunctionUrlAuthType the AuthType of the two requests configuring a URL; AddPermission's
     # request names it FunctionUrlAuthType, which is read by name.

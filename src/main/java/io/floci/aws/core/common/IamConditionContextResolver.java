@@ -874,7 +874,12 @@ public class IamConditionContextResolver {
      * pair is in the request, and its service acts on it as given; a blank name fills no key's variable, and a name
      * holding no value gives no value. A key holding no variable read from such a member takes every name itself,
      * blank or holding no value alike, as the request's service keeps every one: {@code kms:EncryptionContextKeys}, the
-     * key of each encryption context pair.
+     * key of each encryption context pair; or, where the table names the members it takes the names of
+     * ({@link RequestConditionKeys#memberNames}), only those the request has, a JSON null being none, as KMS reads a
+     * null constraint ({@code kms:GrantConstraintType}). A key holding a name ({@link RequestConditionKeys#namePrefix})
+     * takes each value that is such a name, or an ARN of the key's own service whose resource is one, as the name
+     * ({@code kms:RequestAlias}). A key the request gives no value for holds the value the table
+     * gives it there ({@link RequestConditionKeys#defaults}).
      */
     private static Map<String, List<String>> requestConditions(String action, Function<String, List<String>> values,
                                                                Function<String, Map<String, List<String>>> filled,
@@ -886,16 +891,25 @@ public class IamConditionContextResolver {
             for (String member : RequestConditionKeys.members(action, key)) {
                 String shape = RequestConditionKeys.shape(action, member);
                 if (!member.contains(FILLING_STEP)) {
-                    addConditions(conditions, key, values.apply(member), arns, shape, spelling, false);
+                    String prefix = RequestConditionKeys.namePrefix(key);
+                    addConditions(conditions, key, prefix == null ? values.apply(member)
+                            : prefixedNames(values.apply(member), prefix, key.substring(0, key.indexOf(':'))), arns,
+                            shape, spelling, false);
                     continue;
                 }
                 Map<String, List<String>> pairs = filled.apply(member);
                 if (!KEY_VARIABLE.matcher(key).find()) {
-                    addConditions(conditions, key, List.copyOf(pairs.keySet()), arns, null, null, true);
+                    Set<String> named = RequestConditionKeys.memberNames(key);
+                    List<String> names = new ArrayList<>(pairs.keySet());
+                    if (!named.isEmpty()) {
+                        names.retainAll(named);
+                        names.removeIf(name -> pairs.get(name) == null);
+                    }
+                    addConditions(conditions, key, names, arns, null, null, true);
                     continue;
                 }
                 pairs.forEach((variable, found) -> {
-                    if (!variable.isBlank()) {
+                    if (!variable.isBlank() && found != null) {
                         addConditions(conditions,
                                 KEY_VARIABLE.matcher(key).replaceFirst(Matcher.quoteReplacement(variable)), found,
                                 arns, shape, spelling, true);
@@ -903,7 +917,27 @@ public class IamConditionContextResolver {
                 });
             }
         }
+        RequestConditionKeys.defaults(action).forEach((key, value) -> conditions.putIfAbsent(key, List.of(value)));
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /**
+     * Each of {@code values} that is a name starting with {@code prefix}, or an ARN of {@code service} whose resource
+     * is one, as the name: {@code alias/finance-key} for {@code alias/finance-key} and for
+     * {@code arn:aws:kms:us-west-2:111122223333:alias/finance-key}, nothing for a key ID, a key ARN or another
+     * service's ARN.
+     */
+    private static List<String> prefixedNames(List<String> values, String prefix, String service) {
+        List<String> names = new ArrayList<>();
+        for (String value : values) {
+            if (value.startsWith(prefix)) {
+                names.add(value);
+                continue;
+            }
+            AwsArnUtils.resourceIfArnFor(value, service).filter(resource -> resource.startsWith(prefix))
+                    .ifPresent(names::add);
+        }
+        return names;
     }
 
     private static void addConditions(Map<String, List<String>> conditions, String key, List<String> values,
@@ -921,8 +955,9 @@ public class IamConditionContextResolver {
      * {@code *()} steps into each entry of a map, whose key fills it (KMS's {@code EncryptionContext.*()}), and
      * {@code *(name)} into each element of a list, whose member {@code name} fills it (CodeBuild's
      * {@code secondarySources.*(sourceIdentifier).location}); an element whose member holds no value or a JSON null
-     * fills nothing. Every name is kept, a blank one and one holding no value included, the latter with no values, as
-     * the request's service keeps the entry ({@link #requestConditions} decides what each key takes of them). A later
+     * fills nothing. Every name is kept, a blank one and one holding no value included, the latter with no values, and
+     * an entry that is a JSON null with null in place of its values, as the request's service keeps the entry
+     * ({@link #requestConditions} decides what each key takes of them). A later
      * element of a name replaces an earlier one, as a map built from the list holds it: CodeBuild's build runs with the
      * last of its environment variables of a name. The steps around it are read as {@link #jsonValues} reads them.
      */
@@ -961,7 +996,7 @@ public class IamConditionContextResolver {
     private static void fill(Map<String, List<String>> found, String variable, JsonNode node, String[] path,
                              int step, boolean bool) {
         found.remove(variable);
-        found.put(variable, jsonValues(node, path, step + 1, new ArrayList<>(), bool));
+        found.put(variable, node.isNull() ? null : jsonValues(node, path, step + 1, new ArrayList<>(), bool));
     }
 
     /**
