@@ -3807,7 +3807,11 @@ public class DynamoDbService {
     }
 
     private String canonicalTableName(String region, String tableName) {
-        return DynamoDbTableNames.resolveWithRegion(tableName, region).name();
+        String name = DynamoDbTableNames.resolveWithRegion(tableName, region).name();
+        if (DynamoDbTableNames.namesAnotherAccount(tableName, regionResolver.getAccountId())) {
+            throw DynamoDbTableNames.callerNotAuthorized();
+        }
+        return name;
     }
 
     // --- Condition expression evaluation ---
