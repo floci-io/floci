@@ -83,6 +83,8 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static final Logger LOG = Logger.getLogger(EventBridgeService.class);
     private static final int MAX_LIST_LIMIT = 100;
     private static final List<String> REQUIRED_ENTRY_FIELDS = List.of("Source", "DetailType", "Detail");
+    /** AWS refuses a caller's entry whose source starts with {@code aws.}, so no such entry meets a managed rule. */
+    private static final String SERVICE_EVENT = "ServiceEvent";
     private static final Set<String> NUMERIC_OPERATORS = Set.of("=", ">", ">=", "<", "<=");
     private static final List<String> ANYTHING_BUT_OPERATORS =
             List.of("prefix", "suffix", "equals-ignore-case", "wildcard");
@@ -1185,6 +1187,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         entry.put("DetailType", detailType);
         entry.put("Detail", detail);
         entry.put("Resources", resources);
+        entry.put(SERVICE_EVENT, Boolean.TRUE);
         return entry;
     }
 
@@ -1346,6 +1349,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 }
                 // A rule without an event pattern is a schedule rule: it never matches put events.
                 if (rule.getEventPattern() == null || rule.getEventPattern().isBlank()) {
+                    continue;
+                }
+                if (rule.getManagedBy() != null && !Boolean.TRUE.equals(entry.get(SERVICE_EVENT))) {
                     continue;
                 }
                 if (matchesPattern(entry, rule.getEventPattern())) {
@@ -1906,7 +1912,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      */
     public Optional<String> findBusPolicy(String busArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(busArn);
-        String name = arn.resource().substring("event-bus/".length());
+        String name = arn.resourceAfterType();
         return getInAccount(busStore, arn.accountId(), busKey(arn.region(), name))
                 .map(EventBus::getPolicy)
                 .filter(policy -> !policy.isBlank());

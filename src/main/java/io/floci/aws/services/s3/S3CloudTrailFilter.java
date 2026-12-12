@@ -188,7 +188,7 @@ public class S3CloudTrailFilter implements ContainerRequestFilter, ContainerResp
             if (bucket != null) {
                 parameters.put("bucketName", bucket);
             }
-            parameters.put("Host", bucket == null ? "s3." + AwsRegions.dnsSuffixFor(region)
+            parameters.put("Host", bucket == null ? AwsEndpoints.s3ServiceHost(region)
                     : AwsEndpoints.s3Host(bucket, region));
             // The bucket and host the request was served for stand, whatever its query or body names.
             query.forEach((name, value) -> {

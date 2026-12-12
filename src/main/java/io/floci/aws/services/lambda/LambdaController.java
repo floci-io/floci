@@ -755,7 +755,7 @@ public class LambdaController {
     private static void unqualifyArn(Map<String, Object> configuration) {
         if (configuration.get("FunctionArn") instanceof String arn
                 && !"$LATEST".equals(configuration.get("Version"))) {
-            configuration.put("FunctionArn", arn.substring(0, arn.lastIndexOf(':')));
+            configuration.put("FunctionArn", LambdaArnUtils.unqualifiedArn(arn));
         }
     }
 

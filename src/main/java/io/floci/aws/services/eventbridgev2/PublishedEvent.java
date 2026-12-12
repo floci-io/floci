@@ -6,19 +6,28 @@ import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 import tools.jackson.databind.util.RawValue;
 
+import java.util.List;
+
 /**
  * An event on an EventBridge V2 bus, in the three parts filters, transformers and target parameters address:
  * {@code Data}, the payload (for {@code PutEvents}, the EventBridge envelope); {@code Metadata}, the producer's
  * keys; and {@code SystemMetadata}, the string fields EventBridge assigns. A webhook event also keeps the request
  * body as it was sent, which a {@code RAW} delivery passes on. A {@code PutRawEvents} event keeps the data as sent
  * the same way, and one of the content type {@code application/octet-stream} holds the Base64 text of its bytes.
+ * {@code forwardedFrom} holds the ARNs of the buses an event was published to before the bus it is on.
+ * {@code awsService} marks an event an AWS service sent, also after {@code RAW} subscribers forwarded it.
  */
-record PublishedEvent(JsonNode data, ObjectNode metadata, ObjectNode systemMetadata, String rawData) {
+record PublishedEvent(JsonNode data, ObjectNode metadata, ObjectNode systemMetadata, String rawData,
+                      List<String> forwardedFrom, boolean awsService) {
 
     static final String OCTET_STREAM = "application/octet-stream";
 
     PublishedEvent(JsonNode data, ObjectNode metadata, ObjectNode systemMetadata) {
         this(data, metadata, systemMetadata, null);
+    }
+
+    PublishedEvent(JsonNode data, ObjectNode metadata, ObjectNode systemMetadata, String rawData) {
+        this(data, metadata, systemMetadata, rawData, List.of(), false);
     }
 
     /** Whether the data is bytes no filter reads. */

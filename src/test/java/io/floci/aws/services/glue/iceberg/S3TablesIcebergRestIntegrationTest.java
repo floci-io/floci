@@ -119,6 +119,8 @@ class S3TablesIcebergRestIntegrationTest {
                 .body("error.type", equalTo("AlreadyExistsException"));
         send("POST", prefix + "/namespaces", "{\"namespace\":[\"sales\",\"eu\"]}").then().statusCode(400)
                 .body("error.message", containsString("Amazon S3 Tables"));
+        send("POST", prefix + "/namespaces", "{\"namespace\":[\"sales\\u001feu\"]}").then().statusCode(400)
+                .body("error.message", equalTo("Amazon S3 Tables supports single-level namespaces only: sales\u001feu"));
         send("POST", prefix + "/namespaces", "{\"namespace\":[\"other\"],\"properties\":{\"comment\":\"x\"}}")
                 .then().statusCode(400).body("error.type", equalTo("BadRequestException"));
         assertEquals("sales", RequestScopes.callAs(ACCOUNT, REGION,
@@ -185,6 +187,18 @@ class S3TablesIcebergRestIntegrationTest {
         send("POST", prefix + "/namespaces/sales/tables", "{\"name\":\"orders\",\"schema\":" + SCHEMA + "}")
                 .then().statusCode(400).body("error.type", equalTo("required_field_is_null"))
                 .body("error.message", equalTo("stage-create is a required field and cannot be null"));
+
+        assertTrue(RequestScopes.callAs(ACCOUNT, REGION,
+                () -> s3Tables.listTables(bucket.getArn(), "sales", null, REGION)).isEmpty());
+    }
+
+    @Test
+    void aCreateWithoutASchemaIsABadRequestThatLeavesNoTable() {
+        send("POST", prefix + "/namespaces", "{\"namespace\":[\"sales\"]}").then().statusCode(200);
+
+        send("POST", prefix + "/namespaces/sales/tables", "{\"stage-create\":false,\"name\":\"orders\"}")
+                .then().statusCode(400).body("error.type", equalTo("BadRequestException"))
+                .body("error.message", equalTo("Invalid schema: null"));
 
         assertTrue(RequestScopes.callAs(ACCOUNT, REGION,
                 () -> s3Tables.listTables(bucket.getArn(), "sales", null, REGION)).isEmpty());

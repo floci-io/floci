@@ -119,6 +119,17 @@ class EventExpressionsTest {
     }
 
     @Test
+    void parameter_syntaxError_failsTheDeliveryNamingTheError() {
+        EventBridgeV2Delivery.DeliveryFailureException e = assertThrows(
+                EventBridgeV2Delivery.DeliveryFailureException.class,
+                () -> expressions.parameter("{% ( %}", event, NOW));
+
+        assertEquals(new EventBridgeV2Delivery.Failure("CUSTOMER_VALIDATION", "JSONata target parameter expression "
+                + "evaluation failed: Invalid JSONata syntax: Expected \")\" before end of expression", null),
+                e.failure());
+    }
+
+    @Test
     void transform_stringIsDeliveredAsIsAndAnythingElseAsJson() {
         assertEquals("hi 7", expressions.transform("{% 'hi ' & $events.Data.n %}", event, NOW));
         assertEquals("{\"a\":7}", expressions.transform("{% {'a': $events.Data.n} %}", event, NOW));

@@ -2715,8 +2715,8 @@ class EventBridgeServiceTest {
 
         assertEquals(Map.of("Source", "aws.ssm", "DetailType", "Parameter Store Change",
                 "Detail", "{\"operation\":\"Create\"}",
-                "Resources", JacksonConfig.jsonMapper().createArrayNode().add("arn:aws:ssm:us-east-1:000000000000:parameter/a")),
-                entry);
+                "Resources", JacksonConfig.jsonMapper().createArrayNode().add("arn:aws:ssm:us-east-1:000000000000:parameter/a"),
+                "ServiceEvent", true), entry);
         assertEquals(0, ((ArrayNode) EventBridgeService.serviceEventEntry("s", "d", "{}", null).get("Resources")).size());
         assertEquals(0, ((ArrayNode) EventBridgeService.serviceEventEntry("s", "d", "{}", " ").get("Resources")).size());
     }

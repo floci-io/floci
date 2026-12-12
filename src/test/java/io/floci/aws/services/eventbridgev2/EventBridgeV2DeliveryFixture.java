@@ -36,6 +36,7 @@ final class EventBridgeV2DeliveryFixture {
     static EventBridgeV2DeliveryRole allowingRole() {
         EventBridgeV2DeliveryRole role = mock(EventBridgeV2DeliveryRole.class);
         when(role.mayCall(any(), any(), any())).thenReturn(true);
+        when(role.mayCall(any(), any(), any(), any())).thenReturn(true);
         return role;
     }
 

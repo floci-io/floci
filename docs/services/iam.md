@@ -9,6 +9,15 @@ Responses retain the catalog's canonical ARN and policy name. Attachments and
 permissions boundaries use that same identity, so alternate spellings do not create
 duplicate attachments or prevent removal. Unknown policies still return `NoSuchEntity`.
 
+An AWS managed policy whose page in the AWS managed policy reference says "You cannot attach this
+policy to your users, groups, or roles." belongs to the service-linked role its service creates.
+The catalog records it (`attachable: false` in `iam/managed-policies.yaml`, generated from those
+pages), and `AttachUserPolicy`, `AttachGroupPolicy` and `AttachRolePolicy` refuse it with
+`PolicyNotAttachable` (HTTP 400). The role answer is the one AWS gives, `Cannot attach a Service
+Role Policy to a Customer Role`; the user and group answers carry the description AWS documents for
+the error. A service-linked role itself refuses every attach with `UnmodifiableEntity` first, and a
+customer managed policy attaches whatever its path.
+
 ## AWS Sign-In login credentials
 
 Floci also implements the AWS Sign-In data-plane flow used by the AWS CLI login credentials

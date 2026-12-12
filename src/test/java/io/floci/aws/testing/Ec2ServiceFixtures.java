@@ -8,11 +8,14 @@ import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachment;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import io.floci.aws.services.ram.RamService;
 import jakarta.enterprise.inject.Instance;
 
 import java.time.Clock;
+import java.util.List;
 import java.util.Optional;
 
 import static org.mockito.Mockito.mock;
@@ -47,9 +50,18 @@ public final class Ec2ServiceFixtures {
      */
     public static Ec2Service mockModeService(RequestContext context, RamService ramService) {
         Instance<RequestContext> contexts = requestContexts(context);
+        return mockModeService(new InMemoryStorageFactory(ACCOUNT, contexts), contexts, ramService);
+    }
+
+    /**
+     * Over {@code storage}, called as the account {@code contexts} resolves to, and reading RAM shares from
+     * {@code ramService}, which may be null: for a test that prepares a store, or seeds it, before the service reads it.
+     */
+    public static Ec2Service mockModeService(InMemoryStorageFactory storage, Instance<RequestContext> contexts,
+                                             RamService ramService) {
         return new Ec2Service(mockModeConfig(), mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
                 mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
-                new InMemoryStorageFactory(ACCOUNT, contexts), contexts, ramService);
+                storage, contexts, ramService);
     }
 
     /** The request-scoped {@link RequestContext} as CDI hands it out, resolving to {@code context}. */
@@ -79,6 +91,24 @@ public final class Ec2ServiceFixtures {
         when(ec2.mockPublicAddresses()).thenReturn(EmulatorConfig.Ec2ServiceConfig.MockPublicAddresses.NONE);
         when(ec2.mockPublicAddress()).thenReturn(Optional.empty());
         return config;
+    }
+
+    /**
+     * Attaches a new VPC of the calling account, {@code vpcCidr}, a /16, to the transit gateway {@code gatewayId} through
+     * one new subnet: the VPC's {@code .1.0/24} in the Region's first zone.
+     */
+    public static TransitGatewayVpcAttachment attachNewVpc(Ec2Service service, String region, String gatewayId,
+                                                           String vpcCidr) {
+        return attachNewVpc(service, region, gatewayId, vpcCidr, List.of());
+    }
+
+    /** As {@link #attachNewVpc(Ec2Service, String, String, String)}, with the attachment tagged {@code tags}. */
+    public static TransitGatewayVpcAttachment attachNewVpc(Ec2Service service, String region, String gatewayId,
+                                                           String vpcCidr, List<Tag> tags) {
+        String vpcId = service.createVpc(region, vpcCidr, false).getVpcId();
+        String subnetId = service.createSubnet(region, vpcId, vpcCidr.replace(".0.0/16", ".1.0/24"), region + "a")
+                .getSubnetId();
+        return service.createTransitGatewayVpcAttachment(region, gatewayId, vpcId, List.of(subnetId), null, tags);
     }
 
     /** Security group {@code groupId} named {@code groupName} in {@code vpcId}, with no rules. */

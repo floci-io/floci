@@ -2,18 +2,25 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.PartitionMatrix;
+import io.floci.aws.testing.PartitionMatrix.PartitionCase;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import java.lang.reflect.Proxy;
 import java.net.URI;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -434,8 +441,61 @@ class ApiGatewayExecuteApiHostFilterTest {
         assertEquals(0, lookup.apiLookups);
     }
 
+    /**
+     * An unsigned request to an execute-api host arrives in the deployment's Region and partition. Routed to an API
+     * owned in another partition's Region, it runs in that Region and in its partition, and the lookups that decide
+     * the route already do.
+     */
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void aRequestRoutedToAnApiInAnotherPartitionRunsInThatPartition(PartitionCase partitionCase) {
+        RegionResolver commercialDeployment = new RegionResolver(REGION, PartitionMatrix.ACCOUNT);
+        RequestContext context = new RequestContext();
+        context.applyRegion(REGION, commercialDeployment);
+        FakeApiGatewayLookup lookup = new FakeApiGatewayLookup();
+        lookup.addApi(partitionCase.region(), API_ID, "HTTP");
+        lookup.addStage(partitionCase.region(), API_ID, "$default");
+        lookup.owner = new ApiGatewayV2Service.ApiOwner("111122223333", partitionCase.region());
+        lookup.context = context;
+        RecordingRequest request = new RecordingRequest(
+                "abc123.execute-api.localhost.floci.io",
+                URI.create("http://abc123.execute-api.localhost.floci.io/accounts"));
+
+        new ApiGatewayExecuteApiHostFilter(lookup, commercialDeployment, new ApiGatewayExecuteRouteContext(),
+                "localhost", context).filter(request.context());
+
+        assertEquals("/execute-api/abc123/$default/accounts", request.routedUri().getRawPath());
+        assertEquals(partitionCase.partition(), lookup.partitionDuringLookup);
+        assertEquals("111122223333", context.getAccountId());
+        assertEquals(partitionCase.region(), context.getRegion());
+        assertEquals(partitionCase.partition(), context.getPartition());
+    }
+
+    /** A route decision alone leaves the caller's Region and partition as they were. */
+    @Test
+    void decidingARouteRestoresTheCallersRegionAndPartition() {
+        RegionResolver commercialDeployment = new RegionResolver(REGION, PartitionMatrix.ACCOUNT);
+        RequestContext context = new RequestContext();
+        context.applyRegion("us-gov-west-1", commercialDeployment);
+        FakeApiGatewayLookup lookup = new FakeApiGatewayLookup();
+        lookup.addApi("cn-north-1", API_ID, "HTTP");
+        lookup.addStage("cn-north-1", API_ID, "$default");
+        lookup.owner = new ApiGatewayV2Service.ApiOwner("111122223333", "cn-north-1");
+        lookup.context = context;
+
+        new ApiGatewayExecuteApiHostFilter(lookup, commercialDeployment, new ApiGatewayExecuteRouteContext(),
+                "localhost", context).decide("abc123.execute-api.localhost.floci.io", "/accounts", null);
+
+        assertEquals("aws-cn", lookup.partitionDuringLookup);
+        assertEquals("us-gov-west-1", context.getRegion());
+        assertEquals("aws-us-gov", context.getPartition());
+    }
+
     private static final class FakeApiGatewayLookup implements ApiGatewayExecuteApiHostFilter.ApiGatewayLookup {
         private final Map<String, String> protocols = new HashMap<>();
+        private ApiGatewayV2Service.ApiOwner owner;
+        private RequestContext context;
+        private String partitionDuringLookup;
         private final Map<String, Boolean> stages = new HashMap<>();
         private final Map<String, Boolean> disabledExecuteApiEndpoints = new HashMap<>();
         private int apiLookups;
@@ -474,8 +534,16 @@ class ApiGatewayExecuteApiHostFilterTest {
         }
 
         @Override
+        public Optional<ApiGatewayV2Service.ApiOwner> findApiOwner(String apiId) {
+            return Optional.ofNullable(owner);
+        }
+
+        @Override
         public String protocolType(String region, String apiId) {
             apiLookups++;
+            if (context != null) {
+                partitionDuringLookup = context.getPartition();
+            }
             String protocolType = protocols.get(region + "/" + apiId);
             if (protocolType == null) {
                 throw new AwsException("NotFoundException", "Invalid API id specified", 404);

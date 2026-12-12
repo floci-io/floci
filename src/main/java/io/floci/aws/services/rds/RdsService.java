@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -3420,7 +3421,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         String region = instance.getDbInstanceArn() != null
                 ? regionResolver.regionOf(instance.getDbInstanceArn()) : regionResolver.getDefaultRegion();
         String primary = instance.getAvailabilityZone() != null
-                ? instance.getAvailabilityZone() : config.defaultAvailabilityZone();
+                ? instance.getAvailabilityZone()
+                : AvailabilityZones.defaultForArn(instance.getDbInstanceArn(), config);
         return defaultClusterAvailabilityZones(instance.getSubnetAvailabilityZones(), region).stream()
                 .filter(zone -> !zone.equals(primary))
                 .findFirst()
@@ -4550,7 +4552,9 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
 
     /**
      * The events of {@code region}: an event belongs to the region its source ARN names. An event
-     * recorded without a source ARN stays visible everywhere, as before.
+     * recorded without a source ARN stays visible everywhere, as before. One whose source ARN does not
+     * parse or names no region belongs to the default region ({@link RegionResolver#regionOf}), not to
+     * every region that asks.
      */
     public List<RdsEvent> describeEvents(String region, String sourceIdentifier, String sourceType,
                                          Instant startTime, Instant endTime, Integer durationMinutes) {
@@ -4561,7 +4565,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 : effectiveEnd.minusSeconds((durationMinutes != null ? durationMinutes : 60) * 60L);
         return events.scan(_ -> true).stream()
                 .filter(event -> region == null || event.sourceArn() == null
-                        || region.equals(AwsArnUtils.regionOrDefault(event.sourceArn(), region)))
+                        || region.equals(regionResolver.regionOf(event.sourceArn())))
                 .filter(event -> sourceIdentifier == null || sourceIdentifier.equals(event.sourceIdentifier()))
                 .filter(event -> sourceType == null || sourceType.equals(event.sourceType()))
                 .filter(event -> !event.date().isBefore(effectiveStart) && !event.date().isAfter(effectiveEnd))
@@ -12835,7 +12839,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             effectiveAvailabilityZone = subnetAvailabilityZones.values().stream()
                     .filter(Objects::nonNull)
                     .findFirst()
-                    .orElse(config.defaultAvailabilityZone());
+                    .orElse(AvailabilityZones.defaultFor(region, config));
         } else if (!subnetAvailabilityZones.containsValue(effectiveAvailabilityZone)) {
             throw new AwsException("InvalidVPCNetworkStateFault",
                     "Availability Zone " + effectiveAvailabilityZone

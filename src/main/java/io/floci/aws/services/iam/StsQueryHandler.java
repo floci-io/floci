@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
@@ -877,7 +878,7 @@ public class StsQueryHandler {
         String webIdentityToken = getParam(params, "WebIdentityToken");
         int durationSeconds = getIntParam(params, "DurationSeconds", 3600);
 
-        String roleName = roleArn.contains("/") ? roleArn.substring(roleArn.lastIndexOf('/') + 1) : "UnknownRole";
+        String roleName = AwsArnUtils.parse(roleArn).resourceId();
         String callerAccountId = regionResolver.getAccountId();
         String accountId = AwsArnUtils.accountOrDefault(roleArn, callerAccountId);
 
@@ -1712,7 +1713,7 @@ public class StsQueryHandler {
         String accessKeyId = callerAccessKeyId();
         boolean accountRootKey = accessKeyId != null && accessKeyId.equals(callerAccountId);
         String callerArn = accountRootKey ? null : iamService.resolveCallerArn(accessKeyId).orElse(null);
-        if (!accountRootKey && (callerArn == null || !callerArn.endsWith(":root"))) {
+        if (!accountRootKey && !AwsArnShapes.isAccountRoot(callerArn)) {
             return null;
         }
         return AwsQueryResponse.error("AccessDenied", "Root user credentials cannot call sts:AssumeRoot."

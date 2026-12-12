@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.TransitGateway;
+import io.floci.aws.services.ec2.model.TransitGatewayAssociation;
 import io.floci.aws.services.ec2.model.TransitGatewayOptions;
 import io.floci.aws.services.ec2.model.TransitGatewayRouteTablePropagation;
 import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachment;
@@ -126,7 +127,7 @@ class Ec2TransitGatewayVpcAttachmentAcceptanceTest {
         assertEquals("associated", accepted.getAssociationState());
         assertEquals(List.of(), accepted.getTags());
         assertEquals(List.of(attachmentId), service.associationsOf(REGION, table).stream()
-                .map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId).toList());
+                .map(TransitGatewayAssociation::getTransitGatewayAttachmentId).toList());
         assertEquals(List.of(attachmentId), service.propagationsOf(REGION, table).stream()
                 .map(TransitGatewayRouteTablePropagation::getTransitGatewayAttachmentId).toList());
         // Stored in the consumer's account, which sees it available too.
@@ -331,12 +332,8 @@ class Ec2TransitGatewayVpcAttachmentAcceptanceTest {
 
     /** An attachment of a new VPC of the caller's, {@code cidr}, to {@code gateway}. */
     private TransitGatewayVpcAttachment attachment(TransitGateway gateway, String cidr) {
-        String vpcId = service.createVpc(REGION, cidr, false).getVpcId();
-        String subnetId = service.createSubnet(REGION, vpcId, cidr.replace(".0.0/16", ".1.0/24"), REGION + "a")
-                .getSubnetId();
-        return service.createTransitGatewayVpcAttachment(REGION, gateway.getTransitGatewayId(), vpcId,
-                List.of(subnetId), null, List.of(new Tag("Name", context.getAccountId().equals(OWNER)
-                        ? "owner" : "consumer")));
+        return Ec2ServiceFixtures.attachNewVpc(service, REGION, gateway.getTransitGatewayId(), cidr,
+                List.of(new Tag("Name", context.getAccountId().equals(OWNER) ? "owner" : "consumer")));
     }
 
     private TransitGatewayVpcAttachment consumersAttachment(TransitGateway gateway, String cidr) {
