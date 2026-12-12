@@ -95,6 +95,10 @@ exclusions, JSON and space-delimited patterns. An invalid pattern is refused wit
 `logGroupIdentifier`. Use `logStreamNamePrefix` to match streams by name prefix. Supplying both
 `logStreamNamePrefix` and `logStreamNames` returns `InvalidParameterException`.
 
+`GetLogEvents` and `FilterLogEvents` accept an explicit integer `limit` from 1 to 10,000.
+A value outside that range returns `InvalidParameterException`; omitting `limit` uses the
+configured event cap per query.
+
 ### Saved query definitions
 
 `PutQueryDefinition`, `DescribeQueryDefinitions`, and `DeleteQueryDefinition` store and manage
