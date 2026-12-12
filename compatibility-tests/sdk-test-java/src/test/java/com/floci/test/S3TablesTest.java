@@ -212,11 +212,13 @@ class S3TablesTest {
     @Test
     @Order(7)
     void renamesTableAndRotatesItsVersionToken() {
+        String originalName = tableName;
         String originalToken = versionToken;
-        String renamedTableName = tableName + "-renamed";
+        String renamedTableName = originalName + "-renamed";
         client.renameTable(RenameTableRequest.builder()
-                .tableBucketARN(bucketArn).namespace(NAMESPACE).name(tableName)
+                .tableBucketARN(bucketArn).namespace(NAMESPACE).name(originalName)
                 .newName(renamedTableName).versionToken(originalToken).build());
+        tableName = renamedTableName;
 
         GetTableResponse renamed = client.getTable(GetTableRequest.builder()
                 .tableBucketARN(bucketArn).namespace(NAMESPACE).name(renamedTableName).build());
@@ -224,9 +226,8 @@ class S3TablesTest {
         assertThat(renamed.tableARN()).isEqualTo(tableArn);
         assertThat(renamed.versionToken()).isNotEqualTo(originalToken);
         assertThatThrownBy(() -> client.getTable(GetTableRequest.builder()
-                .tableBucketARN(bucketArn).namespace(NAMESPACE).name(tableName).build()))
+                .tableBucketARN(bucketArn).namespace(NAMESPACE).name(originalName).build()))
                 .isInstanceOf(NotFoundException.class);
-        tableName = renamedTableName;
         versionToken = renamed.versionToken();
     }
 
