@@ -46,7 +46,7 @@ class AppConfigRegionPersistenceTest {
                 String profile = service.createConfigurationProfile(app,
                         Map.of("Name", "same-profile", "LocationUri", "hosted")).getId();
                 int version = service.createHostedConfigurationVersion(
-                        app, profile, content(region), "text/plain", null).getVersionNumber();
+                        app, profile, content(region), "text/plain", null, null, "release-" + region).getVersionNumber();
                 String strategy = service.createDeploymentStrategy(Map.of(
                         "Name", "same-strategy", "FinalBakeTimeInMinutes", 0)).getId();
                 int deployment = service.startDeployment(app, env, Map.of(
@@ -71,6 +71,8 @@ class AppConfigRegionPersistenceTest {
                 assertEquals(selection.env(), service.resolveEnvironment(selection.app(), "same-environment").getId());
                 assertEquals(selection.profile(),
                         service.resolveConfigurationProfile(selection.app(), "same-profile").getId());
+                assertEquals("release-" + region, service.listHostedConfigurationVersions(
+                        selection.app(), selection.profile()).getFirst().getVersionLabel());
                 assertEquals("same-strategy", service.getDeploymentStrategy(selection.strategy()).getName());
                 assertEquals("COMPLETE", service.getDeployment(
                         selection.app(), selection.env(), selection.deployment()).getState());

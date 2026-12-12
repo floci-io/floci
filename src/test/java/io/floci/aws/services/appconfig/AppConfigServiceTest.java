@@ -10,6 +10,7 @@ import io.floci.aws.services.appconfig.model.Deployment;
 import io.floci.aws.services.appconfig.model.DeploymentStrategy;
 import io.floci.aws.services.appconfig.model.DeploymentSummary;
 import io.floci.aws.services.appconfig.model.Environment;
+import io.floci.aws.services.appconfig.model.HostedConfigurationVersion;
 import io.floci.aws.services.appconfig.model.Monitor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,6 +41,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AppConfigServiceTest {
@@ -51,6 +53,7 @@ class AppConfigServiceTest {
     private AccountAwareStorageBackend<Environment> environmentStore;
     private AccountAwareStorageBackend<Deployment> deploymentStore;
     private AccountAwareStorageBackend<String> activeConfigStore;
+    private AccountAwareStorageBackend<HostedConfigurationVersion> versionStore;
     private RegionResolver regions;
     private AppConfigService service;
 
@@ -60,6 +63,7 @@ class AppConfigServiceTest {
         environmentStore = mock(AccountAwareStorageBackend.class);
         AccountAwareStorageBackend<ConfigurationProfile> profileStore = mock(AccountAwareStorageBackend.class);
         deploymentStore = mock(AccountAwareStorageBackend.class);
+        versionStore = mock(AccountAwareStorageBackend.class);
         activeConfigStore = mock(AccountAwareStorageBackend.class);
         Map<String, Deployment> deployments = new HashMap<>();
         doAnswer(invocation -> {
@@ -87,6 +91,7 @@ class AppConfigServiceTest {
             case "appconfig-applications.json" -> applicationStore;
             case "appconfig-environments.json" -> environmentStore;
             case "appconfig-profiles.json" -> profileStore;
+            case "appconfig-versions.json" -> versionStore;
             case "appconfig-strategies.json" -> strategyStore;
             case "appconfig-deployments.json" -> deploymentStore;
             case "appconfig-active-configs.json" -> activeConfigStore;
@@ -113,6 +118,18 @@ class AppConfigServiceTest {
         when(regions.getRegion()).thenReturn("us-east-1");
         when(regions.getAccountId()).thenReturn("000000000000");
         service = new AppConfigService(storageFactory, regions);
+    }
+
+    @Test
+    void invalidHostedVersionLabelsFailBeforeReadingVersionHistory() {
+        AwsException createError = assertThrows(AwsException.class, () -> service.createHostedConfigurationVersion(
+                "app", "profile", new byte[0], "text/plain", null, null, "123"));
+        AwsException listError = assertThrows(AwsException.class, () -> service.listHostedConfigurationVersionsPage(
+                "app", "profile", null, null, "x".repeat(65)));
+
+        assertEquals("BadRequestException", createError.getErrorCode());
+        assertEquals("BadRequestException", listError.getErrorCode());
+        verifyNoInteractions(versionStore);
     }
 
     @Test

@@ -16,6 +16,10 @@ Pass that number as the optional `LatestVersionNumber` on your next `CreateHoste
 call for the same profile. If another writer has since created a version, Floci rejects the write
 with `ConflictException` (HTTP 409).
 
+Hosted versions can carry an optional `VersionLabel`, unique within their configuration profile.
+Create and get return the label alongside the content. `ListHostedConfigurationVersions` accepts
+an exact label or a prefix ending in `*` and returns matching versions across pages.
+
 ### Supported Operations
 
 - `CreateApplication`
@@ -33,6 +37,7 @@ with `ConflictException` (HTTP 409).
 - `DeleteConfigurationProfile`
 - `CreateHostedConfigurationVersion`
 - `GetHostedConfigurationVersion`
+- `ListHostedConfigurationVersions`
 - `DeleteHostedConfigurationVersion`
 - `CreateDeploymentStrategy`
 - `GetDeploymentStrategy`
