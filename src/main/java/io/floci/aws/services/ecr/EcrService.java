@@ -1919,9 +1919,10 @@ public class EcrService implements ResourceProvider, Resettable {
      * Region, as the tag calls act on it; an ARN of any other shape names no repository.
      */
     public String repositoryNameForArn(String arn, String region) {
-        int at = arn == null ? -1 : arn.indexOf(":" + REPOSITORY_RESOURCE);
-        String name = at < 0 ? null : arn.substring(at + 1 + REPOSITORY_RESOURCE.length());
-        String account = effectiveAccount(AwsArnUtils.accountOrDefault(arn, null));
+        AwsArnUtils.Arn parsed = AwsArnUtils.isArnFor(arn, "ecr") ? AwsArnUtils.parse(arn) : null;
+        String resource = parsed == null ? "" : parsed.resource();
+        String name = resource.startsWith(REPOSITORY_RESOURCE) ? resource.substring(REPOSITORY_RESOURCE.length()) : resource;
+        String account = effectiveAccount(parsed == null || parsed.accountId().isEmpty() ? null : parsed.accountId());
         repositoryInAccount(account, key(region, account, name))
                 .filter(repo -> arn.equals(repo.getRepositoryArn()))
                 .orElseThrow(() -> notFound(name, account));
