@@ -133,6 +133,8 @@ AWS::Cognito::UserPoolGroup	Precedence	keep:the update skips a null, so the stor
 AWS::Cognito::UserPoolGroup	RoleArn	keep:the update skips a null, so the stored value stays
 AWS::Cognito::UserPoolGroup	UserPoolId	create-only	a drop fails: the provisioner requires it
 AWS::EC2::EIP	Tags	clear
+AWS::EC2::EgressOnlyInternetGateway	Tags	clear
+AWS::EC2::EgressOnlyInternetGateway	VpcId	create-only	a drop is refused
 AWS::EC2::Instance	AvailabilityZone	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	IamInstanceProfile	clear	the profile is disassociated, unless a launch template still supplies one, which takes its place
 AWS::EC2::Instance	ImageId	create-only	a drop is read as no preference and the instance is kept, unless a launch template still supplies a different image, which replaces it
