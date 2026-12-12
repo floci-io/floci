@@ -1919,14 +1919,18 @@ public class EcrService implements ResourceProvider, Resettable {
      * Region, as the tag calls act on it; an ARN of any other shape names no repository.
      */
     public String repositoryNameForArn(String arn, String region) {
+        return storedRepository(arn)
+                .filter(repo -> region.equals(AwsArnUtils.parse(arn).region()))
+                .map(Repository::getRepositoryName)
+                .orElseThrow(() -> notFoundForArn(arn));
+    }
+
+    /** The RepositoryNotFoundException for {@code arn}, naming what it gives as the repository and its account. */
+    private AwsException notFoundForArn(String arn) {
         AwsArnUtils.Arn parsed = AwsArnUtils.isArnFor(arn, "ecr") ? AwsArnUtils.parse(arn) : null;
         String resource = parsed == null ? "" : parsed.resource();
         String name = resource.startsWith(REPOSITORY_RESOURCE) ? resource.substring(REPOSITORY_RESOURCE.length()) : resource;
-        String account = effectiveAccount(parsed == null || parsed.accountId().isEmpty() ? null : parsed.accountId());
-        repositoryInAccount(account, key(region, account, name))
-                .filter(repo -> arn.equals(repo.getRepositoryArn()))
-                .orElseThrow(() -> notFound(name, account));
-        return name;
+        return notFound(name, effectiveAccount(parsed == null || parsed.accountId().isEmpty() ? null : parsed.accountId()));
     }
 
     public void tagResource(String repoName, String registryId, Map<String, String> tags, String region) {
