@@ -16,6 +16,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.testing.QueryRequests.postUnsignedQuery;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -143,27 +144,17 @@ class CloudFormationCustomResourceStackIdIntegrationTest {
     }
 
     private static String createStack(String stackName, String template) {
-        String xml = cfn(Map.of("Action", "CreateStack", "StackName", stackName, "TemplateBody", template));
+        String xml = postUnsignedQuery(Map.of(
+                "Action", "CreateStack", "StackName", stackName, "TemplateBody", template));
         return XmlParser.extractFirst(xml, "StackId", null);
     }
 
     private static void updateStack(String stackName, String template) {
-        cfn(Map.of("Action", "UpdateStack", "StackName", stackName, "TemplateBody", template));
+        postUnsignedQuery(Map.of("Action", "UpdateStack", "StackName", stackName, "TemplateBody", template));
     }
 
     private static XmlPath awaitStackStatus(String stackId, String status) {
         CfnStackWaits.awaitStatus(stackId, status);
         return CfnRequests.describe(stackId, null);
-    }
-
-    private static String cfn(Map<String, String> params) {
-        return given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParams(params)
-        .when()
-                .post("/")
-        .then()
-                .statusCode(200)
-                .extract().asString();
     }
 }

@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 import static io.floci.aws.testing.CfnRequests.physicalIdUnauthenticated;
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.testing.QueryRequests.postUnsignedQuery;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -170,16 +170,17 @@ class CloudFormationCustomResourceUsesIntegrationTest {
     }
 
     private static String createStack(String stackName, String template) {
-        String xml = cfn(Map.of("Action", "CreateStack", "StackName", stackName, "TemplateBody", template));
+        String xml = postUnsignedQuery(Map.of(
+                "Action", "CreateStack", "StackName", stackName, "TemplateBody", template));
         return XmlParser.extractFirst(xml, "StackId", null);
     }
 
     private static void updateStack(String stackName, String template) {
-        cfn(Map.of("Action", "UpdateStack", "StackName", stackName, "TemplateBody", template));
+        postUnsignedQuery(Map.of("Action", "UpdateStack", "StackName", stackName, "TemplateBody", template));
     }
 
     private static void deleteStack(String stackName) {
-        cfn(Map.of("Action", "DeleteStack", "StackName", stackName));
+        postUnsignedQuery(Map.of("Action", "DeleteStack", "StackName", stackName));
     }
 
     /** Polls DescribeStacks by stack id and returns its XML once the stack reaches {@code status}. */
@@ -187,7 +188,7 @@ class CloudFormationCustomResourceUsesIntegrationTest {
         String xml = "";
         long deadline = System.currentTimeMillis() + 10_000;
         while (System.currentTimeMillis() < deadline) {
-            xml = cfn(Map.of("Action", "DescribeStacks", "StackName", stackId));
+            xml = postUnsignedQuery(Map.of("Action", "DescribeStacks", "StackName", stackId));
             if (xml.contains("<StackStatus>" + status + "</StackStatus>")) {
                 return xml;
             }
@@ -195,16 +196,5 @@ class CloudFormationCustomResourceUsesIntegrationTest {
         }
         fail("stack " + stackId + " never reached " + status + ": " + xml);
         return xml;
-    }
-
-    private static String cfn(Map<String, String> params) {
-        return given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParams(params)
-        .when()
-                .post("/")
-        .then()
-                .statusCode(200)
-                .extract().asString();
     }
 }
