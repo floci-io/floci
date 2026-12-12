@@ -296,6 +296,7 @@ action_count_sources:
       - { path: services/lambda/LambdaResponseStreamController.java, mode: rest }
       - { path: services/lambda/LambdaConcurrencyController.java, mode: rest }
       - { path: services/lambda/LambdaRecursionConfigController.java, mode: rest }
+      - { path: services/lambda/LambdaRuntimeManagementConfigController.java, mode: rest }
       - { path: services/lambda/LambdaProvisionedConcurrencyController.java, mode: rest }
       - { path: services/lambda/LambdaEventInvokeController.java, mode: rest }
       - { path: services/lambda/LambdaLayerController.java, mode: rest }
