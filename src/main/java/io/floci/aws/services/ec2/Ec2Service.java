@@ -4121,19 +4121,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * Either side may delete. AWS reports {@code deleting} first; the settled state is returned. Its associations go
-     * with it, and then each side's static routes to it become blackholes, as a deleted VPC attachment's do, under
-     * that side's Region's attachment lock alone: a route change holding it either wrote its route before, or finds
-     * the attachment deleted. No other lock is held meanwhile, as accepting takes a Region's lock before the
-     * attachment's. A repeat delete turns any route still to it into a blackhole too, so it answers only once none is.
+     * Either side may delete. AWS reports {@code deleting} first; the settled state is returned. As for a deleted VPC
+     * attachment, each side's static routes to it become blackholes before it is shown deleted, under that side's
+     * Region's attachment lock alone, and its associations go with it. A route written between the two, by a route
+     * change that still found it available, is shown active until the pass after the delete turns it into a blackhole
+     * too; every call, a repeat delete included, makes that pass before it answers. A delete that fails after the
+     * first pass leaves the routes blackholes and the peering available, and one that fails in the second pass leaves
+     * it deleted; either way a repeat delete finishes it. The Region
+     * locks aren't held across the delete, as one of them may share a stripe with a lock another Region's call takes
+     * inside its own.
      */
     public TransitGatewayPeeringAttachment deleteTransitGatewayPeeringAttachment(String region, String attachmentId) {
         requirePeeringAttachmentIdForm(attachmentId);
-        TransitGatewayPeeringAttachment attachment;
+        TransitGatewayPeeringAttachment found = getRequiredPeeringAttachment(region, attachmentId, true).attachment();
+        blackholeRoutesOnBothSides(found);
         TransitGatewayPeeringAttachment deleteView;
         synchronized (peeringAttachmentLock(attachmentId)) {
             OwnedPeeringAttachment owned = getRequiredPeeringAttachment(region, attachmentId, true);
-            attachment = owned.attachment();
+            TransitGatewayPeeringAttachment attachment = owned.attachment();
             if ("deleted".equals(attachment.getState())) {
                 // A repeat delete leaves the attachment as it is, as on AWS; answer with the caller's own tags.
                 deleteView = withStoredTags(attachment, region);
@@ -4152,13 +4157,18 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 removeTags(accepter.getOwnerId(), accepter.getRegion(), attachmentId);
             }
         }
+        blackholeRoutesOnBothSides(found);
+        return deleteView;
+    }
+
+    /** {@link #blackholeRoutesTo} in each side's Region of {@code attachment}, under that Region's lock alone. */
+    private void blackholeRoutesOnBothSides(TransitGatewayPeeringAttachment attachment) {
         for (String sideRegion : Stream.of(attachment.getRequesterTgwInfo().getRegion(),
                 attachment.getAccepterTgwInfo().getRegion()).distinct().toList()) {
             synchronized (attachmentTopologyLock(sideRegion)) {
-                blackholeRoutesTo(sideRegion, attachmentId);
+                blackholeRoutesTo(sideRegion, attachment.getTransitGatewayAttachmentId());
             }
         }
-        return deleteView;
     }
 
     /**
