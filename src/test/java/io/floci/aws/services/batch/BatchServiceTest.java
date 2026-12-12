@@ -14,6 +14,7 @@ import io.floci.aws.services.batch.model.BatchStatus;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -31,6 +32,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -596,6 +598,29 @@ class BatchServiceTest {
                 {"jobQueue":"%s","arrayJobId":"some-id"}
                 """.formatted(queueArn))));
         assertEquals("ClientException", both.getErrorCode());
+    }
+
+    @Test
+    void listJobsRejectsNonPositiveMaxResultsForEverySelector() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        String queueArn = arrayReadyQueue(service);
+        List<Executable> checks = new ArrayList<>();
+
+        for (String selector : List.of("jobQueue", "arrayJobId", "multiNodeJobId")) {
+            String value = "jobQueue".equals(selector) ? queueArn : "missing-job";
+            for (int maxResults : List.of(0, -1)) {
+                ObjectNode request = objectMapper.createObjectNode();
+                request.put(selector, value);
+                request.put("maxResults", maxResults);
+
+                checks.add(() -> {
+                    AwsException error = assertThrows(AwsException.class, () -> service.listJobs(request),
+                            selector + " maxResults=" + maxResults);
+                    assertEquals("ClientException", error.getErrorCode());
+                });
+            }
+        }
+        assertAll(checks);
     }
 
     @Test
