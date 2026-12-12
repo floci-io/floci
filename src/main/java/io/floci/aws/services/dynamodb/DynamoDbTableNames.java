@@ -63,23 +63,40 @@ public final class DynamoDbTableNames {
     }
 
     public static void requireCallerAccount(String input, String callerAccount) {
-        if (input == null || !AwsArnUtils.looksLikeArn(input)) {
-            return;
+        if (namesAnotherAccount(input, callerAccount)) {
+            throw accessDenied();
         }
-        String account;
+    }
+
+    public static boolean namesAnotherAccount(String input, String callerAccount) {
+        if (input == null || !AwsArnUtils.looksLikeArn(input)) {
+            return false;
+        }
         try {
-            account = AwsArnUtils.parse(input).accountId();
+            return isAnotherAccount(AwsArnUtils.parse(input).accountId(), callerAccount);
         } catch (IllegalArgumentException ignored) {
             // The checks that follow refuse a malformed ARN.
-            return;
+            return false;
         }
-        requireSameAccount(account, callerAccount);
+    }
+
+    public static AwsException callerNotAuthorized() {
+        return new AwsException("AccessDeniedException",
+                "The caller is not authorized to access the specified resource.", 400);
     }
 
     static void requireSameAccount(String account, String callerAccount) {
-        if (!account.equals(callerAccount)) {
-            throw new AwsException("AccessDeniedException", "Access is denied", 400);
+        if (isAnotherAccount(account, callerAccount)) {
+            throw accessDenied();
         }
+    }
+
+    private static boolean isAnotherAccount(String account, String callerAccount) {
+        return !account.equals(callerAccount);
+    }
+
+    private static AwsException accessDenied() {
+        return new AwsException("AccessDeniedException", "Access is denied", 400);
     }
 
     public static String resolveForCreate(String input, String requestRegion) {

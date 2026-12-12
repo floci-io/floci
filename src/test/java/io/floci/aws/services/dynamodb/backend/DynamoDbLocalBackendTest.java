@@ -174,15 +174,18 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
-    void foreignAccountOrPartitionArnNotFound() throws Exception {
-        for (String foreign : List.of("arn:aws:dynamodb:eu-west-1:999999999999:table/orders",
-                "arn:aws-cn:dynamodb:eu-west-1:123456789012:table/orders")) {
-            AwsException error = assertThrows(AwsException.class,
-                    () -> execute("GetItem", "{\"TableName\":\"" + foreign + "\",\"Key\":{}}"));
+    void foreignAccountArnDeniedAndForeignPartitionArnNotFound() throws Exception {
+        String otherAccount = "arn:aws:dynamodb:eu-west-1:999999999999:table/orders";
+        AwsException denied = assertThrows(AwsException.class,
+                () -> execute("GetItem", "{\"TableName\":\"" + otherAccount + "\",\"Key\":{}}"));
+        assertEquals("AccessDeniedException", denied.getErrorCode());
+        assertEquals("The caller is not authorized to access the specified resource.", denied.getMessage());
 
-            assertEquals("ResourceNotFoundException", error.getErrorCode());
-            assertEquals("Requested resource not found: Table: " + foreign + " not found", error.getMessage());
-        }
+        String otherPartition = "arn:aws-cn:dynamodb:eu-west-1:123456789012:table/orders";
+        AwsException notFound = assertThrows(AwsException.class,
+                () -> execute("GetItem", "{\"TableName\":\"" + otherPartition + "\",\"Key\":{}}"));
+        assertEquals("ResourceNotFoundException", notFound.getErrorCode());
+        assertEquals("Requested resource not found: Table: " + otherPartition + " not found", notFound.getMessage());
         neverSent("GetItem");
     }
 
@@ -411,8 +414,9 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
-    void tagArnOfAnotherRegionOrPartitionIsNotFound() throws Exception {
-        for (String foreign : List.of("arn:aws:dynamodb:us-east-1:123456789012:table/orders",
+    void tagArnOfAnotherAccountRegionOrPartitionIsNotFound() throws Exception {
+        for (String foreign : List.of("arn:aws:dynamodb:eu-west-1:999999999999:table/orders",
+                "arn:aws:dynamodb:us-east-1:123456789012:table/orders",
                 "arn:aws-cn:dynamodb:cn-north-1:123456789012:table/orders")) {
             AwsException error = assertThrows(AwsException.class,
                     () -> execute("UntagResource", "{\"ResourceArn\":\"" + foreign + "\",\"TagKeys\":[]}"));

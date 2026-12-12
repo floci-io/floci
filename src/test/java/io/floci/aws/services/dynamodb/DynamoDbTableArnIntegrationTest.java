@@ -522,6 +522,69 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     @Test
+    void dataPlaneCallsRefuseAnotherAccountAtTheTableLookup() {
+        String tableName = tableName("data-other-account");
+        String other = createTable(tableName).replace(":000000000000:", ":111111111111:");
+        String key = ", \"Key\": {\"pk\": {\"S\": \"a\"}}";
+        String values = ", \"ExpressionAttributeValues\": {\":v\": {\"S\": \"x\"}}";
+        List<String> calls = List.of(
+                "GetItem|" + key,
+                "GetItem|, \"Key\": {}",
+                "PutItem|, \"Item\": {\"pk\": {\"S\": \"a\"}}",
+                "PutItem|, \"Item\": {\"nope\": {\"S\": \"x\"}}",
+                "UpdateItem|" + key + ", \"UpdateExpression\": \"SET v = :v\"" + values,
+                "UpdateItem|" + key + ", \"UpdateExpression\": \"SET pk = :v\"" + values,
+                "DeleteItem|" + key,
+                "Query|, \"KeyConditionExpression\": \"pk = :v\"" + values,
+                "Query|, \"IndexName\": \"nope\", \"KeyConditionExpression\": \"pk = :v\"" + values,
+                "Scan|");
+        for (String call : calls) {
+            String[] parts = call.split("\\|", 2);
+            ddb(parts[0], "{\"TableName\": \"" + other + "\"" + parts[1] + "}")
+                .statusCode(400)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", equalTo("The caller is not authorized to access the specified resource."));
+        }
+        String item = "{\"TableName\": \"" + other + "\", \"%s\": {\"pk\": {\"S\": \"a\"}}}";
+        for (String[] call : List.of(
+                new String[] {"BatchGetItem", "{\"RequestItems\": {\"" + other + "\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}}}"},
+                new String[] {"TransactWriteItems", "{\"TransactItems\": [{\"Put\": " + item.formatted("Item") + "}]}"},
+                new String[] {"TransactGetItems", "{\"TransactItems\": [{\"Get\": " + item.formatted("Key") + "}]}"})) {
+            ddb(call[0], call[1])
+                .statusCode(400)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", equalTo("The caller is not authorized to access the specified resource."));
+        }
+        ddb("Scan", """
+                {"TableName": "%s", "Select": "COUNT"}
+                """.formatted(tableName))
+            .statusCode(200)
+            .body("Count", equalTo(0));
+    }
+
+    @Test
+    void dataPlaneCallsReportAFaultOfTheRequestAheadOfAnotherAccount() {
+        String other = createTable(tableName("data-other-account-fault")).replace(":000000000000:", ":111111111111:");
+        String key = ", \"Key\": {\"pk\": {\"S\": \"a\"}}";
+        for (String[] call : List.of(
+                new String[] {"GetItem", key + ", \"ProjectionExpression\": \"a,,b\"",
+                        "Invalid ProjectionExpression: Syntax error; token: \",\", near: \",,b\""},
+                new String[] {"UpdateItem", key + ", \"UpdateExpression\": \"SET v = :missing\"",
+                        "1 validation error detected: Invalid UpdateExpression: An expression attribute value used in "
+                                + "expression is not defined; attribute value: :missing"},
+                new String[] {"Query", "",
+                        "Either the KeyConditions or KeyConditionExpression parameter must be specified in the request."},
+                new String[] {"Scan", ", \"Segment\": 1",
+                        "The TotalSegments parameter is required but was not present in the request when Segment "
+                                + "parameter is present"})) {
+            ddb(call[0], "{\"TableName\": \"" + other + "\"" + call[1] + "}")
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(call[2]));
+        }
+    }
+
+    @Test
     void createTableByArnOfAnotherAccountCreatesNothing() {
         String tableName = tableName("create-other-account");
 

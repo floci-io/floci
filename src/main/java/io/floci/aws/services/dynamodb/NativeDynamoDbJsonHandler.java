@@ -1496,7 +1496,8 @@ public class NativeDynamoDbJsonHandler {
 
         if (keyConditionExpr == null && keyConditions == null) {
             throw new AwsException("ValidationException",
-                    "Either KeyConditions or KeyConditionExpression must be provided", 400);
+                    "Either the KeyConditions or KeyConditionExpression parameter must be specified in the request.",
+                    400);
         }
 
         // Validate empty KCE
