@@ -982,6 +982,36 @@ public class CloudWatchMetricsService implements Resettable {
                 .map(MetricAlarm.class::cast).toList();
     }
 
+    /**
+     * The DescribeAlarmsForMetric members: the metric by namespace, name and dimensions, and a null statistic,
+     * extended statistic, period or unit when the request leaves that filter out.
+     */
+    public record MetricAlarmFilter(String namespace, String metricName, List<Dimension> dimensions, String statistic,
+                                    String extendedStatistic, Integer period, String unit) {}
+
+    /**
+     * The alarms on one metric, by name: only standard alarms, so none defined with {@code Metrics} or with a
+     * PromQL query, and no composite alarm. The metric is its namespace, name and whole set of dimensions; an
+     * alarm on the same name with other dimensions watches another metric.
+     */
+    public List<MetricAlarm> describeAlarmsForMetric(MetricAlarmFilter filter, String region) {
+        Set<Dimension> dimensions = Set.copyOf(filter.dimensions());
+        return matchingAlarms(List.of(), null, region).stream()
+                .filter(MetricAlarm.class::isInstance).map(MetricAlarm.class::cast)
+                .filter(alarm -> alarm.getMetrics().isEmpty() && alarm.promQlCriteria() == null)
+                .filter(alarm -> Objects.equals(filter.namespace(), alarm.getNamespace())
+                        && Objects.equals(filter.metricName(), alarm.getMetricName())
+                        && dimensions.equals(alarm.getDimensions() == null
+                                ? Set.of() : Set.copyOf(alarm.getDimensions())))
+                .filter(alarm -> filter.statistic() == null || filter.statistic().equals(alarm.getStatistic()))
+                .filter(alarm -> filter.extendedStatistic() == null
+                        || filter.extendedStatistic().equals(alarm.getExtendedStatistic()))
+                .filter(alarm -> filter.period() == null || filter.period().equals(alarm.getPeriod()))
+                .filter(alarm -> filter.unit() == null || filter.unit().equals(alarm.getUnit()))
+                .sorted(Comparator.comparing(MetricAlarm::getAlarmName))
+                .toList();
+    }
+
     /** The DescribeAlarms members that choose the alarms it lists: a null string or an empty list when left out. */
     public record AlarmFilter(List<String> alarmNames, String alarmNamePrefix, List<String> alarmTypes,
                               String stateValue, String actionPrefix, String childrenOfAlarmName,

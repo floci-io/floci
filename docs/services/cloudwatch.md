@@ -555,6 +555,7 @@ returns HTTP 404.
 | `PutMetricAlarm` | Create a metric alarm |
 | `PutCompositeAlarm` | Create or update a composite alarm rule |
 | `DescribeAlarms` | List alarms |
+| `DescribeAlarmsForMetric` | List the standard alarms on one metric, optionally narrowed by statistic, period or unit |
 | `DeleteAlarms` | Delete alarms |
 | `DisableAlarmActions` | Disable actions for named metric and composite alarms |
 | `EnableAlarmActions` | Re-enable actions for named metric and composite alarms |

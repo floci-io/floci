@@ -107,6 +107,7 @@ public class CloudWatchMetricsJsonHandler {
             case "PutMetricAlarm" -> handlePutMetricAlarm(request, region);
             case "PutCompositeAlarm" -> handlePutCompositeAlarm(request, region);
             case "DescribeAlarms" -> handleDescribeAlarms(request, region);
+            case "DescribeAlarmsForMetric" -> handleDescribeAlarmsForMetric(request, region);
             case "DeleteAlarms" -> handleDeleteAlarms(request, region);
             case "DisableAlarmActions" -> handleAlarmActions(request, region, false);
             case "EnableAlarmActions" -> handleAlarmActions(request, region, true);
@@ -490,50 +491,7 @@ public class CloudWatchMetricsJsonHandler {
                 relatedAlarmFields(node, a, childrenOf != null);
                 continue;
             }
-            describeAlarmFields(node, a);
-            if (a.promQlCriteria() != null) {
-                promQlAlarmFields(node, a);
-                continue;
-            }
-            if (!a.getMetrics().isEmpty()) {
-                node.set("Metrics", objectMapper.valueToTree(a.getMetrics()));
-            } else {
-                if (a.getMetricName() != null) {
-                    node.put("MetricName", a.getMetricName());
-                }
-                if (a.getNamespace() != null) {
-                    node.put("Namespace", a.getNamespace());
-                }
-                if (a.getStatistic() != null) {
-                    node.put("Statistic", a.getStatistic());
-                }
-                if (a.getExtendedStatistic() != null) {
-                    node.put("ExtendedStatistic", a.getExtendedStatistic());
-                }
-                ArrayNode dimensions = node.putArray("Dimensions");
-                a.getDimensions().forEach(d -> {
-                    ObjectNode dimNode = dimensions.addObject();
-                    dimNode.put("Name", d.name());
-                    dimNode.put("Value", d.value());
-                });
-                if (a.getPeriod() != null) {
-                    node.put("Period", a.getPeriod());
-                }
-                if (a.getUnit() != null) {
-                    node.put("Unit", a.getUnit());
-                }
-            }
-            node.put("EvaluationPeriods", a.getEvaluationPeriods());
-            if (a.getDatapointsToAlarm() != null) {
-                node.put("DatapointsToAlarm", a.getDatapointsToAlarm());
-            }
-            node.put("Threshold", a.getThreshold());
-            if (a.getComparisonOperator() != null) node.put("ComparisonOperator", a.getComparisonOperator());
-            if (a.getTreatMissingData() != null) node.put("TreatMissingData", a.getTreatMissingData());
-            if (a.getEvaluateLowSampleCountPercentile() != null) {
-                node.put("EvaluateLowSampleCountPercentile", a.getEvaluateLowSampleCountPercentile());
-            }
-
+            metricAlarmFields(node, a);
         }
         ArrayNode composites = response.putArray("CompositeAlarms");
         for (CompositeAlarm alarm : alarms.compositeAlarms()) {
@@ -546,6 +504,71 @@ public class CloudWatchMetricsJsonHandler {
             }
         }
         response.putArray("LogAlarms");
+        return Response.ok(response).build();
+    }
+
+    /** A metric alarm as DescribeAlarms and DescribeAlarmsForMetric list it. */
+    private void metricAlarmFields(ObjectNode node, MetricAlarm a) {
+        describeAlarmFields(node, a);
+        if (a.promQlCriteria() != null) {
+            promQlAlarmFields(node, a);
+            return;
+        }
+        if (!a.getMetrics().isEmpty()) {
+            node.set("Metrics", objectMapper.valueToTree(a.getMetrics()));
+        } else {
+            if (a.getMetricName() != null) {
+                node.put("MetricName", a.getMetricName());
+            }
+            if (a.getNamespace() != null) {
+                node.put("Namespace", a.getNamespace());
+            }
+            if (a.getStatistic() != null) {
+                node.put("Statistic", a.getStatistic());
+            }
+            if (a.getExtendedStatistic() != null) {
+                node.put("ExtendedStatistic", a.getExtendedStatistic());
+            }
+            ArrayNode dimensions = node.putArray("Dimensions");
+            a.getDimensions().forEach(d -> {
+                ObjectNode dimNode = dimensions.addObject();
+                dimNode.put("Name", d.name());
+                dimNode.put("Value", d.value());
+            });
+            if (a.getPeriod() != null) {
+                node.put("Period", a.getPeriod());
+            }
+            if (a.getUnit() != null) {
+                node.put("Unit", a.getUnit());
+            }
+        }
+        node.put("EvaluationPeriods", a.getEvaluationPeriods());
+        if (a.getDatapointsToAlarm() != null) {
+            node.put("DatapointsToAlarm", a.getDatapointsToAlarm());
+        }
+        node.put("Threshold", a.getThreshold());
+        if (a.getComparisonOperator() != null) node.put("ComparisonOperator", a.getComparisonOperator());
+        if (a.getTreatMissingData() != null) node.put("TreatMissingData", a.getTreatMissingData());
+        if (a.getEvaluateLowSampleCountPercentile() != null) {
+            node.put("EvaluateLowSampleCountPercentile", a.getEvaluateLowSampleCountPercentile());
+        }
+    }
+
+    private Response handleDescribeAlarmsForMetric(JsonNode request, String region) {
+        JsonNode period = request.path("Period");
+        List<MetricAlarm> alarms = metricsService.describeAlarmsForMetric(
+                new CloudWatchMetricsService.MetricAlarmFilter(JsonNodes.asText(request.path("Namespace"), null),
+                        JsonNodes.asText(request.path("MetricName"), null),
+                        parseDimensionsJson(request.path("Dimensions")),
+                        JsonNodes.asText(request.path("Statistic"), null),
+                        JsonNodes.asText(request.path("ExtendedStatistic"), null),
+                        period.isNumber() ? Integer.valueOf(period.intValue()) : null,
+                        JsonNodes.asText(request.path("Unit"), null)), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode metricAlarms = response.putArray("MetricAlarms");
+        for (MetricAlarm alarm : alarms) {
+            metricAlarmFields(metricAlarms.addObject(), alarm);
+        }
         return Response.ok(response).build();
     }
 
