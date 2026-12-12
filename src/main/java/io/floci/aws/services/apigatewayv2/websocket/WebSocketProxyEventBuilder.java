@@ -152,7 +152,7 @@ public class WebSocketProxyEventBuilder {
         requestContext.put("apiId", connection.getApiId());
         requestContext.put("stage", connection.getStageName());
         requestContext.put("connectionId", connection.getConnectionId());
-        requestContext.put("domainName", buildDomainName(connection.getApiId(), connection.getRegion()));
+        requestContext.put("domainName", domainName(connection));
 
         String requestId = UUID.randomUUID().toString();
         requestContext.put("requestId", requestId);
@@ -197,7 +197,7 @@ public class WebSocketProxyEventBuilder {
         putIdentity(ctx, connection);
 
         ctx.put("requestId", requestId);
-        ctx.put("domainName", buildDomainName(connection.getApiId(), connection.getRegion()));
+        ctx.put("domainName", domainName(connection));
         ctx.put("connectionId", connection.getConnectionId());
         ctx.put("apiId", connection.getApiId());
 
@@ -301,8 +301,13 @@ public class WebSocketProxyEventBuilder {
         return Base64Url.encode(bytes);
     }
 
-    private String buildDomainName(String apiId, String region) {
-        return AwsEndpoints.executeApiHost(apiId, region);
+    /**
+     * The event's {@code domainName}: the custom domain the connection came through, as AWS gives it, or else the
+     * API's execute-api host.
+     */
+    private static String domainName(ConnectionInfo connection) {
+        return connection.getDomainName() != null ? connection.getDomainName()
+                : AwsEndpoints.executeApiHost(connection.getApiId(), connection.getRegion());
     }
 
     String buildMethodArn(String region, String apiId, String stageName) {

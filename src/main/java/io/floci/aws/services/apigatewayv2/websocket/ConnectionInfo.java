@@ -17,6 +17,7 @@ public class ConnectionInfo {
     private String sourceIp;
     private String userAgent;
     private Map<String, String> authorizer;
+    private String domainName;
 
     public ConnectionInfo() {}
 
@@ -62,4 +63,11 @@ public class ConnectionInfo {
      */
     public Map<String, String> getAuthorizer() { return authorizer; }
     public void setAuthorizer(Map<String, String> authorizer) { this.authorizer = authorizer; }
+
+    /**
+     * The custom domain the connection came through, which AWS gives its events as {@code requestContext.domainName}.
+     * Null for a connection made to the execute-api host.
+     */
+    public String getDomainName() { return domainName; }
+    public void setDomainName(String domainName) { this.domainName = domainName; }
 }
