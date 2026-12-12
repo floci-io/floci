@@ -148,8 +148,12 @@ public final class PostgresExtendedBackendSession implements BackendSql {
         if (!sql.startsWith("CREATE ") && !sql.startsWith("DROP ")) {
             return sql;
         }
+        String body = sql.strip();
+        while (body.endsWith(";")) {
+            body = body.substring(0, body.length() - 1).strip();
+        }
         String delimiter = "$floci_" + UUID.randomUUID().toString().replace("-", "") + "$";
-        return "DO " + delimiter + " BEGIN " + sql + "; END " + delimiter;
+        return "DO " + delimiter + " BEGIN " + body + "; END " + delimiter;
     }
 
     @Override

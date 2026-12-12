@@ -28,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
@@ -277,6 +278,31 @@ class FederatedPostgresMaterializerTest {
         String swapSql = backend.statements.get(2);
         assertThat(swapSql, containsString("CREATE TABLE \"apg\".\"a_orders\""));
         assertThat(swapSql, containsString("CREATE TABLE \"apg\".\"b_items\""));
+        assertThat(swapSql, not(endsWith(";")));
+        assertThat(PostgresExtendedBackendSession.atomicCommand(swapSql), not(containsString("; ;")));
+    }
+
+    @Test
+    void swapSqlSeparatesStatementsWithoutATrailingSemicolonSoTheDoBlockParses() {
+        List<FederatedPostgresMaterializer.StagedTable> staged = List.of(
+                new FederatedPostgresMaterializer.StagedTable("k1", "\"id\" INTEGER", "pg_temp.\"s1\"",
+                        "\"apg\".\"a\"", false),
+                new FederatedPostgresMaterializer.StagedTable("k2", "\"id\" INTEGER", "pg_temp.\"s2\"",
+                        "\"apg\".\"b\"", true));
+
+        String swapSql = FederatedPostgresMaterializer.swapSql(staged);
+
+        assertThat(swapSql, equalTo("DROP TABLE IF EXISTS \"apg\".\"a\"; "
+                + "CREATE TABLE \"apg\".\"a\" (\"id\" INTEGER); "
+                + "INSERT INTO \"apg\".\"a\" SELECT * FROM pg_temp.\"s1\"; "
+                + "DROP TABLE pg_temp.\"s1\"; "
+                + "CREATE TABLE IF NOT EXISTS \"apg\".\"b\" (\"id\" INTEGER); "
+                + "TRUNCATE \"apg\".\"b\"; "
+                + "INSERT INTO \"apg\".\"b\" SELECT * FROM pg_temp.\"s2\"; "
+                + "DROP TABLE pg_temp.\"s2\""));
+        String wrapped = PostgresExtendedBackendSession.atomicCommand(swapSql);
+        assertThat(wrapped, containsString("DROP TABLE pg_temp.\"s2\"; END $floci_"));
+        assertThat(wrapped, not(containsString("; ;")));
     }
 
     @Test

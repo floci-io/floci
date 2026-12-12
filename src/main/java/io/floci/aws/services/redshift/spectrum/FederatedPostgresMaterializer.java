@@ -74,7 +74,7 @@ public class FederatedPostgresMaterializer {
 
     private record TableSpec(String tableName, String tableType, List<MappedColumn> columns) { }
 
-    private record StagedTable(String key, String definitions, String stagingTable, String targetTable,
+    record StagedTable(String key, String definitions, String stagingTable, String targetTable,
                                boolean refillInPlace) { }
 
     @Inject
@@ -179,23 +179,8 @@ public class FederatedPostgresMaterializer {
                 StagedTable stagedTable = stageTable(backend, session, binding, connection, spec, createdStagings);
                 staged.add(stagedTable);
             }
-            StringBuilder swapSql = new StringBuilder();
-            for (StagedTable entry : staged) {
-                if (entry.refillInPlace()) {
-                    swapSql.append("CREATE TABLE IF NOT EXISTS ").append(entry.targetTable())
-                            .append(" (").append(entry.definitions()).append("); ")
-                            .append("TRUNCATE ").append(entry.targetTable()).append("; ");
-                } else {
-                    swapSql.append("DROP TABLE IF EXISTS ").append(entry.targetTable()).append("; ")
-                            .append("CREATE TABLE ").append(entry.targetTable())
-                            .append(" (").append(entry.definitions()).append("); ");
-                }
-                swapSql.append("INSERT INTO ").append(entry.targetTable())
-                        .append(" SELECT * FROM ").append(entry.stagingTable()).append("; ")
-                        .append("DROP TABLE ").append(entry.stagingTable()).append("; ");
-            }
             // Swap all tables of the query in one backend command so multi-table joins observe one snapshot.
-            backend.execute(swapSql.toString());
+            backend.execute(swapSql(staged));
             createdStagings.clear();
             metadataWriter.refreshFederated(backend, binding, toMetadata(catalog));
 
@@ -226,6 +211,22 @@ public class FederatedPostgresMaterializer {
                 acquired.get(i).unlock();
             }
         }
+    }
+
+    static String swapSql(List<StagedTable> staged) {
+        List<String> statements = new ArrayList<>(staged.size() * 4);
+        for (StagedTable entry : staged) {
+            if (entry.refillInPlace()) {
+                statements.add("CREATE TABLE IF NOT EXISTS " + entry.targetTable() + " (" + entry.definitions() + ")");
+                statements.add("TRUNCATE " + entry.targetTable());
+            } else {
+                statements.add("DROP TABLE IF EXISTS " + entry.targetTable());
+                statements.add("CREATE TABLE " + entry.targetTable() + " (" + entry.definitions() + ")");
+            }
+            statements.add("INSERT INTO " + entry.targetTable() + " SELECT * FROM " + entry.stagingTable());
+            statements.add("DROP TABLE " + entry.stagingTable());
+        }
+        return String.join("; ", statements);
     }
 
     private StagedTable stageTable(BackendSql backend, SpectrumSession session, FederatedSchemaBinding binding,

@@ -22,6 +22,7 @@ import java.util.concurrent.Future;
 
 import static io.floci.aws.testing.PostgresDataRows.dataRow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -269,6 +270,20 @@ class PostgresBackendSessionTest {
     }
 
     private record Frame(char type, byte[] body) {
+    }
+
+    @Test
+    void atomicCommandDropsTrailingSemicolonsBeforeClosingTheDoBlock() {
+        String wrapped = PostgresExtendedBackendSession.atomicCommand("DROP TABLE a; CREATE TABLE a (id INT); ; ");
+
+        assertTrue(wrapped.startsWith("DO $floci_"), wrapped);
+        assertTrue(wrapped.contains(" BEGIN DROP TABLE a; CREATE TABLE a (id INT); END $floci_"), wrapped);
+        assertFalse(wrapped.contains("; ;"), wrapped);
+    }
+
+    @Test
+    void atomicCommandLeavesNonDdlUnwrapped() {
+        assertEquals("INSERT INTO a VALUES (1);", PostgresExtendedBackendSession.atomicCommand("INSERT INTO a VALUES (1);"));
     }
 
     @Test
