@@ -131,7 +131,7 @@ their names with `InvalidDocumentName`.
 
 | AWS-managed document | Type | Behaviour |
 |---|---|---|
-| `AWS-UpdateSSMAgent` | `Command` | The document State Manager associates to update the agent. Floci has no agent to update, so the document is available and associable but never runs. |
+| `AWS-UpdateSSMAgent` | `Command` | The document State Manager associates to update the agent. When applied to matching managed instances, Floci upgrades (or downgrades when `allowDowngrade=true`) each instance's `AgentVersion`, records execution targets and compliance status, and marks disallowed downgrades `Failed` / `NON_COMPLIANT`. |
 
 With IAM enforcement on, creating an Automation runbook whose content names its `assumeRole` as a role ARN also needs
 `iam:PassRole` on that role for `ssm.amazonaws.com`, as AWS checks it at creation. The content is read as JSON, or as
@@ -143,19 +143,30 @@ request is checked first: for a runbook AWS owns, such as `AWS-RestartEC2Instanc
 describes it. A role ARN written with `{{global:ACCOUNT_ID}}` in place of the account is checked in the account the
 request is made in.
 
-### Associations
+### Associations and Compliance
 
 | Action | Description |
 |---|---|
-| `CreateAssociation` | Associate a document with an instance or with targets. Floci does not run it, so the association reports `Success` at once |
-| `DescribeAssociation` | Get an association by ID, or by document name and instance |
-| `UpdateAssociation` | Change an association's name, document version, targets, parameters or schedule, and raise its version |
-| `DeleteAssociation` | Delete an association by ID, or by document name and instance |
+| `CreateAssociation` | Associate a document with an instance or with targets (`InstanceIds`, `tag:<key>`, `tag-key`) and evaluate matching managed instances immediately unless `ApplyOnlyAtCronInterval` is `true` |
+| `DescribeAssociation` | Get an association by ID, or by document name and instance, including `Overview` counts and execution timestamps |
+| `UpdateAssociation` | Change an association's name, document version, targets, parameters or schedule, raise its version, and re-evaluate unless `ApplyOnlyAtCronInterval` is `true` |
+| `DeleteAssociation` | Delete an association by ID, or by document name and instance, along with its execution history |
 | `ListAssociations` | List associations, filtered by `AssociationFilterList` |
+| `StartAssociationsOnce` | Run one or more existing associations immediately on demand |
+| `DescribeAssociationExecutions` | List recorded executions for an association, with `ExecutionId`, `Status` and `CreatedTime` filters |
+| `DescribeAssociationExecutionTargets` | List per-instance target results for an association execution |
+| `DescribeInstanceAssociationsStatus` | List the latest association execution status for a managed instance |
+| `ListComplianceItems` | List `Association` compliance items (`COMPLIANT` / `NON_COMPLIANT`) derived from the latest execution targets |
+| `ListResourceComplianceSummaries` | Aggregate compliance counts and severities per managed instance |
 
 `CreateAssociation` resolves `Name` against the AWS-managed documents as well as the caller's own, so an
 association to `AWS-UpdateSSMAgent` needs no document of its own. Only a managed `Command` document takes that
-path; a managed session document still answers `InvalidDocument`.
+path; a managed session document still answers `InvalidDocument`. Per-node State Manager execution, `MaxErrors`
+enforcement, and compliance reporting are simulated for `AWS-UpdateSSMAgent` associations (other documents remain
+control-plane only without fabricating per-node compliance). Both `rate(...)` and `cron(...)` schedules are
+evaluated from persisted association state (surviving restarts); `ApplyOnlyAtCronInterval` requires a `cron(...)`
+expression. Each instance's latest `AssociationStatus` and `AssociationOverview` are reflected in
+`DescribeInstanceInformation` and recomputed when an association is deleted.
 
 ### Service settings and maintenance windows
 
