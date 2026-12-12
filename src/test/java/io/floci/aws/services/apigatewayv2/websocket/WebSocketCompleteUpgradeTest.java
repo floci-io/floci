@@ -163,7 +163,8 @@ class WebSocketCompleteUpgradeTest {
     }
 
     private void completeUpgrade() {
-        handler.completeUpgrade(ctx, CONNECTION_ID, "api1", "dev", "us-east-1", 1_000L, "203.0.113.7", "test-agent");
+        handler.completeUpgrade(ctx, new ConnectionInfo(CONNECTION_ID, "api1", "dev", "us-east-1", 1_000L, 1_000L,
+                "203.0.113.7", "test-agent"));
     }
 
     private Future<?> onWorker(Runnable call) {

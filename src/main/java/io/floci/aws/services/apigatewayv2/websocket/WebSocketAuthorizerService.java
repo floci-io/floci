@@ -1,6 +1,7 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AuthorizerPolicyEvaluator;
@@ -13,10 +14,10 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -31,7 +32,6 @@ import java.util.Map;
 public class WebSocketAuthorizerService {
 
     private static final Logger LOG = Logger.getLogger(WebSocketAuthorizerService.class);
-    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     private final ApiGatewayV2Service apiGatewayV2Service;
     private final LambdaService lambdaService;
@@ -66,43 +66,48 @@ public class WebSocketAuthorizerService {
     /**
      * Result of authorizer evaluation.
      *
-     * @param allowed   whether the connection is allowed
-     * @param statusCode HTTP status code to return if denied (403 for Deny, 500 for errors, 401 for missing identity)
-     * @param context   authorizer context map (may be null)
+     * @param allowed            whether the connection is allowed
+     * @param statusCode         HTTP status code to return if denied (403 for Deny, 500 for errors, 401 for missing
+     *                           identity)
+     * @param authorizer         what the connection's events carry as {@code requestContext.authorizer}: the
+     *                           function's {@code principalId} and its {@code context}, each value as a string, as
+     *                           AWS gives them. Null when no authorizer function ran
+     * @param integrationLatency how long the authorizer function took, in milliseconds
      */
-    public record AuthorizerResult(boolean allowed, int statusCode, Map<String, Object> context) {
+    public record AuthorizerResult(boolean allowed, int statusCode, Map<String, String> authorizer,
+                                   long integrationLatency) {
 
-        public static AuthorizerResult allow(Map<String, Object> context) {
-            return new AuthorizerResult(true, 200, context);
+        public static AuthorizerResult allow(Map<String, String> authorizer, long integrationLatency) {
+            return new AuthorizerResult(true, 200, authorizer, integrationLatency);
         }
 
         public static AuthorizerResult deny() {
-            return new AuthorizerResult(false, 403, null);
+            return new AuthorizerResult(false, 403, null, 0);
         }
 
         public static AuthorizerResult unauthorized() {
-            return new AuthorizerResult(false, 401, null);
+            return new AuthorizerResult(false, 401, null, 0);
         }
 
         public static AuthorizerResult error() {
-            return new AuthorizerResult(false, 500, null);
+            return new AuthorizerResult(false, 500, null, 0);
         }
     }
 
     /**
      * Invoke the Lambda REQUEST authorizer for a $connect route.
      * Validates identity source values, invokes the authorizer Lambda,
-     * and parses the policy document to determine Allow/Deny. {@code connection} is the upgrade request's: its address
-     * goes in the authorizer event, and the policy's condition keys come from it.
+     * and parses the policy document to determine Allow/Deny. {@code upgrade} is the upgrade request's connection: the
+     * policy's condition keys come from it.
      *
      * @return AuthorizerResult indicating whether the connection is allowed
      */
-    public AuthorizerResult invokeAndEvaluate(String region, String apiId, String stageName,
-                                              String authorizerId, String connectionId, long connectedAt,
+    public AuthorizerResult invokeAndEvaluate(ConnectionInfo connection, String authorizerId,
                                               Map<String, List<String>> headers,
                                               Map<String, List<String>> queryParams,
-                                              RequestConnection connection, String userAgent,
-                                              Map<String, String> stageVariables) {
+                                              RequestConnection upgrade, Map<String, String> stageVariables) {
+        String region = connection.getRegion();
+        String apiId = connection.getApiId();
         // Fetch the authorizer model
         Authorizer authorizer = apiGatewayV2Service.getAuthorizer(region, apiId, authorizerId);
 
@@ -110,7 +115,7 @@ public class WebSocketAuthorizerService {
             // Only REQUEST type authorizers are supported for WebSocket APIs
             LOG.debugv("Authorizer {0} is not REQUEST type (is {1}), allowing by default",
                     authorizerId, authorizer.getAuthorizerType());
-            return AuthorizerResult.allow(null);
+            return AuthorizerResult.allow(null, 0);
         }
 
         // Validate identity source expressions
@@ -135,8 +140,7 @@ public class WebSocketAuthorizerService {
 
         // Build the authorizer event payload
         String authorizerEventJson = proxyEventBuilder.buildAuthorizerEvent(
-                connectionId, apiId, stageName, region, connectedAt,
-                headers, queryParams, connection.sourceIp(), userAgent, stageVariables);
+                connection, headers, queryParams, stageVariables);
 
         // Extract the Lambda function name from the authorizer URI
         String functionName = extractFunctionNameFromUri(authorizer.getAuthorizerUri());
@@ -148,7 +152,7 @@ public class WebSocketAuthorizerService {
 
         // The authorizer is invoked either as API Gateway itself, decided by the function policy, or as the role
         // the authorizer names, decided by that role, as for an integration with or without credentialsArn
-        String methodArn = proxyEventBuilder.buildMethodArn(region, apiId, stageName);
+        String methodArn = proxyEventBuilder.buildMethodArn(region, apiId, connection.getStageName());
         if (!mayInvokeAuthorizer(functionName, region, apiId, authorizerId, methodArn,
                 authorizer.getAuthorizerCredentialsArn())) {
             LOG.warnv("IAM enforcement refused the authorizer Lambda {0} for API {1}", functionName, apiId);
@@ -157,6 +161,7 @@ public class WebSocketAuthorizerService {
 
         // Invoke the authorizer Lambda
         InvokeResult invokeResult;
+        long started = System.nanoTime();
         try {
             invokeResult = lambdaService.invokeTarget(region, functionName,
                     authorizerEventJson.getBytes(), InvocationType.RequestResponse);
@@ -164,16 +169,17 @@ public class WebSocketAuthorizerService {
             LOG.warnv("Lambda authorizer invocation failed for API {0}: {1}", apiId, e.getMessage());
             return AuthorizerResult.error();
         }
+        long integrationLatency = (System.nanoTime() - started) / 1_000_000;
 
         // Parse the policy document
-        return parseAuthorizerResponse(invokeResult, apiId, methodArn, connection);
+        return parseAuthorizerResponse(invokeResult, apiId, methodArn, upgrade, integrationLatency);
     }
 
     /**
      * Parse the authorizer Lambda response and extract the policy decision.
      */
     private AuthorizerResult parseAuthorizerResponse(InvokeResult invokeResult, String apiId, String methodArn,
-                                                     RequestConnection connection) {
+                                                     RequestConnection upgrade, long integrationLatency) {
         // Check for function error
         if (invokeResult.getFunctionError() != null) {
             LOG.warnv("Lambda authorizer returned function error for API {0}: {1}",
@@ -195,22 +201,33 @@ public class WebSocketAuthorizerService {
                 return AuthorizerResult.error();
             }
 
-            if (!authorizerPolicyEvaluator.permits(policyDocument, methodArn, connection)) {
+            if (!authorizerPolicyEvaluator.permits(policyDocument, methodArn, upgrade)) {
                 return AuthorizerResult.deny();
             }
 
-            // Extract context map if present
-            Map<String, Object> context = null;
-            JsonNode contextNode = policy.path("context");
-            if (!contextNode.isMissingNode() && !contextNode.isNull() && contextNode.isObject()) {
-                context = objectMapper.convertValue(contextNode, MAP_TYPE);
-            }
-
-            return AuthorizerResult.allow(context);
+            return AuthorizerResult.allow(authorizerContext(policy), integrationLatency);
         } catch (Exception e) {
             LOG.warnv("Failed to parse authorizer policy for API {0}: {1}", apiId, e.getMessage());
             return AuthorizerResult.error();
         }
+    }
+
+    /**
+     * The function's {@code principalId} and {@code context}, which AWS keeps for the connection and gives each of its
+     * events as {@code requestContext.authorizer}, every value as a string: a context value of {@code 5} reads
+     * {@code "5"}, as AWS gives it.
+     */
+    private static Map<String, String> authorizerContext(JsonNode policy) {
+        Map<String, String> authorizer = new LinkedHashMap<>();
+        JsonNode principalId = policy.path("principalId");
+        if (principalId.isValueNode() && !principalId.isNull()) {
+            authorizer.put("principalId", JsonNodes.asText(principalId));
+        }
+        for (Map.Entry<String, JsonNode> entry : policy.path("context").properties()) {
+            JsonNode value = entry.getValue();
+            authorizer.put(entry.getKey(), value.isValueNode() ? JsonNodes.asText(value) : value.toString());
+        }
+        return authorizer;
     }
 
     /**
