@@ -1,0 +1,793 @@
+{
+  "_source": {
+    "suite": "https://github.com/aws/aws-emulator-evaluation-suite/tree/main/behavioral/s3tables",
+    "checks": [
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3tables/check_s3t_iceberg_rest_config_returns_the_warehouse_arn_as_the_prefix.py",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3tables/check_s3t_iceberg_rest_and_the_control_plane_list_the_same_tables.py",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3tables/check_s3t_iceberg_rest_load_table_assigns_field_ids_in_declaration_order.py",
+      "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3tables/check_s3t_iceberg_rest_commit_with_a_mismatched_table_uuid_rejected.py"
+    ],
+    "fetcher": "tools/aws/fetch_s3tables_iceberg_rest_members.py",
+    "retrieved": "2026-12-10",
+    "note": "Each Iceberg REST request AWS's fidelity checks of S3 Tables' Iceberg REST endpoint send, verified against real AWS, with each value of its path, query and body and the S3 Tables requests the check passes the same variable in, copied as the checks give them."
+  },
+  "root": "/iceberg",
+  "requests": [
+    {
+      "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3tables/check_s3t_iceberg_rest_config_returns_the_warehouse_arn_as_the_prefix.py",
+      "sent": "_rest( ctx, \"GET\", \"/v1/config\", query=\"warehouse=\" + urllib.parse.quote(arn, safe=\"\") )",
+      "method": "GET",
+      "path": "/v1/config",
+      "labels": {},
+      "query": {
+        "warehouse": {
+          "value": "urllib.parse.quote(arn, safe=\"\")",
+          "passedAs": [
+            {
+              "call": "delete_table_bucket",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table_bucket(tableBucketARN=arn)"
+            },
+            {
+              "call": "delete_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table( tableBucketARN=arn, namespace=table[\"namespace\"][0], name=table[\"name\"] )"
+            },
+            {
+              "call": "delete_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_namespace(tableBucketARN=arn, namespace=ns[\"namespace\"][0])"
+            }
+          ]
+        }
+      },
+      "body": {}
+    },
+    {
+      "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3tables/check_s3t_iceberg_rest_and_the_control_plane_list_the_same_tables.py",
+      "sent": "_rest(ctx, \"GET\", f\"/v1/{prefix}/namespaces\")",
+      "method": "GET",
+      "path": "/v1/{prefix}/namespaces",
+      "labels": {
+        "prefix": {
+          "value": "urllib.parse.quote(arn, safe=\"\")",
+          "passedAs": [
+            {
+              "call": "delete_table_bucket",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table_bucket(tableBucketARN=arn)"
+            },
+            {
+              "call": "delete_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table( tableBucketARN=arn, namespace=table[\"namespace\"][0], name=table[\"name\"] )"
+            },
+            {
+              "call": "delete_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_namespace(tableBucketARN=arn, namespace=ns[\"namespace\"][0])"
+            },
+            {
+              "call": "create_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\" )"
+            }
+          ]
+        }
+      },
+      "query": {},
+      "body": {}
+    },
+    {
+      "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3tables/check_s3t_iceberg_rest_and_the_control_plane_list_the_same_tables.py",
+      "sent": "_rest(ctx, \"GET\", f\"/v1/{prefix}/namespaces/{namespace}/tables\")",
+      "method": "GET",
+      "path": "/v1/{prefix}/namespaces/{namespace}/tables",
+      "labels": {
+        "prefix": {
+          "value": "urllib.parse.quote(arn, safe=\"\")",
+          "passedAs": [
+            {
+              "call": "delete_table_bucket",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table_bucket(tableBucketARN=arn)"
+            },
+            {
+              "call": "delete_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table( tableBucketARN=arn, namespace=table[\"namespace\"][0], name=table[\"name\"] )"
+            },
+            {
+              "call": "delete_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_namespace(tableBucketARN=arn, namespace=ns[\"namespace\"][0])"
+            },
+            {
+              "call": "create_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\" )"
+            }
+          ]
+        },
+        "namespace": {
+          "value": "namespace",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "namespace",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\" )"
+            }
+          ]
+        }
+      },
+      "query": {},
+      "body": {}
+    },
+    {
+      "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3tables/check_s3t_iceberg_rest_load_table_assigns_field_ids_in_declaration_order.py",
+      "sent": "_rest(ctx, \"GET\", f\"/v1/{prefix}/namespaces/{namespace}/tables/{table}\")",
+      "method": "GET",
+      "path": "/v1/{prefix}/namespaces/{namespace}/tables/{table}",
+      "labels": {
+        "prefix": {
+          "value": "urllib.parse.quote(arn, safe=\"\")",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata={\"iceberg\": {\"schema\": {\"fields\": [dict(f) for f in _FIELDS]}}}, )"
+            },
+            {
+              "call": "delete_table_bucket",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table_bucket(tableBucketARN=arn)"
+            },
+            {
+              "call": "delete_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table( tableBucketARN=arn, namespace=table[\"namespace\"][0], name=table[\"name\"] )"
+            },
+            {
+              "call": "delete_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_namespace(tableBucketARN=arn, namespace=ns[\"namespace\"][0])"
+            },
+            {
+              "call": "get_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        },
+        "namespace": {
+          "value": "ctx.unique_name(\"sim2real_ns_\")",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "namespace",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata={\"iceberg\": {\"schema\": {\"fields\": [dict(f) for f in _FIELDS]}}}, )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        },
+        "table": {
+          "value": "\"user_events_with_sort_compaction\"",
+          "passedAs": [
+            {
+              "call": "create_table",
+              "member": "name",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata={\"iceberg\": {\"schema\": {\"fields\": [dict(f) for f in _FIELDS]}}}, )"
+            },
+            {
+              "call": "get_table",
+              "member": "name",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "name",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        }
+      },
+      "query": {},
+      "body": {}
+    },
+    {
+      "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3tables/check_s3t_iceberg_rest_commit_with_a_mismatched_table_uuid_rejected.py",
+      "sent": "_rest(ctx, \"GET\", path)",
+      "method": "GET",
+      "path": "/v1/{prefix}/namespaces/{namespace}/tables/{table}",
+      "labels": {
+        "prefix": {
+          "value": "urllib.parse.quote(arn, safe=\"\")",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "create_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=\"user_events_other\", format=\"ICEBERG\", metadata=_SCHEMA, )"
+            },
+            {
+              "call": "delete_table_bucket",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table_bucket(tableBucketARN=arn)"
+            },
+            {
+              "call": "delete_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table( tableBucketARN=arn, namespace=table[\"namespace\"][0], name=table[\"name\"] )"
+            },
+            {
+              "call": "delete_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_namespace(tableBucketARN=arn, namespace=ns[\"namespace\"][0])"
+            },
+            {
+              "call": "get_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        },
+        "namespace": {
+          "value": "ctx.unique_name(\"sim2real_ns_\")",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "namespace",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=\"user_events_other\", format=\"ICEBERG\", metadata=_SCHEMA, )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        },
+        "table": {
+          "value": "\"user_events_with_sort_compaction\"",
+          "passedAs": [
+            {
+              "call": "create_table",
+              "member": "name",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "get_table",
+              "member": "name",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "name",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        }
+      },
+      "query": {},
+      "body": {}
+    },
+    {
+      "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3tables/check_s3t_iceberg_rest_commit_with_a_mismatched_table_uuid_rejected.py",
+      "sent": "_rest( ctx, \"GET\", f\"/v1/{prefix}/namespaces/{namespace}/tables/user_events_other\" )",
+      "method": "GET",
+      "path": "/v1/{prefix}/namespaces/{namespace}/tables/user_events_other",
+      "labels": {
+        "prefix": {
+          "value": "urllib.parse.quote(arn, safe=\"\")",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "create_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=\"user_events_other\", format=\"ICEBERG\", metadata=_SCHEMA, )"
+            },
+            {
+              "call": "delete_table_bucket",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table_bucket(tableBucketARN=arn)"
+            },
+            {
+              "call": "delete_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table( tableBucketARN=arn, namespace=table[\"namespace\"][0], name=table[\"name\"] )"
+            },
+            {
+              "call": "delete_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_namespace(tableBucketARN=arn, namespace=ns[\"namespace\"][0])"
+            },
+            {
+              "call": "get_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        },
+        "namespace": {
+          "value": "ctx.unique_name(\"sim2real_ns_\")",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "namespace",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=\"user_events_other\", format=\"ICEBERG\", metadata=_SCHEMA, )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        }
+      },
+      "query": {},
+      "body": {}
+    },
+    {
+      "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3tables/check_s3t_iceberg_rest_commit_with_a_mismatched_table_uuid_rejected.py",
+      "sent": "_rest( ctx, \"POST\", path, body={ \"identifier\": {\"namespace\": [namespace], \"name\": table}, \"requirements\": [{\"type\": \"assert-table-uuid\", \"uuid\": uuid_value}], \"updates\": [ { \"action\": \"add-sort-order\", \"sort-order\": { \"order-id\": 1, \"fields\": [ { \"source-id\": 1, \"transform\": \"identity\", \"direction\": \"asc\", \"null-order\": \"nulls-first\", } ], }, }, {\"action\": \"set-default-sort-order\", \"sort-order-id\": -1}, ], }, )",
+      "method": "POST",
+      "path": "/v1/{prefix}/namespaces/{namespace}/tables/{table}",
+      "labels": {
+        "prefix": {
+          "value": "urllib.parse.quote(arn, safe=\"\")",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "create_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=\"user_events_other\", format=\"ICEBERG\", metadata=_SCHEMA, )"
+            },
+            {
+              "call": "delete_table_bucket",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table_bucket(tableBucketARN=arn)"
+            },
+            {
+              "call": "delete_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table( tableBucketARN=arn, namespace=table[\"namespace\"][0], name=table[\"name\"] )"
+            },
+            {
+              "call": "delete_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_namespace(tableBucketARN=arn, namespace=ns[\"namespace\"][0])"
+            },
+            {
+              "call": "get_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        },
+        "namespace": {
+          "value": "ctx.unique_name(\"sim2real_ns_\")",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "namespace",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=\"user_events_other\", format=\"ICEBERG\", metadata=_SCHEMA, )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        },
+        "table": {
+          "value": "\"user_events_with_sort_compaction\"",
+          "passedAs": [
+            {
+              "call": "create_table",
+              "member": "name",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "get_table",
+              "member": "name",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "name",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        }
+      },
+      "query": {},
+      "body": {
+        "identifier.namespace": {
+          "value": "[namespace]",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "namespace",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=\"user_events_other\", format=\"ICEBERG\", metadata=_SCHEMA, )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        },
+        "identifier.name": {
+          "value": "\"user_events_with_sort_compaction\"",
+          "passedAs": [
+            {
+              "call": "create_table",
+              "member": "name",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "get_table",
+              "member": "name",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "name",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3tables/check_s3t_iceberg_rest_commit_with_a_mismatched_table_uuid_rejected.py",
+      "sent": "_rest(ctx, \"GET\", path)",
+      "method": "GET",
+      "path": "/v1/{prefix}/namespaces/{namespace}/tables/{table}",
+      "labels": {
+        "prefix": {
+          "value": "urllib.parse.quote(arn, safe=\"\")",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "create_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=\"user_events_other\", format=\"ICEBERG\", metadata=_SCHEMA, )"
+            },
+            {
+              "call": "delete_table_bucket",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table_bucket(tableBucketARN=arn)"
+            },
+            {
+              "call": "delete_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table( tableBucketARN=arn, namespace=table[\"namespace\"][0], name=table[\"name\"] )"
+            },
+            {
+              "call": "delete_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_namespace(tableBucketARN=arn, namespace=ns[\"namespace\"][0])"
+            },
+            {
+              "call": "get_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        },
+        "namespace": {
+          "value": "ctx.unique_name(\"sim2real_ns_\")",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "namespace",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=\"user_events_other\", format=\"ICEBERG\", metadata=_SCHEMA, )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        },
+        "table": {
+          "value": "\"user_events_with_sort_compaction\"",
+          "passedAs": [
+            {
+              "call": "create_table",
+              "member": "name",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "get_table",
+              "member": "name",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "name",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        }
+      },
+      "query": {},
+      "body": {}
+    },
+    {
+      "check": "https://raw.githubusercontent.com/aws/aws-emulator-evaluation-suite/main/behavioral/s3tables/check_s3t_iceberg_rest_commit_with_a_mismatched_table_uuid_rejected.py",
+      "sent": "_rest(ctx, \"GET\", path)",
+      "method": "GET",
+      "path": "/v1/{prefix}/namespaces/{namespace}/tables/{table}",
+      "labels": {
+        "prefix": {
+          "value": "urllib.parse.quote(arn, safe=\"\")",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "create_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=\"user_events_other\", format=\"ICEBERG\", metadata=_SCHEMA, )"
+            },
+            {
+              "call": "delete_table_bucket",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table_bucket(tableBucketARN=arn)"
+            },
+            {
+              "call": "delete_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_table( tableBucketARN=arn, namespace=table[\"namespace\"][0], name=table[\"name\"] )"
+            },
+            {
+              "call": "delete_namespace",
+              "member": "tableBucketARN",
+              "sent": "s3t.delete_namespace(tableBucketARN=arn, namespace=ns[\"namespace\"][0])"
+            },
+            {
+              "call": "get_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "tableBucketARN",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        },
+        "namespace": {
+          "value": "ctx.unique_name(\"sim2real_ns_\")",
+          "passedAs": [
+            {
+              "call": "create_namespace",
+              "member": "namespace",
+              "sent": "s3t.create_namespace(tableBucketARN=arn, namespace=[namespace])"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "create_table",
+              "member": "namespace",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=\"user_events_other\", format=\"ICEBERG\", metadata=_SCHEMA, )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "namespace",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        },
+        "table": {
+          "value": "\"user_events_with_sort_compaction\"",
+          "passedAs": [
+            {
+              "call": "create_table",
+              "member": "name",
+              "sent": "s3t.create_table( tableBucketARN=arn, namespace=namespace, name=table, format=\"ICEBERG\", metadata=_SCHEMA )"
+            },
+            {
+              "call": "get_table",
+              "member": "name",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            },
+            {
+              "call": "get_table",
+              "member": "name",
+              "sent": "s3t.get_table( tableBucketARN=arn, namespace=namespace, name=table )"
+            }
+          ]
+        }
+      },
+      "query": {},
+      "body": {}
+    }
+  ]
+}

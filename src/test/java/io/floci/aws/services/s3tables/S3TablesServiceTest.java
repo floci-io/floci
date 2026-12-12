@@ -61,6 +61,7 @@ class S3TablesServiceTest {
 
     private S3TablesService service;
     private S3Service s3Service;
+    private IcebergTableMetadataWriter icebergMetadata;
     private AccountAwareStorageBackend<TableBucket> store;
 
     @BeforeEach
@@ -79,7 +80,9 @@ class S3TablesServiceTest {
                 Mockito.any(), Mockito.any())).thenReturn(new S3Service.ListObjectsResult(List.of(), List.of(), false, null));
         Mockito.when(s3Service.listObjectVersions(Mockito.anyString(), Mockito.any(), Mockito.any(), Mockito.anyInt(),
                 Mockito.any(), Mockito.any())).thenReturn(new S3Service.ListVersionsResult(List.of(), List.of(), false, null, null));
-        service = new S3TablesService(storageFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service);
+        icebergMetadata = Mockito.mock(IcebergTableMetadataWriter.class);
+        service = new S3TablesService(storageFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service,
+                icebergMetadata);
     }
 
     /**
@@ -101,6 +104,25 @@ class S3TablesServiceTest {
         assertEquals(Map.of(), service.storedTags("arn:aws:s3:::" + BUCKET));
     }
 
+    /**
+     * The policies IAM evaluates a resource under: the bucket's on the bucket, the bucket's and the table's on a table
+     * of it, and the bucket's alone on a table of it not stored yet, as a create's table is; none outside a bucket.
+     */
+    @Test
+    void storedPoliciesReadsTheBucketsOnEveryTableOfIt() {
+        TableBucket bucket = service.createTableBucket(BUCKET, null, null, Map.of(), REGION);
+        service.createNamespace(bucket.getArn(), List.of("analytics"), REGION);
+        S3Table table = service.createTable(bucket.getArn(), "analytics", "events", "ICEBERG", null, null, null,
+                Map.of(), REGION);
+        service.putTableBucketPolicy(bucket.getArn(), "bucket-policy", REGION);
+        service.putTablePolicy(bucket.getArn(), "analytics", "events", "table-policy", REGION);
+
+        assertEquals(List.of("bucket-policy"), service.storedPolicies(bucket.getArn()));
+        assertEquals(List.of("bucket-policy", "table-policy"), service.storedPolicies(table.getArn()));
+        assertEquals(List.of("bucket-policy"), service.storedPolicies(bucket.getArn() + "/table/*"));
+        assertEquals(List.of(), service.storedPolicies(bucket.getArn().replace(REGION, "eu-west-1") + "/table/*"));
+    }
+
     /** A bucket stored before storage was account-aware is read in place for the default account, never migrated. */
     @Test
     void storedTagsReadsAPreMultiAccountBucketOfTheDefaultAccountInPlace() {
@@ -113,7 +135,8 @@ class S3TablesServiceTest {
                 return (AccountAwareStorageBackend<V>) new AccountAwareStorageBackend<>(raw, null, ACCOUNT_ID);
             }
         };
-        S3TablesService legacy = new S3TablesService(legacyFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service);
+        S3TablesService legacy = new S3TablesService(legacyFactory, new RegionResolver(REGION, ACCOUNT_ID), s3Service,
+                icebergMetadata);
         String arn = "arn:aws:s3tables:" + REGION + ":" + ACCOUNT_ID + ":bucket/" + BUCKET;
         raw.put(REGION + "::" + BUCKET, new TableBucket(BUCKET, arn, "2026-01-01T00:00:00Z", ACCOUNT_ID, null, null,
                 Map.of("team", "data")));
@@ -602,7 +625,7 @@ class S3TablesServiceTest {
                 return (AccountAwareStorageBackend<V>) persisted(backend);
             }
         };
-        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT_ID), s3Service);
+        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT_ID), s3Service, icebergMetadata);
     }
 
     private TableBucket createBucket() {

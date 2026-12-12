@@ -8,7 +8,7 @@ import java.util.function.Consumer;
 
 /**
  * Executes Bedrock Runtime Converse/InvokeModel requests against a concrete backend
- * (a hardcoded stub, or a proxy to a real OpenAI-compatible model endpoint).
+ * (a hardcoded stub, a proxy to a real OpenAI-compatible model endpoint, or a local command).
  */
 public interface BedrockBackend {
 

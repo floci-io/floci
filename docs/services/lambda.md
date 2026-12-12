@@ -155,6 +155,25 @@ part in authorizing calls to the function:
   authorized against the function as its name gives it, as the Service Reference lists the function
   alone for those actions.
 - A statement conditioned on `InvokedViaFunctionUrl` does not admit a direct `Invoke`.
+- A function URL checks its caller before it invokes the function, as Lambda's guide to function URL
+  access control says. Under `AWS_IAM` the request has to be signed for `lambda`, and the caller,
+  the one `Credential` the signature names, needs `lambda:InvokeFunctionUrl` and
+  `lambda:InvokeFunction` on the function the URL invokes (the alias, for an alias's URL), from its
+  identity policy or the function policy within one account, and from both across accounts. An
+  account's root key is that account's root here too: another account's root needs the function
+  policy to allow it. Under `NONE` no credential counts, so an `Authorization` header reaches the
+  function as it came, and the function policy has to grant both actions to `*`, as `AddPermission`
+  with `FunctionUrlAuthType` `NONE` and with `InvokedViaFunctionUrl` writes them. The invocation
+  carries `lambda:FunctionUrlAuthType`, the URL's auth type, and `lambda:FunctionArn` for
+  `lambda:InvokeFunctionUrl`, and `lambda:InvokedViaFunctionUrl`, `true`, for
+  `lambda:InvokeFunction`. A refused invocation is answered with `403`, `x-amzn-ErrorType:
+  AccessDeniedException` and `{"Message": "Forbidden. For troubleshooting Function URL authorization
+  issues, see: https://docs.aws.amazon.com/lambda/latest/dg/urls-auth.html"}`. A CORS preflight the
+  URL answers itself invokes nothing and is not checked; this was not measured on AWS.
+  `CreateFunctionUrlConfig` and `UpdateFunctionUrlConfig` carry the `AuthType` they set as
+  `lambda:FunctionUrlAuthType`, so a policy can allow or deny configuring URLs of one auth type, as
+  the guide's examples do. `CreateFunctionUrlConfig` requires `AuthType`, as the Lambda API models
+  it, and a null `AuthType` on `UpdateFunctionUrlConfig` keeps the URL's.
 - An API Gateway REST API whose `AWS_PROXY` or `AWS` integration names the function invokes it on
   its own behalf. The function policy has to allow `lambda:InvokeFunction` to
   `apigateway.amazonaws.com`, as `AddPermission --principal apigateway.amazonaws.com` writes it,
@@ -688,6 +707,15 @@ An alias and its resolved published version cannot both have configurations. Dif
 aliases of the same provisioned version also conflict; other versions remain independent.
 `LastModified` uses Lambda's UTC `+0000` form.
 
+An `AWS::Lambda::Alias` in a CloudFormation or SAM template that declares
+`ProvisionedConcurrencyConfig` puts that allocation on the alias when the stack creates or
+updates it, and an update that removes the property deletes the allocation. As in
+CloudFormation, the resource completes once the allocation is `READY`. It fails with the
+initialization error when the allocation turns `FAILED`, when it is not `READY` within ten
+minutes, and when Put would, for example on the ephemeral executor or beyond the local
+warm-pool capacity.
+`ProvisionedConcurrencyConfig` on `AWS::Lambda::Version` is still ignored.
+
 Each environment runs the real function initialization. `READY` requires the runtime and
 every discovered extension to send their first Runtime API `Next` request. Provisioning
 does not enqueue a handler event. Initialization failures become `FAILED`; the initialization
@@ -800,6 +828,7 @@ Configuration resource reads and `ListFunctionsByCodeSigningConfig` return
 | `FLOCI_SERVICES_LAMBDA_REACTIVE_S3_SYNC_ASYNC` | `false` | Run that re-deploy in the background so the upload does not wait for it |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK` | *(unset)* | Docker network to attach Lambda containers to (overrides `FLOCI_SERVICES_DOCKER_NETWORK`) |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_FLAGS` | *(unset)* | Additional Docker flags applied to Lambda containers, including `--env`, `--volume`, `--publish`, `--add-host`, `--dns`, `--label`, `--network`, `--user`, `--privileged`, and `--platform`. Explicit `--dns` entries replace automatic embedded DNS and public fallback resolvers. Published ports support `host:container` and `127.0.0.1:host:container` forms |
+| `FLOCI_SERVICES_LAMBDA_SCALE_CPU_WITH_MEMORY` | `false` | Set the Lambda Docker CPU quota at one vCPU per 1,769 MB of function memory, capped by the Docker host's CPU count. Floci skips the quota if the daemon info request fails or reports quotas are unsupported. Rootless Linux needs a delegated CPU controller |
 | `FLOCI_SERVICES_LAMBDA_EXTRA_HOSTS` | *(unset)* | Comma-separated `hostname:ip` entries added to each Lambda container's `/etc/hosts`; `ip` may be `host-gateway`, mirroring `docker run --add-host` |
 | `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` | *(unset)* | Deprecated: use `FLOCI_DOCKER_HOST_OVERRIDE` (see [Runtime API host override](#runtime-api-host-override)), which wins when both are set |
 | `FLOCI_SERVICES_LAMBDA_CONTAINER_NAME_PREFIX` | `floci` | Base name prefix for spawned Lambda containers and code volumes (e.g. `acme` → `acme-<function>-<id>` containers, `acme-code-<function>-<hash>` volumes; with `FLOCI_DOCKER_RESOURCE_NAMESPACE` set, the namespace follows the prefix and a short hash of it ends the volume name, e.g. `acme-<namespace>-code-<function>-<hash>-<namespace hash>`). Must be a valid Docker name segment (`[A-Za-z0-9][A-Za-z0-9_.-]*`); invalid values are ignored with a warning |

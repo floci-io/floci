@@ -172,6 +172,72 @@ This is a bounded metadata catalog, not a live regional-availability feed.
 Offerings retain Floci's synthetic region/availability-zone behavior; a catalog
 entry does not establish that AWS offers the type in every region or zone.
 
+## GPU instance types
+
+On AWS, `InstanceType` *is* the hardware: `g5.xlarge` provisions a machine that physically has one A10G. Floci has one host with whatever cards it has, so a GPU instance type is served by attaching a local device to the instance's container. That substitution is off by default, and the `RunInstances` request is unchanged either way.
+
+How many GPUs each type carries is a property of AWS, so it ships with Floci in `src/main/resources/ec2/instance-type-gpus.yaml`: the NVIDIA GPU sizes of the `g2`, `g3`, `g3s`, `g4dn`, `g5`, `g6`, `g6e`, `gr6`, `p2`, `p3`, `p3dn`, `p4d`, `p4de`, `p5`, `p5e`, `p5en` and `p6-b200` families. This table changes no API response; `DescribeInstanceTypes` is unaffected. Configuration covers only the local decision of which of this machine's devices may be handed out, with the same settings as [SageMaker training](sagemaker.md#gpu-backed-training):
+
+```yaml
+floci:
+  services:
+    ec2:
+      gpu:
+        enabled: true
+        mode: cdi            # cdi | device-ids | count
+        devices:
+          - nvidia.com/gpu=GPU-0e1f2a3b
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `enabled` | Off by default. While off, every instance container is CPU-only, exactly as before, whatever its type. |
+| `mode` | How the request reaches the daemon. `cdi` names [Container Device Interface](https://github.com/cncf-tags/container-device-interface) devices, `device-ids` uses daemon device ids, and `count` asks for a number and lets the daemon choose. |
+| `devices` | The devices Floci may use, for `cdi` and `device-ids`, each one device, given to one instance at a time: a device listed twice counts once, and `all` or a CDI name ending `=all` is refused. Name every device the same way, all by index or all by GPU UUID: Floci cannot ask the host which index goes with which UUID, so a list that mixes them could name one card twice and is refused. For the same reason a list does not mix whole cards with slices of cards (`MIG-` UUIDs), and an index written two ways (`0` and `00`) is refused as one device listed twice. Unset allows none, so a shared machine does not hand over every GPU by default. Ignored by `count`. |
+
+`mode` defaults to `cdi` because daemons differ: Podman resolves only CDI and will accept a count request while attaching no device ([containers/podman#22645](https://github.com/containers/podman/issues/22645)). Floci does not detect this: against Podman, `count` or `device-ids` can start an instance with no GPU. Choosing CDI means a misconfiguration fails the launch rather than quietly running on CPU. Use `count` or `device-ids` against Docker only.
+
+With the feature on, `RunInstances` refuses the request before any instance exists, rather than launching an instance without the GPU it asked for, when:
+
+- the instance type belongs to an accelerated family (`g*`, `gr*`, `p*`, `inf*`, `trn*`) but the table does not list it: `Unsupported`. AMD (`g4ad`), fractional GPU (`g6f`, `gr6f`) and Arm (`g5g`) types are among these, as are all Inferentia and Trainium types, which Floci has no device for; this matches SageMaker's `ml.inf*` and `ml.trn*`. The Arm types are left out because RunInstances can check an AMI's architecture only against the full instance type catalog, which does not list them.
+- fewer devices are allowed than the instance type needs, `cdi` or `device-ids` is selected with no `devices` configured, or `devices` lists an all-devices selector or names its devices in more than one way: `InsufficientInstanceCapacity`
+- in `cdi` or `device-ids` mode, too few of the allowed devices are free because other instances hold them (see below): `InsufficientInstanceCapacity`
+- no Docker daemon is reachable: `InsufficientInstanceCapacity`. An ordinary instance still runs as metadata only in that case, but a GPU instance would run without its GPU. A daemon lost during the launch fails the GPU instance (it ends `terminated`) for the same reason.
+
+In mock mode (`floci.services.ec2.mock`) no instance has a container, so the GPU settings are not consulted at all.
+
+The device is part of the instance's container, so it stays with the instance through `StopInstances`, `StartInstances` and `RebootInstances`. Docker cannot change it afterwards, so with the feature on, `ModifyInstanceAttribute` refuses an `InstanceType` change that would change the instance's GPU count (a CPU type to a GPU type, a GPU type to a CPU type, or one GPU count to another) with `UnsupportedOperation`; launch a new instance of the type instead. A change between sizes with the same count, such as `g5.xlarge` to `g5.2xlarge`, is allowed, and keeps the container's CPU and memory limits as they were, as for any type change. Each instance of a launch with `MaxCount` above one is its own container with its own device request.
+
+In `cdi` and `device-ids` modes each device goes to one instance at a time. A launch takes the first devices in `devices` that no other instance holds, in the order they are listed, so two one-GPU instances get different cards. The devices are the host's, so instances of every account and region draw on the same list, and the devices each instance holds are stored with it, so they stay held across a Floci restart.
+
+When too few are free, `RunInstances` refuses the launch with `InsufficientInstanceCapacity` before any instance exists, saying how many the type needs, how many are free, and that other instances hold the rest; terminate one of them or add devices. A launch of several instances gives each its own devices. Free devices do not change how many instances a launch starts, which is the number a launch of any other type would start; when they run short of that number it launches fewer, never fewer than `MinCount`, as AWS does when capacity runs short.
+
+An instance holds its devices from `RunInstances` until its container is gone, not just until it is `terminated`:
+
+- A stopped instance keeps them, since its container keeps the request.
+- They are still held while the instance is `shutting-down`, so a launch made straight after `TerminateInstances` can be refused until the instance reaches `terminated`.
+- If Docker refuses to remove the container, or cannot be asked, the terminated instance keeps its devices. Each later GPU launch tries the removal again, and its record is kept past the hour after which terminated instances are removed, until the container is gone. A launch that fails frees its devices the same way.
+
+A GPU instance stored with no devices recorded, because it was launched before Floci recorded them or in `count` mode, is asked of its container the first time a launch needs to know. The devices the container was created with are recorded on the instance, whether it is running or stopped. When the container cannot say, because it was given its GPUs by count or the daemon cannot be reached, Floci does not guess: any free device may be that instance's, so no device is given out while its container exists, and every launch that needs one is refused with `InsufficientInstanceCapacity`, naming the instance to terminate. The same goes for an instance recorded with a device `devices` no longer names, and for a `count` mode instance whose container could not be removed when it was terminated.
+
+In `count` mode the daemon picks the devices, so Floci cannot know which an instance holds and reserves nothing: two instances can be given the same card there and contend for its memory.
+
+The allowlist chooses what is requested, not what a guest can reach: an instance container runs privileged unless security-group enforcement is on, and a privileged container can open every device node on the host.
+
+Any glibc-based AMI works, which is every catalog image but `ami-alpine`, because the NVIDIA container runtime injects the driver: `nvidia-smi` and the driver libraries appear in the guest alongside the device, whichever `mode` requested it. A workload that needs the CUDA toolkit itself can run on a CUDA image, mapped to an AMI id with an [image catalog overlay](#external-image-catalog):
+
+```yaml
+images:
+  - imageId: ami-cuda
+    dockerImage: docker.io/nvidia/cuda:12.8.1-base-ubuntu24.04
+    name: cuda-12.8-ubuntu24.04
+    description: CUDA base image for GPU instances
+    architecture: x86_64
+    creationDate: '2026-01-01T00:00:00.000Z'
+```
+
+Only the GPU is added. CPU and memory limits follow [Instance Resource Limits](#instance-resource-limits) as before, and apply only to types the full instance type catalog lists.
+
 ## Standard On-Demand admission
 
 Quota admission is opt-in. Set `FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS=true` to
@@ -286,7 +352,7 @@ The Java metadata-driven builder lives at `io.floci.aws.tools.ami.AmiImageTool`.
 
 ## SSH Key Injection
 
-If `KeyName` is specified at launch, Floci looks up the stored key pair's public key (generated by `CreateKeyPair` or supplied to `ImportKeyPair`) and copies it into `/root/.ssh/authorized_keys` inside the container at boot. It then attempts to start `sshd` if present, except in a `systemd` guest, whose init starts `sshd` from the image's own unit as on EC2. The SSH port (container port 22) is mapped to a host port from the configured range (default 2200–2299).
+If `KeyName` is specified at launch, Floci looks up the stored key pair's public key (generated by `CreateKeyPair` or supplied to `ImportKeyPair`) and copies it into `/root/.ssh/authorized_keys` inside the container at boot. It then attempts to start `sshd` if present, except in a `systemd` guest, whose init starts `sshd` from the image's own unit as on EC2. As an AMI's init does on every boot, Floci starts `sshd` again each time the container comes back up: after `StartInstances`, `RebootInstances`, and the restart Floci gives a running instance whose container stopped while Floci was down. The SSH port (container port 22) is mapped to a host port from the configured range (default 2200–2299).
 
 Key pairs created with `CreateKeyPair` return real RSA or ED25519 private key material (see [Key Pairs](#key-pairs)), and the matching public key is injected at launch, so either a created or an imported key pair works for SSH.
 
@@ -410,7 +476,7 @@ IAM credentials are served when the instance has an `IamInstanceProfile.Arn` tha
 
 Instance identity credentials are served for every instance, with or without an instance profile, under `identity-credentials/ec2/`, with directory listings at each level. They are a session of the instance identity role, `arn:<partition>:sts::<account>:assumed-role/aws:ec2-instance/<instance-id>` to `GetCallerIdentity`, where `<account>` is the account that launched the instance. As on AWS, no identity policy applies to that role, so with IAM enforcement on they are granted nothing beyond what needs no permission, such as `sts:GetCallerIdentity`. They follow the same lifetime, refresh and revocation rules as role credentials. The SSM Agent requests them first when it registers.
 
-Each registered instance receives its own temporary IAM session. Credentials last one hour and refresh on retrieval during the final five minutes; the previous generation remains valid until expiration. Floci revokes tracked sessions when the instance is unregistered or IMDS shuts down, and discards persisted EC2 sessions when Floci restarts. Restored guests obtain fresh credentials after metadata registration is rebuilt.
+Each registered instance receives its own temporary IAM session. Credentials last one hour and refresh on retrieval during the final five minutes; the previous generation remains valid until expiration. Role credentials fetched with an IMDSv2 token and without one are different sessions, and CloudTrail records each with the version that delivered it (`ec2RoleDelivery`). Floci revokes tracked sessions when the instance is unregistered or IMDS shuts down, and discards persisted EC2 sessions when Floci restarts. Restored guests obtain fresh credentials after metadata registration is rebuilt.
 
 Guests with an instance profile receive endpoint and region settings without Floci's static `test` credentials, allowing the standard SDK credential chain to reach IMDS. Guests without an instance profile retain the existing local `test` credential environment. Custom images can still override the SDK chain with their own credentials. This does not add EKS access-entry authorization or change Floci's global IAM enforcement configuration.
 
@@ -478,7 +544,7 @@ naming different VPCs find nothing.
 
 | Action | Description |
 |--------|-------------|
-| RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. |
+| RunInstances | Creates one or more local EC2 instances, starting Docker-backed runtime when not in mock mode. Security groups come from `SecurityGroupId.N` or, as Terraform sends them with an interface spec, from the primary interface's `NetworkInterface.1.SecurityGroupId.N`; both in one request is `InvalidParameterCombination`. A launch without groups uses the default security group of its subnet's VPC. Each `TagSpecification` tags the resource type it names: `instance` the instances, `volume` the EBS volumes the launch creates and `network-interface` the interfaces it creates. A launch template's tags for each of those types apply too, a request tag replacing the template's tag of the same key. A rejected tag fails the launch before anything is created. A retry with the same `ClientToken` and the same request returns the first call's reservation, its instances as they are now, and launches nothing; the same token with any other parameter, compared as sent (a launch template by name and version, not its contents), fails with `IdempotentParameterMismatch`. `Placement.AvailabilityZone` without a subnet launches in that zone's default subnet. With a `SubnetId` or `Placement.AvailabilityZone` the token is zonal, so another Availability Zone launches there. `DryRun` does not use a token up, and a call that fails does not record it. |
 | CreateFleet | Creates an instant local fleet from launch-template configurations and on-demand or spot overrides. DryRun returns the AWS-compatible `DryRunOperation` error without launching instances. |
 | DescribeInstances | Lists or returns stored EC2 instances. `DryRun=true` is answered with `DryRunOperation` before any ID or filter is checked, as AWS answers it. |
 | TerminateInstances | Terminates instances and updates their stored lifecycle state. |
@@ -707,8 +773,8 @@ Nested launch-template tags follow AWS's case-sensitive check: `aws:` is rejecte
 | DeleteRouteTable | Deletes a route table from the local EC2 store. |
 | AssociateRouteTable | Associates a route table with a subnet. |
 | DisassociateRouteTable | Removes a route table association. |
-| CreateRoute | Adds a route to a route table. Accepts `InstanceId`, `NetworkInterfaceId`, and `VpcPeeringConnectionId` as targets (alongside `GatewayId`/`NatGatewayId`/`EgressOnlyInternetGatewayId`) and reports them back on `DescribeRouteTables`. |
-| ReplaceRoute | Replaces the target of an existing route, accepting `InstanceId`, `NetworkInterfaceId`, and `VpcPeeringConnectionId`. |
+| CreateRoute | Adds a route to a route table. Accepts `InstanceId`, `NetworkInterfaceId`, `VpcPeeringConnectionId` and `TransitGatewayId` as targets (alongside `GatewayId`/`NatGatewayId`/`EgressOnlyInternetGatewayId`) and reports them back on `DescribeRouteTables`, which filters on `route.transit-gateway-id`. A route takes one target: an instance, a network interface, a peering connection, an egress-only internet gateway, a transit gateway, or a target Floci doesn't model (`VpcEndpointId`, `CarrierGatewayId`, `LocalGatewayId`, `CoreNetworkArn`, `OdbNetworkArn`) with another target is refused with `InvalidParameterCombination`, in AWS's wording; `GatewayId` with `NatGatewayId` alone is still accepted, as it was before (AWS refuses it). A transit gateway is accepted only while it has an `available` attachment in the route table's VPC; any other id, unknown, not attached to the VPC or with its attachment deleted, gets `InvalidTransitGatewayID.NotFound`, and a blank one `InvalidTransitGatewayID.Malformed`, as on AWS. A route to a transit gateway is `active` while that attachment is available and a `blackhole` once it is deleted, the route kept. |
+| ReplaceRoute | Replaces the target of an existing route, accepting `InstanceId`, `NetworkInterfaceId`, `VpcPeeringConnectionId` and `TransitGatewayId`, the transit gateway checked as `CreateRoute` checks it, after a dry run's `DryRunOperation`. Outside a dry run, a request naming no target, or several (`LocalTarget` and the targets it can't set counted), gets `MissingParameter` or `InvalidParameterCombination` in AWS's wording; a target it can't set (`VpcEndpointId`, `CarrierGatewayId`, `LocalGatewayId`, `CoreNetworkArn`, `OdbNetworkArn`, `EgressOnlyInternetGatewayId`), named alone, gets `UnsupportedOperation`, a dry run included. |
 | DeleteRoute | Removes a route from a route table. Refuses the route to the VPC CIDR that `CreateRouteTable` seeds with `InvalidParameterValue`, and reports a destination with no route as `InvalidRoute.NotFound`. |
 
 #### Routes inside instances
@@ -720,7 +786,7 @@ With `floci.services.ec2.vpc-route-programming` on (`FLOCI_SERVICES_EC2_VPC_ROUT
 - **Through a target that can't take the traffic**: a route whose target instance is pending, stopping, stopped or terminated, or whose network interface is detached or gone, is programmed as a blackhole (`ip route replace <destination> blackhole proto 252`), as AWS keeps it: the traffic is dropped, not sent around a stopped firewall or NAT instance by another route. It goes through the instance's address again once it runs.
 - **Floci's own addresses**: a route whose destination covers an address the instance reaches Floci at (its metadata endpoint, its AWS endpoint, as the instance resolves their names) or its default gateway, or that is link-local, is never programmed: it would send the instance's metadata and AWS requests, role credentials among them, elsewhere. If one of those names doesn't resolve in the instance, Floci's routes through a gateway are removed and no route is set; its blackholes, which only drop traffic, are kept.
 - **Each program reconciles**: it reads the instance's routes as they are then and brings its namespace to them. Instances of a VPC that has had no route to an instance, a network interface or a peering connection since Floci started are left alone.
-- **Not programmed**: the default route (`0.0.0.0/0`), which stays the instance's way out through Docker; routes to internet, NAT and egress-only gateways, which Docker's networking already covers; a route whose target is the instance itself; and transit gateways and prefix lists, which are kept as route table data only.
+- **Not programmed**: the default route (`0.0.0.0/0`), which stays the instance's way out through Docker; routes to internet, NAT and egress-only gateways, which Docker's networking already covers; a route whose target is the instance itself; and transit gateways (no transit gateway forwards packets yet) and prefix lists, which are kept as route table data only.
 
 ### VPC Peering Connections
 
@@ -882,8 +948,10 @@ checks for local setups that intentionally exceed that limit.
 | ModifyTransitGateway | Updates a transit gateway's description, options and CIDR blocks. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayId` is given and its options parse; as on AWS, the gateway isn't looked up first. |
 | DeleteTransitGateway | Deletes a transit gateway and the default route table created with it. `DryRun=true` is answered with `DryRunOperation` and deletes nothing. |
 
-Transit gateway metadata only: nothing routes packets, and the value is in ids that later
-resources can reference and describes that round-trip so plans converge.
+With VPC route programming on, a transit gateway routes packets between its attached VPCs
+([Traffic through a transit gateway](#traffic-through-a-transit-gateway)); otherwise it is metadata
+only, and the value is in ids that later resources can reference and describes that round-trip so
+plans converge.
 
 DescribeTransitGateways also returns a gateway owned by another account once that account has shared
 the gateway ARN through AWS RAM and the caller has accepted the invitation. A pending invitation does
@@ -920,6 +988,8 @@ and `DescribeTransitGateways` include it.
 | DescribeTransitGatewayConnects | Always returns an empty list, since Connect attachments cannot be created yet; requested ids are still validated. `DryRun=true` is answered with `DryRunOperation` before that validation. |
 | ModifyTransitGatewayVpcAttachment | Adds or removes attachment subnets and updates its options. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
 | DeleteTransitGatewayVpcAttachment | Deletes a VPC attachment. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayAttachmentId` is given; as on AWS, the attachment isn't looked up first. |
+| AcceptTransitGatewayVpcAttachment | The gateway's owner accepts another account's VPC attachment waiting in `pendingAcceptance`; it becomes `available`, takes up the gateway's default association and propagation, and carries traffic. `DryRun=true` is answered with `DryRunOperation` once the id is well formed, before the attachment is looked up, and accepts nothing. |
+| RejectTransitGatewayVpcAttachment | The gateway's owner rejects another account's VPC attachment waiting in `pendingAcceptance`; it becomes `rejected` and never carries traffic. `DryRun=true` is answered as for accept. |
 
 An attachment's option defaults are its own rather than the gateway's: `dnsSupport` and
 `securityGroupReferencingSupport` enabled, `ipv6Support` and `applianceModeSupport` disabled. Note
@@ -934,10 +1004,18 @@ nor the options in exchange.
 
 `CreateTransitGatewayVpcAttachment` also accepts a gateway shared through an accepted AWS RAM
 share: the consumer supplies its own VPC and subnets, and the attachment is stored in the consumer's
-account. A pending share still reports `InvalidTransitGatewayID.NotFound`. Attachment acceptance is
-unchanged: new attachments are `available`, `AutoAcceptSharedAttachments` is not acted on, and
-`AcceptTransitGatewayVpcAttachment` is not implemented. The owner likewise does not see a consumer's
-attachment through its own caller-scoped describes, but `DeleteTransitGateway` counts attachments
+account. A pending share still reports `InvalidTransitGatewayID.NotFound`. As on AWS, such an
+attachment waits in `pendingAcceptance` for the gateway's owner unless the gateway has
+`AutoAcceptSharedAttachments` enabled (it defaults to `disable`); an attachment of the owner's own
+VPC is `available` at once. A pending attachment has no association or propagation and carries no
+traffic: until it is `available` it can't be modified, and the owner can't associate it, propagate it
+or route to it (`IncorrectState`). Only the gateway's owner accepts or rejects it, and only while it is pending: anyone else,
+the VPC's owner included, gets `InvalidTransitGatewayAttachmentID.NotFound`, and an attachment in any
+other state `IncorrectState`. The VPC's owner can delete a pending attachment. A rejected one stays
+describable, cannot be modified or deleted, and holds nothing: the VPC can be attached again and the
+gateway deleted. AWS stops showing a rejected attachment after 2 hours; Floci keeps it, as it keeps
+deleted attachments. The owner sees the attachments other accounts made to its gateways in both
+describes, with its own tags rather than theirs, tags them in its own account, and `DeleteTransitGateway` counts attachments
 from every account so it cannot delete a gateway that still has a consumer's attachment.
 
 Subnets must belong to the VPC being attached and no two may share an availability zone; one from
@@ -970,7 +1048,22 @@ from its side and accept it, and accepting checks that the peer gateway exists i
 account and region, returning `InvalidTransitGatewayID.NotFound` otherwise. Each account keeps its
 own tags on the attachment. A pending peering does not stop the peer gateway's owner deleting it;
 that rejects the peering instead. Peering attachments do not yet appear in
-`DescribeTransitGatewayAttachments` and cannot be associated with a route table.
+`DescribeTransitGatewayAttachments`.
+
+An `available` peering attachment is associated on each side with a route table of that side's
+gateway (`AssociateTransitGatewayRouteTable`, from that side's account and region; one table per
+side, refused with `Resource.AlreadyAssociated` for a second, and with `IncorrectState` while the
+attachment isn't available), and is the target of static routes there (`CreateTransitGatewayRoute`,
+`ReplaceTransitGatewayRoute`). Both report resource type `peering` and, as the resource, the other
+side's gateway. A request naming a gateway under another account than the gateway's owner isn't
+found from that gateway's tables (`InvalidTransitGatewayAttachmentID.NotFound`). Accepting
+associates a peering attachment with no table: each side associates it itself (whether AWS
+associates it with a default table is unmeasured). Nothing propagates over a peering, so
+`EnableTransitGatewayRouteTablePropagation` doesn't find a peering attachment. Deleting it takes
+away both sides' associations and turns both sides' routes to it into blackholes, as for a deleted
+VPC attachment. These associations and routes are accepted and reported, but no traffic crosses a
+peering yet: a gateway's router drops what a route to a peering attachment takes, as for a blackhole
+(see [Traffic through a transit gateway](#traffic-through-a-transit-gateway)).
 
 ### Transit Gateway Route Tables
 
@@ -979,13 +1072,13 @@ that rejects the peering instead. Peering attachments do not yet appear in
 | CreateTransitGatewayRouteTable | Creates a route table on a transit gateway. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayId` is given and well formed; as on AWS, the gateway isn't looked up first. |
 | DescribeTransitGatewayRouteTables | Lists or returns stored transit gateway route tables. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | DeleteTransitGatewayRouteTable | Deletes a route table, along with its propagations and static routes. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` is given; as on AWS, the route table isn't looked up first. |
-| AssociateTransitGatewayRouteTable | Associates an attachment with a route table. `DryRun=true` is answered with `DryRunOperation` and associates nothing. |
+| AssociateTransitGatewayRouteTable | Associates an attachment with a route table: a VPC attachment, or a peering attachment on the table's gateway's side. `DryRun=true` is answered with `DryRunOperation` and associates nothing. |
 | DisassociateTransitGatewayRouteTable | Removes an attachment's association. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once both IDs are given; as on AWS, neither is looked up first. |
 | GetTransitGatewayRouteTableAssociations | Lists the attachments associated with a route table. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` is given, before anything is looked up, as AWS answers it. |
 | EnableTransitGatewayRouteTablePropagation | Propagates an attachment's routes into a route table. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` is given; as on AWS, the route table and attachment aren't looked up first. |
 | DisableTransitGatewayRouteTablePropagation | Stops an attachment propagating into a route table. `DryRun=true` is answered with `DryRunOperation` and leaves the propagation enabled. |
 | GetTransitGatewayRouteTablePropagations | Lists the propagations into a route table. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` is given, before anything is looked up, as AWS answers it. |
-| CreateTransitGatewayRoute | Adds a static or blackhole route to a route table. `DryRun=true` is answered with `DryRunOperation` and writes no route. |
+| CreateTransitGatewayRoute | Adds a static or blackhole route to a route table, to a VPC attachment or a peering attachment of the table's gateway. `DryRun=true` is answered with `DryRunOperation` and writes no route. |
 | DeleteTransitGatewayRoute | Removes a static route. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
 | ReplaceTransitGatewayRoute | Points an existing route at a different target, or writes it if absent. `DryRun=true` is answered with `DryRunOperation` and changes nothing, once `TransitGatewayRouteTableId` and `DestinationCidrBlock` are given; as on AWS, neither is checked first. |
 | SearchTransitGatewayRoutes | Returns a route table's routes, static and propagated, filtered. `DryRun=true` is answered with `DryRunOperation` once `TransitGatewayRouteTableId` and a filter are given, before anything is looked up, as AWS answers it. |
@@ -1020,16 +1113,33 @@ attachment. Propagated routes are derived when searched, from each enabled propa
 the attached VPC's CIDR blocks, so a VPC's CIDRs changing cannot leave a stale route behind. A
 route table's own listings drop the route table id that the mutating calls include, matching AWS.
 
+The owner of a gateway shared through AWS RAM sees a consumer's attachment in its own route tables:
+the association and propagation its creation made (`GetTransitGatewayRouteTableAssociations`,
+`GetTransitGatewayRouteTablePropagations`, and the propagated route in `SearchTransitGatewayRoutes`).
+The owner can disassociate, associate, disable or enable them and route to the attachment; the
+consumer's account keeps storing the attachment and its propagations. A consumer deleting its
+attachment ends its propagations and static routes in the owner's tables too.
+
 Route table ids follow the live API's own inconsistency: an id that does not exist is
 `InvalidRouteTableID.NotFound`, while one of the wrong shape is `InvalidRouteTableId.Malformed`.
 
 `ExportTransitGatewayRoutes` validates the route table and requires `S3Bucket`, then returns the `s3://` object key the export would occupy. No object is written and nothing is uploaded — the value is a caller that needs the call to succeed and the key to look right, not a readable export.
 
+#### Traffic through a transit gateway
+
+With `floci.services.ec2.vpc-route-programming` on and VPC networks enabled, a transit gateway with two or more VPC attachments carries traffic between them, the same way a [peering connection](#traffic-between-peered-vpcs) does.
+
+- **The router**: a gateway gets one router, a container of the network helper image named after the gateway and joined to the Docker network of every VPC with an `available` attachment, at an address no instance of that VPC is given. Attaching, detaching, associating, propagating and changing a static route bring it up to date; a gateway left with fewer than two attachments to route between has none. A restarted Floci adopts the routers of the gateways still attached, and removes the others.
+- **Routes in the VPCs**: a VPC route to the gateway goes, in each instance and EKS cluster container of a subnet whose table has it, to the router's address on that VPC's network, through the same IP-in-IP device a route to a peering connection takes. While the gateway has no available attachment in the VPC the route is a `blackhole`, as `DescribeRouteTables` shows it.
+- **Route tables**: what comes out of an attachment's tunnel is routed by the route table it is associated with, and only that one: its static routes, into the named attachment's tunnel or dropped for a blackhole, and the CIDR block of each attachment propagating into it. The longest prefix wins, and a static route beats a propagated one to the same destination. A tunnel reaches its own VPC's CIDR block only, so a static route to an attachment goes into its tunnel for the part of its destination that block covers (unless a more specific route of the table covering the block takes it, as on AWS), and drops the rest (a `0.0.0.0/0` route to an attachment reaches that VPC's block alone; an appliance VPC forwarding on to the internet isn't modelled). An attachment with no association routes nothing. The router forwards from one tunnel to another only, from the sending attachment's block, and translates nothing, so security groups see the sender's own address.
+- **Across accounts**: a consumer's attachment to a gateway shared through AWS RAM is routed like the owner's own, by the owner's route table it is associated with.
+- **Not modelled**: the Availability Zones of an attachment's subnets (an attachment reaches its whole VPC, whichever subnets it names), appliance mode, peering attachments to another gateway as route targets (their routes are accepted and reported, and drop what they take), Connect, VPN and Direct Connect attachments, and multicast. A VPC route `0.0.0.0/0` to the gateway isn't programmed, as no default route of a VPC is: the default route is a container's way to Floci and the internet, so a VPC that reaches the gateway only through its default route reaches nothing through it; give it a route to each block it reaches. As for peering: an attachment whose VPC's CIDR block overlaps one routed already, or whose VPC has a Docker network with another block than it declares, is left out and logged (the attachments the router routes already keep their place, so a new overlapping one waits; after a restart, those are the ones whose networks the router is on); a VPC's secondary CIDR blocks, IPv6, and instances under security group enforcement aren't routed.
+
 ### NAT Gateways
 
 | Action | Description |
 |--------|-------------|
-| CreateNatGateway | Creates a NAT gateway record. `DryRun=true` is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet), and nothing is created. |
+| CreateNatGateway | Creates a NAT gateway record. A retry with the same `ClientToken` returns the gateway the first call created, while that gateway exists, and the response echoes the token; the same token with another subnet, Elastic IP, connectivity type, private address, secondary address or `TagSpecification` tag set fails with `IdempotentParameterMismatch` (tags added later with `CreateTags` do not count). Once the gateway is deleted its token can create a new one. `DryRun=true` is answered with `DryRunOperation` once the subnet and every Elastic IP the request names exist, as AWS answers it: an unknown subnet or Elastic IP keeps its error, but the rest of the request is not checked (an Elastic IP on a private gateway, a secondary address count, a private address outside the subnet), and nothing is created. |
 | DescribeNatGateways | Lists or returns stored NAT gateways. `DryRun=true` is answered with `DryRunOperation` before any id is looked up, so a well-formed id that names nothing still gets it. |
 | DeleteNatGateway | Deletes the gateway. `DescribeRouteTables` shows routes to it as `blackhole` until you replace or delete them. Each route keeps its destination and gateway ID. `DryRun=true` is answered with `DryRunOperation` before the gateway is looked up, as AWS answers it: an unknown one still gets it, and the gateway stays. |
 
@@ -1753,6 +1863,9 @@ State is reported settled rather than transitional, as elsewhere in this service
 | `FLOCI_SERVICES_EC2_MOCK` | `false` | Skip Docker; instances jump directly to final state (useful for tests) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` | `none` | Automatic public IPv4 address of a mock instance: `none`, `documentation` (from `203.0.113.0/24`, which routes nowhere) or `fixed` (see below). Instances with containers always report their reachable address (see [Public IPv4 addresses](#public-ipv4-addresses)) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS` | `127.0.0.1` | The address every mock instance due one gets when `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` is `fixed`, for example this host's own address; an Elastic IP associated with its primary private address shows it too |
+| `FLOCI_SERVICES_EC2_GPU_ENABLED` | `false` | Attach local GPUs to the containers of GPU instance types (see [GPU instance types](#gpu-instance-types)) |
+| `FLOCI_SERVICES_EC2_GPU_MODE` | `cdi` | How the GPU request reaches the daemon: `cdi`, `device-ids` or `count` |
+| `FLOCI_SERVICES_EC2_GPU_DEVICES` | unset | Comma-separated devices Floci may hand out in `cdi` and `device-ids` modes; unset allows none |
 | `FLOCI_SERVICES_EC2_AWS_FAITHFUL_PRIVATE_IP` | `false` | Report the CFN/subnet-allocated private IP instead of the container bridge IP; routing and IMDS are unaffected |
 | `FLOCI_SERVICES_EC2_CONTAINER_IPS_ROUTABLE` | auto-detect | Whether an instance's container IP is reachable from the machines consuming Floci's API (Terraform, Terratest, your shell). When it is, DescribeInstances and DescribeAddresses report the container IP, so port 22 really is port 22; when it is not, they report `127.0.0.1` and reachability goes through the published high host ports. Detected by a throwaway TCP connect; set explicitly when Floci itself runs as a container |
 | `FLOCI_SERVICES_EC2_PUBLIC_IP_FROM_SERVICE_NETWORK` | `false` | When Floci itself runs as a container, report an instance's address on Floci's own Docker network as its public IP, so clients on that network (an orchestrator, a worker running Ansible) reach the guest's real ports, port 22 included |

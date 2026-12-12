@@ -20,6 +20,7 @@ import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
+import io.floci.aws.services.ecs.model.ContainerDependency;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.FirelensConfiguration;
 import io.floci.aws.services.ecs.model.LogConfiguration;
@@ -198,6 +199,82 @@ class EcsContainerManagerFirelensTest {
         verify(copyCmd).withTarInputStream(any(InputStream.class));
         assertTrue(readFluentBitConf(new ByteArrayInputStream(uploadedArchive)).contains(
                 "    Endpoint http://host.docker.internal:4566"));
+    }
+
+    @Test
+    void routerWithItsOwnDependsOnStartsAfterTheContainerItWaitsOn() {
+        ContainerDefinition router = new ContainerDefinition();
+        router.setName("log_router");
+        router.setImage("amazon/aws-for-fluent-bit:stable");
+        router.setFirelensConfiguration(new FirelensConfiguration("fluentbit", Map.of()));
+        router.setDependsOn(List.of(new ContainerDependency("app", ContainerDependency.START)));
+
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName("app");
+        app.setImage("app:latest");
+        app.setLogConfiguration(new LogConfiguration("awsfirelens",
+                Map.of("Name", "cloudwatch", "region", "us-east-1"), null));
+
+        manager.startTask(AwsvpcTaskFixtures.awsvpcTaskWithoutEni(), AwsvpcTaskFixtures.taskDef(null, router, app),
+                null, "us-east-1");
+
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).createAndStartEphemeral(any(ContainerSpec.class), any());
+        order.verify(lifecycleManager).create(any(ContainerSpec.class), any());
+        order.verify(lifecycleManager).startCreated(anyString(), any());
+
+        ArgumentCaptor<LogConfig> logConfig = ArgumentCaptor.forClass(LogConfig.class);
+        verify(builder).withLogConfig(logConfig.capture());
+        assertEquals(LogConfig.LoggingType.FLUENTD, logConfig.getValue().getType());
+        assertEquals("true", logConfig.getValue().getConfig().get("fluentd-async"));
+    }
+
+    @Test
+    void routerThatLogsThroughAwsfirelensItselfStillStartsFirst() {
+        ContainerDefinition router = new ContainerDefinition();
+        router.setName("log_router");
+        router.setImage("amazon/aws-for-fluent-bit:stable");
+        router.setFirelensConfiguration(new FirelensConfiguration("fluentbit", Map.of()));
+        router.setLogConfiguration(new LogConfiguration("awsfirelens",
+                Map.of("Name", "cloudwatch", "region", "us-east-1"), null));
+
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName("app");
+        app.setImage("app:latest");
+        app.setLogConfiguration(new LogConfiguration("awsfirelens",
+                Map.of("Name", "cloudwatch", "region", "us-east-1"), null));
+
+        manager.startTask(AwsvpcTaskFixtures.awsvpcTaskWithoutEni(), AwsvpcTaskFixtures.taskDef(null, app, router),
+                null, "us-east-1");
+
+        InOrder order = inOrder(lifecycleManager);
+        order.verify(lifecycleManager).create(any(ContainerSpec.class), any());
+        order.verify(lifecycleManager).startCreated(anyString(), any());
+        order.verify(lifecycleManager).createAndStartEphemeral(any(ContainerSpec.class), any());
+    }
+
+    @Test
+    void bridgeAppOrderedAheadOfTheRouterFailsBeforeAnyContainerStarts() {
+        ContainerDefinition router = new ContainerDefinition();
+        router.setName("log_router");
+        router.setImage("amazon/aws-for-fluent-bit:stable");
+        router.setFirelensConfiguration(new FirelensConfiguration("fluentbit", Map.of()));
+        router.setDependsOn(List.of(new ContainerDependency("app", ContainerDependency.START)));
+
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName("app");
+        app.setImage("app:latest");
+        app.setLogConfiguration(new LogConfiguration("awsfirelens",
+                Map.of("Name", "cloudwatch", "region", "us-east-1"), null));
+
+        TaskDefinition taskDef = AwsvpcTaskFixtures.taskDef(null, router, app);
+        taskDef.setNetworkMode(NetworkMode.bridge);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> manager.startTask(AwsvpcTaskFixtures.awsvpcTaskWithoutEni(), taskDef, null, "us-east-1"));
+        assertTrue(error.getMessage().contains("unable to get BridgeIP for task in bridge mode"), error.getMessage());
+        verify(lifecycleManager, never()).create(any(ContainerSpec.class), any());
+        verify(lifecycleManager, never()).createAndStartEphemeral(any(ContainerSpec.class), any());
     }
 
     @Test

@@ -55,6 +55,11 @@ final class RawEvents {
         };
     }
 
+    /** A forwarded event's bytes: Floci's events are JSON, the envelope included, or bytes. */
+    static Entry readForwarded(String contentType, byte[] bytes) {
+        return PublishedEvent.OCTET_STREAM.equals(contentType) ? readBytes(bytes) : readJson(bytes);
+    }
+
     private static String openFormatRefusal(JsonNode registry, String contentType) {
         if (registry.isMissingNode() || registry.isNull()) {
             return "SchemaRegistryConfiguration is required for open-format events";
@@ -115,10 +120,14 @@ final class RawEvents {
 
     /** The bytes of {@code Data} and the UTF-8 bytes of the metadata keys and values. */
     static long size(JsonNode entry) {
-        long size = entry.get("Data").binaryValue().length;
-        for (Map.Entry<String, JsonNode> field : entry.path("Metadata").properties()) {
+        return size(entry.get("Data").binaryValue(), metadata(entry));
+    }
+
+    static long size(byte[] data, Map<String, String> metadata) {
+        long size = data.length;
+        for (Map.Entry<String, String> field : metadata.entrySet()) {
             size += field.getKey().getBytes(StandardCharsets.UTF_8).length
-                    + JsonNodes.asText(field.getValue()).getBytes(StandardCharsets.UTF_8).length;
+                    + field.getValue().getBytes(StandardCharsets.UTF_8).length;
         }
         return size;
     }

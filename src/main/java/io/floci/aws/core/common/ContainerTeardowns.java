@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -65,6 +67,33 @@ public final class ContainerTeardowns {
             } catch (Exception e) {
                 log.warnv("Container teardown failed for {0}: {1}",
                         teardown.getClass().getSimpleName(), e.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Reset can clear storage only after each stop succeeds. Await every attempt and aggregate
+     * failures so another reset can retry the handles that were not removed.
+     */
+    public static <T> void stopForReset(List<T> resources, Consumer<T> stop) {
+        if (resources.isEmpty()) {
+            return;
+        }
+        try (ExecutorService executor = Executors.newFixedThreadPool(Math.min(8, resources.size()),
+                Thread.ofVirtual().name("reset-teardown-", 0).factory())) {
+            List<CompletableFuture<Void>> stops = resources.stream()
+                    .map(resource -> CompletableFuture.runAsync(() -> stop.accept(resource), executor))
+                    .toList();
+            IllegalStateException failure = new IllegalStateException("Could not stop all runtimes during state reset");
+            for (CompletableFuture<Void> task : stops) {
+                try {
+                    task.join();
+                } catch (CompletionException stopFailure) {
+                    failure.addSuppressed(stopFailure.getCause());
+                }
+            }
+            if (failure.getSuppressed().length != 0) {
+                throw failure;
             }
         }
     }

@@ -555,7 +555,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             defaultTimeout = Math.min(durable.executionTimeout(), MAX_FUNCTION_TIMEOUT_SECONDS);
         }
         int timeout = toInt(request.get("Timeout"), defaultTimeout);
-        int memorySize = toInt(request.get("MemorySize"), config != null ? config.services().lambda().defaultMemoryMb() : 128);
+        int defaultMemory = config != null ? config.services().lambda().defaultMemoryMb() : LambdaFunction.MIN_MEMORY_MB;
+        int memorySize = validatedConfigurationInteger(request.getOrDefault("MemorySize", defaultMemory),
+                "MemorySize", LambdaFunction.MIN_MEMORY_MB, LambdaFunction.MAX_MEMORY_MB);
 
         if (functionName == null || functionName.isBlank()) {
             throw new AwsException("InvalidParameterValueException", "FunctionName is required", 400);
@@ -1134,7 +1136,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             validateHandler((String) request.get("Handler"));
         }
         int memorySize = request.containsKey("MemorySize")
-                ? validatedConfigurationInteger(request.get("MemorySize"), "MemorySize", 128, 10240) : 0;
+                ? validatedConfigurationInteger(request.get("MemorySize"), "MemorySize",
+                        LambdaFunction.MIN_MEMORY_MB, LambdaFunction.MAX_MEMORY_MB) : 0;
         int timeout = request.containsKey("Timeout")
                 ? validatedConfigurationInteger(request.get("Timeout"), "Timeout", 1, 900) : 0;
 
@@ -1847,15 +1850,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
                 throw new AwsException("InvalidParameterValueException", "EventSourceArn is required", 400);
             }
             validatePattern(eventSourceArn, "eventSourceArn", EVENT_SOURCE_ARN_PATTERN);
-            if (!eventSourceArn.contains(":sqs:") && !eventSourceArn.contains(":kinesis:")
-                    && !eventSourceArn.contains(":dynamodb:")) {
+            if (!AwsArnUtils.isArnFor(eventSourceArn, "sqs") && !AwsArnUtils.isArnFor(eventSourceArn, "kinesis")
+                    && !AwsArnUtils.isArnFor(eventSourceArn, "dynamodb")) {
                 throw new AwsException("InvalidParameterValueException",
                         "Only SQS, Kinesis, and DynamoDB Streams event sources are supported.", 400);
             }
 
             // Extract region from the event source ARN (parts[3] for all supported ARN formats)
-            if (eventSourceArn.contains(":sqs:")) {
-                resolvedRegion = SqsEventSourcePoller.regionFromArn(eventSourceArn);
+            if (AwsArnUtils.isArnFor(eventSourceArn, "sqs")) {
+                resolvedRegion = AwsArnUtils.parse(eventSourceArn).region();
             } else {
                 // arn:aws:kinesis:region:... or arn:aws:dynamodb:region:...
                 resolvedRegion = AwsArnUtils.regionOrDefault(eventSourceArn, region);
@@ -1873,7 +1876,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         ResolvedFunctionTarget target = resolveFunctionTarget(resolvedRegion, fnRef);
 
         // The model documents a per-source default: 10 for SQS, 100 for every other source type.
-        int defaultBatchSize = eventSourceArn != null && eventSourceArn.contains(":sqs:")
+        int defaultBatchSize = AwsArnUtils.isArnFor(eventSourceArn, "sqs")
                 ? DEFAULT_SQS_BATCH_SIZE : DEFAULT_STREAM_BATCH_SIZE;
         int batchSize = toInt(request.get("BatchSize"), defaultBatchSize);
         Integer maximumBatchingWindowInSeconds = parseMaximumBatchingWindow(request);
@@ -1897,7 +1900,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
         StartingPositionSpec startingPosition = parseStartingPosition(request, eventSourceArn, isSelfManagedKafka);
 
-        String queueUrl = (eventSourceArn != null && eventSourceArn.contains(":sqs:"))
+        String queueUrl = AwsArnUtils.isArnFor(eventSourceArn, "sqs")
                 ? AwsArnUtils.arnToQueueUrl(eventSourceArn, config != null ? config.effectiveBaseUrl() : null)
                 : null;
 
@@ -1929,7 +1932,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         esm.setTags(requestTags(request));
         esm.setLastModified(System.currentTimeMillis());
 
-        if (eventSourceArn != null && eventSourceArn.contains(":dynamodb:")) {
+        if (AwsArnUtils.isArnFor(eventSourceArn, "dynamodb")) {
             dynamodbStreamsPoller.initializeStartingPosition(esm);
         }
         esmStore.save(esm);
@@ -2256,7 +2259,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         // AT_TIMESTAMP is supported for Amazon Kinesis and self-managed Apache Kafka event sources -
         // DynamoDB Streams shard iterators have no timestamp form at all, so silently accepting it there
         // would promise a starting point that can never be honoured.
-        boolean isKinesis = eventSourceArn != null && eventSourceArn.contains(":kinesis:");
+        boolean isKinesis = AwsArnUtils.isArnFor(eventSourceArn, "kinesis");
         if (!isKinesis && !isSelfManagedKafka) {
             throw new AwsException("InvalidParameterValueException",
                     "AT_TIMESTAMP is only supported for Amazon Kinesis and self-managed Apache Kafka event sources", 400);
@@ -2287,7 +2290,7 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (map == null) {
             return null;
         }
-        boolean isSqs = eventSourceArn != null && eventSourceArn.contains(":sqs:");
+        boolean isSqs = AwsArnUtils.isArnFor(eventSourceArn, "sqs");
         Object mc = map.get("MaximumConcurrency");
         if (mc == null) {
             if (!isSqs) {
@@ -2377,19 +2380,18 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     static boolean isStreamSource(String eventSourceArn) {
-        return eventSourceArn != null
-                && (eventSourceArn.contains(":kinesis:") || eventSourceArn.contains(":dynamodb:"));
+        return AwsArnUtils.isArnFor(eventSourceArn, "kinesis") || AwsArnUtils.isArnFor(eventSourceArn, "dynamodb");
     }
 
     private void startPollingHelper(EventSourceMapping esm) {
         if (esm.getEventSourceArn() == null) {
             return;
         }
-        if (esm.getEventSourceArn().contains(":sqs:")) {
+        if (AwsArnUtils.isArnFor(esm.getEventSourceArn(), "sqs")) {
             poller.startPolling(esm);
-        } else if (esm.getEventSourceArn().contains(":kinesis:")) {
+        } else if (AwsArnUtils.isArnFor(esm.getEventSourceArn(), "kinesis")) {
             kinesisPoller.startPolling(esm);
-        } else if (esm.getEventSourceArn().contains(":dynamodb:")) {
+        } else if (AwsArnUtils.isArnFor(esm.getEventSourceArn(), "dynamodb")) {
             dynamodbStreamsPoller.startPolling(esm);
         }
     }
@@ -2398,11 +2400,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         if (esm.getEventSourceArn() == null) {
             return;
         }
-        if (esm.getEventSourceArn().contains(":sqs:")) {
+        if (AwsArnUtils.isArnFor(esm.getEventSourceArn(), "sqs")) {
             poller.stopPolling(esm.getUuid());
-        } else if (esm.getEventSourceArn().contains(":kinesis:")) {
+        } else if (AwsArnUtils.isArnFor(esm.getEventSourceArn(), "kinesis")) {
             kinesisPoller.stopPolling(esm.getUuid());
-        } else if (esm.getEventSourceArn().contains(":dynamodb:")) {
+        } else if (AwsArnUtils.isArnFor(esm.getEventSourceArn(), "dynamodb")) {
             dynamodbStreamsPoller.stopPolling(esm.getUuid());
         }
     }
@@ -2599,9 +2601,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         EventSourceMapping esm = getEventSourceMapping(uuid); // throws 404 if not found
         stopPollingHelper(esm);
         esmStore.delete(uuid);
-        if (esm.getEventSourceArn() != null && esm.getEventSourceArn().contains(":dynamodb:")) {
+        if (AwsArnUtils.isArnFor(esm.getEventSourceArn(), "dynamodb")) {
             dynamodbStreamsPoller.mappingDeleted(uuid);
-        } else if (esm.getEventSourceArn() != null && esm.getEventSourceArn().contains(":kinesis:")) {
+        } else if (AwsArnUtils.isArnFor(esm.getEventSourceArn(), "kinesis")) {
             kinesisPoller.mappingDeleted(uuid);
         }
         LOG.infov("Deleted ESM {0}", uuid);
@@ -3618,6 +3620,26 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LOG.infov("Deleted alias {0} for function {1}", aliasName, canonical);
     }
 
+    /** PutProvisionedConcurrencyConfig for a version or alias in the caller's account. */
+    public ProvisionedConcurrencyPool.Status putProvisionedConcurrency(String region, String functionName,
+                                                                       String qualifier, int executions) {
+        return warmPool.putProvisioned(region, canonicalFunctionName(region, functionName), qualifier, executions,
+                regionResolver.getAccountId());
+    }
+
+    /** GetProvisionedConcurrencyConfig for a version or alias in the caller's account. */
+    public ProvisionedConcurrencyPool.Status getProvisionedConcurrency(String region, String functionName,
+                                                                       String qualifier) {
+        return warmPool.getProvisioned(region, canonicalFunctionName(region, functionName), qualifier,
+                regionResolver.getAccountId());
+    }
+
+    /** DeleteProvisionedConcurrencyConfig for a version or alias in the caller's account. */
+    public void deleteProvisionedConcurrency(String region, String functionName, String qualifier) {
+        warmPool.deleteProvisioned(region, canonicalFunctionName(region, functionName), qualifier,
+                regionResolver.getAccountId());
+    }
+
     // ──────────────────────────── Function URL Config ────────────────────────────
 
     /** The partitions where AWS documents Lambda function URLs as not available. */
@@ -3645,7 +3667,12 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         LambdaArnUtils.ResolvedFunctionRef ref = resolveWithRegion(region, functionName, qualifier);
         functionName = ref.name();
         qualifier = ref.qualifier();
-        Object authType = request.getOrDefault("AuthType", "NONE");
+        // AuthType is required, so a URL never takes an auth type its creator did not name, and an IAM condition on
+        // lambda:FunctionUrlAuthType always sees the one the URL gets.
+        Object authType = request.get("AuthType");
+        if (authType == null) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("authType"));
+        }
         validateEnum(authType, "authType", FUNCTION_URL_AUTH_TYPE_VALUES);
         Object invokeMode = request.get("InvokeMode");
         validateEnum(invokeMode, "invokeMode", INVOKE_MODE_VALUES);
@@ -3775,15 +3802,16 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
 
         // urlConfig is the live object nested in the stored function or alias, so both enums are
         // validated before either is applied: a rejected request must leave the config unchanged.
+        // A null AuthType is an absent one, which keeps the URL's auth type: no update leaves a URL without one.
         Object authType = request.get("AuthType");
         Object invokeMode = request.get("InvokeMode");
-        if (request.containsKey("AuthType")) {
+        if (authType != null) {
             validateEnum(authType, "authType", FUNCTION_URL_AUTH_TYPE_VALUES);
         }
         if (request.containsKey("InvokeMode")) {
             validateEnum(invokeMode, "invokeMode", INVOKE_MODE_VALUES);
         }
-        if (request.containsKey("AuthType")) {
+        if (authType != null) {
             urlConfig.setAuthType((String) authType);
         }
         if (request.containsKey("InvokeMode")) {

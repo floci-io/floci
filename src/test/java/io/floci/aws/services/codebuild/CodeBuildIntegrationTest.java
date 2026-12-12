@@ -364,4 +364,30 @@ class CodeBuildIntegrationTest {
                 .post("/").then().statusCode(400)
                 .body("__type", containsString("InvalidInputException"));
     }
+
+    /** A privilegedModeOverride with no other environment override still reaches the privilege gate. */
+    @Test
+    @Order(16)
+    void startBuildRefusesAStandalonePrivilegedModeOverrideByDefault() {
+        given().header("X-Amz-Target", "CodeBuild_20161006.CreateProject").contentType(CONTENT_TYPE)
+                .body("""
+                    {"name": "privileged-override-project", "source": {"type": "NO_SOURCE", "buildspec": "version: 0.2"},
+                     "artifacts": {"type": "NO_ARTIFACTS"},
+                     "environment": {"type": "LINUX_CONTAINER", "image": "aws/codebuild/standard:7.0",
+                                     "computeType": "BUILD_GENERAL1_SMALL"},
+                     "serviceRole": "arn:aws:iam::000000000000:role/codebuild-role"}
+                    """)
+                .post("/").then().statusCode(200);
+        try {
+            given().header("X-Amz-Target", "CodeBuild_20161006.StartBuild").contentType(CONTENT_TYPE)
+                    .body("{\"projectName\": \"privileged-override-project\", \"privilegedModeOverride\": true}")
+                    .post("/").then().statusCode(400)
+                    .body("__type", containsString("InvalidInputException"))
+                    .body("message", containsString("FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS"));
+        } finally {
+            given().header("X-Amz-Target", "CodeBuild_20161006.DeleteProject").contentType(CONTENT_TYPE)
+                    .body("{\"name\": \"privileged-override-project\"}")
+                    .post("/").then().statusCode(200);
+        }
+    }
 }

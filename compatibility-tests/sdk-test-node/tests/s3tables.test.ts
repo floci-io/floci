@@ -72,7 +72,12 @@ describe('S3 Tables lifecycle', () => {
       namespace,
       name: tableName,
       format: 'ICEBERG',
-      metadata: { iceberg: { properties: { 'format-version': '2' } } },
+      metadata: {
+        iceberg: {
+          schema: { fields: [{ name: 'id', type: 'long', required: true }] },
+          properties: { 'format-version': '2' },
+        },
+      },
       encryptionConfiguration: { sseAlgorithm: 'AES256' },
       storageClassConfiguration: { storageClass: 'STANDARD' },
       tags: { suite: 'sdk-node' },

@@ -58,18 +58,47 @@ class NoAuthOperationsTest {
     }
 
     @Test
-    void theRestOperationsTheFileAlsoListsAreNotRead() throws IOException {
+    void aRestOperationIsServedUnsignedByTheClientWhoseRouteTheRequestTakes() {
+        assertTrue(NoAuthOperations.rest("sso-oidc", "CreateToken"));
+        assertTrue(NoAuthOperations.rest("sso", "ListAccounts"));
+        assertTrue(NoAuthOperations.rest("signin", "CreateOAuth2Token"));
+        // SSO OIDC's IAM token exchange is signed, as is another client's operation of an unsigned one's name.
+        assertFalse(NoAuthOperations.rest("sso-oidc", "CreateTokenWithIAM"));
+        assertFalse(NoAuthOperations.rest("lambda", "CreateToken"));
+        assertFalse(NoAuthOperations.rest(null, "CreateToken"));
+    }
+
+    @Test
+    void aRestOperationTakesABearerTokenWhereItsModelSaysSo() {
+        // Bedrock API keys reach the runtime's and the control plane's operations alike.
+        assertTrue(NoAuthOperations.bearer("bedrock-runtime", "InvokeModel"));
+        assertTrue(NoAuthOperations.bearer("bedrock", "ListFoundationModels"));
+        // Bedrock's agents runtime and Lambda take SigV4 alone.
+        assertFalse(NoAuthOperations.bearer("bedrock-agent-runtime", "InvokeAgent"));
+        assertFalse(NoAuthOperations.bearer("lambda", "GetFunction"));
+        assertFalse(NoAuthOperations.bearer(null, "InvokeModel"));
+    }
+
+    @Test
+    void eachSectionIsReadByItsKey() throws IOException {
         NoAuthOperations.Table table = NoAuthOperations.parse(json("""
-                {"targets": {"PoolService": ["SignIn"]}, "query": [], "rest": {"portal": ["ListAccounts"]}}"""));
-        assertEquals(new NoAuthOperations.Table(Map.of("PoolService", Set.of("SignIn")), Set.of()), table);
+                {"targets": {"PoolService": ["SignIn"]}, "query": [], "rest": {"portal": ["ListAccounts"]},
+                 "bearer": {"runtime": ["Converse"]}}"""));
+        assertEquals(new NoAuthOperations.Table(Map.of("PoolService", Set.of("SignIn")), Set.of(),
+                Map.of("portal", Set.of("ListAccounts")), Map.of("runtime", Set.of("Converse"))), table);
     }
 
     @ParameterizedTest
     @ValueSource(strings = {
             "{}",
-            "{\"targets\": {}, \"query\": []}",
-            "{\"targets\": {\"PoolService\": \"SignIn\"}, \"query\": []}",
-            "{\"targets\": {\"PoolService\": [\"SignIn\"]}}"})
+            "{\"targets\": {}, \"query\": [], \"rest\": {\"p\": []}, \"bearer\": {\"r\": []}}",
+            "{\"targets\": {\"PoolService\": \"SignIn\"}, \"query\": [], \"rest\": {\"p\": []}, "
+                    + "\"bearer\": {\"r\": []}}",
+            "{\"targets\": {\"PoolService\": [\"SignIn\"]}, \"rest\": {\"p\": []}, \"bearer\": {\"r\": []}}",
+            "{\"targets\": {\"PoolService\": [\"SignIn\"]}, \"query\": [], \"bearer\": {\"r\": []}}",
+            "{\"targets\": {\"PoolService\": [\"SignIn\"]}, \"query\": [], \"rest\": {\"p\": \"Op\"}, "
+                    + "\"bearer\": {\"r\": []}}",
+            "{\"targets\": {\"PoolService\": [\"SignIn\"]}, \"query\": [], \"rest\": {\"p\": []}}"})
     void aMalformedFileFailsToLoad(String document) {
         assertThrows(IllegalStateException.class, () -> NoAuthOperations.parse(json(document)));
     }

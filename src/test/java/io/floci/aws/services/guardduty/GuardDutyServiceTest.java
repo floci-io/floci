@@ -2,6 +2,7 @@ package io.floci.aws.services.guardduty;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.guardduty.model.AdminAccount;
 import io.floci.aws.services.guardduty.model.Detector;
@@ -96,6 +97,46 @@ class GuardDutyServiceTest {
         assertEquals(Map.of("team", "data"), legacyState.storedTags(arn));
         assertTrue(legacyState.storedTags(arn.replace(ACCOUNT, "111122223333")).isEmpty());
         assertEquals(Set.of(key), raw.keys());
+    }
+
+    /** A detector belongs to the account its service-linked role names, whatever the deployment's default account. */
+    @Test
+    void aDetectorBelongsToTheAccountOfItsServiceRole() throws Exception {
+        GuardDutyService svc = serviceWithDefaultAccount(new InMemoryStorage<>(), "999999999999");
+        Detector detector = svc.createDetector(REGION, "111122223333", request("{\"enable\":true}"));
+
+        assertEquals(List.of(detector.getId()), svc.listDetectorIds(REGION, "111122223333", null, null).items());
+        assertTrue(svc.listDetectorIds(REGION, "999999999999", null, null).items().isEmpty());
+    }
+
+    /**
+     * A stored detector whose role is missing or names no account was not written by createDetector. It is read as
+     * the deployment's default account's, which is not always 000000000000.
+     */
+    @Test
+    void aStoredDetectorWithoutAUsableServiceRoleBelongsToTheDeploymentsDefaultAccount() {
+        String defaultAccount = "123456789012";
+        List<String> roles = new ArrayList<>();
+        roles.add(null);
+        roles.add("AWSServiceRoleForAmazonGuardDuty");
+        roles.add("arn:aws:iam");
+        roles.add("arn:aws:iam:::role/aws-service-role/guardduty.amazonaws.com/AWSServiceRoleForAmazonGuardDuty");
+        roles.add("arn:aws:iam::not-an-account:role/AWSServiceRoleForAmazonGuardDuty");
+        for (String role : roles) {
+            InMemoryStorage<String, Detector> detectors = new InMemoryStorage<>();
+            detectors.put(REGION + "::d1", new Detector("d1", "ENABLED", "SIX_HOURS", role,
+                    "2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z", Map.of(), List.of(), null));
+            GuardDutyService svc = serviceWithDefaultAccount(detectors, defaultAccount);
+
+            assertEquals(List.of("d1"), svc.listDetectorIds(REGION, defaultAccount, null, null).items(), role);
+            assertTrue(svc.listDetectorIds(REGION, ACCOUNT, null, null).items().isEmpty(), role);
+        }
+    }
+
+    private static GuardDutyService serviceWithDefaultAccount(InMemoryStorage<String, Detector> detectors,
+                                                               String defaultAccount) {
+        return new GuardDutyService(detectors, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, defaultAccount));
     }
 
     @Test

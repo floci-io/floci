@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.bedrockagentcorecontrol.model.Harness;
 import io.floci.aws.services.bedrockagentcorecontrol.model.HarnessVersion;
@@ -39,7 +40,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class BedrockAgentCoreHarnessRegistry {
 
-    private static final String ARN_SERVICE = "bedrock-agentcore";
+    private static final String ARN_SERVICE = BedrockAgentCoreArns.SERVICE;
     private static final String STATUS_READY = "READY";
     private static final String STATUS_DELETING = "DELETING";
     private static final int MAX_PAGE = 100;
@@ -193,6 +194,27 @@ public class BedrockAgentCoreHarnessRegistry {
         storage.delete(key(region, id));
         harness.setStatus(STATUS_DELETING);
         return new HarnessView(harness, harness.getCurrentVersion());
+    }
+
+    /**
+     * Whether the harness an invocation names takes a JWT bearer token in place of a SigV4 signature, read in the
+     * account and Region its ARN names: whether the version its {@code qualifier} endpoint serves holds a
+     * {@code customJWTAuthorizer}. The developer guide invokes such a harness "with a Bearer token instead of SigV4
+     * credentials". Floci serves a harness through its {@code DEFAULT} endpoint only, which an invocation naming none
+     * reaches ("If omitted, the DEFAULT endpoint is used"), at its current version, so another name serves no version.
+     */
+    public synchronized boolean takesJwtBearerToken(String harnessArn, String qualifier) {
+        if (qualifier != null && !qualifier.isEmpty()
+                && !BedrockAgentCoreControlService.DEFAULT_ENDPOINT.equals(qualifier)) {
+            return false;
+        }
+        return BedrockAgentCoreArns.named(harnessArn, "harness")
+                .flatMap(named -> AccountAwareStorageBackend.readInAccount(storage, named.accountId(),
+                        key(named.region(), named.id())))
+                .map(Harness::getCurrentVersion)
+                .filter(version -> version.getConfiguration().path("authorizerConfiguration")
+                        .hasNonNull("customJWTAuthorizer"))
+                .isPresent();
     }
 
     public synchronized boolean runtimeArnExists(String region, String arn) {

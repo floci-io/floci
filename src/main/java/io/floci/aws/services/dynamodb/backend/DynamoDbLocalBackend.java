@@ -253,6 +253,10 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             return value;
         }
         DynamoDbTableNames.resolveWithRegion(value, scope.region());
+        if (PARTITION.matcher(AwsArnUtils.parse(value).partition()).matches()
+                && DynamoDbTableNames.namesAnotherAccount(value, scope.accountId())) {
+            throw DynamoDbTableNames.callerNotAuthorized();
+        }
         return ownTableName(scope, value);
     }
 

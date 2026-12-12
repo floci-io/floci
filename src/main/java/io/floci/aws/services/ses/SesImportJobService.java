@@ -5,6 +5,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.concurrent.WorkerResetFence;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3.S3Service;
@@ -35,7 +36,6 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -58,14 +58,6 @@ public class SesImportJobService implements Resettable {
     // Every record would mean serializing the job per row, so progress lands in batches.
     static final int PROGRESS_RECORD_INTERVAL = 100;
     static final String RESTART_FAILURE_MESSAGE = "The emulator restarted before the import finished";
-    private static final long RESET_ADMISSION_WAIT_MILLIS = 30_000L;
-    // The drain only ever waits for the record being applied right now plus the read of the next
-    // one, which is a store get/put and a line off a local file, so this deadline is a safety net
-    // that a healthy import never reaches. 5s is what every other worker wait in Floci uses
-    // (WalStorage, HybridStorage, CloudWatchLogsMetricFilterService, CodePipelineService). Raising
-    // it is the wrong direction: a reset walks every Resettable service in turn, so per-service
-    // deadlines add up.
-    static final long RESET_DRAIN_TIMEOUT_MILLIS = 5_000L;
 
     private static final Pattern S3_URL = Pattern.compile("^s3://([^/]+)/(.*?([^/]+)/?)$");
     private static final Set<String> DATA_FORMATS = Set.of(ImportJob.FORMAT_CSV, ImportJob.FORMAT_JSON);
@@ -81,18 +73,12 @@ public class SesImportJobService implements Resettable {
     private final RecordReaderFactory readerFactory;
     private final Clock clock;
     private final Executor workers;
-    private final long resetDrainTimeoutMillis;
     // Admission lock: serializes the concurrent-job count against the store write (so two creates
-    // cannot both pass the limit check) and against reset, which flips {@code resetting} under it.
+    // cannot both pass the limit check) and against reset, which the fence takes it for.
     private final Object createLock = new Object();
-    private boolean resetting;
-    // Reset support: beforeReset bumps the generation so every running worker stops before its
-    // next write, then waits on workerMonitor for the workers still inside one. That wait is
-    // bounded (see RESET_DRAIN_TIMEOUT_MILLIS), so a worker wedged past the deadline can still
-    // land the record it is applying right now; it is logged when that happens.
-    private final AtomicInteger generation = new AtomicInteger();
-    private final Object workerMonitor = new Object();
-    private int activeWorkers;
+    // Every worker re-checks its generation before its next write, so a reset waits only for the
+    // record being applied right now.
+    private final WorkerResetFence resetFence;
 
     @Inject
     public SesImportJobService(StorageFactory storageFactory, S3Service s3Service,
@@ -108,14 +94,16 @@ public class SesImportJobService implements Resettable {
                         SesSuppressionService suppressionService, SesContactService contactService,
                         ObjectMapper objectMapper, Clock clock, Executor workers) {
         this(importJobStore, s3Service, suppressionService, contactService, objectMapper, clock, workers,
-                RESET_DRAIN_TIMEOUT_MILLIS);
+                WorkerResetFence.DRAIN_TIMEOUT_MILLIS);
     }
 
     SesImportJobService(StorageBackend<String, ImportJob> importJobStore, S3Service s3Service,
                         SesSuppressionService suppressionService, SesContactService contactService,
                         ObjectMapper objectMapper, Clock clock, Executor workers,
                         long resetDrainTimeoutMillis) {
-        this.resetDrainTimeoutMillis = resetDrainTimeoutMillis;
+        this.resetFence = new WorkerResetFence(createLock, "SES import", () -> new AwsException(
+                "TooManyRequestsException", "Import jobs are not accepted while the emulator is resetting.", 429),
+                resetDrainTimeoutMillis);
         this.importJobStore = importJobStore;
         this.s3Service = s3Service;
         this.suppressionService = suppressionService;
@@ -192,7 +180,7 @@ public class SesImportJobService implements Resettable {
         // land in that account's partition.
         ImportJob worker = objectMapper.convertValue(job, ImportJob.class);
         synchronized (createLock) {
-            awaitResetFinished();
+            int startedIn = resetFence.admit();
             long active = importJobStore.scan(k -> k.startsWith(keyPrefix(job.getRegion()))).stream()
                     .filter(j -> !j.isTerminal())
                     .count();
@@ -202,54 +190,20 @@ public class SesImportJobService implements Resettable {
                                 + ") has been reached.", 400);
             }
             publish(key(job.getRegion(), job.getJobId()), job);
-            // Persist, capture the generation and dispatch under the same lock beforeReset takes,
-            // so a job is either fully admitted before a reset (and then abandoned by its stale
-            // generation) or admitted only after the reset has finished.
-            int startedIn = generation.get();
-            workers.execute(() -> RequestScopes.runAs(accountId, () -> runImport(worker, startedIn)));
+            // Persist and dispatch under the lock the reset fence takes, so a job is either fully
+            // admitted before a reset (and then abandoned by its stale generation) or admitted only
+            // after the reset has finished.
+            workers.execute(() -> RequestScopes.runAs(accountId,
+                    () -> resetFence.run(() -> runImport(worker, startedIn))));
         }
         LOG.infov("Created SES import job {0} in region {1}: {2} {3} from {4}", job.getJobId(),
                 job.getRegion(), job.getImportAction(), job.getDestinationType(), job.getS3Url());
         return job;
     }
 
-    // Holds createLock. A create that arrives while a reset is in progress waits for afterReset
-    // rather than persisting a job that the wipe would then race.
-    private void awaitResetFinished() {
-        long deadline = System.currentTimeMillis() + RESET_ADMISSION_WAIT_MILLIS;
-        while (resetting) {
-            long remaining = deadline - System.currentTimeMillis();
-            if (remaining <= 0) {
-                throw new AwsException("TooManyRequestsException",
-                        "Import jobs are not accepted while the emulator is resetting.", 429);
-            }
-            try {
-                createLock.wait(remaining);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AwsException("TooManyRequestsException",
-                        "Import jobs are not accepted while the emulator is resetting.", 429);
-            }
-        }
-    }
-
     private void runImport(ImportJob job, int startedIn) {
-        synchronized (workerMonitor) {
-            activeWorkers++;
-        }
-        try {
-            runImportInGeneration(job, startedIn);
-        } finally {
-            synchronized (workerMonitor) {
-                activeWorkers--;
-                workerMonitor.notifyAll();
-            }
-        }
-    }
-
-    private void runImportInGeneration(ImportJob job, int startedIn) {
         String storeKey = key(job.getRegion(), job.getJobId());
-        if (generation.get() != startedIn) {
+        if (!resetFence.isCurrent(startedIn)) {
             return;
         }
         job.setJobStatus(ImportJob.STATUS_PROCESSING);
@@ -278,7 +232,7 @@ public class SesImportJobService implements Resettable {
             job.setErrorMessage(e.getMessage());
         }
         job.setCompletedTimestamp(Instant.now(clock));
-        if (generation.get() != startedIn) {
+        if (!resetFence.isCurrent(startedIn)) {
             LOG.infov("SES import job {0} abandoned by an emulator reset", job.getJobId());
             return;
         }
@@ -298,7 +252,7 @@ public class SesImportJobService implements Resettable {
                               RecordReader reader)
             throws IOException {
         for (ImportRecord record = reader.next(); record != null; record = reader.next()) {
-            if (generation.get() != startedIn) {
+            if (!resetFence.isCurrent(startedIn)) {
                 LOG.infov("SES import job {0} abandoned by an emulator reset", job.getJobId());
                 return;
             }
@@ -404,43 +358,12 @@ public class SesImportJobService implements Resettable {
 
     @Override
     public void beforeReset() {
-        synchronized (createLock) {
-            resetting = true;
-            generation.incrementAndGet();
-        }
-        // Drain, but bounded: a reset has to return even when a worker is wedged in a slow read.
-        // Every worker re-checks the generation before its next write, so the wait normally covers
-        // only the record being applied right now. If the deadline passes anyway that one record
-        // can still land after the wipe, which the warning below is there to explain.
-        boolean interrupted = false;
-        long deadline = System.currentTimeMillis() + resetDrainTimeoutMillis;
-        synchronized (workerMonitor) {
-            while (activeWorkers > 0) {
-                long remaining = deadline - System.currentTimeMillis();
-                if (remaining <= 0) {
-                    LOG.warnv("{0} SES import worker(s) still running after {1}ms; a record in flight may "
-                            + "write after the reset", activeWorkers, resetDrainTimeoutMillis);
-                    break;
-                }
-                try {
-                    workerMonitor.wait(remaining);
-                } catch (InterruptedException e) {
-                    // Keep draining to the deadline; the interrupt is re-asserted on the way out.
-                    interrupted = true;
-                }
-            }
-        }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-        }
+        resetFence.beforeReset();
     }
 
     @Override
     public void afterReset() {
-        synchronized (createLock) {
-            resetting = false;
-            createLock.notifyAll();
-        }
+        resetFence.afterReset();
     }
 
     @Override

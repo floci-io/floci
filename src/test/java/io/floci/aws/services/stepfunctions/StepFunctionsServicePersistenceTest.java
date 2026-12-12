@@ -21,6 +21,7 @@ import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -34,11 +35,13 @@ import java.util.function.BiConsumer;
 import java.util.logging.Level;
 import java.util.logging.LogRecord;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -150,9 +153,19 @@ class StepFunctionsServicePersistenceTest {
                 new TypeReference<Map<String, StateMachine>>() {})
                 .putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, stateMachine);
         Execution started = beforeRestart.startExecution(STATE_MACHINE_ARN, "waiting", "{}", "us-east-1");
-        ActivityTask task = beforeRestart.getActivityTask(activity.getActivityArn(), "worker");
+        ActivityTask task = assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> beforeRestart.getActivityTask(activity.getActivityArn(), "worker"));
         String taskToken = task.getTaskToken();
-        List<HistoryEvent> expectedHistory = new ArrayList<>(beforeRestart.getExecutionHistory(started.getExecutionArn()));
+        List<HistoryEvent> liveHistory = beforeRestart.getExecutionHistory(started.getExecutionArn());
+        await().atMost(Duration.ofSeconds(5)).until(() -> {
+            synchronized (liveHistory) {
+                return "ActivityStarted".equals(liveHistory.getLast().getType());
+            }
+        });
+        List<HistoryEvent> expectedHistory;
+        synchronized (liveHistory) {
+            expectedHistory = new ArrayList<>(liveHistory);
+        }
         storage.flushAll();
         realExecutor.stop();
 

@@ -339,6 +339,49 @@ class EventBridgeV2ServiceTest {
     }
 
     @Test
+    void updateEventBus_changingNothing_keepsTheLastModifiedTime() {
+        ManualClock clock = new ManualClock(NOW);
+        service = serviceWith(clock);
+        String arn = bus("orders");
+        clock.advance(Duration.ofMinutes(1));
+
+        for (String members : List.of("", ",\"Description\":\"\"",
+                ",\"StorageConfiguration\":{\"RetentionPeriodInDays\":1}",
+                ",\"StorageConfiguration\":{},\"EncryptionConfiguration\":{}",
+                ",\"EncryptionConfiguration\":{\"KmsKeyIdentifier\":\"\"}",
+                ",\"Description\":null,\"EncryptionConfiguration\":null,"
+                        + "\"StorageConfiguration\":{\"RetentionPeriodInDays\":null}")) {
+            service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\"" + members + "}"), REGION);
+        }
+        EventBusV2 unchanged = service.describeEventBus(json("{\"EventBusArn\":\"" + arn + "\"}"), REGION);
+        assertEquals(NOW, unchanged.getLastModifiedTime());
+        assertNull(unchanged.getDescription());
+        assertNull(unchanged.getKmsKeyIdentifier());
+        assertNull(unchanged.getRetentionPeriodInDays());
+
+        service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\",\"Description\":\"d\"}"), REGION);
+        clock.advance(Duration.ofMinutes(1));
+        service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\",\"Description\":\"d\"}"), REGION);
+        assertEquals(NOW.plus(Duration.ofMinutes(1)),
+                service.describeEventBus(json("{\"EventBusArn\":\"" + arn + "\"}"), REGION).getLastModifiedTime());
+    }
+
+    @Test
+    void updateEventBus_emptyEncryptionConfiguration_removesTheKey() {
+        ManualClock clock = new ManualClock(NOW);
+        service = serviceWith(clock);
+        String arn = service.createEventBus(json("{\"Name\":\"orders\","
+                + "\"EncryptionConfiguration\":{\"KmsKeyIdentifier\":\"alias/orders\"}}"), REGION).getArn();
+        clock.advance(Duration.ofMinutes(1));
+
+        EventBusV2 updated = service.updateEventBus(json("{\"EventBusArn\":\"" + arn + "\","
+                + "\"EncryptionConfiguration\":{}}"), REGION);
+
+        assertNull(updated.getKmsKeyIdentifier());
+        assertEquals(NOW.plus(Duration.ofMinutes(1)), updated.getLastModifiedTime());
+    }
+
+    @Test
     void listEventBusesPagesTheRegionsBusesInNameOrder() {
         for (String name : List.of("orders-b", "billing", "orders-a", "orders-c")) {
             bus(name);
@@ -615,6 +658,145 @@ class EventBridgeV2ServiceTest {
 
         assertEquals("STOPPED", stopped.getState());
         assertEquals(stored, stopped.getBatchConfiguration());
+    }
+
+    private static final String DEDUP_PATH = "invokeConfiguration.eventBusV2Parameters.deduplicationConfiguration."
+            + "deduplicationType";
+    private static final String BUS_REGION_ID = "abcdefghijklmnopqrstuvwxy";
+
+    private static String busTarget(String region, String name) {
+        return "arn:aws:events:" + region + ":000000000000:event-busv2/" + name + "/" + BUS_REGION_ID;
+    }
+
+    private static String busParameters(String parameters) {
+        return "\"EventBusV2Parameters\":" + parameters;
+    }
+
+    @Test
+    void createSubscriber_busTarget_isStoredAsGivenWhateverTheRegionAndWhetherTheBusExists() {
+        SubscriberV2 other = service.createSubscriber(json(targetRequest(busTarget("eu-west-1", "elsewhere"),
+                busParameters("{\"Metadata\":{\"k\":\"{% ( %}\"},\"SystemMetadata\":{\"EventGroupId\":\"{% %}\"}}"),
+                ",\"BatchConfiguration\":{\"MaxBatchSize\":100}")), REGION);
+        SubscriberV2 sameName = service.createSubscriber(json(targetRequest(
+                ordersBus().substring(0, ordersBus().lastIndexOf('/') + 1) + BUS_REGION_ID,
+                busParameters("{}"), "").replace("\"Name\":\"s\"", "\"Name\":\"t\"")), REGION);
+
+        assertEquals(busTarget("eu-west-1", "elsewhere"), other.getInvokeConfiguration().path("TargetArn").asString());
+        assertEquals("{}", sameName.getInvokeConfiguration().path("EventBusV2Parameters").toString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"event-busv2", "event-busv2/orders", "event-busv2/orders/id/extra", "event-busv2//id",
+            "event-busv2/orders/"})
+    void createSubscriber_busTargetOfTheWrongForm_awsMessage(String resource) {
+        assertInvalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
+                + "event-busv2/{name}/{id}", targetRequest("arn:aws:events:us-east-1:000000000000:" + resource, "", ""));
+    }
+
+    @Test
+    void createSubscriber_classicEventBus_isStillRefused() {
+        String target = "arn:aws:events:us-east-1:000000000000:event-bus/default";
+        assertInvalidInput("Floci delivers EventBridge V2 events only to Amazon SQS queues, Amazon SNS topics, AWS "
+                + "Lambda functions and EventBridge V2 event buses; " + target + " is not one.",
+                targetRequest(target, "", ""));
+    }
+
+    @Test
+    void createSubscriber_busTarget_checksFormThenPartitionThenAccountThenBlockThenOwnBusThenModelThenSpaces() {
+        String invalidParameters = busParameters("{\"DeduplicationConfiguration\":{},\"Metadata\":{\"k\":\" {% 1 %}\"}}");
+        assertInvalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
+                + "event-busv2/{name}/{id}", targetRequest("arn:aws-cn:events:eu-west-1:123456789012:event-busv2/a", "", ""));
+        assertInvalidInput("InvokeConfiguration.TargetArn: TargetArn must be in partition aws",
+                targetRequest("arn:aws-cn:events:eu-west-1:123456789012:event-busv2/a/b", "", ""));
+        assertInvalidInput("Target resource account (123456789012) must match the subscriber account (000000000000)",
+                targetRequest("arn:aws:events:eu-west-1:123456789012:event-busv2/a/b", "\"SqsParameters\":{}", ""));
+        assertInvalidInput("SqsParameters is not supported for target " + ordersBus() + ". Expected EventBusV2Parameters",
+                targetRequest(ordersBus(), "\"SqsParameters\":{}", ""));
+        assertInvalidInput("InvokeConfiguration.TargetArn must not reference the subscriber's own event bus",
+                targetRequest(ordersBus(), invalidParameters, ""));
+        assertInvalidInput("1 validation error detected: Value at '" + DEDUP_PATH + "' failed to satisfy constraint: "
+                + "Member must not be null", targetRequest(busTarget(REGION, "other"), invalidParameters, ""));
+        assertInvalidInput("Expression must start with '{%' with no leading spaces", targetRequest(
+                busTarget(REGION, "other"), busParameters("{\"Metadata\":{\"k\":\" {% 1 %}\"}}"), ""));
+    }
+
+    @Test
+    void createSubscriber_busTargetModelConstraints_areCollected() {
+        String target = busTarget(REGION, "other");
+        StringBuilder metadata = new StringBuilder("{");
+        for (int i = 0; i < 101; i++) {
+            metadata.append(i == 0 ? "" : ",").append("\"k").append(i).append("\":\"v\"");
+        }
+        metadata.append("}");
+        String tooLong = "Value at 'invokeConfiguration.eventBusV2Parameters.metadata' failed to satisfy constraint: "
+                + "Member must have length less than or equal to 100";
+        String notInEnum = "Value at '" + DEDUP_PATH + "' failed to satisfy constraint: Member must satisfy enum "
+                + "value set: [CONTENT_BASED]";
+        assertInvalidInput("1 validation error detected: " + tooLong,
+                targetRequest(target, busParameters("{\"Metadata\":" + metadata + "}"), ""));
+        assertInvalidInput("1 validation error detected: " + notInEnum, targetRequest(target,
+                busParameters("{\"DeduplicationConfiguration\":{\"DeduplicationType\":\"NONE\"}}"), ""));
+        assertInvalidInput("2 validation errors detected: " + tooLong + "; " + notInEnum, targetRequest(target,
+                busParameters("{\"Metadata\":" + metadata + ",\"DeduplicationConfiguration\":"
+                        + "{\"DeduplicationType\":\"NONE\"}}"), ""));
+    }
+
+    static Stream<Arguments> busExpressionsWithSurroundingSpaces() {
+        return Stream.of(
+                Arguments.of("{\"Metadata\":{\" {% 1 %}\":\"v\"}}",
+                        "Expression must start with '{%' with no leading spaces"),
+                Arguments.of("{\"Metadata\":{\"k\":\"{% 1 %} \"}}",
+                        "Expression must end with '%}' with no trailing spaces"),
+                Arguments.of("{\"SystemMetadata\":{\"EventGroupId\":\" {% 1 %} \"}}",
+                        "Expression must start with '{%' and end with '%}' with no leading or trailing spaces"),
+                Arguments.of("{\"SystemMetadata\":{\"DeduplicationId\":\" {% 1 %}\",\"EventGroupId\":\"{% 1 %} \"}}",
+                        "Expression must start with '{%' with no leading spaces"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("busExpressionsWithSurroundingSpaces")
+    void createSubscriber_busTargetExpressionWithSurroundingSpaces_awsMessage(String parameters, String message) {
+        assertInvalidInput(message, targetRequest(busTarget(REGION, "other"), busParameters(parameters), ""));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{% ( %}", "{% %}", "{% 1 %} {% 2 %}", "", "literal"})
+    void createSubscriber_busTargetExpressionWithoutASyntaxCheck_accepted(String value) {
+        service.createSubscriber(json(targetRequest(busTarget(REGION, "other"), busParameters(
+                "{\"Metadata\":{\"k\":\"" + value + "\",\"" + value + "\":\"v\"},"
+                        + "\"SystemMetadata\":{\"DeduplicationId\":\"" + value + "\"}}"), "")), REGION);
+    }
+
+    @Test
+    void createSubscriber_busTargetMaxBatchSize_isUpToOneHundred() {
+        String target = busTarget(REGION, "other");
+        service.createSubscriber(json(targetRequest(target, "", ",\"BatchConfiguration\":{\"MaxBatchSize\":100}")),
+                REGION);
+        assertInvalidInput("BatchConfiguration.MaxBatchSize must be between 1 and 100 for this target",
+                targetRequest(target, "", ",\"BatchConfiguration\":{\"MaxBatchSize\":101}")
+                        .replace("\"Name\":\"s\"", "\"Name\":\"t\""));
+    }
+
+    @Test
+    void updateSubscriber_busParameters_areCheckedLikeCreateAndTheBlockMustMatchTheTarget() {
+        SubscriberV2 bus = service.createSubscriber(json(targetRequest(busTarget(REGION, "other"), "", "")), REGION);
+        SubscriberV2 queue = service.createSubscriber(json(targetRequest(QUEUE, "", "")
+                .replace("\"Name\":\"s\"", "\"Name\":\"q\"")), REGION);
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.updateSubscriber(json(
+                "{\"SubscriberArn\":\"" + bus.getArn() + "\",\"InvokeConfiguration\":{\"RoleArn\":\"" + ROLE
+                        + "\",\"EventBusV2Parameters\":{\"DeduplicationConfiguration\":{}}}}"), REGION));
+        AwsException mismatch = assertThrows(AwsException.class, () -> service.updateSubscriber(json(
+                "{\"SubscriberArn\":\"" + queue.getArn() + "\",\"InvokeConfiguration\":{\"RoleArn\":\"" + ROLE
+                        + "\",\"EventBusV2Parameters\":{}}}"), REGION));
+
+        assertEquals("1 validation error detected: Value at '" + DEDUP_PATH + "' failed to satisfy constraint: "
+                + "Member must not be null", refused.getMessage());
+        assertEquals("EventBusV2Parameters is not supported for target " + QUEUE + ". Expected SqsParameters",
+                mismatch.getMessage());
+        SubscriberV2 updated = service.updateSubscriber(json("{\"SubscriberArn\":\"" + bus.getArn()
+                + "\",\"InvokeConfiguration\":{\"RoleArn\":\"" + ROLE + "\",\"EventBusV2Parameters\":{}}}"), REGION);
+        assertEquals(busTarget(REGION, "other"), updated.getInvokeConfiguration().path("TargetArn").asString());
     }
 
     private void assertInvalidInput(String message, String request) {

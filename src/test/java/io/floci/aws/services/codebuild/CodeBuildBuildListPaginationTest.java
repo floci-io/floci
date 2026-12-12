@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 
 class CodeBuildBuildListPaginationTest {
@@ -32,7 +33,7 @@ class CodeBuildBuildListPaginationTest {
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CodeBuildService service = new CodeBuildService(
-            mock(CodeBuildRunner.class), mock(EmulatorConfig.class), null);
+            mock(CodeBuildRunner.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), null);
     private final CodeBuildJsonHandler handler = new CodeBuildJsonHandler(service, mapper);
 
     @BeforeEach

@@ -94,6 +94,8 @@ class EksAutoModeNlbDockerNightlyIntegrationTest {
         // Started as a cluster with load balancing on is, without k3s's ServiceLB: ServiceLB clears the status of a
         // Service of another class too ("There are no available nodes for LoadBalancer"), racing the hostname written.
         cluster = clusterInAVpc("nlb-", "10.61", true);
+        RequestScopes.runAs(ACCOUNT, REGION, () -> ec2.createTags(REGION,
+                cluster.getResourcesVpcConfig().getSubnetIds(), List.of(new Tag("kubernetes.io/role/elb", "1"))));
         EksTestNode node = EksTestNode.start(dockerClient, eksClusterManager, cluster, Duration.ofSeconds(90));
         node.apply("""
                 apiVersion: v1
@@ -143,6 +145,8 @@ class EksAutoModeNlbDockerNightlyIntegrationTest {
     @Test
     void aServiceOfNoClassGetsALoadBalancerOnANodeStartedWithLoadBalancingOn() {
         cluster = clusterInAVpc("nlbd-", "10.62", true);
+        RequestScopes.runAs(ACCOUNT, REGION, () -> ec2.createTags(REGION,
+                cluster.getResourcesVpcConfig().getSubnetIds(), List.of(new Tag("kubernetes.io/role/internal-elb", "1"))));
         EksTestNode node = EksTestNode.start(dockerClient, eksClusterManager, cluster, Duration.ofSeconds(90));
         node.apply("""
                 apiVersion: v1

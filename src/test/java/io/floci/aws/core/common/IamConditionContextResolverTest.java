@@ -119,6 +119,76 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("s"), IamConditionContextResolver.formValues(form, "RoleSessionName"));
         assertEquals(List.of(), IamConditionContextResolver.formValues(form, "ExternalId"));
     }
+
+    /** An ARN's resource type is the one of its namespace whose ARN format it fits. */
+    @Test
+    void anArnsResourceTypeIsTheOneWhoseFormatItFits() {
+        assertEquals("replicationgroup", IamConditionContextResolver.resourceType("elasticache",
+                "arn:aws:elasticache:us-east-1:111111111111:replicationgroup:cache-01"));
+        assertEquals("serverlesscache", IamConditionContextResolver.resourceType("elasticache",
+                "arn:aws:elasticache:us-east-1:111111111111:serverlesscache:cache-02"));
+        assertEquals("cluster", IamConditionContextResolver.resourceType("memorydb",
+                "arn:aws:memorydb:us-east-1:111111111111:cluster/cluster-01"));
+        assertNull(IamConditionContextResolver.resourceType("elasticache", "arn:aws:sqs:us-east-1:111111111111:q"));
+        assertNull(IamConditionContextResolver.resourceType(null, "arn:aws:sqs:us-east-1:111111111111:q"));
+    }
+    /**
+     * A Bedrock inference request is checked with the guardrail it applies as AWS gives
+     * {@code bedrock:GuardrailIdentifier}: its ARN, {@code :} and a numeric version, its ARN alone for the DRAFT
+     * version, read from InvokeModel's headers beside its service tier, and from Converse's {@code guardrailConfig},
+     * beside its {@code serviceTier}'s type, which the table gives under Converse's own name though AWS authorizes
+     * it as {@code bedrock:InvokeModel}. StartAsyncInvoke, authorized the same, carries neither, so InvokeModel's
+     * headers are not read for it.
+     */
+    @Test
+    void aBedrockGuardrailIsItsArnAndNumericVersionOrItsArnAloneForDraft() {
+        String guardrail = "arn:aws:bedrock:us-east-1:000000000000:guardrail/gr1";
+        ContainerRequestContext invoke = mock(ContainerRequestContext.class);
+        when(invoke.getHeaderString("X-Amzn-Bedrock-GuardrailIdentifier")).thenReturn(guardrail);
+        when(invoke.getHeaderString("X-Amzn-Bedrock-GuardrailVersion")).thenReturn("2");
+        when(invoke.getHeaderString("X-Amzn-Bedrock-Service-Tier")).thenReturn("flex");
+        assertEquals(Map.of("bedrock:GuardrailIdentifier", List.of(guardrail + ":2"),
+                "bedrock:ServiceTier", List.of("flex")), resolver.resolve("bedrock", "bedrock:InvokeModel", invoke));
+        when(invoke.getHeaderString("X-Amzn-Bedrock-GuardrailVersion")).thenReturn("DRAFT");
+        assertEquals(List.of(guardrail),
+                resolver.resolve("bedrock", "bedrock:InvokeModel", invoke).get("bedrock:GuardrailIdentifier"));
+        // The key holds an ARN, which a guardrail named by its id alone gives none of.
+        when(invoke.getHeaderString("X-Amzn-Bedrock-GuardrailIdentifier")).thenReturn("gr1");
+        assertFalse(resolver.resolve("bedrock", "bedrock:InvokeModel", invoke)
+                .containsKey("bedrock:GuardrailIdentifier"));
+
+        ContainerRequestContext converse = mock(ContainerRequestContext.class);
+        when(converse.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY)).thenReturn("bedrock:Converse");
+        when(converse.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"guardrailConfig":{"guardrailIdentifier":"%s","guardrailVersion":"1"},
+                 "serviceTier":{"type":"priority"}}""".formatted(guardrail)));
+        when(converse.getHeaderString("X-Amzn-Bedrock-GuardrailIdentifier")).thenReturn(guardrail);
+        when(converse.getHeaderString("X-Amzn-Bedrock-GuardrailVersion")).thenReturn("DRAFT");
+        when(converse.getHeaderString("X-Amzn-Bedrock-Service-Tier")).thenReturn("flex");
+        assertEquals(Map.of("bedrock:GuardrailIdentifier", List.of(guardrail + ":1"),
+                        "bedrock:ServiceTier", List.of("priority")),
+                resolver.resolve("bedrock", "bedrock:InvokeModel", converse));
+
+        ContainerRequestContext async = mock(ContainerRequestContext.class);
+        when(async.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY))
+                .thenReturn("bedrock:StartAsyncInvoke");
+        when(async.getHeaderString("X-Amzn-Bedrock-GuardrailIdentifier")).thenReturn(guardrail);
+        when(async.getHeaderString("X-Amzn-Bedrock-GuardrailVersion")).thenReturn("DRAFT");
+        when(async.getHeaderString("X-Amzn-Bedrock-Service-Tier")).thenReturn("flex");
+        assertNull(resolver.resolve("bedrock", "bedrock:InvokeModel", async));
+    }
+
+    /** A SageMaker Runtime invocation is checked with the model its target model header names. */
+    @Test
+    void aSageMakerInvocationIsCheckedWithTheTargetModelItsHeaderNames() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getHeaderString("X-Amzn-SageMaker-Target-Model")).thenReturn("company_a/model.tar.gz");
+        assertEquals(Map.of("sagemaker:TargetModel", List.of("company_a/model.tar.gz")),
+                resolver.resolve("sagemaker", "sagemaker:InvokeEndpoint", request));
+        when(request.getHeaderString("X-Amzn-SageMaker-Target-Model")).thenReturn("");
+        assertNull(resolver.resolve("sagemaker", "sagemaker:InvokeEndpoint", request));
+    }
+
     @Test
     void eksRequestConditionsUseModeledPathsAndLeaveOmissionsAbsent() {
         ContainerRequestContext request = mock(ContainerRequestContext.class);
@@ -137,6 +207,37 @@ class IamConditionContextResolverTest {
                 {"accessConfig":{"authenticationMode":null},"resourcesVpcConfig":{"endpointPrivateAccess":[]}}"""));
         assertNull(resolver.resolve("eks", "eks:CreateCluster", request));
         assertNull(resolver.resolve("eks", "eks:UpdateClusterConfig", request));
+    }
+
+    /**
+     * A key naming a path of members reads the member at that path, and a key holding a variable is read once for
+     * each entry or element its member steps through, under the name each fills the variable with: KMS's encryption
+     * context by each pair's key, CodeBuild's secondary sources by each source's identifier. A blank key, an element
+     * with no identifier or a null one, and an entry holding no value fill nothing; a blank value is a value. A later
+     * element of a name replaces an earlier one, as CodeBuild's build takes the last environment variable of a name.
+     */
+    @Test
+    void aPathKeyReadsItsMemberAndAVariableIsFilledByEachEntryOrElement() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"KeyId":"k","EncryptionContext":{"AppName":"ExampleApp","Stage":"prod","":"blank",
+                 "Owner":" ","Nested":{"a":"b"}}}"""));
+        Map<String, List<String>> encrypt = resolver.resolve("kms", "kms:Encrypt", request);
+        assertEquals(Map.of("kms:EncryptionContext:AppName", List.of("ExampleApp"),
+                "kms:EncryptionContext:Stage", List.of("prod"), "kms:EncryptionContext:Owner", List.of(" ")), encrypt);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"name":"p","vpcConfig":{"vpcId":"vpc-1"},
+                 "environment":{"environmentVariables":[{"name":"MODE","value":"safe"},{"name":"MODE","value":"open"}]},
+                 "secondarySources":[{"sourceIdentifier":"second","location":"bucket/a","insecureSsl":true},
+                                     {"location":"bucket/b"},{"sourceIdentifier":null,"location":"bucket/c"}]}"""));
+        Map<String, List<String>> project = resolver.resolve("codebuild", "codebuild:CreateProject", request);
+        assertEquals(List.of("vpc-1"), project.get("codebuild:vpcConfig.vpcId"));
+        assertEquals(List.of("bucket/a", "bucket/b", "bucket/c"), project.get("codebuild:secondarySources.location"));
+        assertEquals(List.of("bucket/a"), project.get("codebuild:secondarySources/second.location"));
+        assertEquals(List.of("true"), project.get("codebuild:secondarySources/second.insecureSsl"));
+        assertEquals(List.of("open"), project.get("codebuild:environment.environmentVariables/MODE.value"));
+        assertFalse(project.keySet().stream().anyMatch(key -> key.contains("${") || key.contains("/null.")),
+                project.toString());
     }
 
     @SuppressWarnings("unchecked")

@@ -20,7 +20,8 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `DescribeEventBus` | Return an event bus's name, description, configuration, state and times |
 | `DeleteEventBus` | Delete an event bus that has no subscribers or event sources that are not revoked |
 | `ListEventBuses` | List the Region's event buses in name order, filtered by name prefix, a page at a time |
-| `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue, an Amazon SNS topic or an AWS Lambda function |
+| `UpdateEventBus` | Change an event bus's description, KMS key or retention period, keeping those the request leaves out |
+| `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue, an Amazon SNS topic, an AWS Lambda function or another event bus |
 | `DescribeSubscriber` | Return a subscriber's target, filters, transformer, delivery settings, state and times |
 | `ListSubscribers` | List the Region's subscribers, or one event bus's, filtered by name prefix, a page at a time |
 | `UpdateSubscriber` | Change a subscriber's settings, keeping those the request leaves out |
@@ -35,11 +36,13 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `TagResource` | Add tags to an event bus, a subscriber or an event source |
 | `UntagResource` | Remove tags from an event bus, a subscriber or an event source |
 | `ListTagsForResource` | List the tags of an event bus, a subscriber or an event source |
+| `PutResourcePolicy` | Attach the default resource policy to an event bus, in the form AWS keeps it |
+| `GetResourcePolicy` | Return an event bus's resource policy and its revision ID |
+| `ListResourcePolicies` | List the policy names and revision IDs attached to an event bus |
+| `DeleteResourcePolicy` | Remove an event bus's default resource policy |
 | `PutEvents` | Publish events in the EventBridge envelope to an event bus |
 | `PutRawEvents` | Publish events of your own shape, JSON or bytes, to an event bus |
 <!-- floci:actions:end -->
-
-Every other EventBridge V2 operation answers `UnsupportedOperation`.
 
 ## Event buses
 
@@ -53,24 +56,52 @@ Every other EventBridge V2 operation answers `UnsupportedOperation`.
 - `ListEventBuses` lists only your own buses. Floci does not share buses across accounts, so an
   `EventBusAccountId` naming another account lists none.
 - `EncryptionConfiguration.KmsKeyIdentifier` is stored and returned as given. AWS returns the key's ARN.
-  `CreateEventBus` and a CloudFormation update look the key up. A key that does not exist, or an ARN
+  `CreateEventBus`, `UpdateEventBus` and a CloudFormation update look the key up. A key that does not exist, or an ARN
   of another Region, fails with `AccessDeniedException` and
   `KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.`
   An ARN of another account, or an AWS managed key, fails with `AccessDeniedException` and
   `KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.`
   An empty value is accepted. The state of the key is not checked.
-- `StorageConfiguration.RetentionPeriodInDays` is stored and returned. No default retention period
-  is applied when it is omitted, and `RetentionWindowStartTime` is not returned. Events are not
-  retained, so they cannot be replayed.
+- `StorageConfiguration.RetentionPeriodInDays` is stored and returned, and is 1 when it was never set.
+  `RetentionWindowStartTime` is the time the bus was created. Events are not retained, so they cannot
+  be replayed.
+- `UpdateEventBus` applies at once and changes only the settings the request gives. An empty
+  `Description` clears the description. An empty `EncryptionConfiguration`, or an empty
+  `KmsKeyIdentifier`, removes the key. `LastModifiedTime` moves only when a value changes.
+  AWS moves a bus to `UPDATING` while it changes the key. Floci changes the key at once, so the bus stays
+  `ACTIVE`. AWS refuses to update a bus that is being deleted with `InvalidStateException`. Floci deletes
+  a bus at once, so it never answers that.
+
+## Resource policies
+
+`PutResourcePolicy`, `GetResourcePolicy`, `ListResourcePolicies` and `DeleteResourcePolicy` work on an event bus.
+Only the `default` policy can be stored. The `AWS_RAM` policy cannot be changed, and a read of it finds nothing.
+Any other policy name fails with `InvalidInputException`.
+
+A put keeps the document in the form AWS writes. It is compact, with `Version` first, then `Id`, then `Statement`.
+`Statement` is always a list. `Effect` is `Allow` or `Deny`. A one-value list of actions, resources or principals
+becomes a string. Principal values are sorted and de-duplicated, and an account ID under `AWS` becomes its root ARN.
+Condition values are written as text. A document with an unknown key, an unknown condition operator or an
+invalid value fails with `InvalidInputException`, and so do `{}`, a statement without `Action` or `Resource`, and
+`Allow` with `NotPrincipal`. Floci does not yet refuse a policy that grants public access, a statement on another
+service's actions or another resource, or a principal that does not exist.
+
+Every put makes a new revision ID. `ExpectedRevisionId` that does not match the stored revision fails with
+`ConflictException`. `NO_POLICY` makes a put create-only, and a delete refuses it. Deleting the bus deletes its policy.
+Publishing to a bus of another account is not supported yet.
+
+Under IAM enforcement, the policy of a bus is evaluated with the identity policies on `events` requests that name
+the bus.
 
 ## Subscribers and filters
 
 A subscriber delivers each event to one target. Floci delivers to an **Amazon SQS queue**, an
-**Amazon SNS topic** or an **AWS Lambda function** in your account and Region. The `TargetArn` of a function
-may carry a qualifier. Any other target type is refused with `InvalidInputException`, as is a parameter block
-that does not belong to the target: `SqsParameters` for a queue, `SnsParameters` for a topic and
-`LambdaParameters` for a function. `BatchConfiguration.MaxBatchSize` is at most 10 for a queue or a topic and
-100 for a function.
+**Amazon SNS topic** or an **AWS Lambda function** in your account and Region, or to another **EventBridge V2
+event bus** of your account in any Region. The `TargetArn` of a function may carry a qualifier. Any other target
+type is refused with `InvalidInputException`, as is a parameter block that does not belong to the target:
+`SqsParameters` for a queue, `SnsParameters` for a topic, `LambdaParameters` for a function and
+`EventBusV2Parameters` for a bus. AWS also accepts an EventBridge bus (`event-bus/<name>`), which Floci refuses.
+`BatchConfiguration.MaxBatchSize` is at most 10 for a queue or a topic and 100 for a function or a bus.
 
 A subscriber name is unique on its bus. Creating one that exists fails with
 `ResourceAlreadyExistsException` and `Resource already exists`.
@@ -205,21 +236,58 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   The codes of a queue or a topic are above. The message attributes are `BUS_ARN`, `SUBSCRIBER_ARN`,
   `TARGET_ARN`, `ERROR_CODE`, `ERROR_MESSAGE`, `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS`. A standard
   queue gets the first event's group id as its message group id. A FIFO queue also gets the event id as its
-  deduplication id. An `EVENT` invocation that Lambda accepts counts as delivered. Pending retries are kept
-  in memory. A reset, a restart or deleting the subscriber drops them.
+  deduplication id. A dead-letter send that fails, because the queue is missing or the role is refused, is
+  retried five times with the same waits and then dropped. A `FIFO` subscriber's later events wait for it. An
+  `EVENT` invocation that Lambda accepts counts as delivered. Pending retries are kept in memory. A reset, a
+  restart or deleting the subscriber drops them.
 - The `OnFailureConfiguration` queue must be in the caller's Region and account, or `CreateSubscriber` and
   `UpdateSubscriber` answer `InvalidInputException`. A FIFO queue is accepted, and so is a queue that does not exist.
 - A `STOPPED` subscriber receives nothing. `StartingPosition` `POINT_IN_TIME` is stored but delivers
   from the latest event, since events are not retained.
 - With IAM enforcement on, each delivery and each dead-letter send is made as the `RoleArn` role. The role must
   trust `events.amazonaws.com`, and `aws:SourceArn` is the subscriber's ARN. A delivery is checked as the same
-  `SendMessageBatch`, `PublishBatch` or `Invoke` request made directly, the target's tags included, and a
+  `SendMessageBatch`, `PublishBatch`, `Invoke` or `PutRawEvents` request made directly, the target's tags included, and a
   dead-letter send as a `SendMessage`, so a `Qualifier` given apart from the function's ARN is checked on the
   function, as a direct `Invoke`'s is. The role's policies and the target's resource policy decide together, so a
   resource policy that allows only `events.amazonaws.com` does not let the role in. A refused delivery fails with
   `ACCESS_DENIED` and is retried. When the role is refused, a missing queue is still `RESOURCE_NOT_FOUND`, but a
   missing topic or function is `ACCESS_DENIED`. When the role is allowed, a missing target is `RESOURCE_NOT_FOUND`
-  as above. A refused dead-letter send is dropped at once, where AWS retries it for a few minutes.
+  as above.
+
+### Event bus targets
+
+- The `TargetArn` is `arn:aws:events:<region>:<account>:event-busv2/<name>/<id>`. A subscriber cannot target its
+  own bus. A bus that does not exist is accepted when the subscriber is created.
+- Each event arrives on the target bus as a new event with its own `aws:EventId`, `aws:IngestionTime` and sequence
+  number, and that bus's subscribers filter it as usual. Its data is what the transformer gives: the event data
+  unchanged with `RAW`, the `WITH_METADATA` object, or the `JSONATA` result. A string result is read as JSON.
+  The event keeps its `ContentType`. With `RAW` it also keeps `aws:Source` and `aws:DetailType`.
+- The events one publish makes for the subscriber go to the target bus in batches of up to `MaxBatchSize`, 100
+  when not set. A batch is also split so that the data it forwards stays within 95% of 1048576 bytes. The
+  metadata does not count there, and an octet-stream event counts its own bytes, not their Base64 text. A batch
+  takes one block of sequence numbers there. A failed batch is retried whole and dead-lettered as a queue's is, so
+  the events the target bus took arrive there again with new ids, unless `CONTENT_BASED` deduplication drops them.
+- `EventBusV2Parameters.Metadata` replaces the event's metadata. Without it, the event keeps its own. Its keys and
+  values take a literal or a JSONata expression. `SystemMetadata.EventGroupId` and `DeduplicationId` take one too,
+  and fill in as they do for `PutEvents`. The original event's ids are not kept. With
+  `DeduplicationConfiguration` `CONTENT_BASED`, the deduplication id is the `PutRawEvents` hash of the data and
+  the metadata. The target bus drops a repeat as it does for `PutEvents`.
+- When the subscriber is created, an expression is refused only for whitespace around it, as
+  `InvocationTimeoutSeconds` is. An expression that does not parse fails the batch when it is delivered.
+- A metadata key or value that gives nothing, or does not give a string, fails the batch with
+  `CUSTOMER_VALIDATION`. So does a forwarded event that breaks a `PutRawEvents` constraint, such as an empty
+  metadata value or a key with `/`, with a `targetRequestId`. So does a batch whose data and metadata come to over
+  1048576 bytes, as `PutRawEvents` counts them. Data that is not JSON fails with `PARTIAL_BATCH_FAILURE`, and the
+  other events of the batch are delivered. A bus that does not exist is `RESOURCE_NOT_FOUND`.
+- With IAM enforcement on, the role needs `events:PutEvents` on the target bus for an AWS service event that a
+  `RAW` subscriber forwards, also from a bus that got it the same way. Every other event needs
+  `events:PutRawEvents`, `PutEvents` events too. The
+  [AWS documentation](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-bus.html#eb-custom-bus-target-bus-role)
+  says `events:PutEvents` for every event with a `PutEvents` envelope, but AWS refused a role allowed only that for
+  a `PutEvents` event, and for a service event that a `JSONATA` or `WITH_METADATA` subscriber forwards. The
+  `aws:RequestedRegion` of the check is the target bus's Region.
+- An event that already passed through the target bus, or whose original did, is dropped without a dead-letter
+  record. This stops loops such as a bus forwarding back to the bus it got the event from.
 
 ### Updating a subscriber
 
@@ -340,6 +408,8 @@ An `AwsServiceEventsConfiguration` source forwards the events of one AWS service
   as it is. `Metadata` is empty. `SystemMetadata` has `EventGroupId` and `DeduplicationId`, both the event id,
   then `ContentType`, `aws:IngestionTime`, `aws:Source`, `aws:DetailType`, `aws:EventId`, `aws:SequenceNumber` and
   `aws:DeliveryType`. A bus takes one event per event id, however many sources of the service it has.
+- Only an event a Floci service sends meets the managed rule. AWS refuses a `PutEvents` entry whose source starts
+  with `aws.`. Floci still takes one on the default bus, and only your own rules see it.
 - `UpdateEventSource` replaces the whole configuration and rewrites the rule. A `Description` alone leaves the rule
   alone. The type of a source cannot change.
 - A `Pattern` that is no event pattern on its own, such as `{}`, is answered `400` with
@@ -366,7 +436,7 @@ event source cannot be tagged or untagged, and still lists its tags. `TagResourc
 
 Under IAM enforcement, EventBridge V2 operations are authorized as the `events` actions of the same
 name, as on AWS, and checked on the resource their request names: `PutEvents`, `PutRawEvents`,
-`DescribeEventBus` and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber operations on the
+`DescribeEventBus`, `UpdateEventBus` and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber operations on the
 `subscriber` ARN in `SubscriberArn`, and `CreateSubscriber` on its bus and on
 `subscriber/<name>/*`, and `CreateEventBus` on `event-busv2/<name>/*`. A V2 request is never
 checked on the default [EventBridge](eventbridge.md) bus.

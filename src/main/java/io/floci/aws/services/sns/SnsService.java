@@ -71,6 +71,7 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -177,6 +178,9 @@ public class SnsService implements Resettable, ResourceProvider {
             "APNS", "APNS_SANDBOX", "GCM", "FCM");
     private static final Pattern PLATFORM_APP_NAME_PATTERN =
             Pattern.compile("[a-zA-Z0-9_.\\-]{1,256}");
+
+    /** The most levels a body policy can descend, Jackson's limit on how deep a parsed body nests. */
+    private static final int MAX_BODY_POLICY_DEPTH = 1000;
 
     /**
      * Operator names that may not appear as a field name inside a {@code $or} array; their
@@ -2069,47 +2073,176 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     /**
-     * Evaluates a filter policy object against a parsed JSON body. Each policy key must
-     * match (AND); a key's value is either a rule array (terminal) or an object (nested
-     * descent into the body at the same key).
+     * Evaluates a filter policy object against a parsed JSON body. AWS matches a body policy on
+     * dot-joined paths, so a dot in a policy key names a nested path: {@code {"a.b": [...]}} is the
+     * rule {@code {"a": {"b": [...]}}}. A nested policy that meets an array matches when one element
+     * satisfies all of it, however the policy spells its keys.
      */
     private boolean matchesBodyPolicy(JsonNode policy, JsonNode body) {
         if (!policy.isObject()) {
             return false;
         }
+        BodyPolicy compiled = BodyPolicy.compile(policy, 0);
+        return compiled != null && matchesBodyPolicy(compiled, body, new IdentityHashMap<>());
+    }
+
+    /**
+     * A body policy with its dotted keys split into levels: on each field, the rule arrays that must
+     * all hold and the nested policy, and the {@code $or} groups, each needing one clause to hold.
+     */
+    private record BodyPolicy(Map<String, List<JsonNode>> rules, Map<String, BodyPolicy> nested,
+                              List<List<BodyPolicy>> anyOf) {
+
+        private static BodyPolicy empty() {
+            return new BodyPolicy(new LinkedHashMap<>(), new LinkedHashMap<>(), new ArrayList<>());
+        }
+
+        /**
+         * The policy compiled {@code depth} levels into the body, or null when a value in it is
+         * neither a rule array nor an object, or its keys name a path deeper than a JSON body can be.
+         */
+        static BodyPolicy compile(JsonNode policy, int depth) {
+            BodyPolicy compiled = empty();
+            return compiled.add(policy, depth) ? compiled : null;
+        }
+
+        private boolean add(JsonNode policy, int depth) {
+            for (Map.Entry<String, JsonNode> entry : policy.properties()) {
+                JsonNode value = entry.getValue();
+                if (isOrOperator(entry.getKey(), value)) {
+                    List<BodyPolicy> clauses = new ArrayList<>();
+                    for (JsonNode clause : value) {
+                        BodyPolicy compiled = compile(clause, depth);
+                        if (compiled != null) {
+                            clauses.add(compiled);
+                        }
+                    }
+                    anyOf.add(clauses);
+                    continue;
+                }
+                List<String> path = pathSegments(entry.getKey());
+                if (depth + path.size() > MAX_BODY_POLICY_DEPTH) {
+                    return false;
+                }
+                BodyPolicy level = this;
+                for (String segment : path.subList(0, path.size() - 1)) {
+                    level = level.nested.computeIfAbsent(segment, field -> empty());
+                }
+                String field = path.getLast();
+                if (value.isArray()) {
+                    level.rules.computeIfAbsent(field, name -> new ArrayList<>()).add(value);
+                } else if (!value.isObject()
+                        || !level.nested.computeIfAbsent(field, name -> empty()).add(value, depth + path.size())) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    /**
+     * Whether {@code body} satisfies the compiled policy. {@code dottedObjects} remembers, for each
+     * body object met, whether it has a key with a dot, so each object's keys are read once.
+     */
+    private boolean matchesBodyPolicy(BodyPolicy policy, JsonNode body, Map<JsonNode, Boolean> dottedObjects) {
         if (body != null && body.isArray()) {
             for (JsonNode element : body) {
-                if (matchesBodyPolicy(policy, element)) {
+                if (matchesBodyPolicy(policy, element, dottedObjects)) {
                     return true;
                 }
             }
             return false;
         }
-        Iterator<Map.Entry<String, JsonNode>> fields = policy.properties().iterator();
-        while (fields.hasNext()) {
-            Map.Entry<String, JsonNode> entry = fields.next();
-            String key = entry.getKey();
-            JsonNode ruleOrNested = entry.getValue();
-            if (isOrOperator(key, ruleOrNested)) {
-                if (!anyClauseMatches(ruleOrNested, clause -> matchesBodyPolicy(clause, body))) {
+        for (Map.Entry<String, List<JsonNode>> field : policy.rules().entrySet()) {
+            JsonNode value = (body != null && body.isObject()) ? body.get(field.getKey()) : null;
+            for (JsonNode rules : field.getValue()) {
+                if (!matchesBodyRules(value, rules)) {
                     return false;
                 }
-                continue;
             }
-            JsonNode bodyValue = (body != null && body.isObject()) ? body.get(key) : null;
-            if (ruleOrNested.isArray()) {
-                if (!matchesBodyRules(bodyValue, ruleOrNested)) {
-                    return false;
-                }
-            } else if (ruleOrNested.isObject()) {
-                if (!matchesBodyPolicy(ruleOrNested, bodyValue)) {
-                    return false;
-                }
-            } else {
+        }
+        for (Map.Entry<String, BodyPolicy> field : policy.nested().entrySet()) {
+            JsonNode value = nestedBodyValue(body, field.getKey(), dottedObjects);
+            if (!matchesBodyPolicy(field.getValue(), value, dottedObjects)) {
+                return false;
+            }
+        }
+        for (List<BodyPolicy> clauses : policy.anyOf()) {
+            if (clauses.stream().noneMatch(clause -> matchesBodyPolicy(clause, body, dottedObjects))) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * The value a nested policy under {@code field} reads. A body key with a dot names a nested path
+     * as a policy key does, so the {@code "field.rest"} keys make an object of their {@code rest}s.
+     * That object adds the fields an object at {@code field} lacks, is one more element beside an
+     * array's, and stands for the field when it holds neither. The field's own value is never
+     * changed, so a rule on {@code field} itself still reads it as sent.
+     */
+    private JsonNode nestedBodyValue(JsonNode body, String field, Map<JsonNode, Boolean> dottedObjects) {
+        if (body == null || !body.isObject()) {
+            return null;
+        }
+        JsonNode value = body.get(field);
+        if (!dottedObjects.computeIfAbsent(body, SnsService::hasDottedKey)) {
+            return value;
+        }
+        String prefix = field + ".";
+        ObjectNode dotted = null;
+        for (Map.Entry<String, JsonNode> entry : body.properties()) {
+            String key = entry.getKey();
+            if (key.length() > prefix.length() && key.startsWith(prefix)) {
+                if (dotted == null) {
+                    dotted = objectMapper.createObjectNode();
+                }
+                dotted.set(key.substring(prefix.length()), entry.getValue());
+            }
+        }
+        if (dotted == null) {
+            return value;
+        }
+        if (value instanceof ArrayNode elements) {
+            ArrayNode withDotted = objectMapper.createArrayNode();
+            withDotted.addAll(elements);
+            return withDotted.add(dotted);
+        }
+        if (value instanceof ObjectNode object) {
+            ObjectNode view = objectMapper.createObjectNode();
+            view.setAll(object);
+            for (Map.Entry<String, JsonNode> entry : dotted.properties()) {
+                if (!view.has(entry.getKey())) {
+                    view.set(entry.getKey(), entry.getValue());
+                }
+            }
+            return view;
+        }
+        return dotted;
+    }
+
+    private static boolean hasDottedKey(JsonNode object) {
+        for (String key : object.propertyNames()) {
+            if (key.indexOf('.') >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The segments of a dot-joined key. A key with an empty segment is kept whole. */
+    private static List<String> pathSegments(String key) {
+        if (key.indexOf('.') < 0) {
+            return List.of(key);
+        }
+        String[] segments = key.split("\\.", -1);
+        for (String segment : segments) {
+            if (segment.isEmpty()) {
+                return List.of(key);
+            }
+        }
+        return List.of(segments);
     }
 
     /**

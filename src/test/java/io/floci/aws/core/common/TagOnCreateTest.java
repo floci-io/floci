@@ -3,6 +3,7 @@ package io.floci.aws.core.common;
 import io.floci.aws.core.common.TagOnCreate.TagSet;
 import io.floci.aws.core.common.TagOnCreate.Tagging;
 import io.floci.aws.testing.MockQueryRequests;
+import io.floci.aws.testutil.UrlEncodedTagSets;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -770,6 +771,24 @@ class TagOnCreateTest {
         assertEquals(own, TagOnCreate.conditionContext(tagging, "s3:PutObjectTagging", tagging.sets().getFirst(),
                 "s3:PutObject"));
         verify(put, never()).getEntityStream();
+    }
+
+    /**
+     * IoT's CreateTopicRule sends a rule's tags in the same header, "For URI Request parameters use format:
+     * ...key1=value1&key2=value2...", read past the 10 an S3 object takes, as IoT takes up to 50, and checked under
+     * {@code aws:RequestTag/<key>}; the rule's JSON body is no tag set.
+     */
+    @Test
+    void aTopicRulesTagsAreReadFromItsTaggingHeader() {
+        ContainerRequestContext create = request("application/json",
+                "{\"topicRulePayload\":{\"sql\":\"SELECT * FROM 'a'\",\"actions\":[]}}"
+                        .getBytes(StandardCharsets.UTF_8));
+        Map<String, String> tags = UrlEncodedTagSets.numbered(Map.of("team", "web"), 10);
+        when(create.getHeaderString("x-amz-tagging")).thenReturn(UrlEncodedTagSets.header(tags));
+        Tagging tagging = TagOnCreate.of("iot:CreateTopicRule", create).orElseThrow();
+        assertEquals(List.of(set(tags)), tagging.sets());
+        assertEquals(List.of("iot:TagResource"), tagging.actions());
+        assertEquals(List.of("web"), TagOnCreate.requestTagContexts(tagging).getFirst().get("aws:RequestTag/team"));
     }
 
     /** A presigned URL may carry the header in its query string; a request with the header, empty too, reads it. */

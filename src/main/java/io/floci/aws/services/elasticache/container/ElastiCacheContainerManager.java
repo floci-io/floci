@@ -567,6 +567,10 @@ public class ElastiCacheContainerManager implements ShutdownHook {
         stopAll();
     }
 
+    public void stopAllForReset() {
+        ElastiCacheContainerReset.stopAll(activeContainers, lifecycleManager);
+    }
+
     public void stopAll() {
         List<ElastiCacheContainerHandle> handles = new ArrayList<>(activeContainers.values());
         if (!handles.isEmpty()) {

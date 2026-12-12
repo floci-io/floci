@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_query_services.py",
-    "botocore": "botocore 1.44.18 (installed package)"
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
   },
   "services": {
     "autoscaling": {
@@ -102,6 +102,7 @@
         "DeleteStack",
         "DeleteStackInstances",
         "DeleteStackSet",
+        "DeleteTypePolicy",
         "DeregisterType",
         "DescribeAccountLimits",
         "DescribeChangeSet",
@@ -134,6 +135,7 @@
         "GetStackPolicy",
         "GetTemplate",
         "GetTemplateSummary",
+        "GetTypePolicy",
         "ImportStacksToStackSet",
         "ListChangeSets",
         "ListExports",
@@ -157,6 +159,7 @@
         "ListTypeVersions",
         "ListTypes",
         "PublishType",
+        "PutTypePolicy",
         "RecordHandlerProgress",
         "RegisterPublisher",
         "RegisterType",
@@ -717,6 +720,8 @@
         "DisableAllowedImagesSettings",
         "DisableApplicationStatusCheckSuppression",
         "DisableAwsNetworkPerformanceMetricSubscription",
+        "DisableAwsOrganizationsFeature",
+        "DisableAwsOrganizationsManagement",
         "DisableCapacityManager",
         "DisableEbsEncryptionByDefault",
         "DisableFastLaunch",
@@ -760,6 +765,8 @@
         "EnableAllowedImagesSettings",
         "EnableApplicationStatusCheckSuppression",
         "EnableAwsNetworkPerformanceMetricSubscription",
+        "EnableAwsOrganizationsFeature",
+        "EnableAwsOrganizationsManagement",
         "EnableCapacityManager",
         "EnableEbsEncryptionByDefault",
         "EnableFastLaunch",
@@ -792,6 +799,7 @@
         "GetAssociatedEnclaveCertificateIamRoles",
         "GetAssociatedIpv6PoolCidrs",
         "GetAwsNetworkPerformanceData",
+        "GetAwsOrganizationsFeatureState",
         "GetCapacityManagerAttributes",
         "GetCapacityManagerMetricData",
         "GetCapacityManagerMetricDimensions",

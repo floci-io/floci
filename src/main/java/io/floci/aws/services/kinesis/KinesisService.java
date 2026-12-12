@@ -316,7 +316,8 @@ public class KinesisService implements ResourceProvider {
      * name alone, or an ARN for another account, region or resource type, names no stream here.
      */
     public KinesisStream describeStreamByArn(String streamArn, String region) {
-        String streamName = streamArn.substring(streamArn.lastIndexOf('/') + 1);
+        String streamName = AwsArnUtils.parseOrThrow(streamArn, () -> new AwsException(
+                "ResourceNotFoundException", "Stream " + streamArn + " not found", 400)).resourceId();
         KinesisStream stream = resolveStream(streamName, region);
         if (!streamArn.equals(stream.getStreamArn())) {
             throw new AwsException("ResourceNotFoundException", "Stream " + streamName + " not found", 400);
@@ -546,7 +547,7 @@ public class KinesisService implements ResourceProvider {
     }
 
     private String streamNameFromTagArn(String resourceArn) {
-        return AwsArnUtils.parse(resourceArn).resource().substring("stream/".length());
+        return AwsArnUtils.parse(resourceArn).resourceId();
     }
 
     private KinesisConsumer resolveConsumerForTags(String key) {

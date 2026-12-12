@@ -30,6 +30,7 @@ import org.jboss.logging.Logger;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -128,8 +129,8 @@ public class S3AccessLogFilter implements ContainerRequestFilter, ContainerRespo
     }
 
     /**
-     * Hands the filter the objects a {@code DeleteObjects} request deleted, which a quiet answer does not list: one
-     * record each goes to the bucket's log.
+     * Hands the filters the objects a {@code DeleteObjects} request deleted, which a quiet answer does not list: one
+     * record each goes to the bucket's log, and one {@code DeleteObject} event each to CloudTrail.
      */
     static void deletedObjects(CurrentVertxRequest currentVertxRequest, List<S3Service.DeleteResult> deleted) {
         RoutingContext current = currentVertxRequest == null ? null : currentVertxRequest.getCurrent();
@@ -192,17 +193,26 @@ public class S3AccessLogFilter implements ContainerRequestFilter, ContainerRespo
                         S3AccessLogOperations.COPY_OBJECT_GET, encodedKey(source.objectKey()), source.versionId())));
     }
 
-    // One record for each object the request deleted, as the controller handed them over.
-    private void recordDeletedObjects(S3AccessLogs.Log log, S3AccessLogRecord record) {
-        RoutingContext current = currentVertxRequest.getCurrent();
+    /** The objects the current {@code DeleteObjects} request deleted, as the controller handed them over. */
+    static List<S3Service.DeleteResult> deletedObjects(CurrentVertxRequest currentVertxRequest) {
+        RoutingContext current = currentVertxRequest == null ? null : currentVertxRequest.getCurrent();
         if (current == null || !(current.get(DELETED) instanceof List<?> deleted)) {
-            return;
+            return List.of();
         }
+        List<S3Service.DeleteResult> results = new ArrayList<>();
         for (Object object : deleted) {
             if (object instanceof S3Service.DeleteResult result) {
-                logs.record(log, record.forObject(S3AccessLogOperations.BATCH_DELETE_OBJECT,
-                        encodedKey(result.key()), result.versionId()));
+                results.add(result);
             }
+        }
+        return results;
+    }
+
+    // One record for each object the request deleted.
+    private void recordDeletedObjects(S3AccessLogs.Log log, S3AccessLogRecord record) {
+        for (S3Service.DeleteResult result : deletedObjects(currentVertxRequest)) {
+            logs.record(log, record.forObject(S3AccessLogOperations.BATCH_DELETE_OBJECT,
+                    encodedKey(result.key()), result.versionId()));
         }
     }
 

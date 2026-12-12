@@ -7,11 +7,13 @@ import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.BusState;
 import software.amazon.awssdk.services.eventbridgev2.model.CreateEventBusResponse;
+import software.amazon.awssdk.services.eventbridgev2.model.DescribeEventBusResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.FilterScope;
 import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException;
 import software.amazon.awssdk.services.eventbridgev2.model.PutRawEventsResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.ResourceAlreadyExistsException;
 import software.amazon.awssdk.services.eventbridgev2.model.TransformerType;
+import software.amazon.awssdk.services.eventbridgev2.model.UpdateEventBusResponse;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
@@ -53,6 +55,39 @@ class EventBridgeV2Test {
 
                 assertThatThrownBy(() -> client.createEventBus(request -> request.name(name)))
                         .isInstanceOf(ResourceAlreadyExistsException.class);
+            } finally {
+                deleteBestEffort(client, arn);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("UpdateEventBus changes the settings it names and keeps the rest")
+    void updateEventBus() {
+        String name = TestFixtures.uniqueName("sdk-busv2-update");
+        try (EventBridgeV2Client client = TestFixtures.eventBridgeV2Client()) {
+            String arn = null;
+            try {
+                arn = client.createEventBus(request -> request.name(name)).eventBusArn();
+                String busArn = arn;
+                client.waiter().waitUntilEventBusActive(request -> request.eventBusArn(busArn));
+
+                UpdateEventBusResponse updated = client.updateEventBus(request -> request.eventBusArn(busArn)
+                        .description("Order events"));
+                assertThat(updated.eventBusArn()).isEqualTo(busArn);
+                assertThat(updated.name()).isEqualTo(name);
+                assertThat(updated.description()).isEqualTo("Order events");
+                assertThat(updated.state()).isEqualTo(BusState.ACTIVE);
+                assertThat(client.describeEventBus(request -> request.eventBusArn(busArn)).description())
+                        .isEqualTo("Order events");
+
+                UpdateEventBusResponse retentionOnly = client.updateEventBus(request -> request.eventBusArn(busArn)
+                        .storageConfiguration(storage -> storage.retentionPeriodInDays(7)));
+                assertThat(retentionOnly.storageConfiguration().retentionPeriodInDays()).isEqualTo(7);
+                DescribeEventBusResponse described = client.describeEventBus(request -> request
+                        .eventBusArn(busArn));
+                assertThat(described.description()).isEqualTo("Order events");
+                assertThat(described.storageConfiguration().retentionPeriodInDays()).isEqualTo(7);
             } finally {
                 deleteBestEffort(client, arn);
             }
@@ -198,6 +233,49 @@ class EventBridgeV2Test {
             } finally {
                 events.deleteSubscriber(request -> request.subscriberArn(subscriber));
                 events.deleteEventBus(request -> request.eventBusArn(bus));
+                sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("A subscriber forwards its events to another event bus, whose subscriber delivers them to an SQS queue")
+    void subscriberForwardsEventsToAnotherBus() {
+        assumeFalse(TestFixtures.isRealAws(), "Needs delivery roles with events:PutRawEvents and sqs:SendMessage on real AWS");
+        String suffix = TestFixtures.uniqueName("busv2-forward");
+        try (EventBridgeV2Client events = TestFixtures.eventBridgeV2Client();
+             SqsClient sqs = TestFixtures.sqsClient()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName(suffix)).queueUrl();
+            String queueArn = sqs.getQueueAttributes(request -> request.queueUrl(queueUrl)
+                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+            String source = events.createEventBus(request -> request.name(suffix + "-source")).eventBusArn();
+            String target = events.createEventBus(request -> request.name(suffix + "-target")).eventBusArn();
+            String toQueue = events.createSubscriber(request -> request.name("to-queue").eventBusArn(target)
+                    .invokeConfiguration(invoke -> invoke.targetArn(queueArn)
+                            .roleArn("arn:aws:iam::000000000000:role/EventBusDelivery"))
+                    .transformer(transformer -> transformer.type(TransformerType.WITH_METADATA))).subscriberArn();
+            String toBus = events.createSubscriber(request -> request.name("to-bus").eventBusArn(source)
+                    .invokeConfiguration(invoke -> invoke.targetArn(target)
+                            .roleArn("arn:aws:iam::000000000000:role/EventBusDelivery")
+                            .eventBusV2Parameters(parameters -> parameters
+                                    .metadata(Map.of("order", "{% $events.Data.detail.id %}"))))).subscriberArn();
+            try {
+                events.putEvents(request -> request.eventBusArn(source).entries(
+                        entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-1\"}")));
+
+                List<Message> messages = new ArrayList<>();
+                for (int poll = 0; poll < 5 && messages.isEmpty(); poll++) {
+                    messages.addAll(sqs.receiveMessage(request -> request.queueUrl(queueUrl)
+                            .maxNumberOfMessages(10).waitTimeSeconds(2)).messages());
+                }
+                assertThat(messages).hasSize(1);
+                assertThat(messages.get(0).body()).contains("\"detail\":{\"id\":\"o-1\"}")
+                        .contains("\"Metadata\":{\"order\":\"o-1\"}");
+            } finally {
+                events.deleteSubscriber(request -> request.subscriberArn(toBus));
+                events.deleteSubscriber(request -> request.subscriberArn(toQueue));
+                events.deleteEventBus(request -> request.eventBusArn(source));
+                events.deleteEventBus(request -> request.eventBusArn(target));
                 sqs.deleteQueue(request -> request.queueUrl(queueUrl));
             }
         }

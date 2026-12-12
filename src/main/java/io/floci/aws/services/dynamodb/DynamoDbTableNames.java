@@ -62,6 +62,54 @@ public final class DynamoDbTableNames {
         return input;
     }
 
+    public static void requireCallerAccount(String input, String callerAccount) {
+        if (namesAnotherAccount(input, callerAccount)) {
+            throw accessDenied();
+        }
+    }
+
+    public static boolean namesAnotherAccount(String input, String callerAccount) {
+        if (input == null || !AwsArnUtils.looksLikeArn(input)) {
+            return false;
+        }
+        try {
+            return isAnotherAccount(AwsArnUtils.parse(input).accountId(), callerAccount);
+        } catch (IllegalArgumentException ignored) {
+            // The checks that follow refuse a malformed ARN.
+            return false;
+        }
+    }
+
+    public static AwsException callerNotAuthorized() {
+        return new AwsException("AccessDeniedException",
+                "The caller is not authorized to access the specified resource.", 400);
+    }
+
+    static void requireSameAccount(String account, String callerAccount) {
+        if (isAnotherAccount(account, callerAccount)) {
+            throw accessDenied();
+        }
+    }
+
+    private static boolean isAnotherAccount(String account, String callerAccount) {
+        return !account.equals(callerAccount);
+    }
+
+    private static AwsException accessDenied() {
+        return new AwsException("AccessDeniedException", "Access is denied", 400);
+    }
+
+    public static String resolveForCreate(String input, String requestRegion) {
+        if (input != null && AwsArnUtils.looksLikeArn(input)) {
+            String name = resolveWithRegion(input, requestRegion).name();
+            if (!AwsArnUtils.parse(input).partition().equals(AwsRegions.partitionFor(requestRegion))) {
+                throw invalid("1 validation error detected: Invalid AWS partition in '" + input + "'");
+            }
+            return name;
+        }
+        return requireShortName(input);
+    }
+
     public static ResolvedTableRef resolveWithRegion(String input, String requestRegion) {
         ResolvedTableRef ref = resolveInternal(input);
         if (ref.region() != null && !ref.region().equals(requestRegion)) {

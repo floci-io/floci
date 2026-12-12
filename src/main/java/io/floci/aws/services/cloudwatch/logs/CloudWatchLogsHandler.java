@@ -163,16 +163,22 @@ public class CloudWatchLogsHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
+    private static int describeLimit(JsonNode request, int defaultLimit) {
+        if (!request.hasNonNull("limit")) {
+            return defaultLimit;
+        }
+        JsonNode value = request.get("limit");
+        if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
+            throw new AwsException("InvalidParameterException", "limit must be an integer.", 400);
+        }
+        int limit = JsonNodes.intValue(value);
+        CloudWatchLogsService.validateDescribeLimit(limit);
+        return limit;
+    }
+
     private Response handleDescribeLogGroups(JsonNode request, String region) {
         String prefix = JsonNodes.asText(request.path("logGroupNamePrefix"), null);
-        int limit = 50;
-        if (request.hasNonNull("limit")) {
-            JsonNode value = request.get("limit");
-            if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
-                throw new AwsException("InvalidParameterException", "limit must be an integer.", 400);
-            }
-            limit = JsonNodes.intValue(value);
-        }
+        int limit = describeLimit(request, 50);
         String nextToken = JsonNodes.asText(request.path("nextToken"), null);
         if (request.hasNonNull("nextToken") && !request.get("nextToken").isString()) {
             throw CloudWatchLogsService.invalidNextToken();
@@ -403,7 +409,7 @@ public class CloudWatchLogsHandler {
         String prefix = JsonNodes.asText(request.path("logStreamNamePrefix"), null);
         String orderBy = JsonNodes.asText(request.path("orderBy"), null);
         boolean descending = JsonNodes.asBoolean(request.path("descending"), false);
-        int limit = JsonNodes.asInt(request.path("limit"), 0);
+        int limit = describeLimit(request, 0);
         String nextToken = request.has("nextToken") ? JsonNodes.asText(request.path("nextToken"), null) : null;
         CloudWatchLogsService.DescribeLogStreamsResult result =
                 logsService.describeLogStreams(groupName, prefix, orderBy, descending, limit, nextToken, region);

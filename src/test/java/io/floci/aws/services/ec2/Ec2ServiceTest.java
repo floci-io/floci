@@ -134,6 +134,7 @@ import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.ED25519_KEY;
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.RSA_FINGERPRINT;
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.RSA_KEY;
 import static io.floci.aws.services.ec2.Ec2KeyPairFixtures.TRUNCATED_RSA_KEY;
+import static io.floci.aws.testing.Ec2ServiceFixtures.requestContexts;
 import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static io.floci.aws.testing.ThreadStates.awaitBlockedOrDone;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -5997,16 +5998,6 @@ class Ec2ServiceTest {
         return new Ec2Service(mockConfig(true), mock(Ec2ContainerManager.class), mock(Ec2PortForwardManager.class),
                 mock(AmiImageResolver.class), mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
                 new InMemoryStorageFactory(stores, contexts), contexts, vpcNetworks, null, null, null);
-    }
-
-    /** The request-scoped RequestContext as CDI hands it out, resolving to {@code context}. */
-    @SuppressWarnings("unchecked")
-    private static jakarta.enterprise.inject.Instance<RequestContext> requestContexts(RequestContext context) {
-        // jakarta.enterprise.inject.Instance is written out because this file imports the model's Instance.
-        jakarta.enterprise.inject.Instance<RequestContext> contexts = mock(jakarta.enterprise.inject.Instance.class);
-        when(contexts.isResolvable()).thenReturn(true);
-        when(contexts.get()).thenReturn(context);
-        return contexts;
     }
 
     private static Instance defaultSubnetInstance(String instanceId, String privateIp, InstanceState state) {

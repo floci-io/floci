@@ -152,15 +152,20 @@ class ElbV2AwsHttpsPortIntegrationTest {
 
     @Test
     @Order(3)
-    void theTargetSeesTheClientTheProxyAcceptedInXForwardedFor() throws Exception {
+    void theTargetSeesEachAcceptedPeerDespiteSpoofedHeadersAndAnotherConnectionClosing() throws Exception {
         try (ElasticLoadBalancingV2Client elb = elbClient()) {
             elb.modifyLoadBalancerAttributes(request -> request.loadBalancerArn(forwardingLoadBalancer)
                     .attributes(attribute -> attribute.key(ElbV2ForwardedHeaders.XFF_CLIENT_PORT_ATTRIBUTE).value("true")));
         }
 
-        try (SSLSocket socket = connect(forwardingDns)) {
-            assertThat(requestOn(socket, forwardingDns, 200),
-                    containsString("for=127.0.0.1:" + socket.getLocalPort()));
+        try (SSLSocket first = connect(forwardingDns); SSLSocket second = connect(forwardingDns)) {
+            String spoofed = "Forwarded: for=192.0.2.99\r\nX-Forwarded-For: 192.0.2.98\r\n";
+            String firstPeer = "for=192.0.2.98, 127.0.0.1:" + first.getLocalPort();
+            String secondPeer = "for=192.0.2.98, 127.0.0.1:" + second.getLocalPort();
+            assertThat(requestOn(first, fixedDns, 200, spoofed), containsString(firstPeer));
+            assertThat(requestOn(second, fixedDns, 200, spoofed), containsString(secondPeer));
+            first.close();
+            assertThat(requestOn(second, fixedDns, 200, spoofed), containsString(secondPeer));
         }
     }
 
@@ -327,14 +332,24 @@ class ElbV2AwsHttpsPortIntegrationTest {
     }
 
     private static void sendRequest(SSLSocket socket, String host, String path, String connection) throws IOException {
+        sendRequest(socket, host, path, connection, "");
+    }
+
+    private static void sendRequest(SSLSocket socket, String host, String path, String connection, String headers)
+            throws IOException {
         OutputStream out = socket.getOutputStream();
-        out.write(("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: " + connection + "\r\n\r\n")
+        out.write(("GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: " + connection + "\r\n"
+                + headers + "\r\n")
                 .getBytes(StandardCharsets.US_ASCII));
         out.flush();
     }
 
     private static String requestOn(SSLSocket socket, String host, int expectedStatus) throws IOException {
-        sendRequest(socket, host, "/", "keep-alive");
+        return requestOn(socket, host, expectedStatus, "");
+    }
+
+    private static String requestOn(SSLSocket socket, String host, int expectedStatus, String headers) throws IOException {
+        sendRequest(socket, host, "/", "keep-alive", headers);
         InputStream in = socket.getInputStream();
         String status = readLine(in);
         assertEquals(expectedStatus, Integer.parseInt(status.split(" ", 3)[1]), status);

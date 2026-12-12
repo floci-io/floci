@@ -1241,6 +1241,37 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "ec2-instance-connect:SendSerialConsoleSSHPublicKey");
     }
 
+    /**
+     * RunInstances is checked on each security group its {@code SecurityGroupId.N} names, or its primary network
+     * interface's {@code NetworkInterface.1.SecurityGroupId.N} does, so a deny on one holds against a grant on
+     * {@code *}. Its {@code Placement.GroupId} is the placement group's id, so a deny on a security group of the same
+     * id does not reach a launch naming it there.
+     */
+    @Test
+    void runInstancesIsCheckedOnItsSecurityGroupsAndNotOnItsPlacementGroupId() {
+        String group = admin("ec2").formParam("Action", "CreateSecurityGroup").formParam("Version", "2016-11-15")
+                .formParam("GroupName", "res-launch-" + suffix()).formParam("GroupDescription", "launch")
+                .post("/").then().statusCode(200).extract().path("CreateSecurityGroupResponse.groupId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteSecurityGroup").formParam("Version", "2016-11-15")
+                .formParam("GroupId", group).post("/").then().statusCode(200));
+
+        User user = user("res-run-instances");
+        user.policy(allowOn("ec2:RunInstances", "*") + ","
+                + denyOn("ec2:RunInstances", "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":security-group/" + group));
+        refused(runInstancesDryRun(user).formParam("SecurityGroupId.1", group).post("/").then(), "ec2:RunInstances");
+        refused(runInstancesDryRun(user).formParam("NetworkInterface.1.DeviceIndex", "0")
+                .formParam("NetworkInterface.1.SecurityGroupId.1", group).post("/").then(), "ec2:RunInstances");
+        runInstancesDryRun(user).formParam("Placement.GroupId", group).post("/").then().statusCode(412)
+                .body(containsString("DryRunOperation"));
+    }
+
+    /** A dry run of a RunInstances launching one instance, as {@code user}. */
+    private static RequestSpecification runInstancesDryRun(User user) {
+        return user.query("ec2", "RunInstances").formParam("Version", "2016-11-15")
+                .formParam("ImageId", "ami-0abcdef1234567890").formParam("InstanceType", "t3.micro")
+                .formParam("MinCount", "1").formParam("MaxCount", "1").formParam("DryRun", "true");
+    }
+
     private static ValidatableResponse sendSshPublicKey(User user, String operation, String instanceId) {
         return user.json("ec2-instance-connect", "AWSEC2InstanceConnectService." + operation, "1.1")
                 .body("{\"InstanceId\":\"" + instanceId + "\",\"InstanceOSUser\":\"ec2-user\",\"SSHPublicKey\":"

@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.OidcIssuerKeyLookup;
 import io.floci.aws.core.common.RegionResolver;
@@ -40,6 +41,7 @@ import java.util.regex.Pattern;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -109,6 +111,13 @@ class StsQueryHandlerTest {
     private static StsQueryHandler newHandler(IamService iamService, RegionResolver regionResolver,
                                               Clock clock, DelegationRequestService delegation,
                                               WebIdentityTokenIssuer tokenIssuer) {
+        return newHandler(iamService, regionResolver, clock, delegation, tokenIssuer,
+                mock(WebIdentityTokenVerifier.class));
+    }
+
+    private static StsQueryHandler newHandler(IamService iamService, RegionResolver regionResolver,
+                                              Clock clock, DelegationRequestService delegation,
+                                              WebIdentityTokenIssuer tokenIssuer, WebIdentityTokenVerifier verifier) {
         EmulatorConfig config = mock(EmulatorConfig.class);
         EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
         EmulatorConfig.IamServiceConfig iam = mock(EmulatorConfig.IamServiceConfig.class);
@@ -123,7 +132,7 @@ class StsQueryHandlerTest {
                 config,
                 mock(AssumeRolePolicyEvaluator.class),
                 mock(WebIdentityTrustPolicyEvaluator.class),
-                mock(WebIdentityTokenVerifier.class),
+                verifier,
                 mock(OidcIssuerKeyLookup.class),
                 mock(JwtSignatureVerifier.class),
                 mock(SAMLProviderService.class),
@@ -1265,6 +1274,70 @@ class StsQueryHandlerTest {
         verify(iamService).registerSession(anyString(), anyString(), anyString(), eq(role.getArn()),
                 sessionExpiration.capture(), isNull(), eq("000000000000"), eq("sx"), anyString());
         assertEquals(expiration, sessionExpiration.getValue());
+    }
+
+    /**
+     * A token Floci accepts without verifying it, with IAM enforcement off, still names, limits and authorizes its
+     * session through the claims the AWS STS API reference gives: "When the token carries that claim, its value names
+     * the session", "AWS STS uses the lower of the claim and the duration the request asks for", and "the claim's list
+     * of role ARNs must include the value of this parameter", here as the IAM User Guide's semicolon-delimited string.
+     */
+    @Test
+    void anUnverifiedTokensClaimsNameLimitAndAuthorizeItsSession() throws Exception {
+        IamRole role = new IamRole();
+        role.setRoleName("TestRole");
+        role.setArn("arn:aws:iam::000000000000:role/TestRole");
+        IamService iamService = mock(IamService.class);
+        when(iamService.findRole(anyString(), anyString())).thenReturn(Optional.of(role));
+        Instant now = Instant.parse("2026-01-01T00:00:00Z");
+        WebIdentityTokenVerifier verifier = mock(WebIdentityTokenVerifier.class);
+        when(verifier.peekClaims("named")).thenReturn(Optional.of(JacksonConfig.jsonMapper().readTree(
+                "{\"https://aws.amazon.com/role_session_name\":\"claimed\","
+                        + "\"https://aws.amazon.com/session_duration\":\"1800\","
+                        + "\"https://aws.amazon.com/roles\":\"arn:aws:iam::000000000000:role/Other;"
+                        + role.getArn() + "\"}")));
+        when(verifier.peekClaims("too-long")).thenReturn(Optional.of(JacksonConfig.jsonMapper().readTree(
+                "{\"https://aws.amazon.com/session_duration\":43201}")));
+        when(verifier.peekClaims("null-duration")).thenReturn(Optional.of(JacksonConfig.jsonMapper().readTree(
+                "{\"https://aws.amazon.com/session_duration\":null}")));
+        when(verifier.peekClaims("other-role")).thenReturn(Optional.of(JacksonConfig.jsonMapper().readTree(
+                "{\"https://aws.amazon.com/roles\":[\"arn:aws:iam::000000000000:role/Other\"]}")));
+        StsQueryHandler handler = newHandler(iamService, new RegionResolver(REGION, "000000000000"),
+                Clock.fixed(now, ZoneOffset.UTC), mock(DelegationRequestService.class),
+                mock(WebIdentityTokenIssuer.class), verifier);
+
+        MultivaluedMap<String, String> params = new MultivaluedHashMap<>();
+        params.putSingle("RoleArn", role.getArn());
+        params.putSingle("WebIdentityToken", "named");
+        Response response = handler.handle("AssumeRoleWithWebIdentity", params);
+
+        assertEquals(200, response.getStatus(), (String) response.getEntity());
+        assertEquals("arn:aws:sts::000000000000:assumed-role/TestRole/claimed",
+                extract(ARN, (String) response.getEntity()));
+        assertEquals("2026-01-01T00:30:00Z", extract(EXPIRATION, (String) response.getEntity()));
+
+        params.putSingle("RoleSessionName", "Claimed");
+        AwsException disagreeing = assertThrows(AwsException.class,
+                () -> handler.handle("AssumeRoleWithWebIdentity", params));
+        assertEquals("ValidationError", disagreeing.getErrorCode());
+        assertEquals(400, disagreeing.getHttpStatus());
+
+        params.putSingle("RoleSessionName", "named");
+        for (String token : List.of("too-long", "null-duration", "other-role")) {
+            params.putSingle("WebIdentityToken", token);
+            AwsException refused = assertThrows(AwsException.class,
+                    () -> handler.handle("AssumeRoleWithWebIdentity", params));
+            assertEquals("InvalidIdentityToken", refused.getErrorCode(), token);
+            assertEquals(400, refused.getHttpStatus());
+        }
+
+        params.remove("RoleSessionName");
+        params.putSingle("WebIdentityToken", "opaque-token");
+        AwsException nameless = assertThrows(AwsException.class,
+                () -> handler.handle("AssumeRoleWithWebIdentity", params));
+        assertEquals("ValidationError", nameless.getErrorCode());
+        verify(iamService).registerSession(anyString(), anyString(), anyString(), anyString(), any(), any(),
+                anyString(), eq("claimed"), anyString());
     }
 
     @ParameterizedTest

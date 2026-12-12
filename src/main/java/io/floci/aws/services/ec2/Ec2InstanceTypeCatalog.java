@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import io.floci.aws.core.common.InstanceTypeFamilies;
 import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -39,6 +40,7 @@ public class Ec2InstanceTypeCatalog {
 
     private volatile Loaded loaded;
     private volatile Map<String, Integer> defaultVcpus;
+    private volatile Map<String, Integer> gpuCounts;
 
     public Ec2InstanceTypeCatalog() {
         // Load lazily so tests and mock-mode paths that do not need instance type
@@ -87,23 +89,50 @@ public class Ec2InstanceTypeCatalog {
     }
 
     /**
+     * How many GPUs the type has on AWS, or empty when {@code ec2/instance-type-gpus.yaml} does
+     * not list it. Empty is not "no GPU": see {@link #isAcceleratorFamily(String)}.
+     */
+    public Optional<Integer> gpuCount(String instanceType) {
+        Map<String, Integer> values = gpuCounts;
+        if (values == null) {
+            synchronized (this) {
+                values = gpuCounts;
+                if (values == null) {
+                    GpuCatalog catalog = readResource("ec2/instance-type-gpus.yaml", GpuCatalog.class);
+                    if (catalog.gpuCounts == null || catalog.gpuCounts.isEmpty()
+                            || catalog.gpuCounts.entrySet().stream().anyMatch(entry ->
+                            entry.getKey() == null || entry.getKey().isBlank()
+                                    || entry.getValue() == null || entry.getValue() <= 0)) {
+                        throw new IllegalStateException("EC2 GPU catalog must contain positive GPU counts");
+                    }
+                    values = Map.copyOf(catalog.gpuCounts);
+                    gpuCounts = values;
+                }
+            }
+        }
+        return instanceType == null ? Optional.empty() : Optional.ofNullable(values.get(instanceType));
+    }
+
+    /**
+     * Whether the type belongs to one of the accelerated {@link InstanceTypeFamilies}, whether or not
+     * {@link #gpuCount(String)} lists this size. Case sensitive, like {@link #find(String)}.
+     * Floci has no device to attach for Inferentia or Trainium, so those are never listed and are
+     * always refused while the feature is on.
+     */
+    public static boolean isAcceleratorFamily(String instanceType) {
+        return instanceType != null && InstanceTypeFamilies.isAccelerated(InstanceTypeFamilies.of(instanceType));
+    }
+
+    /**
      * The credit option a launch of this instance type gets when it names no CreditSpecification,
      * or empty when the type has no burstable credit model.
      */
     public static Optional<String> defaultCpuCredits(String instanceType) {
-        return Optional.ofNullable(DEFAULT_CPU_CREDITS_BY_FAMILY.get(familyOf(instanceType)));
+        return Optional.ofNullable(DEFAULT_CPU_CREDITS_BY_FAMILY.get(InstanceTypeFamilies.of(instanceType)));
     }
 
     public static boolean isBurstablePerformanceType(String instanceType) {
-        return DEFAULT_CPU_CREDITS_BY_FAMILY.containsKey(familyOf(instanceType));
-    }
-
-    private static String familyOf(String instanceType) {
-        if (instanceType == null) {
-            return "";
-        }
-        int separator = instanceType.indexOf('.');
-        return separator < 0 ? instanceType : instanceType.substring(0, separator);
+        return DEFAULT_CPU_CREDITS_BY_FAMILY.containsKey(InstanceTypeFamilies.of(instanceType));
     }
 
     private Loaded loaded() {
@@ -212,6 +241,12 @@ public class Ec2InstanceTypeCatalog {
     @RegisterForReflection
     public static final class VcpuCatalog {
         public Map<String, Integer> defaultVcpus = Map.of();
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    @RegisterForReflection
+    public static final class GpuCatalog {
+        public Map<String, Integer> gpuCounts = Map.of();
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

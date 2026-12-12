@@ -89,6 +89,8 @@ class S3TablesTest {
                 .name(tableName)
                 .format(OpenTableFormat.ICEBERG)
                 .metadata(TableMetadata.builder().iceberg(IcebergMetadata.builder()
+                        .schema(IcebergSchema.builder().fields(
+                                SchemaField.builder().name("id").type("long").required(true).build()).build())
                         .properties(Map.of("format-version", "2")).build()).build())
                 .encryptionConfiguration(EncryptionConfiguration.builder().sseAlgorithm(SSEAlgorithm.AES256).build())
                 .storageClassConfiguration(StorageClassConfiguration.builder().storageClass(StorageClass.STANDARD).build())

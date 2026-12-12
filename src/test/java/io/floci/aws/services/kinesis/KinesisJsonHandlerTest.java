@@ -672,6 +672,34 @@ class KinesisJsonHandlerTest {
         assertEquals("test-stream", desc.get("StreamName").asString());
     }
 
+    /** The model patterns StreamARN {@code arn:aws.*:kinesis:.*:\\d{12}:stream/\\S+}: none of these names a stream. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "test-stream",
+            "junk:stream/test-stream",
+            "arn:aws:kinesis:us-east-1:stream/test-stream",
+            "arn:aws:dynamodb:us-east-1:123456789012:stream/test-stream",
+            "arn:aws:kinesis:us-east-1:123456789012:stream/"})
+    void aStreamArnThatIsNotAKinesisStreamArnNamesNoStream(String streamArn) {
+        createStream("test-stream");
+
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("StreamARN", streamArn);
+        AwsException error = assertThrows(AwsException.class,
+                () -> handler.handle("DescribeStream", req, REGION));
+        assertEquals("InvalidArgumentException", error.getErrorCode());
+    }
+
+    @Test
+    void aConsumerArnNamesItsStream() {
+        createStream("test-stream");
+
+        ObjectNode req = MAPPER.createObjectNode();
+        req.put("StreamARN", STREAM_ARN + "/consumer/reader:1700000000");
+        Response resp = handler.handle("DescribeStreamSummary", req, REGION);
+        assertThat(resp.getStatus(), is(200));
+    }
+
     @Test
     void explicitEmptyStreamNameDoesNotFallBackToArn() {
         createStream("test-stream");

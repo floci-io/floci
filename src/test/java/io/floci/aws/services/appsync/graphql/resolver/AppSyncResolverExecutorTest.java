@@ -841,6 +841,38 @@ class AppSyncResolverExecutorTest {
     }
 
     @Test
+    void vtlHttpResponseTemplateCanReturnBodyAsTextOrDecodeItsJson() {
+        when(appSync.getDataSource(API_ID, "accountHttp"))
+                .thenReturn(dataSource("accountHttp", DataSourceType.HTTP));
+        String body = "{ \"status\": \"UP\", \"count\": 2 }";
+        httpInvoker.answer = Map.of("statusCode", 200, "headers", Map.of(), "body", body);
+        Resolver resolver = resolver(ResolverKind.UNIT, null);
+        resolver.setDataSourceName("accountHttp");
+        resolver.setRequestMappingTemplate("""
+                {"version":"2018-05-29","method":"GET","resourcePath":"/health"}
+                """);
+        Map<String, Object> decoded = Map.of("status", "UP", "count", 2);
+
+        resolver.setResponseMappingTemplate("$ctx.result.body");
+        ResolverOutcome bare = executor.execute(resolver, invocation(Map.of()));
+        assertTrue(bare.errors().isEmpty(), () -> bare.errors().toString());
+        assertEquals(decoded, bare.data());
+
+        resolver.setResponseMappingTemplate("$util.toJson($ctx.result.body)");
+        ResolverOutcome text = executor.execute(resolver, invocation(Map.of()));
+        assertTrue(text.errors().isEmpty(), () -> text.errors().toString());
+        assertEquals(body, text.data());
+
+        resolver.setResponseMappingTemplate("""
+                #set($body = $util.parseJson($ctx.result.body))
+                $util.toJson($body.status)
+                """);
+        ResolverOutcome parsed = executor.execute(resolver, invocation(Map.of()));
+        assertTrue(parsed.errors().isEmpty(), () -> parsed.errors().toString());
+        assertEquals("UP", parsed.data());
+    }
+
+    @Test
     void vtlDataSourceErrorIsAvailableToTheResponseTemplate() {
         when(appSync.getDataSource(API_ID, "accountFunction"))
                 .thenReturn(dataSource("accountFunction", DataSourceType.AWS_LAMBDA));

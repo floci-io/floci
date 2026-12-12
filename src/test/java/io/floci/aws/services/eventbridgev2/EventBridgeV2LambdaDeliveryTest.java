@@ -79,7 +79,7 @@ class EventBridgeV2LambdaDeliveryTest {
         EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         Clock clock = Clock.fixed(Instant.parse("2026-11-29T12:00:00Z"), ZoneOffset.UTC);
         delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class), lambdaService, config, clock,
-                new JsonataEvaluator(MAPPER), role, (duration, scope) -> false);
+                new JsonataEvaluator(MAPPER), role, (duration, scope) -> false, () -> service);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
         when(lambdaService.invoke(any(), any(), any(), any(), any(), any(), any()))
@@ -129,7 +129,7 @@ class EventBridgeV2LambdaDeliveryTest {
             "arn:aws:sqs:us-east-1:123456789012:q|Target resource account (123456789012) must match the subscriber "
                     + "account (000000000000)",
             "arn:aws:kinesis:us-east-1:000000000000:stream/s|Floci delivers EventBridge V2 events only to Amazon SQS "
-                    + "queues, Amazon SNS topics and AWS Lambda functions; "
+                    + "queues, Amazon SNS topics, AWS Lambda functions and EventBridge V2 event buses; "
                     + "arn:aws:kinesis:us-east-1:000000000000:stream/s is not one.",
             "arn:aws:sns:us-east-1:000000000000:a:b|InvokeConfiguration.TargetArn: TargetArn resource must be of the "
                     + "form {topicName}",

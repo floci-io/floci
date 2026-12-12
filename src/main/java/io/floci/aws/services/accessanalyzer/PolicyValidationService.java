@@ -6,6 +6,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
+import io.floci.aws.services.iam.StoredPolicyForm;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.JacksonException;
@@ -118,12 +119,12 @@ public class PolicyValidationService {
             source.add("", "DATA_TYPE_MISMATCH", "ERROR", "The policy document must be an object.");
             return;
         }
-        source.checkKeys(root, "", Set.of("Version", "Id", "Statement"));
+        source.checkKeys(root, "", StoredPolicyForm.DOCUMENT_ELEMENTS);
         if (!root.has("Version")) {
             source.add("", "MISSING_VERSION", "WARNING", "Include a policy language Version for clarity.");
         } else if (!root.path("Version").isString()) {
             source.dataType("/Version", "a string");
-        } else if (!Set.of("2012-10-17", "2008-10-17").contains(JsonNodes.asText(root.path("Version")))) {
+        } else if (!StoredPolicyForm.VERSIONS.contains(JsonNodes.asText(root.path("Version")))) {
             source.add("/Version", "INVALID_VERSION", "ERROR", "Use a supported policy language version.");
         }
         if (root.has("Id") && !root.path("Id").isString()) {
@@ -152,8 +153,7 @@ public class PolicyValidationService {
             source.dataType(path, "a statement object");
             return;
         }
-        source.checkKeys(statement, path, Set.of("Sid", "Effect", "Principal", "NotPrincipal",
-                "Action", "NotAction", "Resource", "NotResource", "Condition"));
+        source.checkKeys(statement, path, StoredPolicyForm.STATEMENT_ELEMENTS);
         if (!statement.hasNonNull("Effect")) {
             source.add(path, "MISSING_EFFECT", "ERROR", "Specify the statement's Allow or Deny effect.");
         } else if (!statement.path("Effect").isString()) {
@@ -388,7 +388,7 @@ public class PolicyValidationService {
             return node;
         }
 
-        private void checkKeys(JsonNode node, String path, Set<String> allowed) {
+        private void checkKeys(JsonNode node, String path, List<String> allowed) {
             node.propertyNames().iterator().forEachRemaining(key -> {
                 if (!allowed.contains(key)) {
                     addKey(child(path, key), "INVALID_POLICY_ELEMENT", "ERROR", "Remove the unsupported policy element " + key + ".");

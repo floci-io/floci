@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AvailabilityZoneIds;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Gzip;
@@ -532,7 +533,8 @@ public class FlowLogService {
                 if (!match) {
                     continue;
                 }
-                String az = inst.getPlacement() != null ? inst.getPlacement().getAvailabilityZone() : region + "a";
+                String az = inst.getPlacement() != null ? inst.getPlacement().getAvailabilityZone()
+                        : AvailabilityZones.first(region);
                 List<InstanceNetworkInterface> nis = inst.getNetworkInterfaces();
                 if (nis != null && !nis.isEmpty()) {
                     for (InstanceNetworkInterface ni : nis) {
