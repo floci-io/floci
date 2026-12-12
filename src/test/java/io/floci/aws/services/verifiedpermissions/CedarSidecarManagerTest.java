@@ -141,7 +141,7 @@ class CedarSidecarManagerTest {
     }
 
     @Test
-    void stopManagedContainersKeepsTheContainerWhenDockerCouldNotRemoveIt() throws Exception {
+    void stopManagedContainersKeepsTheIdAndDropsTheUrlWhenDockerCouldNotRemoveIt() throws Exception {
         CedarSidecarManager manager = manager();
         setField(manager, "resolvedUrl", "http://127.0.0.1:1");
         setField(manager, "containerId", "stuck-cedar");
@@ -151,6 +151,7 @@ class CedarSidecarManagerTest {
         assertThrows(IllegalStateException.class, manager::stopManagedContainers);
 
         assertEquals("stuck-cedar", getField(manager, "containerId"));
+        assertNull(getField(manager, "resolvedUrl"), "no caller is sent to a container that may be stopped");
     }
 
     @Test

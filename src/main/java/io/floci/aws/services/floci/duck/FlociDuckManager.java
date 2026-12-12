@@ -164,7 +164,9 @@ public class FlociDuckManager implements ContainerTeardown {
 
     /**
      * Stops the managed container at process shutdown and on {@code /state/reset}, and forgets it, so the next use
-     * starts a fresh one. A pre-configured URL is not this process's to stop and is kept.
+     * starts a fresh one. Its URL is dropped even when Docker could not confirm the removal, so no caller is sent
+     * to a container that may be stopped; the id is kept for the next teardown to retry. A pre-configured URL is
+     * not this process's to stop and is kept.
      */
     @Override
     public synchronized void stopManagedContainers() {
@@ -172,8 +174,8 @@ public class FlociDuckManager implements ContainerTeardown {
             return;
         }
         LOG.info("Stopping floci-duck container");
+        resolvedUrl = null;
         lifecycleManager.stopAndRemoveStrict(containerId, null);
         containerId = null;
-        resolvedUrl = null;
     }
 }

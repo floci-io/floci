@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -55,6 +56,21 @@ class FlociDuckManagerTest {
         verify(lifecycle, times(1)).stopAndRemoveStrict("running-duck", null);
         assertNull(getField(manager, "resolvedUrl"));
         assertNull(getField(manager, "containerId"));
+    }
+
+    @Test
+    void stopManagedContainersKeepsTheIdAndDropsTheUrlWhenDockerCouldNotRemoveIt() throws Exception {
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        FlociDuckManager manager = new FlociDuckManager(mock(ContainerBuilder.class), lifecycle,
+                mock(ContainerDetector.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
+        setField(manager, "resolvedUrl", "http://127.0.0.1:1");
+        setField(manager, "containerId", "stuck-duck");
+        doThrow(new IllegalStateException("still running")).when(lifecycle).stopAndRemoveStrict("stuck-duck", null);
+
+        assertThrows(IllegalStateException.class, manager::stopManagedContainers);
+
+        assertEquals("stuck-duck", getField(manager, "containerId"));
+        assertNull(getField(manager, "resolvedUrl"), "ensureReady returns a cached URL without probing it");
     }
 
     @Test

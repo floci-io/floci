@@ -140,7 +140,7 @@ class GraphqlSidecarManagerTest {
     }
 
     @Test
-    void stopManagedContainersKeepsTheContainerWhenDockerCouldNotRemoveIt() throws Exception {
+    void stopManagedContainersKeepsTheIdAndDropsTheUrlWhenDockerCouldNotRemoveIt() throws Exception {
         GraphqlSidecarManager manager = manager();
         setField(manager, "resolvedUrl", "http://127.0.0.1:1");
         setField(manager, "containerId", "stuck-graphql");
@@ -150,6 +150,7 @@ class GraphqlSidecarManagerTest {
         assertThrows(IllegalStateException.class, manager::stopManagedContainers);
 
         assertEquals("stuck-graphql", getField(manager, "containerId"));
+        assertNull(getField(manager, "resolvedUrl"), "no caller is sent to a container that may be stopped");
     }
 
     @Test
