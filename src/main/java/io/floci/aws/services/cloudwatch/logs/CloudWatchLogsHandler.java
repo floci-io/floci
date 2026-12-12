@@ -165,28 +165,31 @@ public class CloudWatchLogsHandler {
     }
 
     static int describeLimit(JsonNode request, int defaultLimit) {
-        if (!request.hasNonNull("limit")) {
+        Integer limit = explicitIntegerLimit(request);
+        if (limit == null) {
             return defaultLimit;
         }
-        JsonNode value = request.get("limit");
-        if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
-            throw new AwsException("InvalidParameterException", "limit must be an integer.", 400);
-        }
-        int limit = JsonNodes.intValue(value);
         CloudWatchLogsService.validateDescribeLimit(limit);
         return limit;
     }
 
-    /** Both event retrieval operations use the model's EventsLimit shape (1-10000). */
-    private static int eventLimit(JsonNode request) {
+    private static Integer explicitIntegerLimit(JsonNode request) {
         if (!request.hasNonNull("limit")) {
-            return 0;
+            return null;
         }
         JsonNode value = request.get("limit");
         if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
             throw new AwsException("InvalidParameterException", "limit must be an integer.", 400);
         }
-        int limit = JsonNodes.intValue(value);
+        return JsonNodes.intValue(value);
+    }
+
+    /** Both event retrieval operations use the model's EventsLimit shape (1-10000). */
+    private static int eventLimit(JsonNode request) {
+        Integer limit = explicitIntegerLimit(request);
+        if (limit == null) {
+            return 0;
+        }
         String violation = SmithyValidationErrors.outOfRange("limit", limit, 1, 10_000);
         if (violation != null) {
             throw SmithyValidationErrors.exception("InvalidParameterException", violation);
