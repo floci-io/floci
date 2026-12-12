@@ -341,8 +341,8 @@ public class CloudFormationService implements ResourceProvider {
         });
     }
 
-    private static void refuseStackPolicyIn(Stack stack) {
-        String status = stack.getStatus();
+    private void refuseStackPolicyIn(Stack stack) {
+        String status = reportedStackStatus(stack);
         if (refusesUpdate(status) || "DELETE_COMPLETE".equals(status)) {
             throw new AwsException("ValidationError",
                     "SetStackPolicy cannot be called when stack is in the " + status + " state", 400);
@@ -514,7 +514,7 @@ public class CloudFormationService implements ResourceProvider {
 
     String stackStatus(String stackName, String region, String accountId) {
         Stack stack = resolveStack(stackName, region, accountId);
-        return stack != null ? stack.getStatus() : null;
+        return stack != null ? reportedStackStatus(stack) : null;
     }
 
     private static boolean isBeingDeleted(String status) {
@@ -717,11 +717,13 @@ public class CloudFormationService implements ResourceProvider {
         // or cannot be updated, a create over a name in use) gets that refusal instead: there is no
         // deployed value for its UsePreviousValue to keep.
         Stack named = isCreateType ? stacks.get(stackKey(accountId, stackName, region)) : live;
+        String namedStatus = named == null ? null : reportedStackStatus(named);
         boolean refusedForItsStack = isCreateType
-                ? named != null && !(explicitChangeSet && "REVIEW_IN_PROGRESS".equals(named.getStatus()))
-                : named == null || "DELETE_COMPLETE".equals(named.getStatus()) || refusesUpdate(named.getStatus());
+                ? named != null && !(explicitChangeSet && "REVIEW_IN_PROGRESS".equals(namedStatus))
+                : named == null || "DELETE_COMPLETE".equals(namedStatus) || refusesUpdate(namedStatus);
+        List<String> missingParameters = missingParameterNames(submitted, parameters);
         if (!refusedForItsStack) {
-            requireParameterValues(resolvedTemplate, parameters);
+            requireNoMissingParameters(missingParameters);
         }
 
         // The preflight evaluates AWS::StackName and AWS::StackId as the execution will: an update
@@ -806,17 +808,8 @@ public class CloudFormationService implements ResourceProvider {
                         region, accountId);
                 target.setEnableTerminationProtection(enableTerminationProtection);
                 if (tags != null) target.getTags().putAll(tags);
-                // A CREATE change set puts a brand-new stack into REVIEW_IN_PROGRESS. Record the
-                // matching stack-level event (as AWS and LocalStack do) so DescribeStackEvents is
-                // non-empty straight after change-set creation — tooling such as the AWS SAM CLI
-                // reads StackEvents[0] there and otherwise fails with an IndexError. CreateStack builds the
-                // same placeholder for the moment before it executes, but AWS records no such event for it.
-                if (isCreateType && explicitChangeSet) {
-                    addEvent(target, target.getStackName(), target.getStackId(),
-                            STACK_TYPE, "REVIEW_IN_PROGRESS", "User Initiated");
-                }
             } else {
-                String status = existing.getStatus();
+                String status = reportedStackStatus(existing);
                 boolean reusableReviewPlaceholder =
                         explicitChangeSet && "REVIEW_IN_PROGRESS".equals(status);
                 if (isCreateType && !reusableReviewPlaceholder) {
@@ -841,6 +834,14 @@ public class CloudFormationService implements ResourceProvider {
                 target = existing;
                 unchanged[0] = unchangedWhenChecked && existing == live
                         && checked.equals(DeployedState.of(existing));
+            }
+
+            // The stack can become eligible while preflight runs, for example if a deferred delete fails.
+            requireNoMissingParameters(missingParameters);
+            if (existing == null && explicitChangeSet) {
+                // SAM reads the placeholder event as soon as CreateChangeSet returns.
+                addEvent(target, target.getStackName(), target.getStackId(),
+                        STACK_TYPE, "REVIEW_IN_PROGRESS", "User Initiated");
             }
 
             ChangeSet cs = new ChangeSet();
@@ -2148,7 +2149,7 @@ public class CloudFormationService implements ResourceProvider {
 
     private record ChangeSetState(String status, String executionStatus) {}
 
-    private record StackMutationSnapshot(String status, Instant lastUpdatedTime,
+    private record StackMutationSnapshot(String status, String statusReason, Instant lastUpdatedTime,
                                          List<StackEvent> events,
                                          Map<String, ChangeSet> changeSets,
                                          Map<ChangeSet, ChangeSetState> changeSetStates,
@@ -2311,6 +2312,7 @@ public class CloudFormationService implements ResourceProvider {
     /** Moves the stack to DELETE_IN_PROGRESS; the delete sends that status as it begins. */
     private void startDelete(Stack stack, List<String> retain) {
         stack.setRetainResources(retain);
+        stack.setStatusReason(null);
         stack.setStatus("DELETE_IN_PROGRESS");
         recordEvent(stack, stack.getStackName(), stack.getStackId(),
                 STACK_TYPE, "DELETE_IN_PROGRESS", null);
@@ -2578,7 +2580,7 @@ public class CloudFormationService implements ResourceProvider {
         for (ChangeSet changeSet : stack.changeSetsSnapshot().values()) {
             states.put(changeSet, new ChangeSetState(changeSet.getStatus(), changeSet.getExecutionStatus()));
         }
-        return new StackMutationSnapshot(stack.getStatus(), stack.getLastUpdatedTime(),
+        return new StackMutationSnapshot(stack.getStatus(), stack.getStatusReason(), stack.getLastUpdatedTime(),
                 stack.eventsSnapshot(), stack.changeSetsSnapshot(), states, stack.getStackPolicyBody(),
                 stack.getOriginalTemplateBody());
     }
@@ -2587,6 +2589,7 @@ public class CloudFormationService implements ResourceProvider {
         if (snapshot == null) {
             return;
         }
+        stack.setStatusReason(snapshot.statusReason());
         stack.setStatus(snapshot.status());
         stack.setLastUpdatedTime(snapshot.lastUpdatedTime());
         stack.setStackPolicyBody(snapshot.stackPolicyBody());
@@ -5441,9 +5444,13 @@ public class CloudFormationService implements ResourceProvider {
             // No Parameters section to check; executing the change set reports the parse error.
             return;
         }
+        requireNoMissingParameters(missingParameterNames(template, params));
+    }
+
+    private List<String> missingParameterNames(JsonNode template, Map<String, String> params) {
         JsonNode declared = template.path("Parameters");
         if (AwsIncludeProcessor.AWS_INCLUDE.equals(JsonNodes.asText(declared.path("Fn::Transform").path("Name"), ""))) {
-            return;
+            return List.of();
         }
         Map<String, String> given = resolveDefaultParameters(template, params);
         List<String> missing = new ArrayList<>();
@@ -5454,6 +5461,10 @@ public class CloudFormationService implements ResourceProvider {
                 missing.add(name);
             }
         });
+        return missing;
+    }
+
+    private static void requireNoMissingParameters(List<String> missing) {
         if (!missing.isEmpty()) {
             throw new AwsException("ValidationError",
                     "Parameters: [" + String.join(", ", missing) + "] must have values", 400);

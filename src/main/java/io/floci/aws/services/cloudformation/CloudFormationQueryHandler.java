@@ -780,10 +780,12 @@ public class CloudFormationQueryHandler {
     // ── Helpers ───────────────────────────────────────────────────────────────
 
     private String stackToXml(Stack s) {
+        String status = cfnService.reportedStackStatus(s);
+        String reason = "DELETE_IN_PROGRESS".equals(status) ? null : s.getStatusReason();
         XmlBuilder xml = new XmlBuilder().start("member")
                 .elem("StackId", s.getStackId())
                 .elem("StackName", s.getStackName())
-                .elem("StackStatus", cfnService.reportedStackStatus(s))
+                .elem("StackStatus", status)
                 .elem("EnableTerminationProtection", String.valueOf(s.isEnableTerminationProtection()))
                 .elem("CreationTime", ISO.format(s.getCreationTime()));
         if (s.getLastUpdatedTime() != null) {
@@ -792,8 +794,8 @@ public class CloudFormationQueryHandler {
         if (s.getDeletionTime() != null) {
             xml.elem("DeletionTime", ISO.format(s.getDeletionTime()));
         }
-        if (s.getStatusReason() != null) {
-            xml.elem("StackStatusReason", s.getStatusReason());
+        if (reason != null) {
+            xml.elem("StackStatusReason", reason);
         }
         xml.start("Capabilities");
         for (String cap : s.getCapabilities()) {
