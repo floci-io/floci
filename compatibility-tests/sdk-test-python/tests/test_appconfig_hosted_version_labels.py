@@ -88,3 +88,79 @@ def test_list_filters_labels_before_pagination(hosted_profile):
     for changed in ({}, {"VersionLabel": "build:*"}):
         with pytest.raises(client.exceptions.BadRequestException):
             client.list_hosted_configuration_versions(**profile, **changed, NextToken=token)
+
+
+@pytest.mark.parametrize("selector", ["+1", "2"])
+def test_deploy_labeled_version(hosted_profile, aws_config, client_config, selector):
+    client, profile = hosted_profile
+    create_version(client, profile)
+    label = "+1"
+    version = client.create_hosted_configuration_version(
+        **profile, Content=b"second", ContentType="text/plain", VersionLabel=label,
+    )
+    with version["Content"] as content:
+        assert content.read() == b"second"
+    app = profile["ApplicationId"]
+    environment = client.create_environment(ApplicationId=app, Name="local")["Id"]
+    scope = {"ApplicationId": app, "EnvironmentId": environment}
+    try:
+        request = {**profile, "EnvironmentId": environment, "DeploymentStrategyId": "AppConfig.AllAtOnce"}
+        started = client.start_deployment(**request, ConfigurationVersion=selector)
+        deployment = client.get_deployment(**scope, DeploymentNumber=started["DeploymentNumber"])
+        summaries = client.list_deployments(**scope)["Items"]
+        assert len(summaries) == 1
+        for item in (started, deployment, summaries[0]):
+            assert item["ConfigurationVersion"] == "2"
+            assert item["VersionLabel"] == label
+
+        with closing(boto3.client("appconfigdata", config=client_config, **aws_config)) as data:
+            token = data.start_configuration_session(
+                ApplicationIdentifier=app, EnvironmentIdentifier=environment,
+                ConfigurationProfileIdentifier=profile["ConfigurationProfileId"],
+            )["InitialConfigurationToken"]
+            latest = data.get_latest_configuration(ConfigurationToken=token)
+            with latest["Configuration"] as content:
+                assert content.read() == b"second"
+                assert latest["VersionLabel"] == label
+
+        legacy = client.get_configuration(
+            Application=app, Environment=environment, Configuration=profile["ConfigurationProfileId"], ClientId="reader",
+        )
+        with legacy["Content"] as content:
+            assert content.read() == b"second"
+            assert legacy["ConfigurationVersion"] == "2"
+
+        with pytest.raises(client.exceptions.ResourceNotFoundException):
+            client.start_deployment(**request, ConfigurationVersion="missing-label")
+        assert len(client.list_deployments(**scope)["Items"]) == 1
+    finally:
+        client.delete_environment(**scope)
+
+
+def test_deleted_deployed_version_cannot_be_replaced(hosted_profile, aws_config, client_config):
+    client, profile = hosted_profile
+    original = create_version(client, profile, VersionLabel="original")
+    app = profile["ApplicationId"]
+    env = client.create_environment(ApplicationId=app, Name="local")["Id"]
+    scope = {"ApplicationId": app, "EnvironmentId": env}
+    try:
+        deployment = client.start_deployment(
+            **profile, EnvironmentId=env, DeploymentStrategyId="AppConfig.AllAtOnce", ConfigurationVersion="original",
+        )
+        client.delete_hosted_configuration_version(**profile, VersionNumber=original["VersionNumber"])
+        replacement = create_version(client, profile, VersionLabel="replacement")
+        assert replacement["VersionNumber"] > original["VersionNumber"]
+        assert client.get_deployment(**scope, DeploymentNumber=deployment["DeploymentNumber"])["VersionLabel"] == "original"
+        with pytest.raises(client.exceptions.ResourceNotFoundException):
+            client.get_configuration(Application=app, Environment=env, Configuration=profile["ConfigurationProfileId"],
+                                     ClientId="reader")
+        with closing(boto3.client("appconfigdata", config=client_config, **aws_config)) as data:
+            token = data.start_configuration_session(
+                ApplicationIdentifier=app, EnvironmentIdentifier=env, ConfigurationProfileIdentifier=profile["ConfigurationProfileId"],
+            )["InitialConfigurationToken"]
+            response = data.get_latest_configuration(ConfigurationToken=token)
+            with response["Configuration"] as content:
+                assert content.read() == b""
+                assert not response.get("VersionLabel")
+    finally:
+        client.delete_environment(**scope)

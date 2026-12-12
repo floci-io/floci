@@ -136,7 +136,7 @@ class AppConfigIntegrationTest {
                 .then()
                 .statusCode(200)
                 .header("Content-Type", startsWith("application/json"))
-                .header("Version-Label", equalTo("1"))
+                .header("Version-Label", nullValue())
                 .header("Next-Poll-Configuration-Token", notNullValue())
                 .header("Next-Poll-Configuration-Token", not(equalTo(configToken)))
                 .header("Next-Poll-Interval-In-Seconds", equalTo("15"))
@@ -187,6 +187,7 @@ class AppConfigIntegrationTest {
         given()
                 .header("Content-Type", "application/json")
                 .header("Description", "v2")
+                .header("VersionLabel", "release-two")
                 .body("{\"foo\": \"baz\"}".getBytes())
                 .when().post("/applications/" + appId + "/configurationprofiles/" + profileId + "/hostedconfigurationversions")
                 .then()
@@ -207,7 +208,7 @@ class AppConfigIntegrationTest {
                 .then()
                 .statusCode(200)
                 .header("Content-Type", startsWith("application/json"))
-                .header("Version-Label", equalTo("2"))
+                .header("Version-Label", equalTo("release-two"))
                 .header("Next-Poll-Configuration-Token", notNullValue())
                 .header("Next-Poll-Configuration-Token", not(equalTo(unchangedConfigToken)))
                 .body("foo", equalTo("baz"));
@@ -236,7 +237,7 @@ class AppConfigIntegrationTest {
                 .when().get("/configuration")
                 .then()
                 .statusCode(200)
-                .header("Version-Label", equalTo("2"))
+                .header("Version-Label", equalTo("release-two"))
                 .body("foo", equalTo("baz"))
                 .extract().header("Next-Poll-Configuration-Token");
 
@@ -245,7 +246,7 @@ class AppConfigIntegrationTest {
                 .when().get("/configuration")
                 .then()
                 .statusCode(200)
-                .header("Version-Label", equalTo("2"))
+                .header("Version-Label", equalTo("release-two"))
                 .body("foo", equalTo("baz"));
 
         given()
@@ -834,7 +835,7 @@ class AppConfigIntegrationTest {
                 .when().get("/configuration")
                 .then().statusCode(200)
                 .header("Content-Type", startsWith("application/json"))
-                .header("Version-Label", equalTo("1"))
+                .header("Version-Label", nullValue())
                 .header("Next-Poll-Configuration-Token", notNullValue())
                 .body("flags", nullValue())
                 .body("values", nullValue())
@@ -1029,7 +1030,7 @@ class AppConfigIntegrationTest {
                 .then().statusCode(200)
                 .header("Content-Type", startsWith("application/ion"))
                 .header("Content-Type", containsString("type=AWS.AppConfig.FeatureFlags"))
-                .header("Version-Label", equalTo("1"))
+                .header("Version-Label", nullValue())
                 .extract().asByteArray();
         assertEquals(IonTestSupport.parse("promo::[uk::[(eq $storeId \"uk\"), "
                         + "'''{\"_variant\":\"uk\",\"enabled\":true,\"storeId\":\"uk\"}'''],"
@@ -1246,7 +1247,7 @@ class AppConfigIntegrationTest {
                 .queryParam("configuration_token", token)
                 .when().get("/configuration")
                 .then().statusCode(200)
-                .header("Version-Label", equalTo("1"));
+                .header("Version-Label", nullValue());
     }
 
     /** Deploys a feature flag profile whose one flag has variants; returns the StartConfigurationSession body. */
