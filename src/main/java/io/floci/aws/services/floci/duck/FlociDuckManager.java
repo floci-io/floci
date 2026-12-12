@@ -1,6 +1,7 @@
 package io.floci.aws.services.floci.duck;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -8,9 +9,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.quarkus.runtime.ShutdownEvent;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
@@ -29,7 +28,7 @@ import java.util.Optional;
  * the user runs floci-duck as a separate service.
  */
 @ApplicationScoped
-public class FlociDuckManager {
+public class FlociDuckManager implements ContainerTeardown {
 
     private static final Logger LOG = Logger.getLogger(FlociDuckManager.class);
     private static final String CONTAINER_NAME = "duck";
@@ -163,11 +162,20 @@ public class FlociDuckManager {
         throw new RuntimeException("floci-duck did not become healthy within " + HEALTH_POLL_MAX_MS + " ms");
     }
 
-    void onStop(@Observes ShutdownEvent event) {
+    /**
+     * Stops the managed container at process shutdown and on {@code /state/reset}, and forgets it, so the next use
+     * starts a fresh one. Its URL is dropped even when Docker could not confirm the removal, so no caller is sent
+     * to a container that may be stopped; the id is kept for the next teardown to retry. A pre-configured URL is
+     * not this process's to stop and is kept.
+     */
+    @Override
+    public synchronized void stopManagedContainers() {
         if (containerId == null) {
             return;
         }
         LOG.info("Stopping floci-duck container");
-        lifecycleManager.stopAndRemove(containerId, null);
+        resolvedUrl = null;
+        lifecycleManager.stopAndRemoveStrict(containerId, null);
+        containerId = null;
     }
 }
