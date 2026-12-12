@@ -36,6 +36,7 @@ import regen_cloudfront_keyvaluestore_shapes
 import regen_config_shapes
 import regen_kinesis_shapes
 import regen_kinesisvideo_shapes
+import regen_kms_shapes
 import regen_lambda_microvm_shapes
 import regen_organizations_shapes
 import regen_payment_cryptography_data_shapes
@@ -194,6 +195,27 @@ def test_check_reports_changed_shapes(tmp_path, monkeypatch):
     assert _main(output) == 1
 
 
+def test_main_adds_the_generators_own_reading_of_the_model_and_checks_against_it(tmp_path, monkeypatch):
+    output = tmp_path / "shapes.json"
+    monkeypatch.setattr(r, "resolve_botocore_data", lambda explicit: (tmp_path, "botocore test"))
+    monkeypatch.setattr(r, "load_model", lambda data, model: DYNAMODB_MODEL)
+
+    def operation_count(model: dict, document: dict) -> None:
+        document["operationCount"] = len(model["operations"])
+
+    def run(*argv: str) -> int:
+        return r.main([*argv, "--output", str(output)], script=r.__file__, model=Path("svc/service-2.json"),
+                      output=output, description="test", extend=operation_count)
+
+    assert run() == 0
+    assert json.loads(output.read_text(encoding="utf-8"))["operationCount"] == 3
+    assert run("--check") == 0
+    # A file without the reading is stale.
+    output.write_text(r.render(r.build(DYNAMODB_MODEL, "botocore test", "tools/aws/regen_test_shapes.py")),
+                      encoding="utf-8")
+    assert run("--check") == 1
+
+
 def test_output_is_stable():
     first = r.render(r.build(DYNAMODB_MODEL, "botocore test", "tools/aws/regen_dynamodb_shapes.py"))
     second = r.render(r.build(DYNAMODB_MODEL, "botocore test", "tools/aws/regen_dynamodb_shapes.py"))
@@ -236,6 +258,8 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_eks_shapes, "eks/2017-11-01", "eks-request-shapes.json", {}),
     (regen_sqs_shapes, "sqs/2012-11-05", "sqs-request-shapes.json", {}),
     (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json", {}),
+    (regen_kms_shapes, "kms/2014-11-01", "kms-request-shapes.json",
+     {"required": True, "extend": regen_kms_shapes.key_identifiers}),
 ])
 def test_each_script_runs_the_shared_main_with_its_model_and_output(script, model, output, options, monkeypatch):
     calls = []

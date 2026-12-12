@@ -43,49 +43,30 @@ public class KmsJsonHandler {
         this.regionResolver = regionResolver;
     }
 
-    private static final Set<String> KEY_ID_OPERATIONS = Set.of(
-            "GetPublicKey", "DescribeKey", "ReplicateKey", "CreateGrant", "ListGrants", "RevokeGrant", "Encrypt", "GenerateDataKey",
-            "GenerateDataKeyWithoutPlaintext", "GenerateDataKeyPair", "GenerateDataKeyPairWithoutPlaintext", "Sign", "Verify", "GenerateMac", "VerifyMac", "ScheduleKeyDeletion",
-            "CancelKeyDeletion", "TagResource", "UntagResource", "ListResourceTags", "GetKeyPolicy", "PutKeyPolicy",
-            "ListKeyPolicies", "UpdateKeyDescription", "GetKeyRotationStatus", "EnableKeyRotation",
-            "DisableKeyRotation", "EnableKey", "DisableKey", "RotateKeyOnDemand", "ListKeyRotations", "GetParametersForImport",
-            "ImportKeyMaterial", "DeleteImportedKeyMaterial");
-
-    private static final Set<String> KEY_ONLY_OPERATIONS = Set.of(
-            "ReplicateKey", "CreateGrant", "ListGrants", "RevokeGrant", "ScheduleKeyDeletion", "CancelKeyDeletion", "TagResource",
-            "UntagResource", "ListResourceTags", "GetKeyPolicy", "PutKeyPolicy", "ListKeyPolicies",
-            "UpdateKeyDescription", "GetKeyRotationStatus", "EnableKeyRotation", "DisableKeyRotation", "EnableKey",
-            "DisableKey", "RotateKeyOnDemand", "ListKeyRotations", "GetParametersForImport", "ImportKeyMaterial",
-            "DeleteImportedKeyMaterial");
-
     /**
-     * The operations whose request takes {@code DryRun}. A dry run of one is checked as the call itself
-     * is, and is then answered with DryRunOperationException: the grant calls answer before they change
-     * anything, and the others in place of their result, recording no use of a key ({@link #used}).
+     * Answers {@code action}. A dry run is one of an operation whose request takes {@code DryRun}: it is checked as
+     * the call itself is, and is then answered with DryRunOperationException, the grant calls answering before they
+     * change anything, and the others in place of their result, recording no use of a key ({@link #used}). Before
+     * the operation runs, each key identifier member its request requires is checked, and a key member KMS refuses
+     * an alias in is refused one ({@link KmsRequestShapes}).
      */
-    private static final Set<String> DRY_RUN_OPERATIONS = Set.of(
-            "CreateGrant", "RetireGrant", "RevokeGrant", "Encrypt", "Decrypt", "ReEncrypt", "GenerateDataKey",
-            "GenerateDataKeyWithoutPlaintext", "GenerateDataKeyPair", "GenerateDataKeyPairWithoutPlaintext",
-            "Sign", "Verify", "GenerateMac", "VerifyMac");
-
     public Response handle(String action, JsonNode request, String region) {
-        boolean dryRun = DRY_RUN_OPERATIONS.contains(action) && dryRun(request);
-        if (KEY_ID_OPERATIONS.contains(action)) {
-            validateKeyIdMember(request, "KeyId");
-            String keyId = JsonNodes.asText(request.path("KeyId"));
-            if (KEY_ONLY_OPERATIONS.contains(action) && (keyId.startsWith("alias/") || keyId.contains(":alias/"))) {
+        boolean dryRun = KmsRequestShapes.takes(action, "DryRun") && dryRun(request);
+        for (String member : KmsRequestShapes.requiredKeyMembers(action)) {
+            validateKeyIdMember(request, member);
+        }
+        for (String member : KmsRequestShapes.aliasRefused(action)) {
+            String keyId = JsonNodes.asText(request.path(member), "");
+            if (keyId.startsWith("alias/") || keyId.contains(":alias/")) {
                 throw new AwsException("InvalidArnException", "Key Aliases are not supported for this operation.", 400);
             }
-        } else if ("ReEncrypt".equals(action)) {
-            validateKeyIdMember(request, "DestinationKeyId");
-        } else if ("CreateAlias".equals(action) || "UpdateAlias".equals(action)) {
-            validateKeyIdMember(request, "TargetKeyId");
         }
         return switch (action) {
             case "CreateKey" -> handleCreateKey(request, region);
             case "GenerateRandom" -> handleGenerateRandom(request, region);
             case "GetPublicKey" -> handleGetPublicKey(request, region);
             case "DescribeKey" -> handleDescribeKey(request, region);
+            case "GetKeyLastUsage" -> handleGetKeyLastUsage(request, region);
             case "ReplicateKey" -> handleReplicateKey(request, region);
             case "ListKeys" -> handleListKeys(request, region);
             case "CreateGrant" -> handleCreateGrant(request, region, dryRun);
@@ -752,6 +733,25 @@ public class KmsJsonHandler {
             throw new AwsException("ValidationException", field + " is required", 400);
         }
         return JsonNodes.asText(value);
+    }
+
+    /**
+     * The key's last use as botocore's GetKeyLastUsage response gives it: its {@code KeyLastUsage} an empty object
+     * where it was not used since tracking started, its dates in epoch seconds. Floci records no CloudTrail event or
+     * request ID of a use, so {@code KeyLastUsage} holds its {@code Operation} and {@code Timestamp} alone.
+     */
+    private Response handleGetKeyLastUsage(JsonNode request, String region) {
+        KmsService.KeyLastUsage usage = service.getKeyLastUsage(JsonNodes.asText(request.path("KeyId")), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("KeyId", usage.keyId());
+        ObjectNode lastUsage = response.putObject("KeyLastUsage");
+        if (usage.lastUse() != null) {
+            lastUsage.put("Operation", usage.lastUse().getOperation());
+            lastUsage.put("Timestamp", usage.lastUse().getDate() / 1000.0);
+        }
+        response.put("TrackingStartDate", usage.trackingStartDate());
+        response.put("KeyCreationDate", usage.creationDate());
+        return Response.ok(response).build();
     }
 
     private Response handleGetKeyRotationStatus(JsonNode request, String region) {

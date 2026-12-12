@@ -2590,20 +2590,47 @@ public class KmsService implements ResourceProvider {
         if (key.isMultiRegion()) {
             record.put("MultiRegionConfiguration.MultiRegionKeyType", key.getMultiRegionKeyType());
         }
-        record.put("KeyCreationDate", Instant.ofEpochSecond(key.getCreationDate()).toString());
-        record.put("TrackingStartDate",
-                Instant.ofEpochSecond(Math.max(trackingStart(key, arn), key.getCreationDate())).toString());
-        ofAccount(usageStore, arn.accountId(), arn.region() + "::" + key.getKeyId()).ifPresent(used -> {
-            record.put("KeyLastUsage.Operation", used.getOperation());
-            record.put("KeyLastUsage.Timestamp", Instant.ofEpochMilli(used.getDate()).toString());
-        });
+        KeyLastUsage usage = lastUsage(key, arn);
+        record.put("KeyCreationDate", Instant.ofEpochSecond(usage.creationDate()).toString());
+        record.put("TrackingStartDate", Instant.ofEpochSecond(usage.trackingStartDate()).toString());
+        if (usage.lastUse() != null) {
+            record.put("KeyLastUsage.Operation", usage.lastUse().getOperation());
+            record.put("KeyLastUsage.Timestamp", Instant.ofEpochMilli(usage.lastUse().getDate()).toString());
+        }
         return record;
     }
 
     /**
+     * What GetKeyLastUsage answers for the key {@code keyId} names in the caller's account and {@code region}, by its
+     * key ID or key ARN ({@link #lastUsage}).
+     */
+    public KeyLastUsage getKeyLastUsage(String keyId, String region) {
+        KmsKey key = resolveKey(keyId, region);
+        return lastUsage(key, AwsArnUtils.parse(key.getArn()));
+    }
+
+    /**
+     * The use of {@code key}, stored under {@code arn}'s account and Region, as GetKeyLastUsage gives it: its creation
+     * date, the date tracking started, which botocore gives as that date "or the date the KMS key was created,
+     * whichever is later", both in epoch seconds, and its last use, where it was used since.
+     */
+    private KeyLastUsage lastUsage(KmsKey key, AwsArnUtils.Arn arn) {
+        return new KeyLastUsage(key.getKeyId(), key.getCreationDate(),
+                Math.max(trackingStart(key, arn), key.getCreationDate()),
+                ofAccount(usageStore, arn.accountId(), arn.region() + "::" + key.getKeyId()).orElse(null));
+    }
+
+    /**
+     * GetKeyLastUsage's answer for a key: its key ID, its creation date and the date tracking started in epoch
+     * seconds, and its last use, null where it was not used since tracking started.
+     */
+    public record KeyLastUsage(String keyId, long creationDate, long trackingStartDate, KmsKeyLastUse lastUse) {}
+
+    /**
      * When KMS began recording the use of {@code key}, in epoch seconds: its creation for a key made since, and for a
-     * key stored before, the first time its record is read, which is stored with the key so that it holds across
-     * restarts.
+     * key stored before, the first time its record is read, or its last use where one was recorded before then, so
+     * that a use it reports is never one from before its tracking started. It is stored with the key so that it holds
+     * across restarts.
      */
     private long trackingStart(KmsKey key, AwsArnUtils.Arn arn) {
         if (key.getTrackingStartDate() > 0) {
@@ -2615,8 +2642,13 @@ public class KmsService implements ResourceProvider {
             if (current.getTrackingStartDate() > 0) {
                 return current.getTrackingStartDate();
             }
+            long start = Instant.now().getEpochSecond();
+            Optional<KmsKeyLastUse> used = ofAccount(usageStore, arn.accountId(), storageKey);
+            if (used.isPresent()) {
+                start = Math.min(start, Math.floorDiv(used.get().getDate(), 1000L));
+            }
             KmsKey stamped = new KmsKey(current);
-            stamped.setTrackingStartDate(Instant.now().getEpochSecond());
+            stamped.setTrackingStartDate(start);
             AccountAwareStorageBackend.putInRecordAccount(keyStore, arn.accountId(), storageKey, stamped);
             return stamped.getTrackingStartDate();
         }

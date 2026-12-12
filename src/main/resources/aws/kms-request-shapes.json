@@ -1,0 +1,1087 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_kms_shapes.py",
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
+  },
+  "operations": {
+    "CancelKeyDeletion": "CancelKeyDeletionRequest",
+    "ConnectCustomKeyStore": "ConnectCustomKeyStoreRequest",
+    "CreateAlias": "CreateAliasRequest",
+    "CreateCustomKeyStore": "CreateCustomKeyStoreRequest",
+    "CreateGrant": "CreateGrantRequest",
+    "CreateKey": "CreateKeyRequest",
+    "Decapsulate": "DecapsulateRequest",
+    "Decrypt": "DecryptRequest",
+    "DeleteAlias": "DeleteAliasRequest",
+    "DeleteCustomKeyStore": "DeleteCustomKeyStoreRequest",
+    "DeleteImportedKeyMaterial": "DeleteImportedKeyMaterialRequest",
+    "DeriveSharedSecret": "DeriveSharedSecretRequest",
+    "DescribeCustomKeyStores": "DescribeCustomKeyStoresRequest",
+    "DescribeKey": "DescribeKeyRequest",
+    "DisableKey": "DisableKeyRequest",
+    "DisableKeyRotation": "DisableKeyRotationRequest",
+    "DisconnectCustomKeyStore": "DisconnectCustomKeyStoreRequest",
+    "EnableKey": "EnableKeyRequest",
+    "EnableKeyRotation": "EnableKeyRotationRequest",
+    "Encapsulate": "EncapsulateRequest",
+    "Encrypt": "EncryptRequest",
+    "GenerateDataKey": "GenerateDataKeyRequest",
+    "GenerateDataKeyPair": "GenerateDataKeyPairRequest",
+    "GenerateDataKeyPairWithoutPlaintext": "GenerateDataKeyPairWithoutPlaintextRequest",
+    "GenerateDataKeyWithoutPlaintext": "GenerateDataKeyWithoutPlaintextRequest",
+    "GenerateMac": "GenerateMacRequest",
+    "GenerateRandom": "GenerateRandomRequest",
+    "GetKeyLastUsage": "GetKeyLastUsageRequest",
+    "GetKeyPolicy": "GetKeyPolicyRequest",
+    "GetKeyRotationStatus": "GetKeyRotationStatusRequest",
+    "GetParametersForImport": "GetParametersForImportRequest",
+    "GetPublicKey": "GetPublicKeyRequest",
+    "ImportKeyMaterial": "ImportKeyMaterialRequest",
+    "ListAliases": "ListAliasesRequest",
+    "ListGrants": "ListGrantsRequest",
+    "ListKeyPolicies": "ListKeyPoliciesRequest",
+    "ListKeyRotations": "ListKeyRotationsRequest",
+    "ListKeys": "ListKeysRequest",
+    "ListResourceTags": "ListResourceTagsRequest",
+    "ListRetirableGrants": "ListRetirableGrantsRequest",
+    "PutKeyPolicy": "PutKeyPolicyRequest",
+    "ReEncrypt": "ReEncryptRequest",
+    "ReplicateKey": "ReplicateKeyRequest",
+    "RetireGrant": "RetireGrantRequest",
+    "RevokeGrant": "RevokeGrantRequest",
+    "RotateKeyOnDemand": "RotateKeyOnDemandRequest",
+    "ScheduleKeyDeletion": "ScheduleKeyDeletionRequest",
+    "Sign": "SignRequest",
+    "TagResource": "TagResourceRequest",
+    "UntagResource": "UntagResourceRequest",
+    "UpdateAlias": "UpdateAliasRequest",
+    "UpdateCustomKeyStore": "UpdateCustomKeyStoreRequest",
+    "UpdateKeyDescription": "UpdateKeyDescriptionRequest",
+    "UpdatePrimaryRegion": "UpdatePrimaryRegionRequest",
+    "Verify": "VerifyRequest",
+    "VerifyMac": "VerifyMacRequest"
+  },
+  "shapes": {
+    "AccountIdType": {
+      "type": "string"
+    },
+    "AlgorithmSpec": {
+      "type": "string"
+    },
+    "AliasNameType": {
+      "type": "string"
+    },
+    "AttestationDocumentType": {
+      "type": "blob"
+    },
+    "BackingKeyIdType": {
+      "type": "string"
+    },
+    "BooleanType": {
+      "type": "boolean"
+    },
+    "CancelKeyDeletionRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType"
+      }
+    },
+    "CiphertextType": {
+      "type": "blob"
+    },
+    "CloudHsmClusterIdType": {
+      "type": "string"
+    },
+    "ConnectCustomKeyStoreRequest": {
+      "type": "structure",
+      "required": [
+        "CustomKeyStoreId"
+      ],
+      "members": {
+        "CustomKeyStoreId": "CustomKeyStoreIdType"
+      }
+    },
+    "CreateAliasRequest": {
+      "type": "structure",
+      "required": [
+        "AliasName",
+        "TargetKeyId"
+      ],
+      "members": {
+        "AliasName": "AliasNameType",
+        "TargetKeyId": "KeyIdType"
+      }
+    },
+    "CreateCustomKeyStoreRequest": {
+      "type": "structure",
+      "required": [
+        "CustomKeyStoreName"
+      ],
+      "members": {
+        "CustomKeyStoreName": "CustomKeyStoreNameType",
+        "CloudHsmClusterId": "CloudHsmClusterIdType",
+        "TrustAnchorCertificate": "TrustAnchorCertificateType",
+        "KeyStorePassword": "KeyStorePasswordType",
+        "CustomKeyStoreType": "CustomKeyStoreType",
+        "XksProxyUriEndpoint": "XksProxyUriEndpointType",
+        "XksProxyUriPath": "XksProxyUriPathType",
+        "XksProxyVpcEndpointServiceName": "XksProxyVpcEndpointServiceNameType",
+        "XksProxyVpcEndpointServiceOwner": "AccountIdType",
+        "XksProxyAuthenticationCredential": "XksProxyAuthenticationCredentialType",
+        "XksProxyConnectivity": "XksProxyConnectivityType"
+      }
+    },
+    "CreateGrantRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "Operations"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "GranteePrincipal": "PrincipalIdType",
+        "RetiringPrincipal": "PrincipalIdType",
+        "Operations": "GrantOperationList",
+        "Constraints": "GrantConstraints",
+        "GrantTokens": "GrantTokenList",
+        "Name": "GrantNameType",
+        "DryRun": "NullableBooleanType",
+        "GranteeServicePrincipal": "ServicePrincipalType",
+        "RetiringServicePrincipal": "ServicePrincipalType"
+      }
+    },
+    "CreateKeyRequest": {
+      "type": "structure",
+      "members": {
+        "Policy": "PolicyType",
+        "Description": "DescriptionType",
+        "KeyUsage": "KeyUsageType",
+        "CustomerMasterKeySpec": "CustomerMasterKeySpec",
+        "KeySpec": "KeySpec",
+        "Origin": "OriginType",
+        "CustomKeyStoreId": "CustomKeyStoreIdType",
+        "BypassPolicyLockoutSafetyCheck": "BooleanType",
+        "Tags": "TagList",
+        "MultiRegion": "NullableBooleanType",
+        "XksKeyId": "XksKeyIdType"
+      }
+    },
+    "CustomKeyStoreIdType": {
+      "type": "string"
+    },
+    "CustomKeyStoreNameType": {
+      "type": "string"
+    },
+    "CustomKeyStoreType": {
+      "type": "string"
+    },
+    "CustomerMasterKeySpec": {
+      "type": "string"
+    },
+    "DataKeyPairSpec": {
+      "type": "string"
+    },
+    "DataKeySpec": {
+      "type": "string"
+    },
+    "DateType": {
+      "type": "timestamp"
+    },
+    "DecapsulateRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "SharedSecretCiphertextBlob",
+        "EncapsulationAlgorithm"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "SharedSecretCiphertextBlob": "CiphertextType",
+        "EncapsulationAlgorithm": "EncapsulationAlgorithmSpec",
+        "GrantTokens": "GrantTokenList",
+        "DryRun": "NullableBooleanType"
+      }
+    },
+    "DecryptRequest": {
+      "type": "structure",
+      "members": {
+        "CiphertextBlob": "CiphertextType",
+        "EncryptionContext": "EncryptionContextType",
+        "GrantTokens": "GrantTokenList",
+        "KeyId": "KeyIdType",
+        "EncryptionAlgorithm": "EncryptionAlgorithmSpec",
+        "Recipient": "RecipientInfo",
+        "DryRun": "NullableBooleanType",
+        "DryRunModifiers": "DryRunModifierList"
+      }
+    },
+    "DeleteAliasRequest": {
+      "type": "structure",
+      "required": [
+        "AliasName"
+      ],
+      "members": {
+        "AliasName": "AliasNameType"
+      }
+    },
+    "DeleteCustomKeyStoreRequest": {
+      "type": "structure",
+      "required": [
+        "CustomKeyStoreId"
+      ],
+      "members": {
+        "CustomKeyStoreId": "CustomKeyStoreIdType"
+      }
+    },
+    "DeleteImportedKeyMaterialRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "KeyMaterialId": "BackingKeyIdType"
+      }
+    },
+    "DeriveSharedSecretRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "KeyAgreementAlgorithm",
+        "PublicKey"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "KeyAgreementAlgorithm": "KeyAgreementAlgorithmSpec",
+        "PublicKey": "PublicKeyType",
+        "GrantTokens": "GrantTokenList",
+        "DryRun": "NullableBooleanType",
+        "Recipient": "RecipientInfo"
+      }
+    },
+    "DescribeCustomKeyStoresRequest": {
+      "type": "structure",
+      "members": {
+        "CustomKeyStoreId": "CustomKeyStoreIdType",
+        "CustomKeyStoreName": "CustomKeyStoreNameType",
+        "Limit": "LimitType",
+        "Marker": "MarkerType"
+      }
+    },
+    "DescribeKeyRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "GrantTokens": "GrantTokenList"
+      }
+    },
+    "DescriptionType": {
+      "type": "string"
+    },
+    "DisableKeyRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType"
+      }
+    },
+    "DisableKeyRotationRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType"
+      }
+    },
+    "DisconnectCustomKeyStoreRequest": {
+      "type": "structure",
+      "required": [
+        "CustomKeyStoreId"
+      ],
+      "members": {
+        "CustomKeyStoreId": "CustomKeyStoreIdType"
+      }
+    },
+    "DryRunModifierList": {
+      "type": "list",
+      "member": "DryRunModifierType"
+    },
+    "DryRunModifierType": {
+      "type": "string"
+    },
+    "EnableKeyRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType"
+      }
+    },
+    "EnableKeyRotationRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "RotationPeriodInDays": "RotationPeriodInDaysType"
+      }
+    },
+    "EncapsulateRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "EncapsulationAlgorithm"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "EncapsulationAlgorithm": "EncapsulationAlgorithmSpec",
+        "GrantTokens": "GrantTokenList",
+        "DryRun": "NullableBooleanType"
+      }
+    },
+    "EncapsulationAlgorithmSpec": {
+      "type": "string"
+    },
+    "EncryptRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "Plaintext"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "Plaintext": "PlaintextType",
+        "EncryptionContext": "EncryptionContextType",
+        "GrantTokens": "GrantTokenList",
+        "EncryptionAlgorithm": "EncryptionAlgorithmSpec",
+        "DryRun": "NullableBooleanType"
+      }
+    },
+    "EncryptionAlgorithmSpec": {
+      "type": "string"
+    },
+    "EncryptionContextType": {
+      "type": "map",
+      "value": "EncryptionContextValue"
+    },
+    "EncryptionContextValue": {
+      "type": "string"
+    },
+    "ExpirationModelType": {
+      "type": "string"
+    },
+    "GenerateDataKeyPairRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "KeyPairSpec"
+      ],
+      "members": {
+        "EncryptionContext": "EncryptionContextType",
+        "KeyId": "KeyIdType",
+        "KeyPairSpec": "DataKeyPairSpec",
+        "GrantTokens": "GrantTokenList",
+        "Recipient": "RecipientInfo",
+        "DryRun": "NullableBooleanType"
+      }
+    },
+    "GenerateDataKeyPairWithoutPlaintextRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "KeyPairSpec"
+      ],
+      "members": {
+        "EncryptionContext": "EncryptionContextType",
+        "KeyId": "KeyIdType",
+        "KeyPairSpec": "DataKeyPairSpec",
+        "GrantTokens": "GrantTokenList",
+        "DryRun": "NullableBooleanType"
+      }
+    },
+    "GenerateDataKeyRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "EncryptionContext": "EncryptionContextType",
+        "NumberOfBytes": "NumberOfBytesType",
+        "KeySpec": "DataKeySpec",
+        "GrantTokens": "GrantTokenList",
+        "Recipient": "RecipientInfo",
+        "DryRun": "NullableBooleanType"
+      }
+    },
+    "GenerateDataKeyWithoutPlaintextRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "EncryptionContext": "EncryptionContextType",
+        "KeySpec": "DataKeySpec",
+        "NumberOfBytes": "NumberOfBytesType",
+        "GrantTokens": "GrantTokenList",
+        "DryRun": "NullableBooleanType"
+      }
+    },
+    "GenerateMacRequest": {
+      "type": "structure",
+      "required": [
+        "Message",
+        "KeyId",
+        "MacAlgorithm"
+      ],
+      "members": {
+        "Message": "PlaintextType",
+        "KeyId": "KeyIdType",
+        "MacAlgorithm": "MacAlgorithmSpec",
+        "GrantTokens": "GrantTokenList",
+        "DryRun": "NullableBooleanType"
+      }
+    },
+    "GenerateRandomRequest": {
+      "type": "structure",
+      "members": {
+        "NumberOfBytes": "NumberOfBytesType",
+        "CustomKeyStoreId": "CustomKeyStoreIdType",
+        "Recipient": "RecipientInfo"
+      }
+    },
+    "GetKeyLastUsageRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType"
+      }
+    },
+    "GetKeyPolicyRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "PolicyName": "PolicyNameType"
+      }
+    },
+    "GetKeyRotationStatusRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType"
+      }
+    },
+    "GetParametersForImportRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "WrappingAlgorithm",
+        "WrappingKeySpec"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "WrappingAlgorithm": "AlgorithmSpec",
+        "WrappingKeySpec": "WrappingKeySpec"
+      }
+    },
+    "GetPublicKeyRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "GrantTokens": "GrantTokenList"
+      }
+    },
+    "GrantConstraintSourceArnType": {
+      "type": "string"
+    },
+    "GrantConstraints": {
+      "type": "structure",
+      "members": {
+        "EncryptionContextSubset": "EncryptionContextType",
+        "EncryptionContextEquals": "EncryptionContextType",
+        "SourceArn": "GrantConstraintSourceArnType"
+      }
+    },
+    "GrantIdType": {
+      "type": "string"
+    },
+    "GrantNameType": {
+      "type": "string"
+    },
+    "GrantOperation": {
+      "type": "string"
+    },
+    "GrantOperationList": {
+      "type": "list",
+      "member": "GrantOperation"
+    },
+    "GrantTokenList": {
+      "type": "list",
+      "member": "GrantTokenType"
+    },
+    "GrantTokenType": {
+      "type": "string"
+    },
+    "ImportKeyMaterialRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "ImportToken",
+        "EncryptedKeyMaterial"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "ImportToken": "CiphertextType",
+        "EncryptedKeyMaterial": "CiphertextType",
+        "ValidTo": "DateType",
+        "ExpirationModel": "ExpirationModelType",
+        "ImportType": "ImportType",
+        "KeyMaterialDescription": "KeyMaterialDescriptionType",
+        "KeyMaterialId": "BackingKeyIdType"
+      }
+    },
+    "ImportType": {
+      "type": "string"
+    },
+    "IncludeKeyMaterial": {
+      "type": "string"
+    },
+    "KeyAgreementAlgorithmSpec": {
+      "type": "string"
+    },
+    "KeyEncryptionMechanism": {
+      "type": "string"
+    },
+    "KeyIdType": {
+      "type": "string"
+    },
+    "KeyMaterialDescriptionType": {
+      "type": "string"
+    },
+    "KeySpec": {
+      "type": "string"
+    },
+    "KeyStorePasswordType": {
+      "type": "string"
+    },
+    "KeyUsageType": {
+      "type": "string"
+    },
+    "LimitType": {
+      "type": "integer"
+    },
+    "ListAliasesRequest": {
+      "type": "structure",
+      "members": {
+        "KeyId": "KeyIdType",
+        "Limit": "LimitType",
+        "Marker": "MarkerType"
+      }
+    },
+    "ListGrantsRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "Limit": "LimitType",
+        "Marker": "MarkerType",
+        "KeyId": "KeyIdType",
+        "GrantId": "GrantIdType",
+        "GranteePrincipal": "PrincipalIdType",
+        "GranteeServicePrincipal": "ServicePrincipalType"
+      }
+    },
+    "ListKeyPoliciesRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "Limit": "LimitType",
+        "Marker": "MarkerType"
+      }
+    },
+    "ListKeyRotationsRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "IncludeKeyMaterial": "IncludeKeyMaterial",
+        "Limit": "LimitType",
+        "Marker": "MarkerType"
+      }
+    },
+    "ListKeysRequest": {
+      "type": "structure",
+      "members": {
+        "Limit": "LimitType",
+        "Marker": "MarkerType",
+        "ResourceOwners": "ResourceOwnersList"
+      }
+    },
+    "ListResourceTagsRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "Limit": "LimitType",
+        "Marker": "MarkerType"
+      }
+    },
+    "ListRetirableGrantsRequest": {
+      "type": "structure",
+      "members": {
+        "Limit": "LimitType",
+        "Marker": "MarkerType",
+        "RetiringPrincipal": "PrincipalIdType",
+        "RetiringServicePrincipal": "ServicePrincipalType"
+      }
+    },
+    "MacAlgorithmSpec": {
+      "type": "string"
+    },
+    "MarkerType": {
+      "type": "string"
+    },
+    "MessageType": {
+      "type": "string"
+    },
+    "NullableBooleanType": {
+      "type": "boolean"
+    },
+    "NumberOfBytesType": {
+      "type": "integer"
+    },
+    "OriginType": {
+      "type": "string"
+    },
+    "PendingWindowInDaysType": {
+      "type": "integer"
+    },
+    "PlaintextType": {
+      "type": "blob"
+    },
+    "PolicyNameType": {
+      "type": "string"
+    },
+    "PolicyType": {
+      "type": "string"
+    },
+    "PrincipalIdType": {
+      "type": "string"
+    },
+    "PublicKeyType": {
+      "type": "blob"
+    },
+    "PutKeyPolicyRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "Policy"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "PolicyName": "PolicyNameType",
+        "Policy": "PolicyType",
+        "BypassPolicyLockoutSafetyCheck": "BooleanType"
+      }
+    },
+    "ReEncryptRequest": {
+      "type": "structure",
+      "required": [
+        "DestinationKeyId"
+      ],
+      "members": {
+        "CiphertextBlob": "CiphertextType",
+        "SourceEncryptionContext": "EncryptionContextType",
+        "SourceKeyId": "KeyIdType",
+        "DestinationKeyId": "KeyIdType",
+        "DestinationEncryptionContext": "EncryptionContextType",
+        "SourceEncryptionAlgorithm": "EncryptionAlgorithmSpec",
+        "DestinationEncryptionAlgorithm": "EncryptionAlgorithmSpec",
+        "GrantTokens": "GrantTokenList",
+        "DryRun": "NullableBooleanType",
+        "DryRunModifiers": "DryRunModifierList"
+      }
+    },
+    "RecipientInfo": {
+      "type": "structure",
+      "members": {
+        "KeyEncryptionAlgorithm": "KeyEncryptionMechanism",
+        "AttestationDocument": "AttestationDocumentType"
+      }
+    },
+    "RegionType": {
+      "type": "string"
+    },
+    "ReplicateKeyRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "ReplicaRegion"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "ReplicaRegion": "RegionType",
+        "Policy": "PolicyType",
+        "BypassPolicyLockoutSafetyCheck": "BooleanType",
+        "Description": "DescriptionType",
+        "Tags": "TagList"
+      }
+    },
+    "ResourceOwnerType": {
+      "type": "string"
+    },
+    "ResourceOwnersList": {
+      "type": "list",
+      "member": "ResourceOwnerType"
+    },
+    "RetireGrantRequest": {
+      "type": "structure",
+      "members": {
+        "GrantToken": "GrantTokenType",
+        "KeyId": "KeyIdType",
+        "GrantId": "GrantIdType",
+        "DryRun": "NullableBooleanType"
+      }
+    },
+    "RevokeGrantRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "GrantId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "GrantId": "GrantIdType",
+        "DryRun": "NullableBooleanType"
+      }
+    },
+    "RotateKeyOnDemandRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType"
+      }
+    },
+    "RotationPeriodInDaysType": {
+      "type": "integer"
+    },
+    "ScheduleKeyDeletionRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "PendingWindowInDays": "PendingWindowInDaysType"
+      }
+    },
+    "ServicePrincipalType": {
+      "type": "string"
+    },
+    "SignRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "Message",
+        "SigningAlgorithm"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "Message": "PlaintextType",
+        "MessageType": "MessageType",
+        "GrantTokens": "GrantTokenList",
+        "SigningAlgorithm": "SigningAlgorithmSpec",
+        "DryRun": "NullableBooleanType"
+      }
+    },
+    "SigningAlgorithmSpec": {
+      "type": "string"
+    },
+    "Tag": {
+      "type": "structure",
+      "required": [
+        "TagKey",
+        "TagValue"
+      ],
+      "members": {
+        "TagKey": "TagKeyType",
+        "TagValue": "TagValueType"
+      }
+    },
+    "TagKeyList": {
+      "type": "list",
+      "member": "TagKeyType"
+    },
+    "TagKeyType": {
+      "type": "string"
+    },
+    "TagList": {
+      "type": "list",
+      "member": "Tag"
+    },
+    "TagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "Tags"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "Tags": "TagList"
+      }
+    },
+    "TagValueType": {
+      "type": "string"
+    },
+    "TrustAnchorCertificateType": {
+      "type": "string"
+    },
+    "UntagResourceRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "TagKeys"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "TagKeys": "TagKeyList"
+      }
+    },
+    "UpdateAliasRequest": {
+      "type": "structure",
+      "required": [
+        "AliasName",
+        "TargetKeyId"
+      ],
+      "members": {
+        "AliasName": "AliasNameType",
+        "TargetKeyId": "KeyIdType"
+      }
+    },
+    "UpdateCustomKeyStoreRequest": {
+      "type": "structure",
+      "required": [
+        "CustomKeyStoreId"
+      ],
+      "members": {
+        "CustomKeyStoreId": "CustomKeyStoreIdType",
+        "NewCustomKeyStoreName": "CustomKeyStoreNameType",
+        "KeyStorePassword": "KeyStorePasswordType",
+        "CloudHsmClusterId": "CloudHsmClusterIdType",
+        "XksProxyUriEndpoint": "XksProxyUriEndpointType",
+        "XksProxyUriPath": "XksProxyUriPathType",
+        "XksProxyVpcEndpointServiceName": "XksProxyVpcEndpointServiceNameType",
+        "XksProxyVpcEndpointServiceOwner": "AccountIdType",
+        "XksProxyAuthenticationCredential": "XksProxyAuthenticationCredentialType",
+        "XksProxyConnectivity": "XksProxyConnectivityType"
+      }
+    },
+    "UpdateKeyDescriptionRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "Description"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "Description": "DescriptionType"
+      }
+    },
+    "UpdatePrimaryRegionRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "PrimaryRegion"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "PrimaryRegion": "RegionType"
+      }
+    },
+    "VerifyMacRequest": {
+      "type": "structure",
+      "required": [
+        "Message",
+        "KeyId",
+        "MacAlgorithm",
+        "Mac"
+      ],
+      "members": {
+        "Message": "PlaintextType",
+        "KeyId": "KeyIdType",
+        "MacAlgorithm": "MacAlgorithmSpec",
+        "Mac": "CiphertextType",
+        "GrantTokens": "GrantTokenList",
+        "DryRun": "NullableBooleanType"
+      }
+    },
+    "VerifyRequest": {
+      "type": "structure",
+      "required": [
+        "KeyId",
+        "Message",
+        "Signature",
+        "SigningAlgorithm"
+      ],
+      "members": {
+        "KeyId": "KeyIdType",
+        "Message": "PlaintextType",
+        "MessageType": "MessageType",
+        "Signature": "CiphertextType",
+        "SigningAlgorithm": "SigningAlgorithmSpec",
+        "GrantTokens": "GrantTokenList",
+        "DryRun": "NullableBooleanType"
+      }
+    },
+    "WrappingKeySpec": {
+      "type": "string"
+    },
+    "XksKeyIdType": {
+      "type": "string"
+    },
+    "XksProxyAuthenticationAccessKeyIdType": {
+      "type": "string"
+    },
+    "XksProxyAuthenticationCredentialType": {
+      "type": "structure",
+      "required": [
+        "AccessKeyId",
+        "RawSecretAccessKey"
+      ],
+      "members": {
+        "AccessKeyId": "XksProxyAuthenticationAccessKeyIdType",
+        "RawSecretAccessKey": "XksProxyAuthenticationRawSecretAccessKeyType"
+      }
+    },
+    "XksProxyAuthenticationRawSecretAccessKeyType": {
+      "type": "string"
+    },
+    "XksProxyConnectivityType": {
+      "type": "string"
+    },
+    "XksProxyUriEndpointType": {
+      "type": "string"
+    },
+    "XksProxyUriPathType": {
+      "type": "string"
+    },
+    "XksProxyVpcEndpointServiceNameType": {
+      "type": "string"
+    }
+  },
+  "keyIdentifiers": {
+    "shape": "KeyIdType",
+    "aliasRefused": {
+      "CancelKeyDeletion": [
+        "KeyId"
+      ],
+      "CreateGrant": [
+        "KeyId"
+      ],
+      "DeleteImportedKeyMaterial": [
+        "KeyId"
+      ],
+      "DisableKey": [
+        "KeyId"
+      ],
+      "DisableKeyRotation": [
+        "KeyId"
+      ],
+      "EnableKey": [
+        "KeyId"
+      ],
+      "EnableKeyRotation": [
+        "KeyId"
+      ],
+      "GetKeyLastUsage": [
+        "KeyId"
+      ],
+      "GetKeyPolicy": [
+        "KeyId"
+      ],
+      "GetKeyRotationStatus": [
+        "KeyId"
+      ],
+      "GetParametersForImport": [
+        "KeyId"
+      ],
+      "ImportKeyMaterial": [
+        "KeyId"
+      ],
+      "ListAliases": [
+        "KeyId"
+      ],
+      "ListGrants": [
+        "KeyId"
+      ],
+      "ListKeyPolicies": [
+        "KeyId"
+      ],
+      "ListKeyRotations": [
+        "KeyId"
+      ],
+      "ListResourceTags": [
+        "KeyId"
+      ],
+      "PutKeyPolicy": [
+        "KeyId"
+      ],
+      "ReplicateKey": [
+        "KeyId"
+      ],
+      "RevokeGrant": [
+        "KeyId"
+      ],
+      "RotateKeyOnDemand": [
+        "KeyId"
+      ],
+      "ScheduleKeyDeletion": [
+        "KeyId"
+      ],
+      "TagResource": [
+        "KeyId"
+      ],
+      "UntagResource": [
+        "KeyId"
+      ],
+      "UpdateKeyDescription": [
+        "KeyId"
+      ],
+      "UpdatePrimaryRegion": [
+        "KeyId"
+      ]
+    }
+  }
+}

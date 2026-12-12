@@ -16,6 +16,8 @@ same for STS but its errors.
 A generator that names its operations instead switches `main()` to `build_constraints()`, as
 `regen_iam_shapes.py`, `regen_sts_shapes.py`, `regen_ecr_shapes.py`, `regen_resource_groups_shapes.py` and
 `regen_logs_delivery_shapes.py` do, and so does one passing `constraints=True` for every operation with an input.
+A generator adds a reading of its own model beside the shapes with `extend`, as `regen_kms_shapes.py` adds the key
+members KMS refuses an alias in.
 
 Members bound to the URI, the query string or a header are left out: they never reach the body.
 A model without such members, as DynamoDB's, comes out whole.
@@ -277,7 +279,8 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
          constraints: bool = False,
          prepare: Callable[[dict], dict] | None = None,
          results: bool = False, sensitive: bool = False, errors: bool = False,
-         check: Callable[[str, dict], None] | None = None, query: bool = False) -> int:
+         check: Callable[[str, dict], None] | None = None, query: bool = False,
+         extend: Callable[[dict, dict], None] | None = None) -> int:
     """Drives one generator: parse the flags, read the model, write or check the vendored file.
 
     `operations` picks the constraints flavour, keeping those operations' declared constraints
@@ -295,7 +298,8 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
 
     `results`, `errors` and `check` are `build`'s, for a generator that keeps every
     operation's member types. `sensitive` is `build`'s and `build_constraints`'s, `query` is
-    `build_constraints`'s."""
+    `build_constraints`'s. `extend` sees the model and the document built from it, and adds the
+    generator's own reading of the model to the document before it is written or checked."""
     parser = argparse.ArgumentParser(description=description, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="exit 1 when the vendored file differs from a fresh generation")
     parser.add_argument("--botocore-data", type=Path, help="botocore data directory")
@@ -309,10 +313,13 @@ def main(argv: list[str] | None, *, script: str, model: Path, output: Path,
     if constraints and operations is None:
         operations = tuple(name for name, operation in sorted(loaded["operations"].items()) if "input" in operation)
     generator = generator_name(script)
-    fresh = render(build_constraints(loaded, operations, provenance, generator, sensitive=sensitive, query=query)
-                   if operations is not None
-                   else build(loaded, provenance, generator, outputs, required,
-                              results=results, sensitive=sensitive, errors=errors, check=check))
+    document = (build_constraints(loaded, operations, provenance, generator, sensitive=sensitive, query=query)
+                if operations is not None
+                else build(loaded, provenance, generator, outputs, required,
+                           results=results, sensitive=sensitive, errors=errors, check=check))
+    if extend is not None:
+        extend(loaded, document)
+    fresh = render(document)
 
     if args.check:
         current = args.output.read_text(encoding="utf-8") if args.output.exists() else ""
