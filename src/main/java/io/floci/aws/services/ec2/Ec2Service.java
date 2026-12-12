@@ -5643,7 +5643,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 // ancestor supplies the guest runtime (systemd vs minimal, cloud-init), which a
                 // committed layer does not change; the captured file system, when there is one,
                 // then replaces the image to actually run.
-                dockerImage = amiImageResolver.resolveImage(resolveLaunchableImageId(region, imageId));
+                String launchableImageId = resolveLaunchableImageId(region, imageId);
+                dockerImage = amiImageResolver.resolveImage(launchableImageId);
+                if (!config.services().ec2().allowPrivilegedInstances()
+                        && amiImageResolver.needsPrivilegedInstance(launchableImageId)) {
+                    throw new AwsException("UnsupportedOperation", "Image " + imageId + " boots systemd or a kubelet,"
+                            + " which needs a privileged instance container; set"
+                            + " floci.services.ec2.allow-privileged-instances"
+                            + " (FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES) to launch it.", 400);
+                }
                 String captured = capturedImageFor(region, imageId);
                 if (captured != null) {
                     dockerImage = new ResolvedAmiImage(captured, dockerImage.guestRuntime(),

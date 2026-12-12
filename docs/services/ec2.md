@@ -51,8 +51,10 @@ so policies can scope release to that allocation or its stored tags.
 
 `RunInstances` launches a **real Docker container** for each instance. By default, the container is kept alive with `tail -f /dev/null` so any base image works regardless of its default CMD. Catalog entries that opt into the `systemd` guest runtime start `/sbin/init` instead, with the Docker mounts needed for a systemd-based cloud-image guest. Those guests also get the Docker host's `/lib/modules/<KernelVersion>` (the running kernel's directory only, so the guest's own package manager keeps a writable `/lib/modules`) read-only, so `modprobe` finds modules the shared kernel already has (for example `br_netfilter`, which Kubernetes node setup loads). The mount is read-only, but it is not a boundary for a privileged guest: one can remount that directory read-write and load any module built for the shared kernel (see the warning below). On Docker Desktop or OrbStack, that directory is the Linux VM's, which may not hold modules matching the kernel that VM is running. If `/lib/modules/<KernelVersion>` does not exist on the Docker daemon's host, Docker creates an empty root-owned directory there and `modprobe` still fails. The bind is read-only, so a guest that installs the `linux-modules` package for the host's exact kernel version cannot write into it.
 
+An instance container runs unprivileged, with Docker's default capabilities: guest code cannot change the host's network, load kernel modules or open the host's devices. `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES=true` runs instance containers privileged when security-group enforcement is off; with enforcement on, an instance joins a Floci-protected network namespace and stays unprivileged either way. Privileged guest code controls the Docker host, so turn the setting on only for workloads you would run on that host yourself. An image whose catalog entry boots systemd (`guestRuntime: systemd`, such as `ami-ubuntu2404-cloud`) or registers a kubelet (`kubeletRegistersNode: true`) needs it: without it, `RunInstances` refuses the image with `UnsupportedOperation` (HTTP 400). The same setting covers a systemd guest under security-group enforcement, which gets the host's cgroup tree read-write. Docker fixes a container's privilege when it creates it, so an instance whose container was created privileged by an earlier Floci keeps that privilege through stops, starts and restarts until it is terminated.
+
 !!! warning "Systemd guests can load modules into the host kernel"
-    An instance container runs privileged exactly when `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED` is off; with it on, the container joins a Floci-protected network namespace unprivileged, without Docker's `CAP_SYS_MODULE`, and a launch whose namespace cannot be created fails rather than falling back to privileged. A privileged systemd guest with the host's `/lib/modules/<KernelVersion>` mounted can `modprobe` any module that tree holds. The module loads into the **shared** kernel of the Docker host (or Docker Desktop / OrbStack VM), not into the guest. User data or an AMI that loads modules therefore changes the machine Floci runs on. Run systemd catalog images only with user data you would run on that host yourself, and prefer a disposable VM or CI runner for untrusted workloads.
+    An instance container runs privileged only when `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` is on and `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED` is off; with enforcement on, the container joins a Floci-protected network namespace unprivileged, without Docker's `CAP_SYS_MODULE`, and a launch whose namespace cannot be created fails rather than falling back to privileged. A privileged systemd guest with the host's `/lib/modules/<KernelVersion>` mounted can `modprobe` any module that tree holds. The module loads into the **shared** kernel of the Docker host (or Docker Desktop / OrbStack VM), not into the guest. User data or an AMI that loads modules therefore changes the machine Floci runs on. Run systemd catalog images only with user data you would run on that host yourself, and prefer a disposable VM or CI runner for untrusted workloads.
 
 Floci masks systemd's getty units to prevent accidental disruption of the Docker host's virtual consoles.
 It also mounts `/dev/null` read-only over `/dev/console` and `/dev/tty0` through `/dev/tty63`.
@@ -222,7 +224,7 @@ A GPU instance stored with no devices recorded, because it was launched before F
 
 In `count` mode the daemon picks the devices, so Floci cannot know which an instance holds and reserves nothing: two instances can be given the same card there and contend for its memory.
 
-The allowlist chooses what is requested, not what a guest can reach: an instance container runs privileged unless security-group enforcement is on, and a privileged container can open every device node on the host.
+The allowlist chooses what is requested, not what a guest can reach: with `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` on and security-group enforcement off, an instance container runs privileged, and a privileged container can open every device node on the host.
 
 Any glibc-based AMI works, which is every catalog image but `ami-alpine`, because the NVIDIA container runtime injects the driver: `nvidia-smi` and the driver libraries appear in the guest alongside the device, whichever `mode` requested it. A workload that needs the CUDA toolkit itself can run on a CUDA image, mapped to an AMI id with an [image catalog overlay](#external-image-catalog):
 
@@ -322,8 +324,10 @@ entries do, has none, so `Owners=amazon` leaves it out.
 
 The `ami-ubuntu2404-cloud` entry is an experimental Ubuntu 24.04 guest image built from Canonical cloud-image artifacts, not from the Docker-library `ubuntu:24.04` image. It is intended for EC2 workflows that need packages such as `systemd` and `cloud-init` to match a real Ubuntu cloud image more closely.
 
-This mode is opt-in by AMI selection, not by a global configuration switch.
-Existing catalog entries, including `ami-ubuntu2404`, keep their current
+This mode is opt-in by AMI selection. The image boots systemd, so it also needs
+`FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES=true` (see
+[Instance Execution Model](#instance-execution-model)); without it, `RunInstances`
+refuses it with `UnsupportedOperation`. Existing catalog entries, including `ami-ubuntu2404`, keep their current
 Docker-library image mapping and default `tail -f /dev/null` container
 lifecycle. The cloud-image-derived entry is a separate AMI ID and alias, so
 `DescribeImages` can advertise it while existing callers continue to get the
@@ -407,11 +411,19 @@ instance ID. The check bypasses any HTTP proxy the image configures, a failed or
 response does not fall back to a tokenless request, and the check passes on an instance that
 requires tokens.
 
-For EC2 guests, a working `iptables` or `nft` NAT backend routes link-local port `80` to the IMDS
-relay on port `42169`, leaving the guest's wildcard port `80` available. If no NAT backend works
-(for example, an offline image without firewall tools), Floci uses the older link-local port `80`
-listener to preserve IMDS access. That fallback can still conflict with a guest server binding
-`0.0.0.0:80`.
+For EC2 guests, a NAT rule routes link-local port `80` to the IMDS relay on port `42169`, leaving
+the guest's wildcard port `80` available. An unprivileged instance container has no capability to
+add the link-local address or that rule, so a short-lived container of the network helper image
+(`FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_HELPER_IMAGE`) joins the instance's network namespace
+with `CAP_NET_ADMIN`, adds both when they are missing (with `nft`, or `iptables` where `nft`
+cannot), and exits. The instance itself runs only the `socat` relay, installing `socat` and `curl`
+when its image lacks them. If the helper adds the address but neither tool can add the rule, the
+relay listens on link-local port `80` itself, as Floci's older relay did, which can conflict with a
+guest server binding `0.0.0.0:80`. If the helper cannot add the address, for example because its
+image cannot be built or pulled, the instance runs without IMDS and Floci logs a warning. A
+privileged instance container sets all of this up itself, as before. Under security-group
+enforcement, the instance's own helper container sets up the address, the rule and the relay, with
+the same port `80` fallback.
 
 `iam/info` returns the ARN and ID that IAM holds for the attached profile, and 404 when that
 profile is missing, has no role or does not match the attached ARN. An EKS cluster node, whose
@@ -1641,10 +1653,10 @@ An encrypted volume reports the KMS key it was created with as `kmsKeyId` in `Cr
 
 When `floci.services.ec2.volume-block-devices` is enabled (the default), attached EBS volumes are backed by real Linux loop devices inside running instance containers and synthesized EKS cluster node containers:
 - **Storage mechanism**: Backing sparse raw image files are allocated in Floci storage under `floci-aws-ec2-volumes` (named volume or host path). A privileged helper container (`floci-aws-ec2-volume-helper`, running `floci.services.ec2.volume-helper-image`, default `alpine:3.21`) manages Linux loop devices via `losetup`. It starts on the first volume operation and is removed when Floci shuts down; the backing files stay in storage.
-- **Target device nodes**: Inside privileged target instance containers, the corresponding device node is created at the requested path (for example `/dev/xvdf` or `/dev/sdf`) using `mknod` or a symlink to the loop device, matching the exact size specified during volume creation. Target containers can format filesystems (such as ext4 or xfs), mount them, and persist data across detach and reattach. The data volumes a launch creates from its block device mappings have their device nodes by the time the instance is running, before its UserData runs.
+- **Target device nodes**: Inside target instance containers, the corresponding device node is created at the requested path (for example `/dev/xvdf` or `/dev/sdf`) using `mknod` or a symlink to the loop device, matching the exact size specified during volume creation. Target containers can format filesystems (such as ext4 or xfs), mount them, and persist data across detach and reattach. The data volumes a launch creates from its block device mappings have their device nodes by the time the instance is running, before its UserData runs.
 - **Restart reconciliation**: When an instance container stops and starts, or when Floci restarts, attached volume device nodes are automatically restored inside the target container. Backing raw files remain preserved across reboots in persistent storage.
 - **Metadata-only tracking**: Disabling `floci.services.ec2.volume-block-devices`, EC2 mock mode, unavailable Docker, or a missing or stopped target container retains metadata-only attachment without failing the API call. Stopped instances have their device nodes restored when started. Once physical attachment is attempted, helper, loop-device, or guest device-creation failures return `InternalError` without recording a successful attachment; partial guest devices and loop devices allocated by the failed attempt are cleaned up on a best-effort basis so attachment can be retried. Reused loop devices are retained on failure. Insufficient privileges can cause these failures. Restart reconciliation logs device-restoration failures and keeps the existing attachment records for a later retry.
-- **Platform requirements**: Requires a Linux Docker environment (native Linux Docker daemon, or Colima / Docker Desktop with a Linux virtual machine) and privileged instance containers.
+- **Platform requirements**: Requires a Linux Docker environment (native Linux Docker daemon, or Colima / Docker Desktop with a Linux virtual machine). The guest opens the device node only from a privileged instance container, which needs `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES=true` with security-group enforcement off; in an unprivileged container the node is created, but Docker's device rules refuse to open it.
 - **Unmodeled aspects**: Multi-attach is tracked at metadata level only. Automated filesystem formatting (volumes start unformatted like real EBS block devices) and volume encryption at the block layer are not modeled. Root volume backing is logical (container rootfs); when `DeleteOnTermination` is enabled, termination removes its metadata and tags without invoking a raw block-device helper. Failed-launch rollback also skips that helper when deleting a logical root that termination preserved. Data volumes still use their backing-storage cleanup; `ModifyVolume` updates recorded root volume metadata without modifying container storage, while EBS data volume size increases expand the underlying raw backing file and refresh any attached loop device. Volume type, IOPS, and throughput changes remain recorded metadata without altering device characteristics.
 
 Validation matches AWS behavior:
@@ -1863,6 +1875,7 @@ State is reported settled rather than transitional, as elsewhere in this service
 | `FLOCI_SERVICES_EC2_MOCK` | `false` | Skip Docker; instances jump directly to final state (useful for tests) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` | `none` | Automatic public IPv4 address of a mock instance: `none`, `documentation` (from `203.0.113.0/24`, which routes nowhere) or `fixed` (see below). Instances with containers always report their reachable address (see [Public IPv4 addresses](#public-ipv4-addresses)) |
 | `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESS` | `127.0.0.1` | The address every mock instance due one gets when `FLOCI_SERVICES_EC2_MOCK_PUBLIC_ADDRESSES` is `fixed`, for example this host's own address; an Elastic IP associated with its primary private address shows it too |
+| `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` | `false` | Run instance containers privileged when security groups are not enforced, and launch images that boot systemd or register a kubelet (see [Instance Execution Model](#instance-execution-model)). Privileged guest code controls the Docker host |
 | `FLOCI_SERVICES_EC2_GPU_ENABLED` | `false` | Attach local GPUs to the containers of GPU instance types (see [GPU instance types](#gpu-instance-types)) |
 | `FLOCI_SERVICES_EC2_GPU_MODE` | `cdi` | How the GPU request reaches the daemon: `cdi`, `device-ids` or `count` |
 | `FLOCI_SERVICES_EC2_GPU_DEVICES` | unset | Comma-separated devices Floci may hand out in `cdi` and `device-ids` modes; unset allows none |
@@ -2108,6 +2121,11 @@ Each launch reads an image entry's `dockerImage` tag again and starts the instan
 from the image it names locally then, pulling it only when it is missing. A worker
 image rebuilt and tagged under the same name is what the next instance runs; one
 already running keeps the image it started from.
+
+A kubelet needs a privileged instance container, so an image with this capability
+launches only with `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES=true` (see
+[Instance Execution Model](#instance-execution-model)); without it, `RunInstances`
+refuses it with `UnsupportedOperation`.
 
 This setting does not install, start or authenticate kubelet, or set up worker
 networking. The image and its bootstrap configuration must do that. If kubelet

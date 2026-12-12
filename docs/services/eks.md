@@ -1177,7 +1177,10 @@ still run. The image and bootstrap configuration remain responsible for starting
 and authenticating kubelet and providing worker networking.
 
 The capability is opt-in per image, including its aliases. A systemd runtime alone
-does not enable it; omitted or false values keep the simulated behavior.
+does not enable it; omitted or false values keep the simulated behavior. Such an image
+launches only when the operator sets `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES=true`,
+since its kubelet needs a privileged instance container (see
+[EC2: Instance Execution Model](ec2.md#instance-execution-model)).
 
 ### Differences and limitations
 
