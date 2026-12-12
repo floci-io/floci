@@ -2777,24 +2777,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     // =========================================================================
 
     public void attachUserPolicy(String userName, String policyArn) {
-        IamUser user = getUser(userName);
-        IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
-        if (!user.getAttachedPolicyArns().contains(policy.getArn())) {
-            requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
-            user.getAttachedPolicyArns().add(policy.getArn());
-            users.put(userName, user);
-            incrementCustomerManagedPolicyAttachmentCount(policy);
+        synchronized (resourceNameLock) {
+            IamUser user = getUser(userName);
+            IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+            if (!user.getAttachedPolicyArns().contains(policy.getArn())) {
+                requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
+                user.getAttachedPolicyArns().add(policy.getArn());
+                users.put(userName, user);
+                incrementCustomerManagedPolicyAttachmentCount(policy);
+            }
         }
     }
 
     public void detachUserPolicy(String userName, String policyArn) {
-        IamUser user = getUser(userName);
-        String canonicalArn = canonicalPolicyArn(policyArn);
-        if (!user.getAttachedPolicyArns().remove(canonicalArn)) {
-            throw PolicyNotFound.PLAIN.of(policyArn);
+        synchronized (resourceNameLock) {
+            IamUser user = getUser(userName);
+            String canonicalArn = canonicalPolicyArn(policyArn);
+            if (!user.getAttachedPolicyArns().remove(canonicalArn)) {
+                throw PolicyNotFound.PLAIN.of(policyArn);
+            }
+            users.put(userName, user);
+            decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
         }
-        users.put(userName, user);
-        decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
     }
 
     /** Captures an existing attachment for internal compensation without relaxing manual attach checks. */
