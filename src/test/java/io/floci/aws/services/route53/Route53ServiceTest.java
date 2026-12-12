@@ -16,6 +16,8 @@ import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -24,6 +26,7 @@ import org.mockito.Mockito;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -173,6 +176,31 @@ class Route53ServiceTest {
         assertEquals(0, answer.responseCode(), "rcode");
         assertEquals(service.getAssignedNameServers(zoneId).stream().map(name -> new DnsRecord.Ns(name + ".")).toList(),
                 answer.records(), "answers");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @ResourceLock(Resources.GLOBAL)
+    void resolvesAsciiNamesUnderTurkishLocale(boolean privateZone) {
+        Route53Service service = newService();
+        VpcAssociation vpc = privateZone ? new VpcAssociation("vpc-123", "us-east-1") : null;
+        String zoneId = service.createHostedZone("indigo.example", "dns-case", null, vpc).zone().getId();
+        service.changeResourceRecordSets(zoneId,
+                List.of(change("CREATE", aRecord("api.indigo.example", 60, "192.0.2.53"))), null);
+        Route53DnsRecordSource dns = new Route53DnsRecordSource(service);
+        Locale previous = Locale.getDefault();
+        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale format = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+            String name = "API.INDIGO.EXAMPLE.";
+            DnsAnswer answer = (privateZone ? dns.resolve(name, 1) : dns.resolveAuthoritative(name, 1)).orElseThrow();
+            assertEquals(List.of("192.0.2.53"), answer.addresses());
+        } finally {
+            Locale.setDefault(previous);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
+        }
     }
 
     @Test
