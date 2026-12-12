@@ -328,8 +328,20 @@ public class SsmJsonHandler {
     }
 
     private Response handleDeleteParameters(JsonNode request, String region) {
+        JsonNode nameNodes = request.path("Names");
+        if (nameNodes.isMissingNode() || nameNodes.isNull()) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("names"));
+        }
+        if (!nameNodes.isArray()) {
+            throw serializationException(nameNodes, "a List");
+        }
         List<String> names = new ArrayList<>();
-        request.path("Names").forEach(n -> names.add(JsonNodes.asText(n)));
+        nameNodes.forEach(n -> names.add(JsonNodes.asText(n)));
+        String sizeViolation = SmithyValidationErrors.Violations.QUOTED.sizeOutOfRange(
+                "names", names.toString(), names.size(), 1, 10);
+        if (sizeViolation != null) {
+            throw SmithyValidationErrors.validationException(sizeViolation);
+        }
 
         List<String> deleted = ssmService.deleteParameters(names, region);
 
