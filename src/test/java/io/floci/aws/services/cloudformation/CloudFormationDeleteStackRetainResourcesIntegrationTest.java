@@ -108,6 +108,66 @@ class CloudFormationDeleteStackRetainResourcesIntegrationTest {
     }
 
     @Test
+    void parentUpdateLeavesADeleteFailedChildAndItsResourcesUntouched() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "failed-child-" + suffix;
+        String templates = stack + "-templates";
+        String data = stack + "-data";
+        String extra = stack + "-extra";
+        String childTemplate = """
+                Resources:
+                  Data:
+                    Type: AWS::S3::Bucket
+                    Properties:
+                      BucketName: %s
+                """.formatted(data);
+        String updatedChild = childTemplate + """
+                  Extra:
+                    Type: AWS::S3::Bucket
+                    Properties:
+                      BucketName: %s
+                """.formatted(extra);
+        String parentTemplate = """
+                Resources:
+                  Child:
+                    Type: AWS::CloudFormation::Stack
+                    Properties:
+                      TemplateURL: http://localhost/%s/%s.yaml
+                """;
+        given().put("/" + templates).then().statusCode(200);
+        try {
+            given().body(childTemplate).put("/" + templates + "/first.yaml").then().statusCode(200);
+            given().body(updatedChild).put("/" + templates + "/next.yaml").then().statusCode(200);
+            String id = createStack(stack, parentTemplate.formatted(templates, "first"));
+            CfnStackWaits.awaitStatus(id, "CREATE_COMPLETE");
+            String xml = cfn("DescribeStackResources", id).post("/").then().statusCode(200).extract().asString();
+            String child = XmlParser.extractPairs(xml, "member", "LogicalResourceId", "PhysicalResourceId").get("Child");
+            given().body("keep me").put("/" + data + "/kept.txt").then().statusCode(200);
+            deleteStack(child).then().statusCode(200);
+            CfnStackWaits.awaitStatus(child, "DELETE_FAILED");
+
+            cfn("UpdateStack", id).formParam("TemplateBody", parentTemplate.formatted(templates, "next"))
+                    .post("/").then().statusCode(200);
+            assertEquals("UPDATE_ROLLBACK_COMPLETE", CfnStackWaits.awaitTerminal(id).status());
+            assertThat(CfnStackWaits.failedResourceReason(id), containsString("DELETE_FAILED"));
+            assertEquals("DELETE_FAILED", CfnStackWaits.awaitTerminal(child).status());
+            given().get("/" + data + "/kept.txt").then().statusCode(200).body(equalTo("keep me"));
+            bucketRequest(extra).then().statusCode(404);
+
+            given().delete("/" + data + "/kept.txt").then().statusCode(204);
+            deleteStack(child).then().statusCode(200);
+            CfnStackWaits.awaitStatus(child, "DELETE_COMPLETE");
+        } finally {
+            given().delete("/" + data + "/kept.txt");
+            deleteStack(stack).then().statusCode(200);
+            CfnStackWaits.awaitStackDeleted(stack);
+            given().delete("/" + templates + "/first.yaml");
+            given().delete("/" + templates + "/next.yaml");
+            given().header("Host", templates + ".localhost").delete("/");
+        }
+    }
+
+    @Test
     void retainingAResourceTheStackNoLongerHasIsRefused() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String data = "cfn-retain-gone-data-" + suffix;
