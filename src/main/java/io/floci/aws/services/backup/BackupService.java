@@ -33,7 +33,9 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.List;
@@ -846,13 +848,59 @@ public class BackupService {
 
     public PaginatedResult<BackupJob> listBackupJobs(String byVaultName, String byState,
                                                      String byResourceArn, String byResourceType,
+                                                     Instant createdAfter, Instant createdBefore,
+                                                     Instant completeAfter, Instant completeBefore,
                                                      Integer maxResults, String nextToken) {
-        List<BackupJob> jobs = listBackupJobs(byVaultName, byState, byResourceArn, byResourceType);
+        List<BackupJob> jobs = listBackupJobs(byVaultName, byState, byResourceArn, byResourceType).stream()
+                .filter(job -> withinRange(Instant.ofEpochSecond(job.getCreationDate()), createdAfter, createdBefore))
+                .filter(job -> completesWithinRange(job, completeAfter, completeBefore))
+                .toList();
         String namespace = "backup:ListBackupJobs:" + regionResolver.getAccountId() + ":"
                 + regionResolver.getRegion() + ":"
                 + (byVaultName == null ? "all" : byVaultName) + ":" + (byState == null ? "all" : byState)
-                + ":" + (byResourceArn == null ? "all" : byResourceArn) + ":" + (byResourceType == null ? "all" : byResourceType);
+                + ":" + (byResourceArn == null ? "all" : byResourceArn) + ":" + (byResourceType == null ? "all" : byResourceType)
+                + ":" + (createdAfter == null ? "all" : createdAfter) + ":" + (createdBefore == null ? "all" : createdBefore)
+                + ":" + (completeAfter == null ? "all" : completeAfter) + ":"
+                + (completeBefore == null ? "all" : completeBefore);
         return paginate(jobs, BackupJob::getBackupJobId, maxResults, nextToken, namespace);
+    }
+
+    /**
+     * Whether a job's completion time falls inside the bounds the request asked for. A job that has
+     * not finished carries no completion time, so a request bounded by completion leaves it out rather
+     * than treating the absence as an instant.
+     */
+    private static boolean completesWithinRange(BackupJob job, Instant completeAfter, Instant completeBefore) {
+        if (completeAfter == null && completeBefore == null) {
+            return true;
+        }
+        return job.getCompletionDate() != null
+                && withinRange(Instant.ofEpochSecond(job.getCompletionDate()), completeAfter, completeBefore);
+    }
+
+    /** Whether an instant falls inside a range whose bounds both include their own endpoint. */
+    private static boolean withinRange(Instant value, Instant after, Instant before) {
+        return (after == null || !value.isBefore(after)) && (before == null || !value.isAfter(before));
+    }
+
+    /**
+     * A time bound as the query string carries it. AWS asks for the completion bounds as Unix seconds
+     * and leaves the creation bounds unqualified, while an SDK sends either as ISO 8601, so both forms
+     * are accepted here.
+     */
+    static Instant parseInstant(String member, String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return OffsetDateTime.parse(value).toInstant();
+        } catch (DateTimeParseException notIso) {
+            try {
+                return Instant.ofEpochSecond(Long.parseLong(value));
+            } catch (NumberFormatException notEpoch) {
+                throw new AwsException("InvalidParameterValueException", member + " must be a timestamp.", 400);
+            }
+        }
     }
 
     // ── Recovery Point ─────────────────────────────────────────────────────────

@@ -460,9 +460,17 @@ public class BackupController {
                                     @QueryParam("state") String byState,
                                     @QueryParam("resourceArn") String byResourceArn,
                                     @QueryParam("resourceType") String byResourceType,
+                                    @QueryParam("createdAfter") String createdAfter,
+                                    @QueryParam("createdBefore") String createdBefore,
+                                    @QueryParam("completeAfter") String completeAfter,
+                                    @QueryParam("completeBefore") String completeBefore,
                                     @QueryParam("maxResults") String maxResults,
                                     @QueryParam("nextToken") String nextToken) {
         PaginatedResult<BackupJob> page = service.listBackupJobs(byVaultName, byState, byResourceArn, byResourceType,
+                BackupService.parseInstant("createdAfter", createdAfter),
+                BackupService.parseInstant("createdBefore", createdBefore),
+                BackupService.parseInstant("completeAfter", completeAfter),
+                BackupService.parseInstant("completeBefore", completeBefore),
                 Pagination.parseMaxResults(maxResults, "InvalidParameterValueException"), nextToken);
         ObjectNode out = objectMapper.createObjectNode();
         ArrayNode list = out.putArray("BackupJobs");
