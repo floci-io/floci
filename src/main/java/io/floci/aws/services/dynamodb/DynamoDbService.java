@@ -3806,6 +3806,10 @@ public class DynamoDbService {
                         "Requested resource not found: " + arn, 400));
     }
 
+    void requireOneAccount(Collection<String> tableNames, String region) {
+        DynamoDbTableNames.requireOneAccount(tableNames, region, regionResolver.getAccountId());
+    }
+
     private String canonicalTableName(String region, String tableName) {
         String name = DynamoDbTableNames.resolveWithRegion(tableName, region).name();
         if (DynamoDbTableNames.namesAnotherAccount(tableName, regionResolver.getAccountId())) {

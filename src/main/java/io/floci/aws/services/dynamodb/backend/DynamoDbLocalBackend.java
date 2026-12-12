@@ -68,6 +68,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     private static final Pattern PARTITION = Pattern.compile(AwsArnUtils.PARTITION_REGEX);
     private static final List<String> PUBLIC_ARN_FIELDS = List.of("TableArn", "IndexArn", "LatestStreamArn",
             "StreamArn", "LastEvaluatedStreamArn", "message", "Message");
+    private static final List<String> TRANSACT_OPERATIONS = List.of("ConditionCheck", "Delete", "Get", "Put", "Update");
 
     private final DynamoDbLocalClient client;
     private final AccountAwareStorageBackend<Map<String, String>> tags;
@@ -130,6 +131,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         String action = call.action();
         JsonNode body = call.body() == null ? objectMapper.createObjectNode() : call.body().deepCopy();
         if (!"CreateTable".equals(action)) {
+            requireOneAccount(scope, body);
             toLocal(scope, body);
         }
         Reply served = call.api() != Api.DYNAMODB ? null : switch (action) {
@@ -217,6 +219,19 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     private AwsException notAnswered(Exception e) {
         return new AwsException("InternalServerError",
                 "DynamoDB Local at " + client.endpoint() + " did not answer: " + e, 500);
+    }
+
+    static void requireOneAccount(Scope scope, JsonNode body) {
+        List<String> tables = new ArrayList<>(body.path("RequestItems").propertyNames());
+        for (JsonNode item : body.path("TransactItems")) {
+            for (String operation : TRANSACT_OPERATIONS) {
+                JsonNode tableName = item.path(operation).path("TableName");
+                if (tableName.isString()) {
+                    tables.add(JsonNodes.asText(tableName));
+                }
+            }
+        }
+        DynamoDbTableNames.requireOneAccount(tables, scope.region(), scope.accountId());
     }
 
     static void toLocal(Scope scope, JsonNode node) {

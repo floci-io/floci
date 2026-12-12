@@ -190,6 +190,46 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
+    void requireOneAccountRefusesRequestItemsOfTwoAccounts() throws Exception {
+        String other = "arn:aws:dynamodb:eu-west-1:999999999999:table/items";
+        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+                json("{\"RequestItems\":{\"orders\":[],\"" + other + "\":[]}}")));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals("Invalid request! All tables in the request must be from a single account.",
+                error.getMessage());
+        DynamoDbLocalBackend.requireOneAccount(SCOPE,
+                json("{\"RequestItems\":{\"orders\":[],\"" + ORDERS_ARN + "\":[]}}"));
+    }
+
+    @Test
+    void requireOneAccountRefusesTransactItemsOfTwoAccounts() throws Exception {
+        String other = "arn:aws:dynamodb:eu-west-1:999999999999:table/items";
+        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+                json("{\"TransactItems\":[{\"Put\":{\"TableName\":\"orders\"}},"
+                        + "{\"Delete\":{\"TableName\":\"" + other + "\"}}]}")));
+        assertEquals("Invalid request! All tables in the request must be from a single account.",
+                error.getMessage());
+    }
+
+    @Test
+    void requireOneAccountIgnoresMembersThatAreNotTransactOperations() throws Exception {
+        String other = "arn:aws:dynamodb:eu-west-1:999999999999:table/items";
+        DynamoDbLocalBackend.requireOneAccount(SCOPE, json("{\"TransactItems\":[{\"Put\":"
+                + "{\"TableName\":\"orders\"}},{\"Foo\":{\"TableName\":\"" + other + "\"}}]}"));
+        DynamoDbLocalBackend.requireOneAccount(SCOPE, json("{\"TransactStatements\":[{\"Statement\":"
+                + "\"SELECT * FROM orders\"}]}"));
+    }
+
+    @Test
+    void requireOneAccountReportsAMalformedArnBeforeTheAccountRule() throws Exception {
+        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+                json("{\"RequestItems\":{\"orders\":[],"
+                        + "\"arn:aws:dynamodb:eu-west-1:12345:table/items\":[]}}")));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertTrue(error.getMessage().startsWith("Table ARN has invalid account id"), error.getMessage());
+    }
+
+    @Test
     void requestItemsNamingOneTableTwiceRejected() throws Exception {
         AwsException error = assertThrows(AwsException.class, () -> execute("BatchWriteItem",
                 "{\"RequestItems\":{\"" + ORDERS_ARN + "\":[],\"orders\":[]}}"));
