@@ -320,6 +320,24 @@ class S3TablesIcebergCatalogTest {
     }
 
     @Test
+    void aDestinationNamespaceDeletedDuringARenameIsNoSuchNamespace() {
+        when(s3Tables.getTable(BUCKET, "archive", "orders", "us-west-2"))
+                .thenThrow(new AwsException("NotFoundException", "The table does not exist.", 404));
+        when(s3Tables.getNamespace(BUCKET, "archive", "us-west-2"))
+                .thenReturn(null)
+                .thenThrow(new AwsException("NotFoundException", "The namespace does not exist.", 404));
+        when(s3Tables.renameTable(BUCKET, "sales", "orders", "archive", "orders", null, "us-west-2"))
+                .thenThrow(new AwsException("NotFoundException", "The namespace does not exist.", 404));
+
+        IcebergRestException missing = assertThrows(IcebergRestException.class,
+                () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(rename("[\"sales\"]", "orders",
+                        "archive", "orders"))));
+
+        assertEquals(404, missing.code());
+        assertEquals("NoSuchNamespaceException", missing.type());
+    }
+
+    @Test
     void aRenameOntoATableThatExistsIsAlreadyExists() {
         S3Table existing = Mockito.mock(S3Table.class);
         when(existing.getWarehouseLocation()).thenReturn("s3://existing--table-s3");

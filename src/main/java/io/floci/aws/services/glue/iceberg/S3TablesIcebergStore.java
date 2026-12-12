@@ -201,6 +201,7 @@ final class S3TablesIcebergStore implements IcebergCatalogStore {
                 throw IcebergRestException.alreadyExists("Table already exists: " + newNamespace + "." + newName);
             }
             if ("NotFoundException".equals(e.getErrorCode())) {
+                requireNamespace(newNamespace);
                 throw IcebergRestException.noSuchTable(namespace, name);
             }
             throw IcebergRestException.badRequest(e.getMessage());
