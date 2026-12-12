@@ -14,9 +14,11 @@ verification into an SSRF path.
 
 For an isolated development environment with a local fixture issuer, set
 `FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true`. This shared JWT policy also applies to AppSync
-OIDC providers. The option permits private HTTPS targets and HTTP URLs that use a literal private
-or loopback address. It does not permit public HTTP targets. Keep it disabled when Floci can
-receive untrusted API configuration.
+OIDC providers, the OIDC providers `AssumeRoleWithWebIdentity` takes a token of, and the trusted token
+issuers of IAM Identity Center's JWT Bearer grant. The option permits private HTTPS targets and HTTP
+URLs that use a literal private or loopback address. It does not permit public HTTP targets, nor a
+link-local or cloud instance-metadata address (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`). Keep it
+disabled when Floci can receive untrusted API configuration.
 
 With TLS enabled, an issuer Floci serves itself, such as a Floci Cognito user pool, presents a
 certificate of Floci's local CA. The discovery document and JWKS are fetched trusting the same CA

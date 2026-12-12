@@ -296,11 +296,20 @@ public class JwtSignatureVerifier implements AutoCloseable {
         if (!"https".equalsIgnoreCase(scheme) && !privateHttp) {
             throw new JwtVerificationException("JWT " + description + " must use HTTPS: " + url);
         }
-        if (!allowPrivateNetworkTargets && privateLiteral) {
+        if (literalAddress != null && refuses(literalAddress, allowPrivateNetworkTargets)) {
             throw new JwtVerificationException(
                     "JWT " + description + " resolves to a private or local address: " + target.getHost());
         }
         return target;
+    }
+
+    /**
+     * Whether no JWT document is fetched from the address: any that is not public, or with private targets allowed
+     * the link-local and instance metadata ones alone, on which no issuer lives.
+     */
+    private static boolean refuses(InetAddress address, boolean allowPrivateNetworkTargets) {
+        return allowPrivateNetworkTargets ? SsrfProtection.isMetadataAddress(address)
+                : SsrfProtection.isBlockedAddress(address);
     }
 
     private static InetAddress literalAddress(String host) {
@@ -334,12 +343,10 @@ public class JwtSignatureVerifier implements AutoCloseable {
             if (addresses == null || addresses.length == 0) {
                 throw new UnknownHostException("JWT target host has no addresses: " + host);
             }
-            if (!allowPrivateNetworkTargets) {
-                for (InetAddress address : addresses) {
-                    if (SsrfProtection.isBlockedAddress(address)) {
-                        throw new UnknownHostException(
-                                "JWT target host resolves to a private or local address: " + host);
-                    }
+            for (InetAddress address : addresses) {
+                if (refuses(address, allowPrivateNetworkTargets)) {
+                    throw new UnknownHostException(
+                            "JWT target host resolves to a private or local address: " + host);
                 }
             }
             return addresses.clone();
