@@ -289,8 +289,11 @@ class IamAuthorizedActionsTest {
         // encryption context", in the EncryptionContext of KMS's request.
         IamAuthorizedActions.Forwarded decrypt = IamAuthorizedActions.forwarded("s3:GetObject").get(0);
         assertEquals("kms:Decrypt", decrypt.action());
-        assertEquals(new IamAuthorizedActions.ForwardedContext("EncryptionContext", "aws:s3:arn", "object"),
-                decrypt.context());
+        assertEquals(new IamAuthorizedActions.ForwardedContext("EncryptionContext", "aws:s3:arn", "object", "bucket",
+                true), decrypt.context());
+        // "If you use SSE-KMS and enable an S3 Bucket Key, the bucket ARN is used as the encryption context."
+        assertEquals("bucket", decrypt.context().arn(true));
+        assertEquals("object", decrypt.context().arn(false));
     }
 
     @Test

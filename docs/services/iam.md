@@ -3249,9 +3249,15 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   `forwarded` entries: S3 asks KMS as the caller, so each is checked with `aws:ViaAWSService` true and
   `kms:ViaService` naming S3's endpoint in the bucket's Region, against the key's policy and the caller's. Each also
   carries the encryption context S3 sends, which the user guide gives as the object's ARN under `aws:s3:arn` ("If you
-  use SSE-KMS without enabling an S3 Bucket Key, the object ARN is used as the encryption context"), read through
-  KMS's request condition key table as `kms:EncryptionContext:aws:s3:arn`, so a grant limited to one object's context
-  holds for that object; `tools/aws/fetch_s3_encryption_context.py` vendors the guide's sentences. The key's own
+  use SSE-KMS without enabling an S3 Bucket Key, the object ARN is used as the encryption context"), or its bucket's
+  for an object under an S3 Bucket Key ("If you use SSE-KMS and enable an S3 Bucket Key, the bucket ARN is used as
+  the encryption context"), after the pairs the object's write provided in `x-amz-server-side-encryption-context`
+  ("Amazon S3 appends the default encryption context of aws:s3:arn to the one that you provide"), leaving out a
+  provided pair whose key is `aws:s3:arn` in another case, which the condition key would read as well. It is read
+  through KMS's request condition key table as `kms:EncryptionContext:aws:s3:arn`, and as
+  `kms:EncryptionContext:<key>` for each provided pair, so a grant limited to one object's context holds for that
+  object, and one limited to its bucket's for the objects under a Bucket Key; `tools/aws/fetch_s3_encryption_context.py`
+  vendors the guide's sentences. The key's own
   keys, its `aws:ResourceTag/<key>` among them, are read as for a request naming the key directly. The key
   is the one the request's `x-amz-server-side-encryption-aws-kms-key-id` names, else the bucket's default
   encryption's, for a write, and the one the object or upload recorded for the rest. A name that is no ARN is read

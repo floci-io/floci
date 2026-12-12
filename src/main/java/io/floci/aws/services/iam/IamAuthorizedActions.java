@@ -75,6 +75,8 @@ public final class IamAuthorizedActions {
      * policy would grant every key.
      */
     private static final Set<String> KEPT_FOR_ITEM_CHECKS = Set.of("dynamodb:TransactGetItems");
+    /** What a forwarded request's encryption context pair holds the ARN of: an object, or its bucket. */
+    private static final Set<String> CONTEXT_ARNS = Set.of("object", "bucket");
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
@@ -120,10 +122,18 @@ public final class IamAuthorizedActions {
     /**
      * The encryption context a forwarded request sends, as the S3 user guide gives it: its request's {@code member}
      * holds one pair, under {@code key}, of the ARN of what the operation acts on, its {@code object} or its
-     * {@code bucket} ("If you use SSE-KMS without enabling an S3 Bucket Key, the object ARN is used as the encryption
-     * context").
+     * {@code bucket}: {@code arn} without an S3 Bucket Key ("If you use SSE-KMS without enabling an S3 Bucket Key,
+     * the object ARN is used as the encryption context"), {@code bucketKeyArn} with one ("If you use SSE-KMS and
+     * enable an S3 Bucket Key, the bucket ARN is used as the encryption context"). Where {@code provided}, the pairs
+     * the object was written with go beside it ("Amazon S3 appends the default encryption context of aws:s3:arn to
+     * the one that you provide").
      */
-    public record ForwardedContext(String member, String key, String arn) {
+    public record ForwardedContext(String member, String key, String arn, String bucketKeyArn, boolean provided) {
+
+        /** The ARN the pair holds for an object written with an S3 Bucket Key or without one. */
+        public String arn(boolean bucketKey) {
+            return bucketKey ? bucketKeyArn : arn;
+        }
     }
 
     /**
@@ -652,11 +662,14 @@ public final class IamAuthorizedActions {
         String member = JsonNodes.asText(context.path("member"), null);
         String key = JsonNodes.asText(context.path("key"), null);
         String arn = JsonNodes.asText(context.path("arn"), null);
-        if (member == null || key == null || !"object".equals(arn) && !"bucket".equals(arn)) {
+        String bucketKeyArn = JsonNodes.asText(context.path("bucketKeyArn"), null);
+        if (member == null || key == null || !CONTEXT_ARNS.contains(arn) || !CONTEXT_ARNS.contains(bucketKeyArn)) {
             throw new IllegalStateException(RESOURCE_NAME + " gives a forwarded request a context " + context
-                    + " that is not a member, the key of its pair and the ARN it holds");
+                    + " that is not a member, the key of its pair and the ARN it holds without an S3 Bucket Key and"
+                    + " with one");
         }
-        return new ForwardedContext(member, key, arn);
+        return new ForwardedContext(member, key, arn, bucketKeyArn,
+                JsonNodes.asBoolean(context.path("provided"), false));
     }
 
     /** Each namespace's operations' forwarded requests, keyed {@code <namespace>:<Operation>}. */

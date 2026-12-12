@@ -268,6 +268,10 @@ S3_ENCRYPTION_CONTEXT = REPO_ROOT / "tools/aws/sources/s3-encryption-context.jso
 # The words the guide calls what it sends ("the object ARN is used as the encryption context"), which name the member of
 # the KMS request carrying it joined in camel case.
 CONTEXT_NAMED_RE = re.compile(r"is used as the (?P<named>[a-z]+(?: [a-z]+)*)\.$")
+# The guide's sentence on the pairs a request provides itself ("Amazon S3 appends the default encryption context of
+# aws:s3:arn to the one that you provide"), which S3 sends beside its own.
+CONTEXT_PROVIDED_RE = re.compile(r"\bappends the default encryption context of (?P<key>\S+) to the one that you "
+                                 r"provide\.$")
 ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissions.json"
 # The AWS Lambda developer guide's actions a function URL invocation needs under each auth type, with its example
 # policies' statements, as tools/aws/fetch_lambda_function_url_permissions.py copies them.
@@ -1338,21 +1342,32 @@ def forwarded(documents: list[dict], page: dict | None, endpoint: str | None = N
 def _forwarded_context(namespace: str, operation: str, context: dict | None,
                        requests: dict[str, dict[str, dict[str, str | None]]] | None) -> dict | None:
     """The encryption context S3 sends with `operation` of `namespace` (`forwarded`), none where the vendored page is
-    missing or the operation's request has no member of the name its words give."""
+    missing or the operation's request has no member of the name its words give: the ARN its pair holds without an S3
+    Bucket Key (`arn`) and with one (`bucketKeyArn`), each from the guide's sentence on that choice, and, where the
+    guide says S3 appends its pair to the one the request provides (`CONTEXT_PROVIDED_RE`), `provided`, the pairs an
+    object was written with going beside it."""
     if context is None:
         context = load_s3_encryption_context()
     if context is None:
         return None
-    unkeyed = [value for value in context["values"] if value["bucketKey"] is False]
-    named = CONTEXT_NAMED_RE.search(unkeyed[0]["sentence"]) if len(unkeyed) == 1 else None
-    if named is None:
-        raise ValueError("the S3 user guide gives no one sentence on the encryption context without an S3 Bucket Key "
-                         "naming what it is used as")
-    member = "".join(word.capitalize() for word in named.group("named").split())
+    chosen = {}
+    for keyed in (False, True):
+        values = [value for value in context["values"] if value["bucketKey"] is keyed]
+        named = CONTEXT_NAMED_RE.search(values[0]["sentence"]) if len(values) == 1 else None
+        if named is None:
+            raise ValueError(f"the S3 user guide gives no one sentence on the encryption context "
+                             f"{'with' if keyed else 'without'} an S3 Bucket Key naming what it is used as")
+        chosen[keyed] = (values[0]["arn"], "".join(word.capitalize() for word in named.group("named").split()))
+    if chosen[False][1] != chosen[True][1]:
+        raise ValueError("the S3 user guide's sentences on the encryption context with and without an S3 Bucket Key "
+                         "name different members")
+    member = chosen[False][1]
     members = (requests or {}).get(namespace) if requests is not None else request_members(namespace)
     if member not in (members or {}).get(operation, {}):
         return None
-    return {"member": member, "key": context["key"]["key"], "arn": unkeyed[0]["arn"]}
+    provided = CONTEXT_PROVIDED_RE.search(context["key"]["sentence"])
+    return {"member": member, "key": context["key"]["key"], "arn": chosen[False][0], "bucketKeyArn": chosen[True][0],
+            **({"provided": True} if provided and provided.group("key") == context["key"]["key"] else {})}
 
 
 def request_members(namespace: str) -> dict[str, dict[str, str | None]]:
@@ -1625,11 +1640,13 @@ def build(documents: list[dict], provenance: str, routed: list[str],
 
 
 def _forwarded_context_holds(context) -> bool:
-    """Whether a forwarded request's context is the member carrying it, its pair's key and the ARN that pair holds."""
-    return isinstance(context, dict) and set(context) == {"member", "key", "arn"} \
+    """Whether a forwarded request's context is the member carrying it, its pair's key, the ARN that pair holds without
+    an S3 Bucket Key and with one, and whether the pairs the request provides go beside it."""
+    return isinstance(context, dict) and set(context) - {"provided"} == {"member", "key", "arn", "bucketKeyArn"} \
         and re.fullmatch(r"[A-Z][A-Za-z]+", str(context["member"])) is not None \
         and re.fullmatch(r"[a-z0-9]+(?::[a-z0-9]+)+", str(context["key"])) is not None \
-        and context["arn"] in ("object", "bucket")
+        and context["arn"] in ("object", "bucket") and context["bucketKeyArn"] in ("object", "bucket") \
+        and context.get("provided", True) is True
 
 
 def render(document: dict) -> str:

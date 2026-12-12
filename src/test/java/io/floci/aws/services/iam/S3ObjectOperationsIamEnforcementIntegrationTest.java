@@ -19,6 +19,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -564,7 +565,9 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
     @Test
     void aKeyUseThroughS3CarriesTheObjectsArnAsItsEncryptionContext() {
         // The S3 user guide: "If you use SSE-KMS without enabling an S3 Bucket Key, the object ARN is used as the
-        // encryption context", under aws:s3:arn, so a grant limited to one object's context holds for that object.
+        // encryption context", under aws:s3:arn, so a grant limited to one object's context holds for that object. S3
+        // appends its pair to the ones a write provides, so a provided pair of that key in another case, which the
+        // condition key would read too, cannot stand for it.
         Fixture f = new Fixture("kms-context", false);
         String keyArn = f.kmsKey();
         String objectArn = "arn:aws:s3:::" + f.bucket + "/a/granted";
@@ -574,6 +577,72 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
         f.encrypted(keyArn).body("x").when().put(f.path("a/granted")).then().statusCode(200);
         f.user().when().get(f.path("a/granted")).then().statusCode(200);
         denied(f.encrypted(keyArn).body("x").when().put(f.path("a/other")).then(), "kms:GenerateDataKey");
+        String posing = Base64.getEncoder().encodeToString(("{\"AWS:S3:ARN\":\"" + objectArn + "\"}")
+                .getBytes(StandardCharsets.UTF_8));
+        denied(f.encrypted(keyArn).header("x-amz-server-side-encryption-context", posing).body("x")
+                .when().put(f.path("a/other")).then(), "kms:GenerateDataKey");
+    }
+
+    @Test
+    void aKeyUseThroughS3UnderABucketKeyCarriesTheBucketsArnAsItsEncryptionContext() {
+        // The S3 user guide: "If you use SSE-KMS and enable an S3 Bucket Key, the bucket ARN is used as the encryption
+        // context". A write chooses one in its header, else takes the bucket's default encryption's, and a copy keeps
+        // its source's: a grant limited to the bucket's context holds for objects under a Bucket Key alone.
+        Fixture f = new Fixture("kms-bucket-key", false);
+        String keyArn = f.kmsKey();
+        String bucketKey = "x-amz-server-side-encryption-bucket-key-enabled";
+        String keyed = "/" + f.bucket + "/a/keyed";
+        f.policy(f.allow("s3:PutObject", "s3:GetObject") + ",{\"Effect\":\"Allow\",\"Action\":[\"kms:GenerateDataKey\","
+                + "\"kms:Decrypt\"],\"Resource\":\"" + keyArn + "\",\"Condition\":{\"StringEquals\":"
+                + "{\"kms:EncryptionContext:aws:s3:arn\":\"arn:aws:s3:::" + f.bucket + "\"}}}");
+        f.encrypted(keyArn).header(bucketKey, "true").body("x").when().put(f.path("a/keyed")).then().statusCode(200);
+        f.user().when().get(f.path("a/keyed")).then().statusCode(200);
+        denied(f.encrypted(keyArn).body("x").when().put(f.path("a/unkeyed")).then(), "kms:GenerateDataKey");
+        f.encrypted(keyArn).header("x-amz-copy-source", keyed).when().put(f.path("a/copied")).then().statusCode(200);
+        denied(f.encrypted(keyArn).header("x-amz-copy-source", keyed).header(bucketKey, "false")
+                .when().put(f.path("a/uncopied")).then(), "kms:GenerateDataKey");
+
+        f.admin().contentType("application/xml").body("<ServerSideEncryptionConfiguration><Rule>"
+                        + "<ApplyServerSideEncryptionByDefault><SSEAlgorithm>aws:kms</SSEAlgorithm><KMSMasterKeyID>"
+                        + keyArn + "</KMSMasterKeyID></ApplyServerSideEncryptionByDefault>"
+                        + "<BucketKeyEnabled>true</BucketKeyEnabled></Rule></ServerSideEncryptionConfiguration>")
+                .when().put("/" + f.bucket + "?encryption").then().statusCode(200);
+        f.user().body("x").when().put(f.path("a/defaulted")).then().statusCode(200);
+        f.encrypted(keyArn).body("x").when().put(f.path("a/named")).then().statusCode(200);
+        denied(f.encrypted(keyArn).header(bucketKey, "false").body("x").when().put(f.path("a/declined")).then(),
+                "kms:GenerateDataKey");
+    }
+
+    @Test
+    void aKeyUseThroughS3CarriesTheEncryptionContextItsWriteProvided() {
+        // The PutObject reference: the x-amz-server-side-encryption-context pairs are "stored as object metadata and
+        // automatically gets passed on to AWS KMS for future GetObject operations on this object", beside aws:s3:arn;
+        // the CopyObject reference: "The additional encryption context of the source object won't be copied to the
+        // destination object". An upload keeps the pairs its creation provided for its parts.
+        Fixture f = new Fixture("kms-provided", false);
+        String keyArn = f.kmsKey();
+        String context = "x-amz-server-side-encryption-context";
+        String team = Base64.getEncoder().encodeToString("{\"team\":\"a\"}".getBytes(StandardCharsets.UTF_8));
+        String source = "/" + f.bucket + "/a/team";
+        f.policy(f.allow("s3:PutObject", "s3:GetObject") + ",{\"Effect\":\"Allow\",\"Action\":[\"kms:GenerateDataKey\","
+                + "\"kms:Decrypt\"],\"Resource\":\"" + keyArn + "\",\"Condition\":{\"StringEquals\":"
+                + "{\"kms:EncryptionContext:team\":\"a\"},\"ForAnyValue:StringEquals\":"
+                + "{\"kms:EncryptionContextKeys\":\"aws:s3:arn\"}}}");
+        f.encrypted(keyArn).header(context, team).body("x").when().put(f.path("a/team")).then().statusCode(200);
+        f.user().when().get(f.path("a/team")).then().statusCode(200);
+        denied(f.encrypted(keyArn).body("x").when().put(f.path("a/none")).then(), "kms:GenerateDataKey");
+        denied(f.encrypted(keyArn).header("x-amz-copy-source", source).when().put(f.path("a/copy")).then(),
+                "kms:GenerateDataKey");
+        f.encrypted(keyArn).header("x-amz-copy-source", source).header(context, team)
+                .when().put(f.path("a/copy")).then().statusCode(200);
+
+        String uploadId = f.encrypted(keyArn).header(context, team).queryParam("uploads", "")
+                .when().post(f.path("a/upload")).then().statusCode(200)
+                .extract().path("InitiateMultipartUploadResult.UploadId");
+        f.user().queryParam("partNumber", 1).queryParam("uploadId", uploadId).body("part")
+                .when().put(f.path("a/upload")).then().statusCode(200);
+        denied(f.encrypted(keyArn).queryParam("uploads", "").when().post(f.path("a/other")).then(),
+                "kms:GenerateDataKey");
     }
 
     @Test
