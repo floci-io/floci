@@ -4,18 +4,25 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.ec2.model.TransitGateway;
 import io.floci.aws.services.ec2.model.TransitGatewayAssociation;
+import io.floci.aws.services.ec2.model.TransitGatewayPeeringAttachment;
 import io.floci.aws.services.ec2.model.TransitGatewayRoute;
 import io.floci.aws.services.ram.RamService;
 import io.floci.aws.testing.Ec2ServiceFixtures;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.aws.testing.ParkingStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 /**
@@ -203,6 +210,40 @@ class Ec2TransitGatewayPeeringRoutingTest {
                 requestersListing);
     }
 
+    /**
+     * As for a VPC attachment, its routes are turned into blackholes before it is shown deleted: while the delete is
+     * held at writing its route as a blackhole, the peering is still available.
+     */
+    @Test
+    void itsRoutesTurnIntoBlackholesBeforeItIsShownDeleted() throws Exception {
+        ParkingStore<TransitGatewayRoute> routeStore = new ParkingStore<>();
+        Ec2Service parked = Ec2ServiceFixtures.mockModeService(new InMemoryStorageFactory(ACCOUNT)
+                .withStore("ec2-transit-gateway-routes.json", routeStore));
+        TransitGateway near = parked.createTransitGateway(EAST, "near", null, List.of());
+        TransitGateway far = parked.createTransitGateway(WEST, "far", null, List.of());
+        String nearTable = near.getOptions().getAssociationDefaultRouteTableId();
+        String held = parked.createTransitGatewayPeeringAttachment(EAST, near.getTransitGatewayId(),
+                far.getTransitGatewayId(), ACCOUNT, WEST, null, List.of()).getTransitGatewayAttachmentId();
+        parked.acceptTransitGatewayPeeringAttachment(WEST, held);
+        parked.createTransitGatewayRoute(EAST, nearTable, "10.16.0.0/16", held, false);
+        routeStore.parkNextWrite();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<TransitGatewayPeeringAttachment> deleting = executor.submit(
+                    () -> parked.deleteTransitGatewayPeeringAttachment(EAST, held));
+            assertTrue(routeStore.awaitParked(), "the delete never wrote a route");
+
+            assertEquals("available", parked.describeTransitGatewayPeeringAttachments(EAST, List.of(held), Map.of())
+                    .getFirst().getState());
+
+            routeStore.release();
+            assertEquals("deleted", deleting.get(5, TimeUnit.SECONDS).getState());
+        } finally {
+            executor.shutdownNow();
+        }
+        assertEquals(List.of(List.of("10.16.0.0/16", "blackhole", "")), routes(parked, EAST, nearTable));
+    }
+
     @Test
     void deletingWithoutAnAttachmentIdIsAMissingParameter() {
         assertEquals("MissingParameter", assertThrows(AwsException.class,
@@ -216,7 +257,11 @@ class Ec2TransitGatewayPeeringRoutingTest {
 
     /** Each route's destination, state and attachment, blank for none. */
     private List<List<String>> routes(String region, String routeTableId) {
-        return service.searchTransitGatewayRoutes(region, routeTableId, Map.of()).stream()
+        return routes(service, region, routeTableId);
+    }
+
+    private static List<List<String>> routes(Ec2Service on, String region, String routeTableId) {
+        return on.searchTransitGatewayRoutes(region, routeTableId, Map.of()).stream()
                 .map(route -> List.of(route.getDestinationCidrBlock(), route.getState(),
                         route.getTransitGatewayAttachmentId() == null ? "" : route.getTransitGatewayAttachmentId()))
                 .toList();
