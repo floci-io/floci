@@ -1076,7 +1076,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         td.setIpcMode(request.getIpcMode());
         td.setUnparsed(request.getUnparsed());
         td.setRegisteredAt(Instant.now());
-        td.setRegisteredBy(regionResolver.buildArn("iam", region, "root"));
+        td.setRegisteredBy(regionResolver.buildGlobalArn("iam", "root"));
 
         td.setCompatibilities(deriveCompatibilities(request, fargate));
         td.setRequiresAttributes(deriveRequiresAttributes(request));
@@ -4595,7 +4595,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
 
     public synchronized CapacityProvider updateCapacityProvider(String name, Map<String, Object> asgProvider,
                                                                 String region) {
-        CapacityProvider cp = resolveCapacityProviderOrThrow(name, region);
+        CapacityProvider cp = capacityProviders.find(name, region);
+        if (cp == null) {
+            throw capacityProviderNotFound();
+        }
+        if (cp.deleted()) {
+            throw new AwsException("ClientException",
+                    "The capacity provider could not be updated because it has been deleted.", 400);
+        }
         cp.setAutoScalingGroupProvider(asgProvider);
         cp.setUpdateStatus("UPDATE_COMPLETE");
         capacityProviders.save(cp);
@@ -4615,7 +4622,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterException",
                     "The " + nameOrArn + " capacity provider is reserved and can't be deleted.", 400);
         }
-        CapacityProvider cp = resolveCapacityProviderOrThrow(nameOrArn, region);
+        CapacityProvider cp = capacityProviders.find(nameOrArn, region);
+        if (cp == null) {
+            throw new AwsException("ClientException", "Failed to get info for provided CapacityProvider", 400);
+        }
+        if (cp.deleted()) {
+            throw capacityProviderNotFound();
+        }
         String attachedTo = clusterUsingCapacityProvider(cp.getName(), region);
         if (attachedTo != null) {
             throw new AwsException("InvalidParameterException",
@@ -6885,13 +6898,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return instance;
     }
 
-    private CapacityProvider resolveCapacityProviderOrThrow(String nameOrArn, String region) {
-        CapacityProvider cp = findActiveCapacityProvider(nameOrArn, region);
-        if (cp == null) {
-            throw new AwsException("InvalidParameterException",
-                    "Capacity provider not found: " + nameOrArn, 400);
-        }
-        return cp;
+    private static AwsException capacityProviderNotFound() {
+        return new AwsException("ClientException",
+                "The specified capacity provider does not exist. Specify a valid name or ARN and try again.", 400);
     }
 
     /**

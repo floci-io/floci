@@ -13,6 +13,9 @@ import java.util.Map;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class LambdaFunction {
 
+    public static final int MIN_MEMORY_MB = 128;
+    public static final int MAX_MEMORY_MB = 10240;
+
     private String functionName;
     private String functionArn;
     private String accountId;
@@ -21,7 +24,7 @@ public class LambdaFunction {
     private String handler;
     private String description;
     private int timeout = 3;
-    private int memorySize = 128;
+    private int memorySize = MIN_MEMORY_MB;
     private String state = "Active";
     private String stateReason;
     private String stateReasonCode;

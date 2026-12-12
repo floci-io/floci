@@ -555,7 +555,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             defaultTimeout = Math.min(durable.executionTimeout(), MAX_FUNCTION_TIMEOUT_SECONDS);
         }
         int timeout = toInt(request.get("Timeout"), defaultTimeout);
-        int memorySize = toInt(request.get("MemorySize"), config != null ? config.services().lambda().defaultMemoryMb() : 128);
+        int defaultMemory = config != null ? config.services().lambda().defaultMemoryMb() : LambdaFunction.MIN_MEMORY_MB;
+        int memorySize = validatedConfigurationInteger(request.getOrDefault("MemorySize", defaultMemory),
+                "MemorySize", LambdaFunction.MIN_MEMORY_MB, LambdaFunction.MAX_MEMORY_MB);
 
         if (functionName == null || functionName.isBlank()) {
             throw new AwsException("InvalidParameterValueException", "FunctionName is required", 400);
@@ -1134,7 +1136,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             validateHandler((String) request.get("Handler"));
         }
         int memorySize = request.containsKey("MemorySize")
-                ? validatedConfigurationInteger(request.get("MemorySize"), "MemorySize", 128, 10240) : 0;
+                ? validatedConfigurationInteger(request.get("MemorySize"), "MemorySize",
+                        LambdaFunction.MIN_MEMORY_MB, LambdaFunction.MAX_MEMORY_MB) : 0;
         int timeout = request.containsKey("Timeout")
                 ? validatedConfigurationInteger(request.get("Timeout"), "Timeout", 1, 900) : 0;
 

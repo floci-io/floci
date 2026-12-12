@@ -87,6 +87,7 @@ import java.util.stream.Stream;
 public class ContainerLauncher implements LambdaRuntimeLauncher {
 
     private static final Logger LOG = Logger.getLogger(ContainerLauncher.class);
+    private static final int MEMORY_MB_PER_VCPU = 1769;
     private static final String TASK_DIR = "/var/task";
     private static final String RUNTIME_DIR = "/var/runtime";
 
@@ -301,7 +302,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
 
         // Memory and swap together at the function's MemorySize, so the container cannot swap
         // and has what Lambda gives the function, whatever swap the host has.
-        long memoryBytes = (long) fn.getMemorySize() * 1024 * 1024;
+        int memoryMb = fn.getMemorySize();
+        long memoryBytes = (long) memoryMb * 1024 * 1024;
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withEnv(env)
@@ -312,6 +314,17 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 .withLabels(ContainerStorageHelper.resourceIdentityLabels(
                         "lambda", fn.getFunctionName(), lambdaAccountId, lambdaRegion));
         List<String> configuredExtraHosts = config.services().lambda().extraHosts().orElse(List.of());
+        if (config.services().lambda().scaleCpuWithMemory()) {
+            if (memoryMb < LambdaFunction.MIN_MEMORY_MB || memoryMb > LambdaFunction.MAX_MEMORY_MB) {
+                LOG.warnv("Skipping CPU scaling for Lambda {0}: stored MemorySize {1} MB is outside the supported range",
+                        fn.getFunctionName(), memoryMb);
+            } else if (lifecycleManager.cpuQuotaUnavailable()) {
+                LOG.warnv("Skipping CPU scaling for Lambda {0}: Docker CPU quota support is unavailable",
+                        fn.getFunctionName());
+            } else {
+                specBuilder.withNanoCpus(memoryMb * 1_000_000_000L / MEMORY_MB_PER_VCPU);
+            }
+        }
         applyDockerFlags(specBuilder, dockerFlags);
         specBuilder.withLabels(containerReconciler.ownershipLabels());
 

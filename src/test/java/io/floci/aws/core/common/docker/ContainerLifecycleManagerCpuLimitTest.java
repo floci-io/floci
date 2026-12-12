@@ -11,16 +11,19 @@ import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -121,6 +124,47 @@ class ContainerLifecycleManagerCpuLimitTest {
     }
 
     @Test
+    void retriesFailedCpuDiscoveryAndClampsTheNextContainer() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        InfoCmd infoCmd = mock(InfoCmd.class);
+        when(dockerClient.infoCmd()).thenReturn(infoCmd);
+        when(infoCmd.exec()).thenThrow(new IllegalStateException("Docker temporarily unavailable"))
+                .thenReturn(new Info().withNCPU(2).withCpuCfsQuota(true));
+
+        HostConfig recoveredConfig = createHostConfigs(dockerClient,
+                builder -> builder.withNanoCpus(5_788_581_119L), 2).get(1);
+
+        assertEquals(2_000_000_000L, recoveredConfig.getNanoCPUs());
+        verify(infoCmd, times(2)).exec();
+    }
+
+    @Test
+    void optionalQuotaChecksExplicitDaemonCapability() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        InfoCmd infoCmd = mock(InfoCmd.class);
+        when(dockerClient.infoCmd()).thenReturn(infoCmd);
+        when(infoCmd.exec()).thenThrow(new IllegalStateException("Docker temporarily unavailable"))
+                .thenReturn(new Info().withCpuCfsQuota(false));
+        ContainerLifecycleManager manager = new ContainerLifecycleManager(dockerClient, dockerClient,
+                mock(ImageCacheService.class), mock(ContainerDetector.class), mock(EmulatorConfig.class));
+
+        assertTrue(manager.cpuQuotaUnavailable());
+        assertTrue(manager.cpuQuotaUnavailable());
+        assertTrue(manager.cpuQuotaUnavailable());
+        verify(infoCmd, times(2)).exec();
+    }
+
+    @Test
+    void optionalQuotaAllowsADaemonThatOmitsTheCapabilityFlag() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        stubDaemonCpuCount(dockerClient, EIGHT_CPU_HOST);
+        ContainerLifecycleManager manager = new ContainerLifecycleManager(dockerClient, dockerClient,
+                mock(ImageCacheService.class), mock(ContainerDetector.class), mock(EmulatorConfig.class));
+
+        assertFalse(manager.cpuQuotaUnavailable());
+    }
+
+    @Test
     void aDnsNameIsTheContainersHostNameAndItsAliasOnItsNetwork() {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
@@ -145,14 +189,19 @@ class ContainerLifecycleManagerCpuLimitTest {
 
     private static HostConfig createHostConfig(Integer hostCpus,
                                                UnaryOperator<ContainerBuilder.Builder> customizer) {
+        DockerClient dockerClient = mock(DockerClient.class);
+        stubDaemonCpuCount(dockerClient, hostCpus);
+        return createHostConfigs(dockerClient, customizer, 1).getFirst();
+    }
+
+    private static List<HostConfig> createHostConfigs(DockerClient dockerClient,
+            UnaryOperator<ContainerBuilder.Builder> customizer, int launches) {
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.docker().resourceNamespace()).thenReturn(Optional.empty());
         ContainerBuilder builder = new ContainerBuilder(
                 config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class));
         ContainerSpec spec = customizer.apply(builder.newContainer("app:latest")).build();
 
-        DockerClient dockerClient = mock(DockerClient.class);
-        stubDaemonCpuCount(dockerClient, hostCpus);
         CreateContainerCmd createCmd = mock(CreateContainerCmd.class, RETURNS_SELF);
         when(dockerClient.createContainerCmd("app:latest")).thenReturn(createCmd);
         CreateContainerResponse response = mock(CreateContainerResponse.class);
@@ -163,18 +212,18 @@ class ContainerLifecycleManagerCpuLimitTest {
         ContainerLifecycleManager manager = new ContainerLifecycleManager(
                 dockerClient, dockerClient, imageCacheService, mock(ContainerDetector.class), config);
 
-        manager.create(spec);
+        for (int i = 0; i < launches; i++) {
+            manager.create(spec);
+        }
 
         ArgumentCaptor<HostConfig> hostConfig = ArgumentCaptor.forClass(HostConfig.class);
-        verify(createCmd).withHostConfig(hostConfig.capture());
-        return hostConfig.getValue();
+        verify(createCmd, times(launches)).withHostConfig(hostConfig.capture());
+        return hostConfig.getAllValues();
     }
 
     private static void stubDaemonCpuCount(DockerClient dockerClient, Integer hostCpus) {
         InfoCmd infoCmd = mock(InfoCmd.class);
-        Info info = mock(Info.class);
         when(dockerClient.infoCmd()).thenReturn(infoCmd);
-        when(infoCmd.exec()).thenReturn(info);
-        when(info.getNCPU()).thenReturn(hostCpus);
+        when(infoCmd.exec()).thenReturn(new Info().withNCPU(hostCpus));
     }
 }

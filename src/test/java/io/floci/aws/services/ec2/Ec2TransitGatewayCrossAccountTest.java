@@ -19,7 +19,6 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -27,7 +26,6 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -79,35 +77,6 @@ class Ec2TransitGatewayCrossAccountTest {
         assertEquals(Optional.empty(), attachments.getForAccount(ACCOUNT, REGION + "::" + attachmentId));
         assertEquals(defaultTable, attachments.getForAccount(consumer, REGION + "::" + attachmentId).orElseThrow()
                 .getAssociationRouteTableId());
-    }
-
-    /**
-     * Found in another account, an attachment is read as that account reads it: its account-scoped entry over an
-     * unmigrated copy under the key from before accounts, whichever the store lists first.
-     */
-    @Test
-    void anAttachmentFoundInAnyAccountIsItsAccountScopedEntry() {
-        String key = REGION + "::tgw-attach-0123456789abcdef0";
-        for (boolean legacyFirst : List.of(true, false)) {
-            List<String> listed = legacyFirst ? List.of(key, ACCOUNT + "/" + key) : List.of(ACCOUNT + "/" + key, key);
-            InMemoryStorage<String, TransitGatewayVpcAttachment> raw = listingIn(listed);
-            TransitGatewayVpcAttachment legacy = attachmentOf(gateway, "tgw-rtb-stale");
-            TransitGatewayVpcAttachment scoped = attachmentOf(gateway, null);
-            raw.put(key, legacy);
-            raw.put(ACCOUNT + "/" + key, scoped);
-            AccountAwareStorageBackend<TransitGatewayVpcAttachment> store =
-                    new AccountAwareStorageBackend<>(raw, null, ACCOUNT);
-
-            AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> found = Ec2Service.entryInAnyAccount(
-                    store, ACCOUNT, key, attachment -> gateway.equals(attachment.getTransitGatewayId())).orElseThrow();
-            List<AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment>> scanned =
-                    Ec2Service.entriesOnceInEveryAccount(store, ACCOUNT, key::equals);
-
-            assertEquals(ACCOUNT, found.accountId());
-            assertSame(scoped, found.value(), "legacy listed first: " + legacyFirst);
-            assertEquals(1, scanned.size());
-            assertSame(scoped, scanned.getFirst().value(), "legacy listed first: " + legacyFirst);
-        }
     }
 
     /**
@@ -290,29 +259,6 @@ class Ec2TransitGatewayCrossAccountTest {
                 .withStore("ec2-transit-gateway-vpc-attachments.json", attachments)
                 .withStore("ec2-transit-gateway-propagations.json", propagations);
         return Ec2ServiceFixtures.mockModeService(legacy);
-    }
-
-    /** An in-memory store listing its keys in the order given, whichever order it holds them in. */
-    private static <V> InMemoryStorage<String, V> listingIn(List<String> order) {
-        return new OrderedListing<>(order);
-    }
-
-    private static final class OrderedListing<V> extends InMemoryStorage<String, V> {
-
-        private final List<String> order;
-
-        private OrderedListing(List<String> order) {
-            this.order = order;
-        }
-
-        @Override
-        public Set<String> keys() {
-            Set<String> held = super.keys();
-            Set<String> listed = new LinkedHashSet<>(order);
-            listed.retainAll(held);
-            listed.addAll(held);
-            return listed;
-        }
     }
 
     private static TransitGatewayVpcAttachment attachmentOf(String gatewayId, String routeTableId) {

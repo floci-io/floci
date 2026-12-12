@@ -89,7 +89,7 @@ class EcsCapacityProviderLegacyKeyTest {
                 .noneMatch(provider -> NAME.equals(provider.getName())));
         AwsException update = assertThrows(AwsException.class,
                 () -> restored.updateCapacityProvider(NAME, Map.of(), REGION));
-        assertEquals("InvalidParameterException", update.getErrorCode());
+        assertEquals("ClientException", update.getErrorCode());
 
         restored.createCapacityProvider(NAME, Map.of(), Map.of(), REGION);
         List<CapacityProvider> replacements = restored.describeCapacityProviders(List.of(LEGACY_ARN), REGION);
