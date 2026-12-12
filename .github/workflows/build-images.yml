@@ -172,10 +172,19 @@ jobs:
           source_sha="$(git rev-parse HEAD)"
           source_short="${source_sha:0:8}"
           timestamp="$(date -u +'%Y%m%d.%H%M%S')"
-          product_version="$(./mvnw -q -DforceStdout help:evaluate -Dexpression=project.version)"
+          # Keep this inline because source-ref can select a checkout without current CI scripts.
+          product_version="$(python3 - <<'PYTHON'
+          import xml.etree.ElementTree as ET
 
-          if [[ -z "$product_version" ]]; then
-            echo "Could not resolve the Floci project version." >&2
+          project = ET.parse("pom.xml").getroot()
+          print(project.findtext("{http://maven.apache.org/POM/4.0.0}version", default="").strip())
+          PYTHON
+          )"
+          if [[ -z "$product_version" || "$product_version" == *'${'* ]]; then
+            product_version="$(./mvnw -q -DforceStdout help:evaluate -Dexpression=project.version)"
+          fi
+          if [[ -z "$product_version" || "$product_version" == *[[:space:]]* || "$product_version" == *'${'* ]]; then
+            echo "Expected a single project version in pom.xml." >&2
             exit 1
           fi
 
