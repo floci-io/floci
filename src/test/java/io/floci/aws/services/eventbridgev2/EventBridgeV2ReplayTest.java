@@ -1,17 +1,12 @@
 package io.floci.aws.services.eventbridgev2;
 
-import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
-import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaService;
-import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
@@ -44,7 +39,6 @@ class EventBridgeV2ReplayTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private static final String BASE_URL = "http://floci.test:4566";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
     private static final Instant START = Instant.parse("2026-12-11T10:00:00.000Z");
@@ -65,7 +59,6 @@ class EventBridgeV2ReplayTest {
     void setUp() {
         SqsService sqsService = mock(SqsService.class);
         clock = new ManualClock(START);
-        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class),
                 mock(LambdaService.class), EventBridgeV2DeliveryFixture.config(), clock,
                 new JsonataEvaluator(MAPPER), EventBridgeV2DeliveryFixture.allowingRole(),
@@ -73,13 +66,8 @@ class EventBridgeV2ReplayTest {
                     clock.advance(duration);
                     return false;
                 }, () -> service);
-        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
-                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
-                BASE_URL, mock(TlsCertificateManager.class), mock(EventBridgeService.class), mock(KmsService.class));
         retained = AccountAwareStorageBackend.inMemory(ACCOUNT);
-        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), retained, regionResolver, delivery, eventSources, clock,
-                true);
+        service = EventBridgeV2DeliveryFixture.service(delivery, clock, retained);
         when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
             String queueUrl = call.getArgument(0);
             String body = call.getArgument(1);

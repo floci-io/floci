@@ -1832,18 +1832,17 @@ public class EventBridgeV2Service implements Resettable {
         if (configuration == null) {
             return;
         }
+        String path = "pointInTimeConfiguration.pointType";
         String pointType = text(configuration, "PointType");
-        String detail;
         if (pointType == null) {
-            detail = "Value null at 'pointInTimeConfiguration.pointType' failed to satisfy constraint: "
-                    + "Member must not be null";
-        } else if (!Set.of("TIMESTAMP", "HORIZON").contains(pointType)) {
-            detail = "Value '" + pointType + "' at 'pointInTimeConfiguration.pointType' failed to satisfy "
-                    + "constraint: Member must satisfy enum value set: [TIMESTAMP, HORIZON]";
-        } else {
-            return;
+            throw SmithyValidationErrors.exception("InvalidInputException", SmithyValidationErrors.notNull(path));
         }
-        throw invalidInput("1 validation error detected: " + detail);
+        // AWS lists TIMESTAMP first, unlike botocore's model.
+        List<String> pointTypes = List.of("TIMESTAMP", "HORIZON");
+        if (!pointTypes.contains(pointType)) {
+            throw SmithyValidationErrors.exception("InvalidInputException",
+                    SmithyValidationErrors.notInEnum(pointType, path, pointTypes));
+        }
     }
 
     private void requirePointInTime(JsonNode request, SubscriberV2 subscriber, EventBusV2 bus) {
