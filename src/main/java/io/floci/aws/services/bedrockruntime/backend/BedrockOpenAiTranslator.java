@@ -205,16 +205,10 @@ final class BedrockOpenAiTranslator {
                     continue;
                 }
                 if (block.has("toolUse")) {
-                    JsonNode toolUse = block.path("toolUse");
                     if (toolCalls == null) {
                         toolCalls = mapper.createArrayNode();
                     }
-                    ObjectNode toolCall = toolCalls.addObject();
-                    toolCall.put("id", JsonNodes.asText(toolUse.path("toolUseId"), ""));
-                    toolCall.put("type", "function");
-                    ObjectNode function = toolCall.putObject("function");
-                    function.put("name", JsonNodes.asText(toolUse.path("name"), ""));
-                    function.put("arguments", toJsonString(mapper, toolUse.path("input")));
+                    toolCalls.add(toolCall(mapper, block.path("toolUse")));
                     continue;
                 }
                 if (block.has("image")) {
@@ -266,19 +260,44 @@ final class BedrockOpenAiTranslator {
         }
         String encoded = JsonNodes.asText(bytes);
         try {
-            // Validate aligned quartets in bounded chunks instead of allocating the whole decoded image.
-            for (int offset = 0; offset < encoded.length();) {
-                int end = offset + Math.min(8192, encoded.length() - offset);
-                int decodedLength = Base64.getDecoder().decode(encoded.substring(offset, end)).length;
-                if (end < encoded.length() && decodedLength != (end - offset) / 4 * 3) {
-                    throw new IllegalArgumentException("Image padding must occur only at the end.");
-                }
-                offset = end;
-            }
+            checkBase64(encoded);
         } catch (IllegalArgumentException e) {
             throw new AwsException("ValidationException", "Image source.bytes must contain valid Base64.", 400);
         }
         return "data:image/" + format + ";base64," + encoded;
+    }
+
+    /**
+     * Checks that {@code encoded} is standard Base64, padding only at the end. Aligned quartets are
+     * decoded in bounded chunks, so a large image is never held decoded in full. Callers choose
+     * the error they report; an empty string passes.
+     *
+     * @throws IllegalArgumentException when {@code encoded} is not valid Base64
+     */
+    static void checkBase64(String encoded) {
+        for (int offset = 0; offset < encoded.length();) {
+            int end = offset + Math.min(8192, encoded.length() - offset);
+            int decodedLength = Base64.getDecoder().decode(encoded.substring(offset, end)).length;
+            if (end < encoded.length() && decodedLength != (end - offset) / 4 * 3) {
+                throw new IllegalArgumentException("Image padding must occur only at the end.");
+            }
+            offset = end;
+        }
+    }
+
+    /**
+     * The OpenAI {@code tool_calls} entry for a Converse {@code toolUse} block: its id, a
+     * {@code function} type, the tool name, and the input serialized as the JSON string OpenAI
+     * expects in {@code arguments}. A missing id or name becomes an empty string.
+     */
+    static ObjectNode toolCall(ObjectMapper mapper, JsonNode toolUse) {
+        ObjectNode toolCall = mapper.createObjectNode();
+        toolCall.put("id", JsonNodes.asText(toolUse.path("toolUseId"), ""));
+        toolCall.put("type", "function");
+        ObjectNode function = toolCall.putObject("function");
+        function.put("name", JsonNodes.asText(toolUse.path("name"), ""));
+        function.put("arguments", toJsonString(mapper, toolUse.path("input")));
+        return toolCall;
     }
 
     private static String extractToolResultText(JsonNode toolResultContent) {
