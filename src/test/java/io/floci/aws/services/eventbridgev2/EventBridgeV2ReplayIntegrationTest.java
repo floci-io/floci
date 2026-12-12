@@ -11,7 +11,9 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
 import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException;
 import software.amazon.awssdk.services.eventbridgev2.model.PutEventsResponse;
+import software.amazon.awssdk.services.eventbridgev2.model.ResumePosition;
 import software.amazon.awssdk.services.eventbridgev2.model.StartingPosition;
+import software.amazon.awssdk.services.eventbridgev2.model.SubscriberState;
 import software.amazon.awssdk.services.eventbridgev2.model.TransformerType;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
@@ -80,6 +82,55 @@ class EventBridgeV2ReplayIntegrationTest {
                 assertEquals(1, later.size());
                 assertEquals("LIVE", later.getFirst().path("SystemMetadata").path("aws:DeliveryType").asString());
                 assertEquals("o-3", later.getFirst().path("Data").path("detail").path("id").asString());
+            } finally {
+                if (subscriber != null) {
+                    String arn = subscriber;
+                    events.deleteSubscriber(request -> request.subscriberArn(arn));
+                }
+                events.deleteEventBus(request -> request.eventBusArn(bus));
+                sqs.deleteQueue(request -> request.queueUrl(queueUrl));
+            }
+        }
+    }
+
+    @Test
+    void aResumedSubscriberReceivesTheEventsPublishedWhileStoppedAsLive() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String queueUrl = sqs.createQueue(request -> request.queueName("v2-resume-" + suffix)).queueUrl();
+            String queueArn = sqs.getQueueAttributes(request -> request.queueUrl(queueUrl)
+                    .attributeNames(QueueAttributeName.QUEUE_ARN)).attributes().get(QueueAttributeName.QUEUE_ARN);
+            String bus = events.createEventBus(request -> request.name("v2-resume-" + suffix)).eventBusArn();
+            String subscriber = null;
+            try {
+                subscriber = events.createSubscriber(request -> request.name("resumer").eventBusArn(bus)
+                        .invokeConfiguration(invoke -> invoke.targetArn(queueArn).roleArn(ROLE))
+                        .transformer(transformer -> transformer.type(TransformerType.WITH_METADATA))).subscriberArn();
+                String arn = subscriber;
+                events.updateSubscriber(request -> request.subscriberArn(arn).state(SubscriberState.STOPPED));
+                events.putEvents(request -> request.eventBusArn(bus).entries(
+                        entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-1\"}"),
+                        entry -> entry.source("com.shop").detailType("Order Placed").detail("{\"id\":\"o-2\"}")));
+
+                InvalidInputException refused = assertThrows(InvalidInputException.class,
+                        () -> events.updateSubscriber(request -> request.subscriberArn(arn)
+                                .resumePosition(ResumePosition.LAST_PROCESSED)));
+                assertEquals(400, refused.statusCode());
+                assertEquals("ResumePosition may only be provided on an UpdateSubscriber call that transitions State "
+                        + "from STOPPED to RUNNING", refused.awsErrorDetails().errorMessage());
+
+                events.updateSubscriber(request -> request.subscriberArn(arn).state(SubscriberState.RUNNING));
+
+                List<JsonNode> resumed = new ArrayList<>();
+                await().atMost(Duration.ofSeconds(10)).until(() -> {
+                    resumed.addAll(bodies(sqs, queueUrl));
+                    return resumed.size() >= 2;
+                });
+                assertEquals(2, resumed.size());
+                for (int i = 0; i < 2; i++) {
+                    assertEquals("LIVE", resumed.get(i).path("SystemMetadata").path("aws:DeliveryType").asString());
+                    assertEquals("o-" + (i + 1), resumed.get(i).path("Data").path("detail").path("id").asString());
+                }
             } finally {
                 if (subscriber != null) {
                     String arn = subscriber;

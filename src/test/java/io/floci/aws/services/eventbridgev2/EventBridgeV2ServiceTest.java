@@ -1094,7 +1094,7 @@ class EventBridgeV2ServiceTest {
         Instant createdAt = created.getCreationTime();
 
         SubscriberV2 updated = service.updateSubscriber(json("{\"SubscriberArn\":\"" + created.getArn()
-                + "\",\"State\":\"STOPPED\",\"ResumePosition\":\"LATEST\",\"InvokeConfiguration\":{\"RoleArn\":"
+                + "\",\"State\":\"STOPPED\",\"InvokeConfiguration\":{\"RoleArn\":"
                 + "\"arn:aws:iam::000000000000:role/Other\",\"SqsParameters\":{\"MessageGroupId\":\"g\"}}}"), REGION);
 
         assertEquals("STOPPED", updated.getState());

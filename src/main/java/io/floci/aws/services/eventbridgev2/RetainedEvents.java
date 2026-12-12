@@ -52,6 +52,16 @@ final class RetainedEvents {
         return found;
     }
 
+    synchronized List<RetainedEventV2> from(String busArn, String sequenceNumber) {
+        List<RetainedEventV2> found = new ArrayList<>();
+        for (Indexed entry : indexOf(busArn)) {
+            if (entry.sequenceNumber().compareTo(sequenceNumber) >= 0) {
+                store.get(key(busArn, entry.sequenceNumber())).ifPresent(found::add);
+            }
+        }
+        return found;
+    }
+
     synchronized void forget(String busArn) {
         Deque<Indexed> index = indexOf(busArn);
         index.forEach(entry -> store.delete(key(busArn, entry.sequenceNumber())));

@@ -438,7 +438,8 @@ class EventBridgeV2RevokeResourceTest {
         assertAnswer(400, "InvalidInputException", "InvokeConfiguration.TargetArn cannot be updated.",
                 "UpdateSubscriber", "{\"SubscriberArn\":\"" + arn + "\",\"InvokeConfiguration\":{\"TargetArn\":\""
                         + QUEUE + "\",\"RoleArn\":\"" + ROLE + "\"}}");
-        assertAnswer(400, "InvalidInputException", "ResumePosition must be one of LAST_PROCESSED, LATEST.",
+        assertAnswer(400, "InvalidInputException", "1 validation error detected: Value 'NEVER' at 'resumePosition' "
+                + "failed to satisfy constraint: Member must satisfy enum value set: [LAST_PROCESSED, LATEST]",
                 "UpdateSubscriber", "{\"SubscriberArn\":\"" + arn + "\",\"ResumePosition\":\"NEVER\"}");
         assertAnswer(404, "ResourceNotFoundException", "Subscriber arn:aws:events:us-east-1:000000000000:subscriber/"
                 + "nope/" + ID + " does not exist.", "UpdateSubscriber", "{\"SubscriberArn\":\"arn:aws:events:"
