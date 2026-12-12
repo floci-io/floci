@@ -56,7 +56,8 @@ class StepFunctionsServiceStartExecutionIdempotencyTest {
         eventPublisher = mock(StepFunctionsEventPublisher.class);
         StepFunctionsService svc =
                 new StepFunctionsService(factory, region, null, JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
-                eventPublisher, mock(KmsService.class));
+                eventPublisher, mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class));
 
         StateMachine sm = new StateMachine();
         sm.setStateMachineArn(SM_ARN);

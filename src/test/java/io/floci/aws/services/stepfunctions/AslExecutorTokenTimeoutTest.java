@@ -48,7 +48,8 @@ class AslExecutorTokenTimeoutTest {
     private final RegionResolver resolver = mock(RegionResolver.class);
     private final StepFunctionsService service = new StepFunctionsService(mock(StorageFactory.class),
             resolver, mock(AslExecutor.class), mapper, mock(SfnMockLoader.class),
-            mock(StepFunctionsEventPublisher.class), mock(KmsService.class));
+            mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+            mock(StepFunctionsKeyAuthorizer.class));
 
     @BeforeEach
     void defaultRegion() {

@@ -2,6 +2,7 @@ package io.floci.aws.services.stepfunctions;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaExecutorService;
@@ -89,8 +90,12 @@ class AslExecutorExecutionBudgetTest {
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.getRegion()).thenReturn(REGION);
         when(resolver.getAccountId()).thenReturn(ACCOUNT);
-        tokens = spy(new StepFunctionsService(mock(StorageFactory.class), resolver, mock(AslExecutor.class),
-                mapper, mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), mock(KmsService.class)));
+        StorageFactory storage = mock(StorageFactory.class);
+        doReturn(AccountAwareStorageBackend.<Activity>inMemory(ACCOUNT)).when(storage)
+                .create(eq("stepfunctions"), eq("sfn-activities.json"), any());
+        tokens = spy(new StepFunctionsService(storage, resolver, mock(AslExecutor.class),
+                mapper, mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class)));
         Instance<StepFunctionsService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(tokens);
         executor = AslExecutorFixture.builder()
@@ -134,7 +139,7 @@ class AslExecutorExecutionBudgetTest {
             tokens.getActivityTask(ACTIVITY_ARN, "worker");
             offset.addAndGet(PAST_ONE_SECOND);
             return null;
-        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString());
+        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString(), any());
 
         Execution execution = run("""
                 {"StartAt":"Await","TimeoutSeconds":1,"States":{
@@ -158,7 +163,7 @@ class AslExecutorExecutionBudgetTest {
                   "Await":{"Type":"Task","Resource":"%s","End":true}}}
                 """.formatted(ACTIVITY_ARN));
 
-        verify(tokens, never()).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString());
+        verify(tokens, never()).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString(), any());
     }
 
     @Test
@@ -174,7 +179,7 @@ class AslExecutorExecutionBudgetTest {
             String token = tokens.getActivityTask(ACTIVITY_ARN, "worker").getTaskToken();
             tokens.sendTaskSuccess(token, "{}");
             return null;
-        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString());
+        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString(), any());
 
         Execution execution = run("""
                 {"StartAt":"Await","States":{
@@ -197,7 +202,7 @@ class AslExecutorExecutionBudgetTest {
             Object result = invocation.callRealMethod();
             enqueued.countDown();
             return result;
-        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString());
+        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString(), any());
         doAnswer(invocation -> {
             expiryChecks.incrementAndGet();
             return invocation.callRealMethod();
@@ -241,7 +246,7 @@ class AslExecutorExecutionBudgetTest {
             String token = tokens.getActivityTask(ACTIVITY_ARN, "worker").getTaskToken();
             tokens.sendTaskSuccess(token, "{\"answered\":true}");
             return null;
-        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString());
+        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString(), any());
 
         Execution execution = run("""
                 {"StartAt":"Await","States":{
@@ -262,7 +267,7 @@ class AslExecutorExecutionBudgetTest {
             tokens.getActivityTask(ACTIVITY_ARN, "worker");
             tokens.clear();
             return null;
-        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString());
+        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString(), any());
 
         Execution execution = run("""
                 {"StartAt":"Await","States":{
@@ -340,7 +345,7 @@ class AslExecutorExecutionBudgetTest {
             invocation.callRealMethod();
             tokens.getActivityTask(ACTIVITY_ARN, "worker");
             return null;
-        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString());
+        }).when(tokens).enqueueActivityTask(eq(ACTIVITY_ARN), anyString(), anyString(), any());
 
         Execution execution = run("""
                 {"StartAt":"Await","States":{

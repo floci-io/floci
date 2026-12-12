@@ -57,9 +57,12 @@ class StepFunctionsActivityTimeoutTest {
         when(resolver.getRegion()).thenReturn("us-east-1");
         when(resolver.getAccountId()).thenReturn(OWNER);
         doReturn(executions).when(storageFactory).create(eq("stepfunctions"), eq("sfn-executions.json"), any());
+        doReturn(AccountAwareStorageBackend.<Activity>inMemory(OWNER)).when(storageFactory)
+                .create(eq("stepfunctions"), eq("sfn-activities.json"), any());
         service = spy(new StepFunctionsService(storageFactory,
                 resolver, mock(AslExecutor.class), JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
-                mock(StepFunctionsEventPublisher.class), mock(KmsService.class)));
+                mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class)));
         doReturn(mock(Activity.class)).when(service).describeActivity(ACTIVITY);
     }
 
@@ -263,7 +266,8 @@ class StepFunctionsActivityTimeoutTest {
         when(resolver.buildArn("states", "us-east-1", "activity:timeout")).thenReturn(ACTIVITY);
         StepFunctionsService activities = new StepFunctionsService(storageFactory, resolver, mock(AslExecutor.class),
                 JacksonConfig.jsonMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class),
-                mock(KmsService.class));
+                mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class));
         activities.createActivity("timeout", "us-east-1", Map.of(), encryptedWith("first"), key -> { });
         List<String> checked = new CopyOnWriteArrayList<>();
         AtomicReference<Thread> worker = new AtomicReference<>();
