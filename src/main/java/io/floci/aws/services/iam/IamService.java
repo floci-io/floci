@@ -1915,9 +1915,29 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             IamRole role = createRole(roleName, ServiceLinkedRoles.PATH + principal + "/",
                     trustPolicy, description, 0, Map.of());
             role.setServiceLinkedRole(true);
+            role.getAttachedPolicyArns().addAll(serviceLinkedRolePolicyArns(awsServiceName));
             roles.put(roleName, role);
             return role;
         }
+    }
+
+    /**
+     * The ARNs of the AWS managed policies a principal's service-linked role starts with: each one
+     * the recorded create found attached, as this partition's catalog serves it. A recorded policy
+     * the catalog does not hold is left off rather than attached under an ARN nothing resolves.
+     */
+    private List<String> serviceLinkedRolePolicyArns(String awsServiceName) {
+        String partition = regionResolver.getPartition();
+        Map<String, IamPolicy> catalog = awsManagedPolicies(partition);
+        List<String> arns = new ArrayList<>();
+        for (String pathAndName : ServiceLinkedRoles.policies(awsServiceName)) {
+            IamPolicy policy = catalog.get(
+                    (AwsManagedPolicies.arnPrefix(partition) + pathAndName).toLowerCase(Locale.ROOT));
+            if (policy != null) {
+                arns.add(policy.getArn());
+            }
+        }
+        return arns;
     }
 
     /**

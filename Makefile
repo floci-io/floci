@@ -132,7 +132,7 @@ PREFIX ?= $(HOME)/.local
 .DEFAULT_GOAL := help
 .PHONY: help dev build test native native-host run-native native-install native-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
-        slr-check slr-table slr-audit slr-test snapshot-mine snapshot-mine-test \
+        slr-check slr-table slr-fetch slr-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test botocore-bump eks-addons-sync \
         iam-namespaces-sync iam-namespaces-check iam-namespaces-verify iam-namespaces-test \
         iam-action-resources-sync iam-action-resources-check iam-action-resources-verify \
@@ -287,17 +287,18 @@ slr-check: ## CI gate: the service-linked role table must match the vendored AWS
 	@$(PYTHON) tools/slr/service_linked_roles.py --check || { \
 		echo ""; \
 		echo "error: src/main/resources/iam/service-linked-roles.tsv drifted (see above)."; \
-		echo "       Run 'make slr-table SNAPSHOT=<localstack iam snapshot>' and commit the result."; \
+		echo "       Run 'make slr-table' and commit the result."; \
 		exit 1; \
 	}
 
-slr-table: ## Regenerate the service-linked role table from an AWS-validated snapshot
-	@test -n "$(SNAPSHOT)" || { \
-		echo "error: set SNAPSHOT to a LocalStack tests/aws/services/iam/test_iam.snapshot.json"; \
-		echo "       the suffix column can only come from a recorded create"; \
-		exit 1; \
-	}
-	$(PYTHON) tools/slr/service_linked_roles.py --refresh "$(SNAPSHOT)"
+slr-table: ## Regenerate the service-linked role table from the vendored recordings and policy documents
+	$(PYTHON) tools/slr/service_linked_roles.py --refresh
+
+slr-fetch: ## Copy the AWS-validated snapshot's service-role tests into tools/slr/recordings.json, then regenerate the table
+	$(PYTHON) tools/slr/service_linked_roles.py --fetch
+
+slr-verify: ## Fail when tools/slr/recordings.json no longer matches the AWS-validated snapshot (network)
+	$(PYTHON) tools/slr/service_linked_roles.py --verify
 
 slr-audit: ## Print the service-linked role table, marking names that are not derivable
 	@$(PYTHON) tools/slr/service_linked_roles.py --audit
@@ -879,12 +880,14 @@ IOT_POLICY_VARIABLES_PATHS := src/main/resources/aws/iot-policy-variables.json \
 	tools/aws/sources/iot-policy-variables.json tools/aws/fetch_iot_policy_variables.py \
 	tools/aws/test_fetch_iot_policy_variables.py tools/aws/regen_iot_policy_variables.py \
 	tools/aws/test_regen_iot_policy_variables.py
+SLR_RECORDINGS_PATHS := tools/slr/recordings.json tools/slr/service_linked_roles.py \
+	tools/slr/test_service_linked_roles.py
 
 iam-data-verify: ## CI gate (online): every vendored IAM file must still match AWS; CHANGED="<paths>" checks only the ones they cover
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; publicaccess=0; iotvariables=0; globalkeys=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; publicaccess=0; iotvariables=0; globalkeys=0; slrrecordings=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	covers() { \
@@ -947,11 +950,15 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(IAM_GLOBAL_CONDITION_KEYS_PATHS)" "the global condition keys the IAM user guide describes"; then \
 		$(MAKE) --no-print-directory iam-global-condition-keys-verify || globalkeys=$$?; \
 	fi; \
+	if covers "$(SLR_RECORDINGS_PATHS)" "the recorded service-linked role creates"; then \
+		$(MAKE) --no-print-directory slr-verify || slrrecordings=$$?; \
+	fi; \
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
 			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] \
-			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ]; then \
+			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ] \
+			|| [ $$slrrecordings -ne 0 ]; then \
 		echo ""; \
 		echo "error: vendored IAM data does not match upstream:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -986,6 +993,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$publicaccess -ne 0 ]; then echo "       the condition keys services trust to keep a policy private, see its message above"; fi; \
 		if [ $$iotvariables -ne 0 ]; then echo "       the policy variables AWS IoT Core gives a connection, see its message above"; fi; \
 		if [ $$globalkeys -ne 0 ]; then echo "       the global condition keys the IAM user guide describes, see its message above"; fi; \
+		if [ $$slrrecordings -ne 0 ]; then echo "       the recorded service-linked role creates, see its message above"; fi; \
 		exit 1; \
 	fi
 

@@ -41,11 +41,13 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -54,6 +56,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.services.iam.InlinePolicyTestHelper.policyWithNonWhitespaceLength;
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
@@ -1888,6 +1891,52 @@ class IamServiceTest {
         assertEquals(
                 "arn:aws:iam::000000000000:role/aws-service-role/cloud9.amazonaws.com/AWSServiceRoleForAWSCloud9",
                 role.getArn());
+    }
+
+    @Test
+    void aServiceLinkedRoleStartsWithThePolicyItsRecordedCreateFoundAttached() {
+        IamRole role = iamService.createServiceLinkedRole("ecs.amazonaws.com", null, null);
+        String policyArn = "arn:aws:iam::aws:policy/aws-service-role/AmazonECSServiceRolePolicy";
+
+        assertEquals(List.of(policyArn), iamService.listAttachedRolePolicies(role.getRoleName(), null)
+                .stream().map(IamPolicy::getArn).toList());
+        assertEquals(1, iamService.getPolicy(policyArn).getAttachmentCount());
+
+        iamService.deleteServiceLinkedRole(role.getRoleName());
+        assertEquals(0, iamService.getPolicy(policyArn).getAttachmentCount());
+    }
+
+    @Test
+    void aServiceLinkedRolesPolicyIsTheOneItsPartitionServes() {
+        IamService china = iamService(false, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver("cn-north-1", "000000000000"));
+        IamRole role = china.createServiceLinkedRole("ecs.amazonaws.com", null, null);
+        assertEquals(List.of("arn:aws-cn:iam::aws:policy/aws-service-role/AmazonECSServiceRolePolicy"),
+                role.getAttachedPolicyArns());
+    }
+
+    /**
+     * Every principal the table covers, held to the two generated sources it rests on: the role starts
+     * with each policy its recorded create found attached that the managed policy catalog holds, in
+     * the table's order, and nothing else. So a principal with no recorded policy starts with none,
+     * and a recorded policy the catalog lacks is left off rather than attached under an ARN that
+     * GetPolicy would answer NoSuchEntity for.
+     */
+    @Test
+    void everyServiceLinkedRoleStartsWithTheRecordedPoliciesTheCatalogHolds() {
+        Set<String> catalog = AwsManagedPolicies.POLICIES.stream()
+                .map(def -> def.path() + def.name()).collect(Collectors.toSet());
+        String arnPrefix = AwsManagedPolicies.arnPrefix(new RegionResolver("us-east-1", "000000000000").getPartition());
+        List<String> wrong = new ArrayList<>();
+        for (ServiceLinkedRoles.Entry entry : ServiceLinkedRoles.all().values()) {
+            List<String> expected = entry.policies().stream().filter(catalog::contains)
+                    .map(policy -> arnPrefix + policy).toList();
+            IamRole role = iamService.createServiceLinkedRole(entry.principal(), null, null);
+            if (!expected.equals(role.getAttachedPolicyArns())) {
+                wrong.add(entry.principal() + ": expected " + expected + ", got " + role.getAttachedPolicyArns());
+            }
+        }
+        assertTrue(wrong.isEmpty(), String.join("\n", wrong));
     }
 
     @Test

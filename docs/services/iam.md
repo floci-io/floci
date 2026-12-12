@@ -5375,7 +5375,12 @@ once it carries `MaxSessionDuration`, and then writes neither field. `TagRole` a
 allowed, as on AWS. Within the IAM API `DeleteServiceLinkedRole` is the only way to remove such a
 role — the emulator's own `/_floci/state/reset` still clears it along with everything else.
 
-Four deviations to be aware of:
+The new role starts with the AWS managed policy its service attaches, so
+`ListAttachedRolePolicies` on the `ecs.amazonaws.com` role returns
+`/aws-service-role/AmazonECSServiceRolePolicy`, and that policy's `AttachmentCount` counts the
+role until `DeleteServiceLinkedRole` removes it.
+
+Five deviations to be aware of:
 
 - **The role name comes from a table of AWS evidence, and is derived only where that table does
   not reach.** The name is not computable from the service principal: `acm.amazonaws.com` is
@@ -5405,6 +5410,12 @@ Four deviations to be aware of:
   prefix on `CreateRole`; Floci allows it and treats the result as an ordinary role, since the
   service-linked mark comes from the action that minted the role rather than from its path. Such
   a role stays fully modifiable, and `DeleteServiceLinkedRole` answers `NoSuchEntity` for it.
+- **Only a service with a recorded create starts with its policy.** Nothing in the API Reference
+  or the Service Authorization Reference pairs a service with the policy its role carries, so the
+  same table takes it from the `ListAttachedRolePolicies` AWS answered right after each recorded
+  create, vendored in `tools/slr/recordings.json`. A service the recordings miss starts with no
+  attached policy, and a recorded policy the bundled managed policy catalog does not hold is left
+  off rather than attached under an ARN `GetPolicy` cannot resolve.
 
 ## Service-linked role refusals
 

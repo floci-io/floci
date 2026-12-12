@@ -52,12 +52,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(18, len(calls))
+        self.assertEqual(19, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(18, len(calls))
+        self.assertEqual(19, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -144,6 +144,13 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertEqual(["iam-namespaces-verify", "iam-action-resources-verify"], calls)
         self.assertIn("the service namespace list", result.stdout)
+
+    def test_the_service_linked_role_recordings_check_covers_its_fetcher(self):
+        for path in ("tools/slr/recordings.json", "tools/slr/service_linked_roles.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(["slr-verify"], calls, path)
 
 
 if __name__ == "__main__":
