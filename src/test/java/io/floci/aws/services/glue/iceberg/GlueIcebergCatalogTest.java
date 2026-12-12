@@ -125,6 +125,40 @@ class GlueIcebergCatalogTest {
     }
 
     @Test
+    void aNamespaceWhoseOneLevelHoldsTheSeparatorIsRefusedAsMultiLevel() throws Exception {
+        IcebergRestException e = assertThrows(IcebergRestException.class, () -> catalog.createNamespace(":",
+                mapper.readTree("{\"namespace\":[\"lake\\u001fraw\"]}")));
+
+        assertEquals("BadRequestException", e.type());
+        assertEquals("AWS Glue supports single-level namespaces only: lake\u001fraw", e.getMessage());
+        verify(glue, never()).createDatabase(any());
+    }
+
+    @Test
+    void aCreateWithoutASchemaIsRefusedBeforeAnythingIsWritten() throws Exception {
+        tableMissing();
+
+        IcebergRestException e = assertThrows(IcebergRestException.class, () -> catalog.createTable(":", "lake",
+                mapper.readTree("{\"name\":\"events\",\"stage-create\":false}")));
+
+        assertEquals("BadRequestException", e.type());
+        assertEquals("Invalid schema: null", e.getMessage());
+        verify(s3, never()).putObject(any(), any(), any(), any(), any());
+        verify(glue, never()).createTable(any(), any());
+    }
+
+    @Test
+    void aCreateWithoutASchemaIsRefusedBeforeTheCatalogLooksAtItsNamespaceOrTable() throws Exception {
+        IcebergRestException e = assertThrows(IcebergRestException.class, () -> catalog.createTable(":", "lake",
+                mapper.readTree("{\"name\":\"events\",\"stage-create\":true}")));
+
+        assertEquals("BadRequestException", e.type());
+        assertEquals("Invalid schema: null", e.getMessage());
+        verify(glue, never()).getDatabase(any());
+        verify(glue, never()).getTable(any(), any());
+    }
+
+    @Test
     void aStagedCreateIntoANamespaceThatWentAwayAnswersThatInsteadOfAConflict() throws Exception {
         tableMissing();
         doThrow(new AwsException("EntityNotFoundException", "Database not found: lake", 400))

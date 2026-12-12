@@ -178,6 +178,14 @@ class GlueIcebergS3TablesRestIntegrationTest {
         send("POST", prefix + "/namespaces/sales/tables", "{\"name\":\"orders\",\"schema\":" + SCHEMA
                 + ",\"location\":\"s3://elsewhere/orders\"}")
                 .then().statusCode(400).body("error.type", equalTo("BadRequestException"));
+        send("POST", prefix + "/namespaces/sales/tables", "{\"name\":\"orders\"}")
+                .then().statusCode(400).body("error.message", equalTo("Invalid schema: null"));
+        send("POST", prefix + "/namespaces/sales/tables/orders", "{\"requirements\":[{\"type\":\"assert-create\"}],"
+                + "\"updates\":[{\"action\":\"add-schema\"}]}")
+                .then().statusCode(400).body("error.message", equalTo("Cannot parse missing field: schema"));
+        assertTrue(RequestScopes.callAs(ACCOUNT, REGION,
+                () -> s3Tables.listTables(bucket.getArn(), "sales", null, REGION)).isEmpty(),
+                "a create without a schema leaves no table behind");
     }
 
     @Test
