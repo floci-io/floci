@@ -798,6 +798,54 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .body("repositories", hasSize(0));
     }
 
+    /**
+     * The tag handlers act only on the repository whose stored ARN is the one given. An ARN with an extra segment is
+     * not one IAM reads as a repository, so it is checked on "*" alone, and it must not reach the repository of the
+     * account it names; a well-formed ARN of that repository still needs its policy to allow the caller.
+     */
+    @Test
+    void aTagCallReachesOnlyTheRepositoryItsArnIs() {
+        String name = "res-repo-tags-" + suffix();
+        String other = "111122223333";
+        String arn = "arn:aws:ecr:" + REGION + ":" + other + ":repository/" + name;
+        String malformed = "arn:aws:ecr:" + REGION + ":" + other + ":x:repository/" + name;
+        ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.CreateRepository")
+                .body("{\"repositoryName\":\"" + name + "\",\"tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}")
+                .post("/").then().statusCode(200);
+        cleanup.register(() -> ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.DeleteRepository")
+                .body("{\"repositoryName\":\"" + name + "\",\"force\":true}").post("/"));
+        User user = user("res-repo-tags");
+        user.policy(allowOn("ecr:TagResource", "*") + "," + allowOn("ecr:UntagResource", "*") + ","
+                + allowOn("ecr:ListTagsForResource", "*"));
+
+        send(user, "ecr", "AmazonEC2ContainerRegistry_V20150921.TagResource", "1.1", "{\"resourceArn\":\""
+                + malformed + "\",\"tags\":[{\"Key\":\"team\",\"Value\":\"web\"}]}")
+                .statusCode(400).body(containsString("RepositoryNotFoundException"));
+        send(user, "ecr", "AmazonEC2ContainerRegistry_V20150921.UntagResource", "1.1", "{\"resourceArn\":\""
+                + malformed + "\",\"tagKeys\":[\"team\"]}")
+                .statusCode(400).body(containsString("RepositoryNotFoundException"));
+        send(user, "ecr", "AmazonEC2ContainerRegistry_V20150921.ListTagsForResource", "1.1",
+                "{\"resourceArn\":\"" + malformed + "\"}")
+                .statusCode(400).body(containsString("RepositoryNotFoundException"));
+        refusedJson(send(user, "ecr", "AmazonEC2ContainerRegistry_V20150921.TagResource", "1.1",
+                "{\"resourceArn\":\"" + arn + "\",\"tags\":[{\"Key\":\"team\",\"Value\":\"web\"}]}"),
+                "ecr:TagResource");
+        refusedJson(send(user, "ecr", "AmazonEC2ContainerRegistry_V20150921.ListTagsForResource", "1.1",
+                "{\"resourceArn\":\"" + arn + "\"}"), "ecr:ListTagsForResource");
+
+        ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.ListTagsForResource")
+                .body("{\"resourceArn\":\"" + arn + "\"}").post("/").then().statusCode(200)
+                .body("tags", hasSize(1)).body("tags[0].Value", equalTo("data"));
+
+        String policy = ("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
+                + ACCOUNT + "\"},\"Action\":\"ecr:ListTagsForResource\"}]}").replace("\"", "\\\"");
+        ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.SetRepositoryPolicy")
+                .body("{\"repositoryName\":\"" + name + "\",\"policyText\":\"" + policy + "\"}")
+                .post("/").then().statusCode(200);
+        send(user, "ecr", "AmazonEC2ContainerRegistry_V20150921.ListTagsForResource", "1.1",
+                "{\"resourceArn\":\"" + arn + "\"}").statusCode(200).body("tags[0].Value", equalTo("data"));
+    }
+
     /** Sets the policy of {@code account}'s repository {@code name} to allow {@code principal} to describe it. */
     private static void allowDescribeRepositories(String account, String name, String principal) {
         String policy = ("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""

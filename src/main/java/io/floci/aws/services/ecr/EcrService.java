@@ -1914,6 +1914,20 @@ public class EcrService implements ResourceProvider, Resettable {
         return AccountAwareStorageBackend.readInAccount(repoStore, account, key(region, account, repositoryName));
     }
 
+    /**
+     * The name of the repository whose stored ARN is {@code arn}, in the account the ARN names and the request's
+     * Region, as the tag calls act on it; an ARN of any other shape names no repository.
+     */
+    public String repositoryNameForArn(String arn, String region) {
+        int at = arn == null ? -1 : arn.indexOf(":" + REPOSITORY_RESOURCE);
+        String name = at < 0 ? null : arn.substring(at + 1 + REPOSITORY_RESOURCE.length());
+        String account = effectiveAccount(AwsArnUtils.accountOrDefault(arn, null));
+        repositoryInAccount(account, key(region, account, name))
+                .filter(repo -> arn.equals(repo.getRepositoryArn()))
+                .orElseThrow(() -> notFound(name, account));
+        return name;
+    }
+
     public void tagResource(String repoName, String registryId, Map<String, String> tags, String region) {
         synchronized (tagLock) {
             Repository repo = requireRepo(repoName, registryId, region);
