@@ -601,10 +601,32 @@ public class TransitGatewayRouters extends VpcRouters {
                         .append(" pref ").append(RULE_PRIORITY).append("\n");
             }
         }
-        script.append("nft -f - <<'EOF'\n")
+        // Each tunnel's device, by the address its outer packets come to, and the interface that address is on, where
+        // they must come in: the VPC's network for an attachment's, the link for a peering's.
+        Map<String, String> addressOf = new LinkedHashMap<>();
+        for (int i = 0; i < tunnels.size(); i++) {
+            addressOf.put(TUNNEL_PREFIX + i, tunnels.get(i).address());
+        }
+        for (int i = 0; i < links.size(); i++) {
+            addressOf.put(LINK_PREFIX + i, links.get(i).address());
+        }
+        script.append("interface_of() { ip -o -4 addr show to \"$1/32\"")
+                .append(" | sed -n '1s/^[0-9]*: *\\([^ ]*\\) .*/\\1/p'; }\n");
+        addressOf.forEach((device, address) -> script.append(device).append("_in=$(interface_of ").append(address)
+                .append(")\n"));
+        script.append("nft -f - <<EOF\n")
                 .append("table inet floci_tgw\n")
                 .append("delete table inet floci_tgw\n")
                 .append("table inet floci_tgw {\n")
+                // A tunnel takes in any IP-in-IP packet to its address, from wherever it comes: one a workload sends to
+                // the router's address on another VPC's network, or nests in its own VPC's tunnel for a link's, would
+                // come out of that tunnel as the other attachment's traffic. So only what comes in on the interface
+                // the address is on gets to a tunnel; with none found, nothing does.
+                .append("  chain ingress {\n")
+                .append("    type filter hook prerouting priority -150; policy accept;\n");
+        addressOf.forEach((device, address) -> script.append("    ip protocol 4 ip daddr ").append(address)
+                .append(" iifname != \"${").append(device).append("_in:-none}\" drop\n"));
+        script.append("  }\n")
                 .append("  chain forward {\n")
                 .append("    type filter hook forward priority 0; policy drop;\n");
         for (int i = 0; i < tunnels.size(); i++) {

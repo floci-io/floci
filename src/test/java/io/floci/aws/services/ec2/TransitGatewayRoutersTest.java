@@ -78,7 +78,7 @@ class TransitGatewayRoutersTest {
     /**
      * A and B associated with the first table, both propagating, with a static route to a /24 of B's, a blackhole for
      * the rest of B's block, and another blackhole; C with the second, which routes A's block only. Each table is
-     * looked up by its own tunnels only.
+     * looked up by its own tunnels only, and each tunnel takes in only what comes in on its own address's interface.
      */
     @Test
     void eachRouteTableIsATableOnlyItsAssociatedTunnelsLookUp() {
@@ -119,10 +119,20 @@ class TransitGatewayRoutersTest {
                 ip rule add iif tgw0 lookup 100 pref 1000
                 ip rule add iif tgw1 lookup 100 pref 1000
                 ip rule add iif tgw2 lookup 101 pref 1000
-                nft -f - <<'EOF'
+                interface_of() { ip -o -4 addr show to "$1/32" | sed -n '1s/^[0-9]*: *\\([^ ]*\\) .*/\\1/p'; }
+                tgw0_in=$(interface_of 10.1.0.2)
+                tgw1_in=$(interface_of 10.2.0.2)
+                tgw2_in=$(interface_of 10.3.0.2)
+                nft -f - <<EOF
                 table inet floci_tgw
                 delete table inet floci_tgw
                 table inet floci_tgw {
+                  chain ingress {
+                    type filter hook prerouting priority -150; policy accept;
+                    ip protocol 4 ip daddr 10.1.0.2 iifname != "${tgw0_in:-none}" drop
+                    ip protocol 4 ip daddr 10.2.0.2 iifname != "${tgw1_in:-none}" drop
+                    ip protocol 4 ip daddr 10.3.0.2 iifname != "${tgw2_in:-none}" drop
+                  }
                   chain forward {
                     type filter hook forward priority 0; policy drop;
                     iifname "tgw0" oifname "tgw*" ip saddr 10.1.0.0/16 accept
@@ -182,7 +192,8 @@ class TransitGatewayRoutersTest {
     /**
      * A peering attachment is a tunnel to the other gateway's router over their link: a static route to it sends into
      * that tunnel whatever its destination, what comes out of it looks up the table this side associated it with, and
-     * is let through into this gateway's VPC attachments only, not on over another peering.
+     * is let through into this gateway's VPC attachments only, not on over another peering. Only what comes in on the
+     * link reaches the tunnel, not a packet a VPC's workload sends to the link's address or nests in its own tunnel.
      */
     @Test
     void aPeeringIsATunnelToTheOtherRouterWhoseTrafficItsSidesTableRoutes() {
@@ -203,6 +214,10 @@ class TransitGatewayRoutersTest {
                         "ip route replace 10.11.0.0/16 dev tgwp0 table 100 proto 252",
                         "ip route replace 0.0.0.0/0 dev tgwp1 table 100 proto 252",
                         "ip rule add iif tgwp0 lookup 101 pref 1000",
+                        "tgwp0_in=$(interface_of 169.254.0.2)",
+                        "tgwp1_in=$(interface_of 169.254.0.11)",
+                        "ip protocol 4 ip daddr 169.254.0.2 iifname != \"${tgwp0_in:-none}\" drop",
+                        "ip protocol 4 ip daddr 169.254.0.11 iifname != \"${tgwp1_in:-none}\" drop",
                         "iifname \"tgwp0\" oifname { \"tgw0\", \"tgw1\" } accept",
                         "iifname \"tgwp1\" oifname { \"tgw0\", \"tgw1\" } accept"),
                 script.lines().map(String::strip).filter(line -> line.contains("tgwp")).toList());
