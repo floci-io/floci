@@ -43,6 +43,7 @@ import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +52,7 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -1880,6 +1882,64 @@ class IamServiceTest {
 
         IamRole es = iamService.createServiceLinkedRole("es.amazonaws.com.cn", null, null);
         assertEquals("AWSServiceRoleForEs", es.getRoleName());
+    }
+
+    @Test
+    void aServiceLinkedRoleEnsuredTwiceIsCreatedOnceAndThenFound() {
+        IamRole created = iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
+        assertEquals("AWSServiceRoleForAmazonGuardDuty", created.getRoleName());
+        assertEquals("/aws-service-role/guardduty.amazonaws.com/", created.getPath());
+        assertTrue(created.isServiceLinkedRole());
+
+        IamRole found = iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
+        assertEquals(created.getRoleId(), found.getRoleId());
+        assertEquals(1, iamService.listRoles("/aws-service-role/").size());
+    }
+
+    @Test
+    void aServiceLinkedRoleTheAccountDeletedIsCreatedAgainOnTheNextUse() {
+        IamRole first = iamService.ensureServiceLinkedRole("macie.amazonaws.com", null, null);
+        iamService.deleteServiceLinkedRole(first.getRoleName());
+
+        IamRole second = iamService.ensureServiceLinkedRole("macie.amazonaws.com", null, null);
+        assertNotEquals(first.getRoleId(), second.getRoleId());
+        assertEquals(List.of(second.getRoleName()),
+                iamService.listRoles("/aws-service-role/").stream().map(IamRole::getRoleName).toList());
+    }
+
+    @Test
+    void aServiceLinkedRoleIsDeletedIfPresentAndAnythingElseIsLeftAlone() {
+        IamRole linked = iamService.ensureServiceLinkedRole("connect.amazonaws.com", "abc123", null);
+        iamService.deleteServiceLinkedRoleIfPresent(linked.getRoleName());
+        assertTrue(iamService.listRoles("/aws-service-role/").isEmpty());
+
+        // A role the account deleted already is no error, and an ordinary one of that name stays.
+        iamService.deleteServiceLinkedRoleIfPresent(linked.getRoleName());
+        iamService.createRole("Ordinary", "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
+        iamService.deleteServiceLinkedRoleIfPresent("Ordinary");
+        assertEquals("Ordinary", iamService.getRole("Ordinary").getRoleName());
+    }
+
+    @Test
+    void firstUsesAtOnceMakeOneServiceLinkedRoleBetweenThem() throws Exception {
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<String>> results = new ArrayList<>();
+        try (ExecutorService executor = Executors.newFixedThreadPool(4)) {
+            for (int i = 0; i < 4; i++) {
+                results.add(executor.submit(() -> {
+                    start.await();
+                    return iamService.ensureServiceLinkedRole("ram.amazonaws.com", null, null).getRoleId();
+                }));
+            }
+            start.countDown();
+        }
+
+        Set<String> roleIds = new HashSet<>();
+        for (Future<String> result : results) {
+            roleIds.add(result.get());
+        }
+        assertEquals(1, roleIds.size());
+        assertEquals(1, iamService.listRoles("/aws-service-role/").size());
     }
 
     @Test

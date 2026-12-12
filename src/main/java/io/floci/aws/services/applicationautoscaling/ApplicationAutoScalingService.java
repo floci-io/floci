@@ -26,6 +26,7 @@ import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfigur
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.aws.services.scheduler.SchedulerExpressionParser;
 import io.floci.core.storage.StorageBackend;
@@ -106,13 +107,15 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     private final Object[] targetLocks = new Object[256];
     private final RegionResolver regionResolver;
     private final CloudWatchMetricsService cloudWatchMetricsService;
+    private final IamService iamService;
     private final SignedMarkers pageTokens = new SignedMarkers();
 
     @Inject
     public ApplicationAutoScalingService(StorageFactory factory,
                                          RegionResolver regionResolver,
                                          CloudWatchMetricsService cloudWatchMetricsService,
-                                         EcsCapacityAdjuster ecsCapacityAdjuster) {
+                                         EcsCapacityAdjuster ecsCapacityAdjuster,
+                                         IamService iamService) {
         this(factory.create("applicationautoscaling", "application-autoscaling-targets.json",
                         new TypeReference<Map<String, ScalableTarget>>() {}),
                 factory.create("applicationautoscaling", "application-autoscaling-policies.json",
@@ -121,7 +124,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                         new TypeReference<Map<String, ScalingActivity>>() {}),
                 factory.create("applicationautoscaling", "application-autoscaling-scheduled-actions.json",
                         new TypeReference<Map<String, ScheduledAction>>() {}),
-                regionResolver, cloudWatchMetricsService, ecsCapacityAdjuster);
+                regionResolver, cloudWatchMetricsService, ecsCapacityAdjuster, iamService);
     }
 
     ApplicationAutoScalingService(StorageBackend<String, ScalableTarget> targets,
@@ -130,7 +133,8 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                                   StorageBackend<String, ScheduledAction> scheduledActions,
                                   RegionResolver regionResolver,
                                   CloudWatchMetricsService cloudWatchMetricsService,
-                                  EcsCapacityAdjuster ecsCapacityAdjuster) {
+                                  EcsCapacityAdjuster ecsCapacityAdjuster,
+                                  IamService iamService) {
         this.scheduledActions = scheduledActions;
         this.ecsCapacityAdjuster = ecsCapacityAdjuster;
         for (int i = 0; i < targetLocks.length; i++) {
@@ -141,6 +145,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         this.activities = activities;
         this.regionResolver = regionResolver;
         this.cloudWatchMetricsService = cloudWatchMetricsService;
+        this.iamService = iamService;
     }
 
     // ---------------------------------------------------------------- scalable targets
@@ -180,6 +185,11 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 return target;
             }
 
+            // Resolved, and the role made where the namespace has one, before anything about the
+            // target changes, so a refusal here leaves the target as it was.
+            boolean roleResolved = roleArn != null
+                    || ServiceLinkedRoles.find(linkedPrincipal(serviceNamespace)).isPresent();
+            String updatedRoleArn = roleResolved ? targetRoleArn(serviceNamespace, roleArn) : null;
             if (suspendedState != null && suspendedState.isScheduledScalingSuspended()
                     != existing.getSuspendedState().isScheduledScalingSuspended()) {
                 runTargetScheduledActions(serviceNamespace, resourceId, scalableDimension, region, Instant.now());
@@ -192,8 +202,8 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             if (maxCapacity != null) {
                 existing.setMaxCapacity(maxCapacity);
             }
-            if (roleArn != null) {
-                existing.setRoleArn(targetRoleArn(serviceNamespace, roleArn));
+            if (updatedRoleArn != null) {
+                existing.setRoleArn(updatedRoleArn);
             }
             if (suspendedState != null) {
                 existing.setSuspendedState(suspendedState);
@@ -1026,11 +1036,16 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
      * "the service name and the service principal share the same prefix". A namespace the table
      * has no role for, Amazon EMR's, takes the request's, which the API Reference says "is required
      * for services that do not support service-linked roles (such as Amazon EMR)".
+     *
+     * <p>Every register of such a namespace, an update included, also makes the role in IAM when the
+     * account has none: "Application Auto Scaling creates a service-linked role for the target
+     * service in your account, if the role does not exist already."
      */
     private String targetRoleArn(String serviceNamespace, String requested) {
-        String principal = ServicePrincipals.of(serviceNamespace + ".application-autoscaling");
+        String principal = linkedPrincipal(serviceNamespace);
         Optional<ServiceLinkedRoles.Entry> linked = ServiceLinkedRoles.find(principal);
         if (linked.isPresent()) {
+            iamService.ensureServiceLinkedRole(principal, null, null);
             return regionResolver.buildGlobalArn("iam",
                     "role" + ServiceLinkedRoles.PATH + principal + "/" + linked.get().roleName());
         }
@@ -1038,6 +1053,10 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             throw new AwsException("ValidationException", "Role ARN must be specified", 400);
         }
         return requested;
+    }
+
+    private static String linkedPrincipal(String serviceNamespace) {
+        return ServicePrincipals.of(serviceNamespace + ".application-autoscaling");
     }
 
     private static double nowEpochSeconds() {
