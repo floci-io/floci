@@ -3,6 +3,7 @@ package io.floci.aws.services.backup;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -566,6 +567,69 @@ class BackupJobRecoveryTest {
             assertEquals(1, fixture.vault().getNumberOfRecoveryPoints());
             assertTrue(job.getRecoveryPointArn().contains(":" + REGION + ":" + ACCOUNT + ":"));
         }
+    }
+
+    /**
+     * The four time bounds a ListBackupJobs request carries narrow the list, and each bound includes
+     * its own endpoint: a window whose edge is a job's instant still returns that job. A job that has
+     * not finished has no completion time, so a request bounded by completion leaves it out rather than
+     * reading the absence as an instant.
+     */
+    @Test
+    void listBackupJobsBoundsTheListByCreationAndCompletionTime() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            long base = Instant.now().getEpochSecond();
+            BackupJob finished = fixture.startRunning();
+            finished.setCreationDate(base - 3600);
+            fixture.jobs.put(finished.getBackupJobId(), finished);
+            fixture.complete(finished);
+            BackupJob unfinished = fixture.startRunning();
+            unfinished.setCreationDate(base);
+            fixture.jobs.put(unfinished.getBackupJobId(), unfinished);
+            assertNull(unfinished.getCompletionDate());
+
+            List<String> both = List.of(finished.getBackupJobId(), unfinished.getBackupJobId());
+            List<String> onlyFinished = List.of(finished.getBackupJobId());
+            Instant finishedAt = Instant.ofEpochSecond(finished.getCompletionDate());
+
+            assertJobIds(both, listJobs(fixture, null, null, null, null));
+            assertJobIds(both, listJobs(fixture, Instant.ofEpochSecond(base - 3600), null, null, null));
+            assertJobIds(List.of(unfinished.getBackupJobId()),
+                    listJobs(fixture, Instant.ofEpochSecond(base - 3599), null, null, null));
+            assertJobIds(onlyFinished, listJobs(fixture, null, Instant.ofEpochSecond(base - 3600), null, null));
+            assertJobIds(onlyFinished, listJobs(fixture, null, null, finishedAt, null));
+            assertJobIds(onlyFinished, listJobs(fixture, null, null, null, finishedAt));
+            assertJobIds(List.of(), listJobs(fixture, null, null, Instant.ofEpochSecond(base + 3600), null));
+            assertJobIds(List.of(), listJobs(fixture, null, null, null, Instant.ofEpochSecond(base - 7200)));
+            assertJobIds(onlyFinished, listJobs(fixture, Instant.ofEpochSecond(base - 3600), null, null, finishedAt));
+        }
+    }
+
+    /** A bound arrives as the SDK sends it (ISO 8601) or as the response reports it (epoch seconds). */
+    @Test
+    void listBackupJobsTimeBoundAcceptsIso8601AndEpochSeconds() {
+        assertEquals(Instant.parse("2026-12-12T07:00:00Z"),
+                BackupService.parseInstant("createdAfter", "2026-12-12T07:00:00+00:00"));
+        assertEquals(Instant.ofEpochSecond(1765522800L),
+                BackupService.parseInstant("createdAfter", "1765522800"));
+        assertNull(BackupService.parseInstant("createdAfter", "  "));
+        assertNull(BackupService.parseInstant("createdAfter", null));
+
+        AwsException notATimestamp = assertThrows(AwsException.class,
+                () -> BackupService.parseInstant("completeBefore", "last-tuesday"));
+        assertEquals("InvalidParameterValueException", notATimestamp.getErrorCode());
+        assertEquals("completeBefore must be a timestamp.", notATimestamp.getMessage());
+    }
+
+    private static List<String> listJobs(Fixture fixture, Instant createdAfter, Instant createdBefore,
+                                         Instant completeAfter, Instant completeBefore) {
+        PaginatedResult<BackupJob> page = fixture.service.listBackupJobs(VAULT, null, null, null,
+                createdAfter, createdBefore, completeAfter, completeBefore, null, null);
+        return page.items().stream().map(BackupJob::getBackupJobId).sorted().toList();
+    }
+
+    private static void assertJobIds(List<String> expected, List<String> listed) {
+        assertEquals(expected.stream().sorted().toList(), listed, "the jobs the bounded request returned");
     }
 
     private static class Fixture implements AutoCloseable {
