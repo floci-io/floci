@@ -300,6 +300,12 @@ class RdsContainerManagerPostgresTest {
         String refusal = "ERROR:  permission denied to create extension";
         assertRefused(untrustedContainerId, "outsider", "openedb", "CREATE EXTENSION dblink", refusal);
         assertRefused(untrustedContainerId, "outsider", "openedb", "CREATE EXTENSION pg_stat_statements", refusal);
+        ContainerExec.Result named = exec(untrustedContainerId, new String[]{"psql", "-v", "ON_ERROR_STOP=1",
+                "-v", "VERBOSITY=verbose", "-U", "outsider", "-d", "openedb", "-c", "CREATE EXTENSION dblink"}, 30);
+        assertTrue(named.stderr().contains("ERROR:  42501: permission denied to create extension \"dblink\"\n"),
+                named.stderr());
+        assertTrue(named.stderr().contains("HINT:  Must be superuser to create this extension.\n"),
+                named.stderr());
         assertRefused(untrustedContainerId, "outsider", "pooldb", "CREATE EXTENSION dblink", refusal);
         assertRefused(untrustedContainerId, "master", "seconddb", "SET ROLE outsider; CREATE EXTENSION dblink",
                 refusal);

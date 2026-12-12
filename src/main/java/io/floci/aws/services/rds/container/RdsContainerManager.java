@@ -1283,15 +1283,18 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $guard$
                 DECLARE
                     actor name := COALESCE(NULLIF(current_setting('role'), 'none'), session_user);
+                    refused name;
                 BEGIN
-                    IF EXISTS (SELECT FROM pg_event_trigger_ddl_commands() c JOIN pg_extension e
+                    SELECT e.extname INTO refused FROM pg_event_trigger_ddl_commands() c JOIN pg_extension e
                                 ON c.classid = 'pg_extension'::regclass AND e.oid = c.objid
-                            WHERE e.extname = ANY ('{@UNTRUSTED_EXTENSIONS@}'::name[]))
+                            WHERE e.extname = ANY ('{@UNTRUSTED_EXTENSIONS@}'::name[])
+                            ORDER BY e.extname LIMIT 1;
+                    IF refused IS NOT NULL
                             AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = actor AND rolsuper)
                             AND NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'rds_superuser'
                                 AND pg_has_role(actor, oid, 'USAGE')) THEN
-                        RAISE EXCEPTION 'permission denied to create extension' USING ERRCODE = '42501',
-                            HINT = 'Must be a member of rds_superuser to create this extension.';
+                        RAISE EXCEPTION '%', format('permission denied to create extension "%s"', refused)
+                            USING ERRCODE = '42501', HINT = 'Must be superuser to create this extension.';
                     END IF;
                 END
                 $guard$;
