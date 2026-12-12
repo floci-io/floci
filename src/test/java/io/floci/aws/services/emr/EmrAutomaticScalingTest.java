@@ -143,7 +143,7 @@ class EmrAutomaticScalingTest {
     /** What a rule leaves out is the model's default: AVERAGE, one period, CHANGE_IN_CAPACITY and no cooldown. */
     @Test
     void whatARuleLeavesOutIsTheModelsDefault() {
-        scaling.align(CLUSTER, GROUP, json(BARE_RULE), null, REGION);
+        scaling.align(CLUSTER, GROUP, json(BARE_RULE), "EMR_AutoScaling_DefaultRole", REGION);
 
         ScalingPolicy policy = policies().get("pending");
         assertEquals("ChangeInCapacity", policy.getStepScalingConfiguration().getAdjustmentType());

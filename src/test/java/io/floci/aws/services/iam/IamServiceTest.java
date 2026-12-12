@@ -1917,13 +1917,13 @@ class IamServiceTest {
 
     /**
      * Every principal the table covers, held to the two generated sources it rests on: the role starts
-     * with each policy its recorded create found attached that the managed policy catalog holds, in
-     * the table's order, and nothing else. So a principal with no recorded policy starts with none,
-     * and a recorded policy the catalog lacks is left off rather than attached under an ARN that
-     * GetPolicy would answer NoSuchEntity for.
+     * with each policy the table names for it, from its recorded create or its page of AWS
+     * documentation, that the managed policy catalog holds, in the table's order, and nothing else.
+     * So a principal the table names no policy for starts with none, and a policy the catalog lacks
+     * is left off rather than attached under an ARN that GetPolicy would answer NoSuchEntity for.
      */
     @Test
-    void everyServiceLinkedRoleStartsWithTheRecordedPoliciesTheCatalogHolds() {
+    void everyServiceLinkedRoleStartsWithThePoliciesOfItsRowTheCatalogHolds() {
         Set<String> catalog = AwsManagedPolicies.POLICIES.stream()
                 .map(def -> def.path() + def.name()).collect(Collectors.toSet());
         String arnPrefix = AwsManagedPolicies.arnPrefix(new RegionResolver("us-east-1", "000000000000").getPartition());

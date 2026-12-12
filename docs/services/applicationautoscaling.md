@@ -209,12 +209,25 @@ Scheduled action ARNs use the `autoscaling` service and this resource path:
 
 ## Service-linked roles
 
-When `RoleARN` is omitted, Floci synthesizes and returns a service-linked role ARN in the
-AWS shape, since the provider treats the attribute as computed:
+Every namespace but `elasticmapreduce` is scaled through a service-linked role of its own, and a
+scalable target reports that role's ARN as its `RoleARN`:
 
 ```
 arn:aws:iam::<account>:role/aws-service-role/<namespace>.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_<Suffix>
 ```
+
+The role's name comes from IAM's service-linked role table, which reads every one of them off the
+"Service-linked role ARN reference" of the Application Auto Scaling User Guide, and its principal
+is the namespace in front of Application Auto Scaling's own, as "the service name and the service
+principal share the same prefix". As on AWS, a `RoleARN` the request names is ignored for these
+namespaces: a target registered or updated with a customer role, or with a role that does not
+exist, still reports the service-linked role.
+
+Amazon EMR has no service-linked role, so an `elasticmapreduce` target takes the `RoleARN` the
+request names, which the API Reference says "is required for services that do not support
+service-linked roles (such as Amazon EMR)". Registering a new EMR target without one is a
+`ValidationException`, "Role ARN must be specified". AWS documents no wording for that refusal,
+so the message is Floci's own reading.
 
 ## Limitations
 
