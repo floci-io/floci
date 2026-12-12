@@ -21,6 +21,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.CloudFormationQueryHandler;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
@@ -72,6 +73,8 @@ import io.vertx.core.MultiMap;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.impl.NoStackTraceTimeoutException;
+import io.vertx.core.net.SocketAddress;
+import io.vertx.ext.web.client.WebClientOptions;
 import io.vertx.mutiny.core.Vertx;
 import io.vertx.mutiny.ext.web.client.HttpRequest;
 import io.vertx.mutiny.ext.web.client.HttpResponse;
@@ -96,7 +99,9 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.RoundingMode;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -116,10 +121,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -130,7 +137,9 @@ import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -286,6 +295,7 @@ public class AslExecutor {
     private final JsonataEvaluator jsonataEvaluator;
     private final Instance<StepFunctionsService> sfnService;
     private final WebClient webClient;
+    private final HostResolver hostResolver;
     private final ApiGatewayTaskInvoker apiGatewayTaskInvoker;
     private final EmrTaskInvoker emrTaskInvoker;
     private final EmrServerlessTaskInvoker emrServerlessTaskInvoker;
@@ -308,6 +318,14 @@ public class AslExecutor {
     private long nestedWaitGeneration;
     private final ExecutorService executor = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "sfn-executor");
+        t.setDaemon(true);
+        return t;
+    });
+    // HTTP Task host lookups. The system resolver may ignore interruption, so a lookup that outlasts its task keeps
+    // its thread; this pool bounds how many can, apart from the workers other services use, and idle threads exit.
+    private final ThreadPoolExecutor hostLookups = new ThreadPoolExecutor(4, 4, 30, TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(16), r -> {
+        Thread t = new Thread(r, "sfn-http-host-lookup");
         t.setDaemon(true);
         return t;
     });
@@ -337,7 +355,7 @@ public class AslExecutor {
                 Clock.systemUTC(), TimeUnit.NANOSECONDS::sleep, null, redshiftDataHandler, serviceRegistry,
                 nestedTaskCredentials, lambdaTaskAuthorizer, null, null, apiGatewayTaskInvoker, emrTaskInvoker,
                 emrServerlessTaskInvoker, sdkManagementTaskInvoker, null, eventBridgeInvoker, regionResolver,
-                passedRoleLookups);
+                passedRoleLookups, InetAddress::getAllByName);
     }
 
     AslExecutor(LambdaExecutorService lambdaExecutor, LambdaTargetResolver targetResolver,
@@ -358,7 +376,7 @@ public class AslExecutor {
                 ApiGatewayTaskInvoker apiGatewayTaskInvoker, EmrTaskInvoker emrTaskInvoker,
                 EmrServerlessTaskInvoker emrServerlessTaskInvoker, SdkManagementTaskInvoker sdkManagementTaskInvoker,
                 NestedWaiter nestedWaiter, EventBridgeInvoker eventBridgeInvoker, RegionResolver regionResolver,
-                PassedRoleLookups passedRoleLookups) {
+                PassedRoleLookups passedRoleLookups, HostResolver hostResolver) {
         this.apiGatewayTaskInvoker = apiGatewayTaskInvoker;
         this.passedRoleLookups = passedRoleLookups;
         this.emrTaskInvoker = emrTaskInvoker;
@@ -408,9 +426,10 @@ public class AslExecutor {
         this.expressMaxExecutionTime = expressMaxExecutionTimeOverride != null
                 ? expressMaxExecutionTimeOverride
                 : EXPRESS_MAX_EXECUTION_TIME;
+        this.hostResolver = Objects.requireNonNull(hostResolver, "hostResolver");
+        hostLookups.allowCoreThreadTimeOut(true);
         if (vertx != null) {
-            // This can be optimized further
-            this.webClient = WebClient.wrap(vertx.createHttpClient());
+            this.webClient = WebClient.wrap(vertx.createHttpClient(), new WebClientOptions().setFollowRedirects(false));
         } else {
             webClient = null;
         }
@@ -434,7 +453,7 @@ public class AslExecutor {
                 eventBridgeHandler, schedulerService, schedulerController, rdsDataService,
                 objectMapper, jsonataEvaluator, sfnService, config, vertx, customResourceLiveness,
                 Clock.systemUTC(), TimeUnit.NANOSECONDS::sleep, null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null);
+                null, null, null, null, null, null, InetAddress::getAllByName);
     }
 
     // Kept for tests that do not exercise the Redshift Data API integration.
@@ -456,7 +475,7 @@ public class AslExecutor {
                 eventBridgeHandler, schedulerService, schedulerController, rdsDataService,
                 objectMapper, jsonataEvaluator, sfnService, config, vertx, customResourceLiveness,
                 clock, sleeper, maxWaitSecondsOverride, null, null, null, null, null, null, null, null, null, null,
-                null, null, null, null);
+                null, null, null, null, InetAddress::getAllByName);
     }
 
     AslExecutor(LambdaExecutorService lambdaExecutor, LambdaFunctionStore functionStore,
@@ -491,6 +510,12 @@ public class AslExecutor {
         void sleep(long nanos) throws InterruptedException;
     }
 
+    /** Test seam: resolves an HTTP Task's {@code ApiEndpoint} host without external DNS. */
+    @FunctionalInterface
+    interface HostResolver {
+        InetAddress[] resolve(String host) throws UnknownHostException;
+    }
+
     AslExecutor(LambdaExecutorService lambdaExecutor, LambdaFunctionStore functionStore,
                 DynamoDbFacade dynamoDb, DynamoDbJsonHandler dynamoDbJsonHandler,
                 SqsJsonHandler sqsJsonHandler, SnsJsonHandler snsJsonHandler,
@@ -512,6 +537,7 @@ public class AslExecutor {
     @PreDestroy
     void stop() {
         executor.shutdownNow();
+        hostLookups.shutdownNow();
     }
 
     /**
@@ -5400,8 +5426,18 @@ public class AslExecutor {
         MultiMap requestQueryParameters = queryParameters(queryParameters, connection.queryStringParameters());
 
         try {
-            HttpRequest<Buffer> request = webClient.requestAbs(HttpMethod.valueOf(method), rawUri)
-                .timeout(remainingMillis)
+            InetAddress target = httpTaskTarget(uri, deadlineNanos, timeoutMillis);
+            int port = uri.getPort() != -1 ? uri.getPort() : isHttps ? 443 : 80;
+            // The Host header, SNI and certificate check stay on the endpoint's name; the socket goes to the
+            // address that was checked.
+            long sendMillis = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - nanoTime.getAsLong());
+            if (sendMillis <= 0) {
+                throw new FailStateException("States.Http.Socket", "The timeout period of " + timeoutMillis
+                        + "ms has been exceeded while resolving the ApiEndpoint host");
+            }
+            HttpRequest<Buffer> request = webClient.requestAbs(HttpMethod.valueOf(method),
+                        SocketAddress.inetSocketAddress(port, target.getHostAddress()), rawUri)
+                .timeout(sendMillis)
                 .putHeaders(requestHeaders)
                 .putHeader("User-Agent", "Amazon|StepFunctions|HttpInvoke|" + region);
             request.queryParams().addAll(requestQueryParameters);
@@ -5421,6 +5457,47 @@ public class AslExecutor {
             }
         } catch (Exception e) {
             throw new FailStateException("States.TaskFailed", e.getMessage());
+        }
+    }
+
+    /**
+     * Resolves the endpoint's host once and returns the address to connect to, so a name that answers differently
+     * on a second lookup cannot lead the request elsewhere. Floci sends this request itself, so a link-local or
+     * instance-metadata address is refused; loopback and private addresses stay reachable for a local service.
+     */
+    private InetAddress httpTaskTarget(URI uri, long deadlineNanos, long timeoutMillis) {
+        String host = uri.getHost();
+        if (host == null || host.isBlank()) {
+            throw new FailStateException("States.TaskFailed", "The ApiEndpoint must name a host");
+        }
+        // The system resolver can ignore interruption, so the lookup runs on its own worker and the task waits for it
+        // only as long as its TimeoutSeconds allows.
+        Future<InetAddress[]> lookup;
+        try {
+            lookup = hostLookups.submit(() -> hostResolver.resolve(host));
+        } catch (RejectedExecutionException e) {
+            throw new FailStateException("States.TaskFailed", "Too many ApiEndpoint host lookups are pending");
+        }
+        InetAddress[] addresses;
+        try {
+            addresses = lookup.get(Math.max(0, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - nanoTime.getAsLong())),
+                    TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            lookup.cancel(true);
+            throw new FailStateException("States.Http.Socket", "The timeout period of " + timeoutMillis
+                    + "ms has been exceeded while resolving the ApiEndpoint host");
+        } catch (InterruptedException e) {
+            lookup.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new FailStateException("States.TaskFailed", "The ApiEndpoint host lookup was interrupted");
+        } catch (ExecutionException e) {
+            throw new FailStateException("States.TaskFailed", e.getCause().getMessage());
+        }
+        try {
+            return SsrfProtection.rejectMetadataAddresses(addresses, host)[0];
+        } catch (IOException e) {
+            throw new FailStateException("States.TaskFailed",
+                    "The ApiEndpoint host resolves to a link-local or metadata address: " + host);
         }
     }
 

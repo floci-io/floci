@@ -1297,6 +1297,24 @@ Body parameters are merged before `Transform` encodes the body. A `RequestBody` 
 JSON object fails the task with `States.Runtime` when the connection has body parameters, and a
 connection that does not exist fails it with `Events.ConnectionResource.ResourceNotFound`.
 
+## HTTP Task target addresses
+
+Floci sends an HTTP Task's request itself. On AWS it comes from Step Functions' own network, so
+Floci keeps it from reaching addresses that only make sense on the machine Floci runs on:
+
+- An `ApiEndpoint` whose host is, or resolves to, a link-local or instance-metadata address
+  (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, and their IPv4-mapped forms) fails the task
+  with `States.TaskFailed` before any request is sent.
+- Loopback and private addresses stay reachable, so a task can call a service on the host or in a
+  neighbouring container. `floci.services.stepfunctions.allow-plaintext-http` allows plain HTTP
+  to those addresses; it does not lift the rule above.
+- A redirect is not followed. A `3xx` answer is the task's result, and fails it as
+  `States.Http.StatusCode.<code>` like any answer outside `2xx`.
+- Floci connects to the address it checked, so a name that answers differently on a second lookup
+  cannot lead the request elsewhere. The `Host` header and, over HTTPS, the server name and
+  certificate check still use the endpoint's name. The lookup counts against the task's
+  `TimeoutSeconds`; one that outlasts it fails the task with `States.Http.Socket`.
+
 ## Executions abandoned by a restart
 
 An execution runs in the Floci process. When Floci restarts while an execution is `RUNNING`,
