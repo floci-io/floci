@@ -8,6 +8,7 @@ import io.floci.aws.services.stepfunctions.JsonataEvaluator.JsonataEvaluationExc
 import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
+import java.util.Optional;
 
 /**
  * The JSONata a target parameter or a transformer may hold: one expression in {@code {% %}} evaluated with
@@ -55,7 +56,9 @@ final class EventExpressions {
         try {
             result = evaluator.evaluateEvents(value, events, now);
         } catch (JsonataEvaluationException e) {
-            throw parameterFailure(EVALUATION_FAILED + e.getMessage());
+            Optional<String> syntaxError = JsonataEvaluator.syntaxError(value);
+            throw parameterFailure(syntaxError.isPresent() ? "Invalid JSONata syntax: " + syntaxError.get()
+                    : EVALUATION_FAILED + e.getMessage());
         }
         if (result.isMissingNode() || result.isNull()) {
             return null;

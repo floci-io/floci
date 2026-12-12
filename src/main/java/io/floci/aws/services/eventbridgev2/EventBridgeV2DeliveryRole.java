@@ -39,6 +39,11 @@ public class EventBridgeV2DeliveryRole {
      * ({@link RoleResourceAccessAuthorizer#requestRefusal}).
      */
     boolean mayCall(SubscriberV2 subscriber, String operation, JsonNode request) {
+        return mayCall(subscriber, operation, request, AwsArnUtils.parse(subscriber.getArn()).region());
+    }
+
+    /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, with the request made in {@code region}. */
+    boolean mayCall(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
         if (!config.services().iam().enforcementEnabled()) {
             return true;
         }
@@ -47,7 +52,7 @@ public class EventBridgeV2DeliveryRole {
         Optional<String> refusal = serviceRoles.refusal(roleArn, owner.accountId(), ServicePrincipals.of("events"),
                 subscriber.getArn(), List.of());
         if (refusal.isEmpty()) {
-            refusal = roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), owner.region(),
+            refusal = roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
                     owner.accountId());
         }
         refusal.ifPresent(reason -> LOG.infov("EventBridge V2 subscriber {0} may not call {1}: {2}",

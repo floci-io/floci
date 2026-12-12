@@ -88,4 +88,14 @@ class EventBridgeV2DeliveryRoleTest {
         verify(serviceRoles).refusal(ROLE_ARN, "111122223333", "events.amazonaws.com", SUBSCRIBER_ARN, List.of());
         verify(roleAccess).requestRefusal(ROLE_ARN, OPERATION, REQUEST, "aws", "eu-west-1", "111122223333");
     }
+
+    @Test
+    void mayCall_inAnotherRegion_asksAboutTheRequestInThatRegionAndKeepsTheTrustCheck() {
+        when(config.services().iam().enforcementEnabled()).thenReturn(true);
+
+        assertTrue(role.mayCall(subscriber, OPERATION, REQUEST, "ap-northeast-1"));
+
+        verify(serviceRoles).refusal(ROLE_ARN, "111122223333", "events.amazonaws.com", SUBSCRIBER_ARN, List.of());
+        verify(roleAccess).requestRefusal(ROLE_ARN, OPERATION, REQUEST, "aws", "ap-northeast-1", "111122223333");
+    }
 }

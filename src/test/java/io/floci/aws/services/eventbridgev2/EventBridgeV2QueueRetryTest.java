@@ -129,7 +129,7 @@ class EventBridgeV2QueueRetryTest {
                     waits.add(duration);
                     clock.advance(duration);
                     return false;
-                });
+                }, () -> service);
         service = EventBridgeV2DeliveryFixture.service(delivery, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
         doAnswer(this::checkQueueExists).when(sqsService).validateBatchPayloadSize(any(), any(), anyInt());
@@ -837,7 +837,7 @@ class EventBridgeV2QueueRetryTest {
         EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class),
                 mock(LambdaService.class), config, ticking, new JsonataEvaluator(MAPPER), role,
-                (duration, scope) -> false);
+                (duration, scope) -> false, () -> service);
         SubscriberV2 subscriber = new SubscriberV2();
         subscriber.setArn("arn:aws:events:us-east-1:000000000000:subscriber/t/abc");
         String now = "{% $string($millis()) %}";
