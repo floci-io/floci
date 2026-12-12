@@ -721,8 +721,9 @@ public class CloudFormationService implements ResourceProvider {
         boolean refusedForItsStack = isCreateType
                 ? named != null && !(explicitChangeSet && "REVIEW_IN_PROGRESS".equals(namedStatus))
                 : named == null || "DELETE_COMPLETE".equals(namedStatus) || refusesUpdate(namedStatus);
+        List<String> missingParameters = missingParameterNames(submitted, parameters);
         if (!refusedForItsStack) {
-            requireParameterValues(resolvedTemplate, parameters);
+            requireNoMissingParameters(missingParameters);
         }
 
         // The preflight evaluates AWS::StackName and AWS::StackId as the execution will: an update
@@ -807,15 +808,6 @@ public class CloudFormationService implements ResourceProvider {
                         region, accountId);
                 target.setEnableTerminationProtection(enableTerminationProtection);
                 if (tags != null) target.getTags().putAll(tags);
-                // A CREATE change set puts a brand-new stack into REVIEW_IN_PROGRESS. Record the
-                // matching stack-level event (as AWS and LocalStack do) so DescribeStackEvents is
-                // non-empty straight after change-set creation — tooling such as the AWS SAM CLI
-                // reads StackEvents[0] there and otherwise fails with an IndexError. CreateStack builds the
-                // same placeholder for the moment before it executes, but AWS records no such event for it.
-                if (isCreateType && explicitChangeSet) {
-                    addEvent(target, target.getStackName(), target.getStackId(),
-                            STACK_TYPE, "REVIEW_IN_PROGRESS", "User Initiated");
-                }
             } else {
                 String status = reportedStackStatus(existing);
                 boolean reusableReviewPlaceholder =
@@ -842,6 +834,14 @@ public class CloudFormationService implements ResourceProvider {
                 target = existing;
                 unchanged[0] = unchangedWhenChecked && existing == live
                         && checked.equals(DeployedState.of(existing));
+            }
+
+            // The stack can become eligible while preflight runs, for example if a deferred delete fails.
+            requireNoMissingParameters(missingParameters);
+            if (existing == null && explicitChangeSet) {
+                // SAM reads the placeholder event as soon as CreateChangeSet returns.
+                addEvent(target, target.getStackName(), target.getStackId(),
+                        STACK_TYPE, "REVIEW_IN_PROGRESS", "User Initiated");
             }
 
             ChangeSet cs = new ChangeSet();
@@ -5444,9 +5444,13 @@ public class CloudFormationService implements ResourceProvider {
             // No Parameters section to check; executing the change set reports the parse error.
             return;
         }
+        requireNoMissingParameters(missingParameterNames(template, params));
+    }
+
+    private List<String> missingParameterNames(JsonNode template, Map<String, String> params) {
         JsonNode declared = template.path("Parameters");
         if (AwsIncludeProcessor.AWS_INCLUDE.equals(JsonNodes.asText(declared.path("Fn::Transform").path("Name"), ""))) {
-            return;
+            return List.of();
         }
         Map<String, String> given = resolveDefaultParameters(template, params);
         List<String> missing = new ArrayList<>();
@@ -5457,6 +5461,10 @@ public class CloudFormationService implements ResourceProvider {
                 missing.add(name);
             }
         });
+        return missing;
+    }
+
+    private static void requireNoMissingParameters(List<String> missing) {
         if (!missing.isEmpty()) {
             throw new AwsException("ValidationError",
                     "Parameters: [" + String.join(", ", missing) + "] must have values", 400);
