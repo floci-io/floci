@@ -485,6 +485,58 @@ class NamedRequestConditionKeysIntegrationTest {
     }
 
     /**
+     * The properties of the key an operation acts on are read from its record, on any operation authorized for a key,
+     * as the Service Authorization Reference gives {@code kms:KeySpec}, {@code kms:KeyUsage}, {@code kms:KeyOrigin},
+     * {@code kms:MultiRegion} and {@code kms:MultiRegionKeyType}: a deny on a value refuses the operation on a key
+     * holding it and serves it on one that does not, a key in one Region holding no multi-Region key type.
+     */
+    @Test
+    void aKmsKeysPropertiesAreReadFromItsRecordOnTheOperationsActingOnIt() {
+        UserCredentials bySpec = deniedWhen("kms:DescribeKey",
+                "{\"StringEquals\":{\"kms:KeySpec\":\"SYMMETRIC_DEFAULT\"}}");
+        UserCredentials byUsage = deniedWhen("kms:DescribeKey",
+                "{\"StringEquals\":{\"kms:KeyUsage\":\"SIGN_VERIFY\"}}");
+        UserCredentials byOrigin = deniedWhen("kms:DescribeKey", "{\"StringEquals\":{\"kms:KeyOrigin\":\"EXTERNAL\"}}");
+        UserCredentials byMultiRegion = deniedWhen("kms:Encrypt", "{\"Bool\":{\"kms:MultiRegion\":\"true\"}}");
+        UserCredentials byType = deniedWhen("kms:DescribeKey",
+                "{\"StringEquals\":{\"kms:MultiRegionKeyType\":\"PRIMARY\"}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient specCaller = kms(bySpec);
+             KmsClient usageCaller = kms(byUsage);
+             KmsClient originCaller = kms(byOrigin);
+             KmsClient multiRegionCaller = kms(byMultiRegion);
+             KmsClient typeCaller = kms(byType)) {
+            List<String> created = new ArrayList<>();
+            try {
+                String symmetric = admin.createKey(r -> r.description("properties")).keyMetadata().keyId();
+                created.add(symmetric);
+                String signing = admin.createKey(r -> r.keyUsage(KeyUsageType.SIGN_VERIFY).keySpec(KeySpec.RSA_2048))
+                        .keyMetadata().keyId();
+                created.add(signing);
+                String external = admin.createKey(r -> r.origin(OriginType.EXTERNAL)).keyMetadata().keyId();
+                created.add(external);
+                String primary = admin.createKey(r -> r.multiRegion(true)).keyMetadata().keyId();
+                created.add(primary);
+
+                denied(() -> specCaller.describeKey(r -> r.keyId(symmetric)));
+                specCaller.describeKey(r -> r.keyId(signing));
+                denied(() -> usageCaller.describeKey(r -> r.keyId(signing)));
+                usageCaller.describeKey(r -> r.keyId(symmetric));
+                denied(() -> originCaller.describeKey(r -> r.keyId(external)));
+                originCaller.describeKey(r -> r.keyId(symmetric));
+                denied(() -> multiRegionCaller.encrypt(r -> r.keyId(primary).plaintext(SdkBytes.fromUtf8String("a"))));
+                multiRegionCaller.encrypt(r -> r.keyId(symmetric).plaintext(SdkBytes.fromUtf8String("a")));
+                denied(() -> typeCaller.describeKey(r -> r.keyId(primary)));
+                typeCaller.describeKey(r -> r.keyId(symmetric));
+            } finally {
+                for (String keyId : created) {
+                    admin.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7));
+                }
+            }
+        }
+    }
+
+    /**
      * A ReEncrypt's parts each read their own side of it: {@code kms:ReEncryptOnSameKey} is whether its destination
      * key, by ID or by alias, is the key its ciphertext was encrypted under, as the KMS developer guide says ("the same
      * one used for the original encryption"); {@code kms:ReEncryptFrom} takes {@code kms:RequestAlias} from its
