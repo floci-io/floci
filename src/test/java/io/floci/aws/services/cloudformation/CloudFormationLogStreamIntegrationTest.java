@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
@@ -23,6 +24,8 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -121,12 +124,16 @@ class CloudFormationLogStreamIntegrationTest {
         ObjectNode emptyName = (ObjectNode) MAPPER.readTree(conditionalTemplate(group, true, null));
         emptyName.withObject("/Resources/Stream/Properties").set("LogStreamName",
                 MAPPER.valueToTree(Map.of("Fn::If", List.of("UseName", "", Map.of("Ref", "AWS::NoValue")))));
-        createStack(emptyName.toString(), "ROLLBACK_COMPLETE");
+        String emptyNameStack = createStack(emptyName.toString(), "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(emptyNameStack, CFN_AUTH),
+                containsString("LogStreamName must be a string between 1 and 512 characters"));
 
         ObjectNode missingGroup = (ObjectNode) MAPPER.readTree(conditionalTemplate(group, false, null));
         missingGroup.withObject("/Resources/Stream/Properties").set("LogGroupName",
                 MAPPER.valueToTree(Map.of("Fn::If", List.of("UseName", group, Map.of("Ref", "AWS::NoValue")))));
-        createStack(missingGroup.toString(), "ROLLBACK_COMPLETE");
+        String missingGroupStack = createStack(missingGroup.toString(), "ROLLBACK_COMPLETE");
+        assertThat(CfnStackWaits.failedResourceReason(missingGroupStack, CFN_AUTH),
+                containsString("LogGroupName is required"));
         assertTrue(streams(group).isEmpty());
     }
 
@@ -231,12 +238,7 @@ class CloudFormationLogStreamIntegrationTest {
     }
 
     private void deleteStack(String stack) {
-        cfn(stack, "DeleteStack", null).then().statusCode(200);
-        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
-            Response response = cfn(stack, "DescribeStacks", null);
-            assertEquals(400, response.statusCode(), response.asString());
-            assertTrue(response.asString().contains("does not exist"), response.asString());
-        });
+        CfnStackWaits.deleteStack(stack, CFN_AUTH, Duration.ofSeconds(15));
         stacks.remove(stack);
     }
 
