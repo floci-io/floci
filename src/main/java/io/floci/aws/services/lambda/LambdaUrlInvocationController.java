@@ -6,11 +6,13 @@ import io.floci.aws.core.common.CookieHeaders;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.smallrye.common.annotation.RunOnVirtualThread;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -72,16 +74,18 @@ public class LambdaUrlInvocationController {
     private final ObjectMapper objectMapper;
     private final RequestContext requestContext;
     private final LambdaUrlAuthorizer urlAuthorizer;
+    private final CurrentVertxRequest currentVertxRequest;
 
     @Inject
     public LambdaUrlInvocationController(LambdaService lambdaService, RegionResolver regionResolver,
                                          ObjectMapper objectMapper, RequestContext requestContext,
-                                         LambdaUrlAuthorizer urlAuthorizer) {
+                                         LambdaUrlAuthorizer urlAuthorizer, CurrentVertxRequest currentVertxRequest) {
         this.lambdaService = lambdaService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.requestContext = requestContext;
         this.urlAuthorizer = urlAuthorizer;
+        this.currentVertxRequest = currentVertxRequest;
     }
 
     @GET
@@ -280,6 +284,16 @@ public class LambdaUrlInvocationController {
         }
     }
 
+    /**
+     * The address the request was made from, as {@link RequestSourceAddress} reads it: with TLS on, the client
+     * Floci's TLS proxy accepted rather than the loopback end of the proxy's own connection. A client's
+     * {@code X-Forwarded-For} header doesn't change it. Loopback off a request, or when the connection names none.
+     */
+    private String sourceIp() {
+        String address = RequestSourceAddress.ofCurrent(currentVertxRequest);
+        return address != null ? address : "127.0.0.1";
+    }
+
     private String buildEvent(String method, String urlId, String proxy, HttpHeaders headers, UriInfo uriInfo, byte[] body, String requestId, String region) {
         ObjectNode root = objectMapper.createObjectNode();
         root.put("version", "2.0");
@@ -316,7 +330,7 @@ public class LambdaUrlInvocationController {
         httpNode.put("method", method);
         httpNode.put("path", rawPath);
         httpNode.put("protocol", "HTTP/1.1");
-        httpNode.put("sourceIp", "127.0.0.1");
+        httpNode.put("sourceIp", sourceIp());
         httpNode.put("userAgent", headers.getHeaderString("user-agent"));
 
         if (body != null && body.length > 0) {
