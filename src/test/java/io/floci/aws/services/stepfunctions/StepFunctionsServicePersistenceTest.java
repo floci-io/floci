@@ -134,6 +134,47 @@ class StepFunctionsServicePersistenceTest {
     }
 
     @Test
+    void startedConfigurationSurvivesReloadAfterTheStateMachineChanges() {
+        PersistentTestStorageFactory storage = new PersistentTestStorageFactory(tempDir);
+        StateMachine stateMachine = stateMachine();
+        AccountAwareStorageBackend<StateMachine> machines = storage.create("stepfunctions",
+                "sfn-state-machines.json", new TypeReference<Map<String, StateMachine>>() {});
+        machines.putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, stateMachine);
+        Mockito.when(regionResolver.buildArn("states", "us-east-1", "execution:TestStateMachine:snapshot"))
+                .thenReturn(EXECUTION_ARN);
+        serviceWithStorage(storage).startExecution(STATE_MACHINE_ARN, "snapshot", "{}", "us-east-1");
+        StateMachine updated = stateMachine();
+        updated.setDefinition("{\"StartAt\":\"Later\",\"States\":{\"Later\":{\"Type\":\"Pass\",\"End\":true}}}");
+        updated.setRoleArn("arn:aws:iam::000000000000:role/later-role");
+        machines.putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, updated);
+        storage.flushAll();
+
+        StateMachine described = serviceWithStorage(new PersistentTestStorageFactory(tempDir))
+                .describeStateMachineForExecution(EXECUTION_ARN);
+
+        assertEquals(STATE_MACHINE_ARN, described.getStateMachineArn());
+        assertEquals(stateMachine.getDefinition(), described.getDefinition());
+        assertEquals(stateMachine.getRoleArn(), described.getRoleArn());
+    }
+
+    @Test
+    void anExecutionRecordedWithoutItsConfigurationFallsBackToTheStateMachine() {
+        SharedStorageFactory storage = new SharedStorageFactory();
+        executionStore(storage).putForAccount(DEFAULT_ACCOUNT, EXECUTION_ARN, running(EXECUTION_ARN));
+        StepFunctionsService service = serviceWithStorage(storage);
+
+        AwsException gone = assertThrows(AwsException.class,
+                () -> service.describeStateMachineForExecution(EXECUTION_ARN));
+        assertEquals("ExecutionDoesNotExist", gone.getErrorCode());
+
+        storage.create("stepfunctions", "sfn-state-machines.json",
+                new TypeReference<Map<String, StateMachine>>() {})
+                .putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, stateMachine());
+        assertEquals(stateMachine().getDefinition(),
+                service.describeStateMachineForExecution(EXECUTION_ARN).getDefinition());
+    }
+
+    @Test
     void waitingExecutionIsAbortedWithHistoryAndOldTaskTokenIsRejectedAfterReload() {
         PersistentTestStorageFactory storage = new PersistentTestStorageFactory(tempDir);
         Mockito.when(regionResolver.buildArn("states", "us-east-1",

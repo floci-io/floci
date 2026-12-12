@@ -25,6 +25,7 @@
 | `StartExecution` | Start a new execution |
 | `StartSyncExecution` | - |
 | `DescribeExecution` | Get execution status and output |
+| `DescribeStateMachineForExecution` | Get the definition, role and settings an execution started with |
 | `ListExecutions` | List executions for a state machine |
 | `StopExecution` | Stop a running execution |
 | `GetExecutionHistory` | Get the full event history of an execution |
@@ -511,6 +512,19 @@ expression's own result is what was refused; `[1/0]`, `{"k": 1/0}` and `$string(
 with `States.QueryEvaluationError` where AWS answers a string, and `0/0` fails the field that holds
 it, because NaN is dropped as not-a-number without even a refusal to read it from. A state that
 fails is one a `Catch` fires on, which is the half of the divergence worth keeping.
+
+## The state machine of an execution
+
+`DescribeStateMachineForExecution` answers with the definition, role, logging, tracing and encryption
+settings and revision id the state machine had when the execution started, so an `UpdateStateMachine`
+after the start does not change the answer. `stateMachineArn` is the unqualified state machine ARN,
+also for an execution started on a version or an alias, and `updateDate` is the state machine's creation
+date until its first update. `includedData: METADATA_ONLY` returns `{}` as the definition, as on
+`DescribeStateMachine`. Floci leaves out `mapRunArn`, `label` and `variableReferences`.
+
+An execution recorded by an earlier Floci version kept no such record. It is answered from the version
+it ran, or else from the state machine as it is now, which may have changed since, and with
+`ExecutionDoesNotExist` when that is gone.
 
 ## Execution names
 

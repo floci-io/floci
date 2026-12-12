@@ -73,6 +73,7 @@ public class StepFunctionsJsonHandler {
             case "StartExecution" -> handleStartExecution(request, region);
             case "StartSyncExecution" -> handleStartSyncExecution(request, region);
             case "DescribeExecution" -> handleDescribeExecution(request);
+            case "DescribeStateMachineForExecution" -> handleDescribeStateMachineForExecution(request);
             case "ListExecutions" -> handleListExecutions(request);
             case "StopExecution" -> handleStopExecution(request);
             case "GetExecutionHistory" -> handleGetExecutionHistory(request);
@@ -255,6 +256,34 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleDescribeStateMachine(JsonNode request) {
+        boolean metadataOnly = metadataOnly(request);
+        StateMachine sm = service.describeStateMachine(
+                requiredText(request, "stateMachineArn"));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("stateMachineArn", sm.getStateMachineArn());
+        response.put("name", sm.getName());
+        response.put("type", sm.getType());
+        response.put("status", sm.getStatus());
+        response.put("creationDate", sm.getCreationDate());
+        if (sm.getDescription() != null) {
+            response.put("description", sm.getDescription());
+        }
+        putConfiguration(response, sm, metadataOnly);
+        return Response.ok(response).build();
+    }
+
+    private Response handleDescribeStateMachineForExecution(JsonNode request) {
+        boolean metadataOnly = metadataOnly(request);
+        StateMachine sm = service.describeStateMachineForExecution(requiredText(request, "executionArn"));
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("stateMachineArn", sm.getStateMachineArn());
+        response.put("name", sm.getName());
+        response.put("updateDate", sm.getUpdateDate());
+        putConfiguration(response, sm, metadataOnly);
+        return Response.ok(response).build();
+    }
+
+    private static boolean metadataOnly(JsonNode request) {
         String includedData = optionalText(request, "includedData");
         if (includedData != null
                 && !"ALL_DATA".equals(includedData)
@@ -263,20 +292,13 @@ public class StepFunctionsJsonHandler {
                     "ValidationException",
                     "includedData must be ALL_DATA or METADATA_ONLY.", 400);
         }
-        boolean metadataOnly = "METADATA_ONLY".equals(includedData);
-        StateMachine sm = service.describeStateMachine(
-                requiredText(request, "stateMachineArn"));
-        ObjectNode response = objectMapper.createObjectNode();
-        response.put("stateMachineArn", sm.getStateMachineArn());
-        response.put("name", sm.getName());
+        return "METADATA_ONLY".equals(includedData);
+    }
+
+    /** The definition, role and settings DescribeStateMachine and DescribeStateMachineForExecution share. */
+    private static void putConfiguration(ObjectNode response, StateMachine sm, boolean metadataOnly) {
         response.put("definition", metadataOnly ? "{}" : sm.getDefinition());
         response.put("roleArn", sm.getRoleArn());
-        response.put("type", sm.getType());
-        response.put("status", sm.getStatus());
-        response.put("creationDate", sm.getCreationDate());
-        if (sm.getDescription() != null) {
-            response.put("description", sm.getDescription());
-        }
         if (sm.getLoggingConfiguration() != null) {
             response.set("loggingConfiguration", sm.getLoggingConfiguration());
         }
@@ -289,7 +311,6 @@ public class StepFunctionsJsonHandler {
         if (sm.getRevisionId() != null) {
             response.put("revisionId", sm.getRevisionId());
         }
-        return Response.ok(response).build();
     }
 
     private Response handleListStateMachines(JsonNode request, String region) {

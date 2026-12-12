@@ -865,6 +865,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             exec.setStateMachineArn(resolved.baseArn());
             exec.setStateMachineVersionArn(resolved.versionArn());
             exec.setStateMachineAliasArn(resolved.aliasArn());
+            exec.setStartedConfiguration(startedConfiguration(sm));
             exec.setName(execName);
             exec.setInput(input);
             exec.setStatus("RUNNING");
@@ -1049,6 +1050,51 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     public Execution describeExecution(String arn) {
         return executionStore.get(arn)
                 .orElseThrow(() -> new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400));
+    }
+
+    /**
+     * The state machine an execution ran: its definition, role and settings as they were when the
+     * execution started, under the unqualified state machine ARN. An execution recorded before Floci
+     * kept that snapshot is answered from the version it ran, or the state machine as it is now.
+     */
+    public StateMachine describeStateMachineForExecution(String executionArn) {
+        Execution execution = describeExecution(executionArn);
+        StateMachine started = execution.getStartedConfiguration();
+        if (started == null) {
+            String recorded = execution.getStateMachineVersionArn() != null
+                    ? execution.getStateMachineVersionArn() : execution.getStateMachineArn();
+            try {
+                started = startedConfiguration(describeStateMachine(recorded));
+            } catch (AwsException e) {
+                if (!"StateMachineDoesNotExist".equals(e.getErrorCode())) {
+                    throw e;
+                }
+                throw new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400);
+            }
+        }
+        StateMachine described = startedConfiguration(started);
+        described.setStateMachineArn(execution.getStateMachineArn());
+        return described;
+    }
+
+    /**
+     * What an execution keeps of the state machine it starts on. A machine never updated reports its
+     * creation date as the update date.
+     */
+    private StateMachine startedConfiguration(StateMachine stateMachine) {
+        StateMachine started = new StateMachine();
+        started.setName(stateMachine.getName());
+        started.setDefinition(stateMachine.getDefinition());
+        started.setRoleArn(stateMachine.getRoleArn());
+        started.setType(stateMachine.getType());
+        started.setCreationDate(stateMachine.getCreationDate());
+        started.setUpdateDate(stateMachine.getUpdateDate() != null
+                ? stateMachine.getUpdateDate() : stateMachine.getCreationDate());
+        started.setRevisionId(stateMachine.getRevisionId());
+        started.setLoggingConfiguration(copyNode(stateMachine.getLoggingConfiguration()));
+        started.setTracingConfiguration(copyNode(stateMachine.getTracingConfiguration()));
+        started.setEncryptionConfiguration(copyNode(stateMachine.getEncryptionConfiguration()));
+        return started;
     }
 
     public List<Execution> listExecutions(String stateMachineArn) {
