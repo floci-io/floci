@@ -383,14 +383,7 @@ public class Route53DnsRecordSource implements DnsRecordSource {
         if (name == null || name.isBlank()) {
             return false;
         }
-        String lower = name.toLowerCase();
-        for (String suffix : flociSuffixes) {
-            String s = suffix.toLowerCase();
-            if (DomainNames.isWithin(lower, s)) {
-                return true;
-            }
-        }
-        return false;
+        return DomainNames.isWithinAnyIgnoreCase(name, flociSuffixes);
     }
 
     /**

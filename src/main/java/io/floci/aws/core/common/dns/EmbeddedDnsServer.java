@@ -350,14 +350,7 @@ public class EmbeddedDnsServer {
         if (name == null || name.isEmpty()) {
             return false;
         }
-        String lower = name.toLowerCase();
-        for (String suffix : suffixes) {
-            String s = suffix.toLowerCase();
-            if (DomainNames.isWithin(lower, s)) {
-                return true;
-            }
-        }
-        return false;
+        return DomainNames.isWithinAnyIgnoreCase(name, suffixes);
     }
 
     List<String> resolveARecord(String name, String myIp) {

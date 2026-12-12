@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.dns;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.DomainNames;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -132,11 +133,12 @@ public class DnsLookupHelper {
         buf.getShort(); // nsCount
         buf.getShort(); // arCount
 
+        String targetName = comparisonName(expectedTarget);
         if (qdCount > 0) {
             String questionName = EmbeddedDnsServer.readName(buf, response);
             buf.getShort(); // qtype
             buf.getShort(); // qclass
-            if (!normalizeTarget(questionName).equalsIgnoreCase(normalizeTarget(expectedTarget))) {
+            if (!comparisonName(questionName).equals(targetName)) {
                 return List.of();
             }
             for (int i = 1; i < qdCount; i++) {
@@ -150,7 +152,7 @@ public class DnsLookupHelper {
         Map<String, List<String>> aRecords = new HashMap<>();
 
         for (int i = 0; i < anCount && buf.hasRemaining(); i++) {
-            String rName = normalizeTarget(EmbeddedDnsServer.readName(buf, response)).toLowerCase();
+            String rName = comparisonName(EmbeddedDnsServer.readName(buf, response));
             if (!buf.hasRemaining()) {
                 break;
             }
@@ -178,7 +180,7 @@ public class DnsLookupHelper {
             } else if (rType == 5) {
                 ByteBuffer rdataBuf = buf.slice();
                 rdataBuf.limit(rdLength);
-                String cnameTarget = normalizeTarget(EmbeddedDnsServer.readName(rdataBuf, response)).toLowerCase();
+                String cnameTarget = comparisonName(EmbeddedDnsServer.readName(rdataBuf, response));
                 if (!cnameTarget.isEmpty()) {
                     cnames.put(rName, cnameTarget);
                 }
@@ -188,7 +190,7 @@ public class DnsLookupHelper {
             }
         }
 
-        String current = normalizeTarget(expectedTarget).toLowerCase();
+        String current = targetName;
         Set<String> visited = new HashSet<>();
         for (int depth = 0; depth < MAX_CNAME_DEPTH && visited.add(current); depth++) {
             List<String> directA = aRecords.get(current);
@@ -215,6 +217,10 @@ public class DnsLookupHelper {
         }
         String trimmed = s.trim();
         return trimmed.endsWith(".") ? trimmed.substring(0, trimmed.length() - 1) : trimmed;
+    }
+
+    private static String comparisonName(String name) {
+        return DomainNames.asciiLowerCase(normalizeTarget(name));
     }
 
     private static boolean isIpv4(String s) {
