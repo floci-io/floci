@@ -538,7 +538,11 @@ class RdsQueryHandlerTest {
         instance.setDbClusterIdentifier("cluster-multiaz");
         when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
 
-        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+        Response response = handler.handle("DescribeDBInstances", params());
+        String body = (String) response.getEntity();
+
+        assertEquals(200, response.getStatus(), body);
+        assertTrue(body.contains("<DBInstanceIdentifier>clustermember</DBInstanceIdentifier>"), body);
 
         assertFalse(body.contains("SecondaryAvailabilityZone"), body);
     }
@@ -549,7 +553,11 @@ class RdsQueryHandlerTest {
         instance.setAvailabilityZone("us-east-1a");
         when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
 
-        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+        Response response = handler.handle("DescribeDBInstances", params());
+        String body = (String) response.getEntity();
+
+        assertEquals(200, response.getStatus(), body);
+        assertTrue(body.contains("<DBInstanceIdentifier>singleaz</DBInstanceIdentifier>"), body);
 
         assertFalse(body.contains("SecondaryAvailabilityZone"), body);
     }

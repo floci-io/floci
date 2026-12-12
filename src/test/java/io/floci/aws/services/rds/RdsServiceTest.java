@@ -66,6 +66,7 @@ import io.floci.aws.services.rds.proxy.RdsSigV4Validator;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ParkingStore;
 import io.floci.aws.testutil.FreePorts;
 import io.floci.aws.testutil.LogCapture;
 import io.floci.core.storage.InMemoryStorage;
@@ -7980,6 +7981,232 @@ class RdsServiceTest {
 
         assertEquals("DBSubnetGroupDoesNotCoverEnoughAZs", exception.getErrorCode());
         verify(containerManager, never()).tryStart(any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void modifyMultiAzSubnetGroupRejectsInsufficientCoverageBeforeAnyMutation() {
+        DbInstance instance = rdsService.createDbInstance("multi-az", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, true);
+        String primary = instance.getAvailabilityZone();
+        String subnetId = defaultSubnets().stream().filter(subnet -> primary.equals(subnet.getAvailabilityZone()))
+                .findFirst().orElseThrow().getSubnetId();
+        rdsService.createDbSubnetGroup("single-zone", "desc", List.of(subnetId));
+        Map<String, String> before = Map.copyOf(instance.getSubnetAvailabilityZones());
+        String standby = rdsService.standbyAvailabilityZone(instance);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> rdsService.modifyDbInstance("multi-az", "changed-password", true, "single-zone"));
+
+        assertEquals("InvalidVPCNetworkStateFault", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals("default", instance.getDbSubnetGroupName());
+        assertEquals(before, instance.getSubnetAvailabilityZones());
+        assertEquals(standby, rdsService.standbyAvailabilityZone(instance));
+        assertEquals("password", instance.getMasterPassword());
+        assertFalse(instance.isIamDatabaseAuthenticationEnabled());
+        verify(containerManager, never()).rotateMasterPassword(any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void modifyMultiAzSubnetGroupAcceptsCoverageAndUnrelatedChanges() {
+        DbInstance instance = rdsService.createDbInstance("multi-az", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, true);
+        rdsService.createDbSubnetGroup("two-zones", "desc", defaultSubnets().stream().map(Subnet::getSubnetId).toList());
+
+        rdsService.modifyDbInstance("multi-az", null, true, "two-zones");
+        assertEquals("two-zones", instance.getDbSubnetGroupName());
+        assertNotNull(rdsService.standbyAvailabilityZone(instance));
+        assertNotEquals(instance.getAvailabilityZone(), rdsService.standbyAvailabilityZone(instance));
+        rdsService.modifyDbInstance("multi-az", null, false, null);
+        assertFalse(instance.isIamDatabaseAuthenticationEnabled());
+    }
+
+    @Test
+    void modifyMultiAzSubnetGroupRequiresTheCurrentPrimaryZone() {
+        DbInstance instance = rdsService.createDbInstance("multi-az", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, true);
+        List<String> subnetIds = List.of("subnet-other-c", "subnet-other-d");
+        when(ec2Service.describeSubnets(eq("us-east-1"), eq(subnetIds), eq(Map.of())))
+                .thenReturn(List.of(subnet(subnetIds.getFirst(), instance.getVpcId(), "us-east-1c"),
+                        subnet(subnetIds.getLast(), instance.getVpcId(), "us-east-1d")));
+        rdsService.createDbSubnetGroup("other-zones", "desc", subnetIds);
+
+        assertEquals("InvalidVPCNetworkStateFault", assertThrows(AwsException.class,
+                () -> rdsService.modifyDbInstance("multi-az", null, null, "other-zones")).getErrorCode());
+        assertEquals("default", instance.getDbSubnetGroupName());
+        assertNotNull(rdsService.standbyAvailabilityZone(instance));
+    }
+
+    @Test
+    void modifySingleAzSubnetGroupStillAcceptsOneZone() {
+        DbInstance instance = rdsService.createDbInstance("single-az", "postgres", "13",
+                "admin", "password", "dbname", "db.t3.micro",
+                20, false, null, null, null, null, false);
+        String primarySubnet = defaultSubnets().stream()
+                .filter(subnet -> instance.getAvailabilityZone().equals(subnet.getAvailabilityZone()))
+                .findFirst().orElseThrow().getSubnetId();
+        rdsService.createDbSubnetGroup("single-zone", "desc", List.of(primarySubnet));
+
+        rdsService.modifyDbInstance("single-az", null, true, "single-zone");
+
+        assertEquals("single-zone", instance.getDbSubnetGroupName());
+        assertTrue(instance.isIamDatabaseAuthenticationEnabled());
+        assertNull(rdsService.standbyAvailabilityZone(instance));
+    }
+
+    @Test
+    void modifySubnetGroupRejectsRemovingTheMultiAzStandby() {
+        DbInstance instance = subnetGroupInstance(true);
+        DbSubnetGroup before = rdsService.getDbSubnetGroup("occupied-zones");
+        String standby = rdsService.standbyAvailabilityZone(instance);
+        List<String> remaining = before.getSubnetAvailabilityZones().entrySet().stream()
+                .filter(entry -> !standby.equals(entry.getValue())).map(Map.Entry::getKey).toList();
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> rdsService.modifyDbSubnetGroup("occupied-zones", remaining));
+
+        assertEquals("SubnetAlreadyInUse", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(before.getSubnetIds(), rdsService.getDbSubnetGroup("occupied-zones").getSubnetIds());
+        assertEquals(standby, rdsService.standbyAvailabilityZone(instance));
+    }
+
+    @Test
+    void modifySubnetGroupRejectsRemovingTheSingleAzPrimary() {
+        DbInstance instance = subnetGroupInstance(false);
+        DbSubnetGroup before = rdsService.getDbSubnetGroup("occupied-zones");
+        List<String> remaining = before.getSubnetAvailabilityZones().entrySet().stream()
+                .filter(entry -> !instance.getAvailabilityZone().equals(entry.getValue()))
+                .map(Map.Entry::getKey).toList();
+
+        assertEquals("SubnetAlreadyInUse", assertThrows(AwsException.class,
+                () -> rdsService.modifyDbSubnetGroup("occupied-zones", remaining)).getErrorCode());
+        assertEquals(before.getSubnetIds(), rdsService.getDbSubnetGroup("occupied-zones").getSubnetIds());
+    }
+
+    @Test
+    void modifySubnetGroupAllowsRemovingAnUnusedZone() {
+        DbInstance instance = subnetGroupInstance(true);
+        DbSubnetGroup before = rdsService.getDbSubnetGroup("occupied-zones");
+        String standby = rdsService.standbyAvailabilityZone(instance);
+        List<String> occupied = before.getSubnetAvailabilityZones().entrySet().stream()
+                .filter(entry -> instance.getAvailabilityZone().equals(entry.getValue())
+                        || standby.equals(entry.getValue())).map(Map.Entry::getKey).toList();
+
+        DbSubnetGroup changed = rdsService.modifyDbSubnetGroup("occupied-zones", occupied);
+
+        assertEquals(2, changed.getSubnetIds().size());
+        assertEquals(occupied, changed.getSubnetIds());
+        assertEquals(standby, rdsService.standbyAvailabilityZone(instance));
+    }
+
+    @Test
+    void modifySingleAzSubnetGroupRejectsMissingPrimaryBeforeAnyMutation() {
+        DbInstance instance = subnetGroupInstance(false);
+        DbSubnetGroup before = rdsService.getDbSubnetGroup("occupied-zones");
+        List<String> otherZones = before.getSubnetAvailabilityZones().entrySet().stream()
+                .filter(entry -> !instance.getAvailabilityZone().equals(entry.getValue()))
+                .map(Map.Entry::getKey).toList();
+        rdsService.createDbSubnetGroup("other-zones", "desc", otherZones);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> rdsService.modifyDbInstance("occupied-db", "changed-password", true, "other-zones"));
+
+        assertEquals("InvalidVPCNetworkStateFault", refused.getErrorCode());
+        assertEquals("occupied-zones", instance.getDbSubnetGroupName());
+        assertEquals(before.getSubnetAvailabilityZones(), instance.getSubnetAvailabilityZones());
+        assertEquals("password", instance.getMasterPassword());
+        assertFalse(instance.isIamDatabaseAuthenticationEnabled());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void modifySubnetGroupAllowsSafeEditsWithAnAlreadyMissingStandby(boolean addSubnet) {
+        DbInstance instance = subnetGroupInstance(true);
+        DbSubnetGroup existing = rdsService.getDbSubnetGroup("occupied-zones");
+        String standby = rdsService.standbyAvailabilityZone(instance);
+        Map<String, String> legacyZones = new LinkedHashMap<>(existing.getSubnetAvailabilityZones());
+        legacyZones.values().removeIf(standby::equals);
+        existing.setSubnetAvailabilityZones(legacyZones);
+        existing.setSubnetIds(new ArrayList<>(legacyZones.keySet()));
+        String primarySubnet = legacyZones.entrySet().stream()
+                .filter(entry -> instance.getAvailabilityZone().equals(entry.getValue()))
+                .map(Map.Entry::getKey).findFirst().orElseThrow();
+        List<String> requested = new ArrayList<>(addSubnet ? legacyZones.keySet() : List.of(primarySubnet));
+        if (addSubnet) {
+            requested.add("subnet-placement-d");
+        }
+        when(ec2Service.describeSubnets(eq("us-east-1"), eq(requested), eq(Map.of())))
+                .thenReturn(requested.stream().map(id -> subnet(id, "vpc-default",
+                        "us-east-1" + id.charAt(id.length() - 1))).toList());
+
+        DbSubnetGroup changed = rdsService.modifyDbSubnetGroup("occupied-zones", requested);
+
+        assertEquals(requested, changed.getSubnetIds());
+        assertEquals(standby, rdsService.standbyAvailabilityZone(instance));
+        assertEquals("occupied-zones", instance.getDbSubnetGroupName());
+    }
+
+    @Test
+    void subnetEditAndInstanceMoveCannotCommitIncompatiblePlacement() throws Exception {
+        ParkingStore<DbSubnetGroup> groups = new ParkingStore<>();
+        RdsService service = newService(containerManager, proxyManager, new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), groups);
+        DbInstance instance = service.createDbInstance("moving-db", "postgres", "13", "admin", "password",
+                "dbname", "db.t3.micro", 20, false, null, null, null, null, false);
+        List<Subnet> subnets = List.of(subnet("subnet-move-a", instance.getVpcId(), instance.getAvailabilityZone()),
+                subnet("subnet-move-c", instance.getVpcId(), "us-east-1c"),
+                subnet("subnet-move-d", instance.getVpcId(), "us-east-1d"));
+        when(ec2Service.describeSubnets(eq("us-east-1"), anyList(), eq(Map.of())))
+                .thenAnswer(invocation -> {
+                    List<String> ids = invocation.getArgument(1);
+                    return subnets.stream().filter(value -> ids.contains(value.getSubnetId())).toList();
+                });
+        service.createDbSubnetGroup("moving-target", "desc", subnets.stream().map(Subnet::getSubnetId).toList());
+        groups.parkNextWrite();
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        AtomicReference<Thread> movingThread = new AtomicReference<>();
+        try {
+            Future<DbSubnetGroup> edit = workers.submit(() -> service.modifyDbSubnetGroup("moving-target",
+                    List.of("subnet-move-c", "subnet-move-d")));
+            assertTrue(groups.awaitParked());
+            Future<String> move = workers.submit(() -> {
+                movingThread.set(Thread.currentThread());
+                try {
+                    service.modifyDbInstance("moving-db", null, null, "moving-target");
+                    return "accepted";
+                } catch (AwsException expected) {
+                    return expected.getErrorCode();
+                }
+            });
+            awaitBlockedOrDone(movingThread, move);
+            groups.release();
+
+            assertEquals(List.of("subnet-move-c", "subnet-move-d"), edit.get(5, TimeUnit.SECONDS).getSubnetIds());
+            assertEquals("InvalidVPCNetworkStateFault", move.get(5, TimeUnit.SECONDS));
+            assertEquals("default", instance.getDbSubnetGroupName());
+        } finally {
+            groups.release();
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private DbInstance subnetGroupInstance(boolean multiAz) {
+        List<Subnet> subnets = List.of(subnet("subnet-placement-a", "vpc-default", "us-east-1a"),
+                subnet("subnet-placement-b", "vpc-default", "us-east-1b"),
+                subnet("subnet-placement-c", "vpc-default", "us-east-1c"));
+        when(ec2Service.describeSubnets(eq("us-east-1"), anyList(), eq(Map.of())))
+                .thenAnswer(invocation -> {
+                    List<String> ids = invocation.getArgument(1);
+                    return subnets.stream().filter(value -> ids.contains(value.getSubnetId())).toList();
+                });
+        rdsService.createDbSubnetGroup("occupied-zones", "desc", subnets.stream().map(Subnet::getSubnetId).toList());
+        return rdsService.createDbInstance("occupied-db", "postgres", "13", "admin", "password",
+                "dbname", "db.t3.micro", 20, false, null, "occupied-zones", null, null, multiAz);
     }
 
     @Test
