@@ -522,6 +522,10 @@ also for an execution started on a version or an alias, and `updateDate` is the 
 date until its first update. `includedData: METADATA_ONLY` returns `{}` as the definition, as on
 `DescribeStateMachine`. Floci leaves out `mapRunArn`, `label` and `variableReferences`.
 
+An execution recorded by an earlier Floci version kept no such record. It is answered from the version
+it ran, or else from the state machine as it is now, which may have changed since, and with
+`ExecutionDoesNotExist` when that is gone.
+
 ## Execution names
 
 A Standard execution name is unique per account, Region and state machine. Starting a Standard
