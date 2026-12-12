@@ -495,15 +495,18 @@ public class AppConfigService {
         String appId = resolveApplication(applicationIdentifier).getId();
         String profileId = resolveConfigurationProfile(appId, profileIdentifier).getId();
         String prefix = appId + "::" + profileId + "::";
-        List<HostedConfigurationVersion> versions = versionStore.scan(k -> k.startsWith(prefix));
         if (versionLabel != null) {
-            validateNewVersionLabel(versionLabel, versions);
+            validateNewVersionLabel(versionLabel);
         }
+        List<HostedConfigurationVersion> versions = versionStore.scan(k -> k.startsWith(prefix));
         int currentVersion = versions.stream().mapToInt(HostedConfigurationVersion::getVersionNumber).max().orElse(0);
         if (latestVersionNumber != null && latestVersionNumber != currentVersion) {
             String message = "Expected latest version " + latestVersionNumber
                     + " does not match actual latest version " + currentVersion;
             throw new AwsException("ConflictException", message, 409);
+        }
+        if (versionLabel != null && versions.stream().anyMatch(version -> versionLabel.equals(version.getVersionLabel()))) {
+            throw new AwsException("BadRequestException", "VersionLabel is already in use in this profile.", 400);
         }
         int nextVersion = currentVersion + 1;
 
@@ -562,9 +565,11 @@ public class AppConfigService {
         String profileId = resolveConfigurationProfile(appId, profileIdentifier).getId();
         String scope = "appconfig-hosted-versions:" + regions.getAccountId() + ":" + regions.getRegion()
                 + ":" + appId + ":" + profileId;
-        List<HostedConfigurationVersionSummary> versions = listHostedConfigurationVersions(appId, profileId);
         if (versionLabel != null) {
             validateVersionLabelLength(versionLabel);
+        }
+        List<HostedConfigurationVersionSummary> versions = listHostedConfigurationVersions(appId, profileId);
+        if (versionLabel != null) {
             versions = versions.stream()
                     .filter(version -> matchesVersionLabel(version.getVersionLabel(), versionLabel))
                     .toList();
@@ -577,14 +582,11 @@ public class AppConfigService {
                 maxResults, nextToken, scope);
     }
 
-    private static void validateNewVersionLabel(String versionLabel, List<HostedConfigurationVersion> versions) {
+    private static void validateNewVersionLabel(String versionLabel) {
         validateVersionLabelLength(versionLabel);
         if (versionLabel.chars().allMatch(c -> c >= '0' && c <= '9') || versionLabel.contains("*")) {
             throw new AwsException("BadRequestException",
                     "VersionLabel must contain a non-numeric character and cannot contain an asterisk.", 400);
-        }
-        if (versions.stream().anyMatch(version -> versionLabel.equals(version.getVersionLabel()))) {
-            throw new AwsException("BadRequestException", "VersionLabel is already in use in this profile.", 400);
         }
     }
 

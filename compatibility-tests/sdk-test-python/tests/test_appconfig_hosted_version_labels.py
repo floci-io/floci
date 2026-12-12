@@ -56,6 +56,18 @@ def test_label_headers_and_profile_uniqueness(hosted_profile):
         client.delete_configuration_profile(**other_profile)
 
 
+def test_retry_with_stale_latest_version_and_same_label(hosted_profile):
+    client, profile = hosted_profile
+    first = create_version(client, profile)
+    options = {"LatestVersionNumber": first["VersionNumber"], "VersionLabel": "release-v2"}
+    second = create_version(client, profile, **options)
+    with pytest.raises(client.exceptions.ConflictException) as stale:
+        create_version(client, profile, **options)
+    assert stale.value.response["ResponseMetadata"]["HTTPStatusCode"] == 409
+    with pytest.raises(client.exceptions.BadRequestException):
+        create_version(client, profile, VersionLabel="release-v2", LatestVersionNumber=second["VersionNumber"])
+
+
 def test_list_filters_labels_before_pagination(hosted_profile):
     client, profile = hosted_profile
     for label in ("build:10", None, "build:11", "preview"):
