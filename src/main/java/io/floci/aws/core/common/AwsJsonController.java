@@ -27,6 +27,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -124,6 +125,7 @@ public class AwsJsonController {
     public Response handlePlainJsonRequest(
             @HeaderParam("X-Amz-Target") String target,
             @Context HttpHeaders httpHeaders,
+            @Context UriInfo uriInfo,
             String body) {
         if (target == null) {
             return JsonErrorResponseUtils.createMissingTargetErrorResponse();
@@ -131,7 +133,7 @@ public class AwsJsonController {
         if (catalog.matchPlainJsonTarget(target).isEmpty()) {
             return JsonErrorResponseUtils.createUnknownOperationErrorResponse(target);
         }
-        return Response.fromResponse(handleJsonRequest(target, httpHeaders, body))
+        return Response.fromResponse(handleJsonRequest(target, httpHeaders, uriInfo, body))
                 .type("application/json")
                 .build();
     }
@@ -143,6 +145,7 @@ public class AwsJsonController {
     public Response handleJsonRequest(
             @HeaderParam("X-Amz-Target") String target,
             @Context HttpHeaders httpHeaders,
+            @Context UriInfo uriInfo,
             String body) {
 
         if (target == null) {
@@ -177,7 +180,8 @@ public class AwsJsonController {
         try {
             String region = regionResolver.resolveRegion(httpHeaders);
 
-            response = dispatch(targetMatch, request, region, body);
+            response = dispatch(targetMatch, request, region, AwsJson11Controller.requestAuthorization(httpHeaders,
+                    uriInfo), body);
             // catalog.matchTarget is protocol-agnostic: a JSON 1.1 target
             // (e.g. AmazonSSM.*) can match here under @Consumes json-1.0.
             // Return the AWS-style unknown-operation error rather than null.
@@ -216,8 +220,12 @@ public class AwsJsonController {
         }
         return response;
     }
-    /** Dispatches an already-decoded request before HTTP-specific response encoding. */
-    Response dispatch(ServiceCatalog.TargetMatch targetMatch, JsonNode request, String region, String body) throws Exception {
+    /**
+     * Dispatches an already-decoded request before HTTP-specific response encoding. {@code authorization} is the
+     * caller's credential, for a handler authorizing the caller on a second resource.
+     */
+    Response dispatch(ServiceCatalog.TargetMatch targetMatch, JsonNode request, String region, String authorization,
+                      String body) throws Exception {
         String serviceKey = targetMatch.descriptor().externalKey();
         String action = targetMatch.action();
         return switch (serviceKey) {
@@ -233,7 +241,7 @@ public class AwsJsonController {
             }
             case "sqs" -> sqsJsonHandler.handle(action, request, region);
             case "sns" -> snsJsonHandler.handle(action, request, region);
-            case "states" -> sfnJsonHandler.handle(action, request, region);
+            case "states" -> sfnJsonHandler.handle(action, request, region, authorization);
             case "swf" -> swfJsonHandler.handle(action, request, region);
             case "monitoring" -> targetMatch.jsonOnly()
                     ? cloudWatchMetricsJsonHandler.handleLegacy(action, request, region)

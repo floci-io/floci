@@ -3,6 +3,7 @@ package io.floci.aws.services.stepfunctions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -89,7 +90,7 @@ class AslExecutorExecutionBudgetTest {
         when(resolver.getRegion()).thenReturn(REGION);
         when(resolver.getAccountId()).thenReturn(ACCOUNT);
         tokens = spy(new StepFunctionsService(mock(StorageFactory.class), resolver, mock(AslExecutor.class),
-                mapper, mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class)));
+                mapper, mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), mock(KmsService.class)));
         Instance<StepFunctionsService> instance = mock(Instance.class);
         when(instance.get()).thenReturn(tokens);
         executor = AslExecutorFixture.builder()

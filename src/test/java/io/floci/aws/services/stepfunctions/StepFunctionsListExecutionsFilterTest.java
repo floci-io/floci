@@ -33,7 +33,8 @@ class StepFunctionsListExecutionsFilterTest {
     @BeforeEach
     void setUp() {
         service = mock(StepFunctionsService.class);
-        handler = new StepFunctionsJsonHandler(service, mapper, Clock.systemUTC());
+        handler = new StepFunctionsJsonHandler(service, mapper, Clock.systemUTC(),
+                mock(StepFunctionsKeyAuthorizer.class));
         List<StepFunctionsService.ExecutionSnapshot> executions = List.of(
                         "RUNNING", "SUCCEEDED", "FAILED", "TIMED_OUT", "ABORTED").stream()
                 .map(status -> {

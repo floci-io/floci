@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.ActivityTask;
 import io.floci.aws.services.stepfunctions.model.Execution;
@@ -19,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -172,6 +174,24 @@ class StepFunctionsServicePersistenceTest {
                 .putForAccount(DEFAULT_ACCOUNT, STATE_MACHINE_ARN, stateMachine());
         assertEquals(stateMachine().getDefinition(),
                 service.describeStateMachineForExecution(EXECUTION_ARN).getDefinition());
+    }
+
+    @Test
+    void anActivitysEncryptionConfigurationIsKeptAfterReload() {
+        PersistentTestStorageFactory storage = new PersistentTestStorageFactory(tempDir);
+        String arn = "arn:aws:states:us-east-1:000000000000:activity:encrypted";
+        Mockito.when(regionResolver.buildArn("states", "us-east-1", "activity:encrypted")).thenReturn(arn);
+        ObjectNode configuration = JacksonConfig.jsonMapper().createObjectNode()
+                .put("type", "CUSTOMER_MANAGED_KMS_KEY")
+                .put("kmsKeyId", "arn:aws:kms:us-east-1:000000000000:key/5d8f2c1e-0000-4000-8000-000000000000");
+        List<EncryptionKey> checked = new ArrayList<>();
+        serviceWithStorage(storage).createActivity("encrypted", "us-east-1", Map.of(), configuration, checked::add);
+        storage.flushAll();
+
+        Activity reloaded = serviceWithStorage(new PersistentTestStorageFactory(tempDir)).describeActivity(arn);
+
+        assertEquals(configuration, reloaded.getEncryptionConfiguration());
+        assertEquals(List.of(new EncryptionKey(configuration.path("kmsKeyId").asString(), arn)), checked);
     }
 
     @Test
@@ -445,7 +465,8 @@ class StepFunctionsServicePersistenceTest {
 
     private StepFunctionsService serviceWithStorage(StorageFactory storage, AslExecutor executor) {
         return new StepFunctionsService(storage, regionResolver, executor,
-                JacksonConfig.jsonMapper(), mockLoader, Mockito.mock(StepFunctionsEventPublisher.class));
+                JacksonConfig.jsonMapper(), mockLoader, Mockito.mock(StepFunctionsEventPublisher.class),
+                Mockito.mock(KmsService.class));
     }
 
     private static AccountAwareStorageBackend<Execution> executionStore(StorageFactory storage) {
