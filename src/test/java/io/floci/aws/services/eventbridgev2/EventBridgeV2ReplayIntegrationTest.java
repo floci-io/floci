@@ -37,7 +37,7 @@ class EventBridgeV2ReplayIntegrationTest {
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
 
     @Test
-    void aHorizonSubscriberReceivesEarlierEventsAsReplayAndLaterOnesAsLive() throws Exception {
+    void aHorizonSubscriberReceivesEarlierEventsAsReplayAndLaterOnesAsLive() {
         String suffix = Long.toString(System.nanoTime(), 36);
         try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
             String queueUrl = sqs.createQueue(request -> request.queueName("v2-replay-" + suffix)).queueUrl();
@@ -115,7 +115,7 @@ class EventBridgeV2ReplayIntegrationTest {
         }
     }
 
-    private static List<JsonNode> bodies(SqsClient sqs, String queueUrl) throws Exception {
+    private static List<JsonNode> bodies(SqsClient sqs, String queueUrl) {
         List<JsonNode> bodies = new ArrayList<>();
         for (Message message : sqs.receiveMessage(request -> request.queueUrl(queueUrl).maxNumberOfMessages(10)
                 .waitTimeSeconds(0)).messages()) {

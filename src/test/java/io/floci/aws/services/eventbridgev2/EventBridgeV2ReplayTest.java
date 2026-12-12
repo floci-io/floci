@@ -30,9 +30,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -50,6 +53,8 @@ class EventBridgeV2ReplayTest {
     private final List<String> live = new CopyOnWriteArrayList<>();
     private final List<String> replay = new CopyOnWriteArrayList<>();
     private final List<String> bounded = new CopyOnWriteArrayList<>();
+    private final List<String> deadLetters = new CopyOnWriteArrayList<>();
+    private final List<String> subscribed = new CopyOnWriteArrayList<>();
 
     private ManualClock clock;
     private EventBridgeV2Service service;
@@ -64,7 +69,10 @@ class EventBridgeV2ReplayTest {
         EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class),
                 mock(LambdaService.class), EventBridgeV2DeliveryFixture.config(), clock,
                 new JsonataEvaluator(MAPPER), EventBridgeV2DeliveryFixture.allowingRole(),
-                (duration, scope) -> false, () -> service);
+                (duration, scope) -> {
+                    clock.advance(duration);
+                    return false;
+                }, () -> service);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
                 AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
                 BASE_URL, mock(TlsCertificateManager.class), mock(EventBridgeService.class), mock(KmsService.class));
@@ -75,7 +83,12 @@ class EventBridgeV2ReplayTest {
         when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
             String queueUrl = call.getArgument(0);
             String body = call.getArgument(1);
-            if (queueUrl.endsWith("/live")) {
+            if (queueUrl.endsWith("/failing")) {
+                throw new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                        "The specified queue does not exist.", 400);
+            } else if (queueUrl.endsWith("/dead")) {
+                deadLetters.add(body);
+            } else if (queueUrl.endsWith("/live")) {
                 live.add(body);
             } else if (queueUrl.endsWith("/bounded")) {
                 bounded.add(body);
@@ -239,7 +252,7 @@ class EventBridgeV2ReplayTest {
         assertEquals(clock.instant().minus(Duration.ofDays(1)), service.retentionWindowStart(described));
         subscribe("replayer", pit(HORIZON));
         assertEquals(0, replay.size());
-        assertEquals(1, retained.scan(key -> true).size());
+        assertEquals(0, retained.scan(key -> true).size());
 
         put(bus, "two");
 
@@ -273,6 +286,109 @@ class EventBridgeV2ReplayTest {
         String again = createBus("temp");
         subscribe("replayer", again, pit(HORIZON));
         assertEquals(0, replay.size());
+    }
+
+    @Test
+    void pointType_missing_refusedBeforeTheBusLookup() {
+        String message = "1 validation error detected: Value null at 'pointInTimeConfiguration.pointType' failed to "
+                + "satisfy constraint: Member must not be null";
+        String missingBus = "arn:aws:events:" + REGION + ":" + ACCOUNT + ":event-bus/missing";
+        assertRefused(message, pit("{}"));
+        assertRefused(message, pit("{\"EndPoint\":" + seconds(START) + "}"));
+        assertRefused(message, ",\"PointInTimeConfiguration\":{}");
+        assertRefused(message, ",\"StartingPosition\":\"LATEST\",\"PointInTimeConfiguration\":{}");
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.createSubscriber(json(request("s", missingBus, pit("{}"))), REGION));
+        assertEquals("InvalidInputException", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+    }
+
+    @Test
+    void pointType_unknown_refusedBeforeTheBusLookup() {
+        String message = "1 validation error detected: Value 'FOO' at 'pointInTimeConfiguration.pointType' failed to "
+                + "satisfy constraint: Member must satisfy enum value set: [TIMESTAMP, HORIZON]";
+        String missingBus = "arn:aws:events:" + REGION + ":" + ACCOUNT + ":event-bus/missing";
+        assertRefused(message, pit("{\"PointType\":\"FOO\"}"));
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.createSubscriber(json(request("s", missingBus, pit("{\"PointType\":\"FOO\"}"))),
+                        REGION));
+        assertEquals("InvalidInputException", refused.getErrorCode());
+        assertEquals(message, refused.getMessage());
+    }
+
+    @Test
+    void stoppedSubscriber_getsNoReplay() {
+        put(bus, "one");
+
+        subscribe("replayer", pit(HORIZON) + ",\"State\":\"STOPPED\"");
+
+        assertEquals(0, replay.size());
+    }
+
+    @Test
+    void horizon_replaysAnEventIngestedInTheMillisecondOfTheBusCreation() {
+        clock.advance(Duration.ofNanos(500_000));
+        String late = createBus("late");
+        put(late, "one");
+
+        subscribe("replayer", late, pit(HORIZON));
+
+        assertEquals(1, replay.size());
+        assertEquals("one", body(replay, 0).path("Data").path("detail").path("n").asString());
+    }
+
+    @Test
+    void latestSubscriberStoredWithAnEndPoint_stillGetsLiveEvents() {
+        SubscriberV2 stored = subscribe("live", "");
+        stored.setPointInTimeConfiguration(json("{\"PointType\":\"HORIZON\",\"EndPoint\":" + seconds(START) + "}"));
+        service.restoreSubscriber(stored, REGION);
+
+        put(bus, "one");
+
+        assertEquals(1, live.size());
+    }
+
+    @Test
+    void retentionRaisedAfterExpiry_doesNotBringExpiredEventsBack() {
+        put(bus, "one");
+        clock.advance(Duration.ofHours(25));
+
+        service.updateEventBus(json("{\"EventBusArn\":\"" + bus + "\",\"StorageConfiguration\":"
+                + "{\"RetentionPeriodInDays\":3}}"), REGION);
+        assertEquals(0, retained.scan(key -> true).size());
+        subscribe("replayer", pit(HORIZON));
+
+        assertEquals(0, replay.size());
+    }
+
+    @Test
+    void fifoSubscriber_getsTheReplayBeforeAnEventPublishedRightAfterTheCreate() {
+        put(bus, "one");
+
+        createSubscriber("replayer", bus, pit(HORIZON) + ",\"Type\":\"FIFO\"");
+        put(bus, "two");
+        settle();
+
+        assertEquals(2, replay.size());
+        assertEquals("REPLAY", body(replay, 0).path("SystemMetadata").path("aws:DeliveryType").asString());
+        assertEquals("one", body(replay, 0).path("Data").path("detail").path("n").asString());
+        assertEquals("LIVE", body(replay, 1).path("SystemMetadata").path("aws:DeliveryType").asString());
+        assertEquals("two", body(replay, 1).path("Data").path("detail").path("n").asString());
+    }
+
+    @Test
+    void replayedEvent_countsItsMaxEventAgeFromTheReplay() {
+        put(bus, "one");
+        clock.advance(Duration.ofSeconds(92));
+
+        createSubscriber("failing", bus, pit(HORIZON)
+                + ",\"RetryPolicy\":{\"MaxRetryAttempts\":185,\"MaxEventAgeInSeconds\":60},"
+                + "\"OnFailureConfiguration\":{\"Arn\":\"arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":dead\"}");
+
+        await().atMost(10, TimeUnit.SECONDS).until(() -> !deadLetters.isEmpty());
+        JsonNode record = json(deadLetters.getFirst());
+        assertEquals("MaximumEventAgeInSeconds", record.path("exhaustedRetryCondition").asString());
+        assertTrue(record.path("retryAttempts").asInt() > 0, record.toString());
     }
 
     @Test
@@ -432,11 +548,26 @@ class EventBridgeV2ReplayTest {
     }
 
     private SubscriberV2 subscribe(String queue, String eventBus, String extra) {
+        SubscriberV2 created = createSubscriber(queue, eventBus, extra);
+        settle();
+        return created;
+    }
+
+    private SubscriberV2 createSubscriber(String queue, String eventBus, String extra) {
         String target = "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + queue;
-        return service.createSubscriber(json("{\"Name\":\"" + queue + "\",\"EventBusArn\":\"" + eventBus
-                + "\",\"InvokeConfiguration\":{\"TargetArn\":\"" + target + "\",\"RoleArn\":\"" + ROLE + "\"},"
-                + "\"Transformer\":{\"Type\":\"WITH_METADATA\"}" + extra
+        SubscriberV2 created = service.createSubscriber(json("{\"Name\":\"" + queue + "\",\"EventBusArn\":\""
+                + eventBus + "\",\"InvokeConfiguration\":{\"TargetArn\":\"" + target + "\",\"RoleArn\":\""
+                + ROLE + "\"},\"Transformer\":{\"Type\":\"WITH_METADATA\"}" + extra
                 + "}"), REGION);
+        subscribed.add(created.getArn());
+        return created;
+    }
+
+    private void settle() {
+        await().atMost(10, TimeUnit.SECONDS).until(() -> subscribed.stream().allMatch(arn -> {
+            OrderedQueue<?> queue = service.waitingInvocations(arn);
+            return queue == null || !queue.isBusy();
+        }));
     }
 
     private static String request(String name, String eventBus, String extra) {

@@ -271,7 +271,7 @@ public class EventBridgeV2Delivery {
         return batches;
     }
 
-    private static Batch waiting(SubscriberV2 subscriber, List<PublishedEvent> events) {
+    static Batch waiting(SubscriberV2 subscriber, List<PublishedEvent> events) {
         return isFunction(subscriber)
                 ? new LambdaBatch(subscriber, events, null, maxBatchSize(subscriber) == 1, null, null)
                 : new MessageBatch(subscriber, events, null, null, null);
@@ -548,7 +548,8 @@ public class EventBridgeV2Delivery {
     private static Instant ingestionTime(Batch batch, Instant fallback) {
         Instant earliest = null;
         for (PublishedEvent event : batch.published()) {
-            Instant ingested = ingestionTime(event);
+            boolean replayed = "REPLAY".equals(JsonNodes.asText(event.systemMetadata().path("aws:DeliveryType"), null));
+            Instant ingested = replayed ? null : ingestionTime(event);
             if (ingested != null && (earliest == null || ingested.isBefore(earliest))) {
                 earliest = ingested;
             }

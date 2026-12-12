@@ -297,20 +297,24 @@ events published after it was created.
 - `PointType` `HORIZON` starts at `RetentionWindowStartTime`. `TIMESTAMP` starts at `StartingPoint`. An event
   ingested exactly at `StartingPoint` is included.
 - With `EndPoint`, the subscriber receives the retained events ingested before `EndPoint` and nothing after them.
-  Its `State` stays `RUNNING`.
+  Its `State` stays `RUNNING`. A subscriber created `STOPPED` replays nothing.
 - The subscriber's filters, transformer and target parameters apply as they do to live events. A replayed event
   keeps its `aws:EventId`, `aws:SequenceNumber`, `aws:IngestionTime`, `EventGroupId` and `DeduplicationId`, and its
   `aws:DeliveryType` is `REPLAY`. The events published after the subscriber was created are `LIVE`. AWS starts a
   replay after a short delay and marks events `REPLAY` until it has caught up. Floci queues the retained events when
-  it creates the subscriber, ahead of any later event.
-- `CreateSubscriber` checks the configuration in this order, after the target and batch settings, and answers
-  `InvalidInputException` with AWS's wording. `PointInTimeConfiguration` must be given with `POINT_IN_TIME`, and only
+  it creates the subscriber and sends them in the background, so `CreateSubscriber` does not wait for them. A `FIFO`
+  subscriber receives them before any later event. A replayed event's `MaxEventAgeInSeconds` counts from the replay,
+  as on AWS. A replay that a restart interrupts is not resumed.
+- `CreateSubscriber` answers a `PointType` that is missing or unknown with AWS's model wording, before it looks
+  up the bus. It checks the rest of the configuration in this order, after the target and batch settings, and
+  answers `InvalidInputException` with AWS's wording. `PointInTimeConfiguration` must be given with `POINT_IN_TIME`, and only
   then. `TIMESTAMP` needs a `StartingPoint` after the epoch, and `HORIZON` takes none. `StartingPoint` must not be
   in the future. Without `EndPoint`, it must be at least 5 minutes in the past. It must be inside the retention
   window. `EndPoint` must not be in the future, must be inside the retention window, and must be after
   `StartingPoint`. The window is compared in whole seconds, as AWS accepted a point 1 ms before it.
-- Retained events are stored like the bus's other state. An event older than the retention period is not replayed,
-  and is deleted when the bus next takes an event. Deleting the bus deletes its events.
+- Retained events are stored like the bus's other state. An event older than the retention period is deleted when
+  the bus next takes an event, before a replay, and before `UpdateEventBus` changes the period, so a longer period
+  does not bring it back. Deleting the bus deletes its events.
 
 ### Updating a subscriber
 
