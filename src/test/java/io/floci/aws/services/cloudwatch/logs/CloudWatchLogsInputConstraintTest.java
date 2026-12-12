@@ -140,6 +140,39 @@ class CloudWatchLogsInputConstraintTest {
         return MAPPER.createObjectNode().put("logGroupName", GROUP).put("logStreamName", "s1");
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 100_001})
+    void startQueryLimitOutsideModeledRangeIsRejected(int limit) {
+        ObjectNode request = startQueryRequest().put("limit", limit);
+        expect400(() -> handler.handle("StartQuery", request, REGION));
+    }
+
+    @Test
+    void startQueryLimitRejectsMalformedOrUnrepresentableValues() {
+        expect400(() -> handler.handle("StartQuery", startQueryRequest().put("limit", "10"), REGION));
+        expect400(() -> handler.handle("StartQuery", startQueryRequest().put("limit", 1.5), REGION));
+        expect400(() -> handler.handle("StartQuery", startQueryRequest().put("limit", 2_147_483_648L), REGION));
+        expect400(() -> handler.handle("StartQuery", startQueryRequest().put("limit", true), REGION));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 100_000})
+    void startQueryLimitAtModeledBoundsIsAccepted(int limit) {
+        assertEquals(200, handler.handle("StartQuery", startQueryRequest().put("limit", limit), REGION).getStatus());
+    }
+
+    @Test
+    void startQueryOmittedOrNullLimitUsesDefault() {
+        assertEquals(200, handler.handle("StartQuery", startQueryRequest(), REGION).getStatus());
+        assertEquals(200, handler.handle("StartQuery", startQueryRequest().putNull("limit"), REGION).getStatus());
+    }
+
+    private static ObjectNode startQueryRequest() {
+        return MAPPER.createObjectNode().put("logGroupName", GROUP)
+                .put("startTime", 0).put("endTime", 1)
+                .put("queryString", "fields @message");
+    }
+
     @Test
     void filterLogEvents_tooManyStreamNames_isRejected() {
         ObjectNode request = MAPPER.createObjectNode();

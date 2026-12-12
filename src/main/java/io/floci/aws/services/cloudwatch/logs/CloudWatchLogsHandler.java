@@ -200,6 +200,19 @@ public class CloudWatchLogsHandler {
         return limit;
     }
 
+    /** StartQuery uses the separate EventsLimitStartQuery shape (1-100000). */
+    private static Integer startQueryLimit(JsonNode request) {
+        Integer limit = explicitIntegerLimit(request);
+        if (limit == null) {
+            return null;
+        }
+        String violation = SmithyValidationErrors.outOfRange("limit", limit, 1, 100_000);
+        if (violation != null) {
+            throw SmithyValidationErrors.exception("InvalidParameterException", violation);
+        }
+        return limit;
+    }
+
     private static String describeNextToken(JsonNode request) {
         if (request.hasNonNull("nextToken") && !request.get("nextToken").isString()) {
             throw CloudWatchLogsService.invalidNextToken();
@@ -607,7 +620,7 @@ public class CloudWatchLogsHandler {
         long startTime = JsonNodes.asLong(request.path("startTime"), 0L);
         long endTime = JsonNodes.asLong(request.path("endTime"), 0L);
         String queryString = JsonNodes.asText(request.path("queryString"), "");
-        Integer limit = request.has("limit") ? JsonNodes.asInt(request.path("limit"), 0) : null;
+        Integer limit = startQueryLimit(request);
 
         String queryId = logsService.startQuery(logGroupNames, startTime, endTime, queryString, limit, region);
         ObjectNode response = objectMapper.createObjectNode();
