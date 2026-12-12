@@ -59,8 +59,9 @@ class CloudFormationEgressOnlyInternetGatewayIntegrationTest {
     @Test
     void theGatewayIsRealTaggedRoutableReplacedWithItsVpcAndDeletedWithTheStack() {
         String vpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.46.0.0/16")), "<vpcId>", "</vpcId>");
-        String otherVpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.47.0.0/16")), "<vpcId>", "</vpcId>");
+        String otherVpcId = null;
         try {
+            otherVpcId = between(ec2("CreateVpc", Map.of("CidrBlock", "10.47.0.0/16")), "<vpcId>", "</vpcId>");
             cloudFormation("CreateStack", template(vpcId, "web"));
             Map<String, String> out = outputs("CREATE_COMPLETE");
             String eigwId = out.get("EigwRef");
@@ -88,10 +89,19 @@ class CloudFormationEgressOnlyInternetGatewayIntegrationTest {
             CfnStackWaits.awaitStackDeleted(STACK);
             assertFalse(describe(replacedId).contains(replacedId), "stack delete must remove the gateway");
         } finally {
-            cloudFormation("DeleteStack", null);
-            CfnStackWaits.awaitStackDeleted(STACK);
-            ec2("DeleteVpc", Map.of("VpcId", vpcId));
-            ec2("DeleteVpc", Map.of("VpcId", otherVpcId));
+            // The VPCs go even when the stack cleanup fails, and the second even when the first cannot.
+            try {
+                cloudFormation("DeleteStack", null);
+                CfnStackWaits.awaitStackDeleted(STACK);
+            } finally {
+                try {
+                    ec2("DeleteVpc", Map.of("VpcId", vpcId));
+                } finally {
+                    if (otherVpcId != null) {
+                        ec2("DeleteVpc", Map.of("VpcId", otherVpcId));
+                    }
+                }
+            }
         }
     }
 
