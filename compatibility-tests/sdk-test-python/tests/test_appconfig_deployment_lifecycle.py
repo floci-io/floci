@@ -115,3 +115,13 @@ def test_deployment_rollback_restores_both_retrieval_apis(
             client.stop_deployment(**target, AllowRevert=True)
         assert error.value.response["Error"]["Code"] == "BadRequestException"
         assert_content(previous_version, b'{"version":1}')
+
+        completed = deploy(versions[1], strategies[0])
+        assert completed["State"] == "COMPLETE"
+        target = {**scope, "DeploymentNumber": completed["DeploymentNumber"]}
+        reverted = client.stop_deployment(**target, AllowRevert=True)
+        assert reverted["State"] == "REVERTED"
+        assert reverted["CompletedAt"] == completed["CompletedAt"]
+        assert client.get_deployment(**target)["CompletedAt"] == completed["CompletedAt"]
+        listed = {row["DeploymentNumber"]: row for row in client.list_deployments(**scope)["Items"]}
+        assert listed[completed["DeploymentNumber"]]["CompletedAt"] == completed["CompletedAt"]

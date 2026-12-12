@@ -66,8 +66,9 @@ class AppConfigDeploymentLifecycleTest {
         service = service(second, START.plusSeconds(30));
         assertEquals("BAKING", service.getDeployment(scope.app(), scope.env(), baking.getDeploymentNumber()).getState());
         assertEquals("2", service.getActiveVersion(scope.env(), scope.profile()));
-        assertEquals("ROLLED_BACK", service.stopDeployment(
-                scope.app(), scope.env(), baking.getDeploymentNumber(), true).getState());
+        Deployment stopped = service.stopDeployment(scope.app(), scope.env(), baking.getDeploymentNumber(), true);
+        assertEquals("ROLLED_BACK", stopped.getState());
+        assertEquals(START.plusSeconds(30).toString(), stopped.getCompletedAt());
         assertEquals("1", service.getActiveVersion(scope.env(), scope.profile()));
         close(second);
 
@@ -112,6 +113,21 @@ class AppConfigDeploymentLifecycleTest {
         service = service(second, START.plusSeconds(120));
         assertEquals("ReadyForDeployment", environmentState(service, scope), "the bake time has passed");
         close(second);
+    }
+
+    @Test
+    void revertingAfterTheBakeDeadlineKeepsTheCompletionTime() {
+        StorageFactory first = factory();
+        AppConfigService service = service(first, START);
+        Scope scope = scope(service);
+        Deployment baking = deploy(service, scope, "1", scope.bake());
+        close(first);
+
+        AppConfigService restarted = service(factory(), START.plusSeconds(90));
+        Deployment reverted = restarted.stopDeployment(scope.app(), scope.env(), baking.getDeploymentNumber(), true);
+
+        assertEquals("REVERTED", reverted.getState());
+        assertEquals(START.plusSeconds(60).toString(), reverted.getCompletedAt());
     }
 
     @Test
