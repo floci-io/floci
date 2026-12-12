@@ -29,7 +29,8 @@ class StepFunctionsListExecutionsPaginationTest {
     @BeforeEach
     void setUp() {
         service = mock(StepFunctionsService.class);
-        handler = new StepFunctionsJsonHandler(service, mapper, Clock.systemUTC());
+        handler = new StepFunctionsJsonHandler(service, mapper, Clock.systemUTC(),
+                mock(StepFunctionsKeyAuthorizer.class));
 
         Execution newer = execution("newer", 2.0);
         when(service.listExecutions(ARN, null, 1, null)).thenReturn(

@@ -39,7 +39,7 @@ class StepFunctionsListStateMachinesTokenTest {
         when(service.listStateMachines("us-east-1", 1, "inner-token"))
                 .thenReturn(new PaginatedResult<>(List.of(), null));
         when(clock.millis()).thenReturn(ISSUED);
-        handler = new StepFunctionsJsonHandler(service, mapper, clock);
+        handler = new StepFunctionsJsonHandler(service, mapper, clock, mock(StepFunctionsKeyAuthorizer.class));
     }
 
     @Test
@@ -56,7 +56,8 @@ class StepFunctionsListStateMachinesTokenTest {
     void tokenCannotBeUsedInAnotherRegionOrAfterRestart() {
         String token = firstPageToken();
         assertInvalid(handler, "us-west-2", token);
-        assertInvalid(new StepFunctionsJsonHandler(service, mapper, clock), "us-east-1", token);
+        assertInvalid(new StepFunctionsJsonHandler(service, mapper, clock,
+                mock(StepFunctionsKeyAuthorizer.class)), "us-east-1", token);
     }
 
     @Test

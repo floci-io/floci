@@ -18,6 +18,7 @@ import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.ActivityTask;
 import io.floci.aws.services.stepfunctions.model.Execution;
@@ -52,6 +53,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -110,6 +112,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     record TokenWait(TokenTimeout timeout, TaskResult result) {}
+    /** What checks the key of a call no API request makes: nothing. */
+    private static final Consumer<EncryptionKey> UNCHECKED_KEY = key -> { };
     private record ClosedTask(String accountId, String resourceArn, long closedAtNanos) {}
     // When each pending token last showed progress, so a Task's HeartbeatSeconds can bound the gap
     // between heartbeats instead of the whole wait.
@@ -122,6 +126,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private final ObjectMapper objectMapper;
     private final SfnMockLoader mockLoader;
     private final StepFunctionsEventPublisher eventPublisher;
+    private final KmsService kmsService;
     private final Clock clock;
     private final SignedMarkers listExecutionTokens = new SignedMarkers();
 
@@ -187,8 +192,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                 AslExecutor aslExecutor, ObjectMapper objectMapper,
-                                SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher) {
-        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
+                                SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                                KmsService kmsService) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher, kmsService,
                 Clock.systemUTC());
     }
 
@@ -196,7 +202,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                 AslExecutor aslExecutor, ObjectMapper objectMapper,
                                 SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
-                                Clock clock) {
+                                KmsService kmsService, Clock clock) {
         this.stateMachineStore = storageFactory.create("stepfunctions", "sfn-state-machines.json",
                 new TypeReference<Map<String, StateMachine>>() {});
         this.executionStore = storageFactory.create("stepfunctions", "sfn-executions.json",
@@ -215,6 +221,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         this.objectMapper = objectMapper;
         this.mockLoader = mockLoader;
         this.eventPublisher = eventPublisher;
+        this.kmsService = kmsService;
         this.clock = clock;
     }
 
@@ -304,10 +311,15 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 false,
                 null,
                 null,
-                false).stateMachine();
+                false,
+                UNCHECKED_KEY).stateMachine();
     }
 
-    public CreateStateMachineResult createStateMachine(
+    /**
+     * Creates a state machine for a request, whose caller {@code keyCheck} checks on the customer managed key it is
+     * encrypted with, where it has one, before anything is created.
+     */
+    CreateStateMachineResult createStateMachine(
             String name,
             String definition,
             String roleArn,
@@ -318,7 +330,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             JsonNode tracingConfiguration,
             JsonNode encryptionConfiguration,
             boolean publish,
-            String versionDescription) {
+            String versionDescription,
+            Consumer<EncryptionKey> keyCheck) {
         return createStateMachineInternal(
                 name,
                 definition,
@@ -332,7 +345,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 publish,
                 versionDescription,
                 null,
-                true);
+                true,
+                keyCheck);
     }
 
     public StateMachine createStateMachineWithRevisionId(
@@ -362,10 +376,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 false,
                 null,
                 revisionId,
-                false).stateMachine();
+                false,
+                UNCHECKED_KEY).stateMachine();
     }
 
-    private synchronized CreateStateMachineResult createStateMachineInternal(
+    /** The key is resolved and checked before the lock is taken, which callback tokens and activity queues share. */
+    private CreateStateMachineResult createStateMachineInternal(
             String name,
             String definition,
             String roleArn,
@@ -378,7 +394,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             boolean publish,
             String versionDescription,
             String initialRevisionId,
-            boolean allowIdempotentCreate) {
+            boolean allowIdempotentCreate,
+            Consumer<EncryptionKey> keyCheck) {
         validateStateMachineName(name);
         validateDefinition(definition);
         validateRoleArn(roleArn);
@@ -392,8 +409,28 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         JsonNode effectiveTracingConfiguration = tracingConfiguration != null
                 ? copyNode(tracingConfiguration) : defaultTracingConfiguration();
         JsonNode effectiveEncryptionConfiguration = encryptionConfiguration != null
-                ? copyNode(encryptionConfiguration) : defaultEncryptionConfiguration();
+                ? withKeyArn(encryptionConfiguration, region) : defaultEncryptionConfiguration();
         String arn = regionResolver.buildArn("states", region, "stateMachine:" + name);
+        EncryptionKey.of(effectiveEncryptionConfiguration, arn).ifPresent(keyCheck);
+        return storeNewStateMachine(arn, name, definition, roleArn, effectiveType, tags,
+                effectiveLoggingConfiguration, effectiveTracingConfiguration, effectiveEncryptionConfiguration,
+                publish, versionDescription, initialRevisionId, allowIdempotentCreate);
+    }
+
+    private synchronized CreateStateMachineResult storeNewStateMachine(
+            String arn,
+            String name,
+            String definition,
+            String roleArn,
+            String effectiveType,
+            Map<String, String> tags,
+            JsonNode effectiveLoggingConfiguration,
+            JsonNode effectiveTracingConfiguration,
+            JsonNode effectiveEncryptionConfiguration,
+            boolean publish,
+            String versionDescription,
+            String initialRevisionId,
+            boolean allowIdempotentCreate) {
         Optional<StateMachine> existing = stateMachineStore.get(arn);
         if (existing.isPresent()) {
             StateMachine stateMachine = existing.get();
@@ -466,8 +503,18 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     public record UpdateStateMachineResult(StateMachine stateMachine, StateMachineVersion version) {
     }
 
-    public synchronized UpdateStateMachineResult updateStateMachine(
-            String arn, UpdateStateMachineRequest request) {
+    public UpdateStateMachineResult updateStateMachine(String arn, UpdateStateMachineRequest request) {
+        return updateStateMachine(arn, request, UNCHECKED_KEY);
+    }
+
+    /**
+     * Updates a state machine for a request, whose caller {@code keyCheck} checks on the customer managed key the
+     * update leaves it encrypted with, the one it has where the request names none, before anything is changed. The
+     * check runs outside the lock, which callback tokens and activity queues share, and again where another update has
+     * changed the key meanwhile.
+     */
+    UpdateStateMachineResult updateStateMachine(
+            String arn, UpdateStateMachineRequest request, Consumer<EncryptionKey> keyCheck) {
         validateUpdateStateMachineArn(arn);
         if (request.definition() == null && request.roleArn() == null) {
             throw new AwsException("MissingRequiredParameter",
@@ -490,10 +537,35 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         validateVersionDescription(request.publish(), request.versionDescription());
 
-        StateMachine current = stateMachineStore.get(arn)
+        JsonNode encryptionConfiguration = request.encryptionConfigurationProvided()
+                ? withKeyArn(request.encryptionConfiguration(), AwsArnUtils.parse(arn).region()) : null;
+        Optional<UpdateStateMachineResult> result;
+        do {
+            StateMachine current = storedStateMachine(arn);
+            EncryptionKey key = EncryptionKey.of(encryptionConfiguration != null
+                    ? encryptionConfiguration : current.getEncryptionConfiguration(), arn).orElse(null);
+            if (key != null) {
+                keyCheck.accept(key);
+            }
+            result = applyUpdate(arn, request, encryptionConfiguration, key);
+        } while (result.isEmpty());
+        return result.get();
+    }
+
+    private StateMachine storedStateMachine(String arn) {
+        return stateMachineStore.get(arn)
                 .orElseThrow(() -> new AwsException(
                         "StateMachineDoesNotExist", "State machine does not exist: " + arn, 400));
-        StateMachine updated = copyStateMachine(current);
+    }
+
+    /**
+     * Stores an update; empty, with nothing changed, when it would leave another customer managed key than
+     * {@code checkedKey}, null for none.
+     */
+    private synchronized Optional<UpdateStateMachineResult> applyUpdate(
+            String arn, UpdateStateMachineRequest request, JsonNode encryptionConfiguration,
+            EncryptionKey checkedKey) {
+        StateMachine updated = copyStateMachine(storedStateMachine(arn));
 
         if (request.definition() != null) {
             updated.setDefinition(request.definition());
@@ -507,8 +579,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (request.tracingConfigurationProvided()) {
             updated.setTracingConfiguration(copyNode(request.tracingConfiguration()));
         }
-        if (request.encryptionConfigurationProvided()) {
-            updated.setEncryptionConfiguration(copyNode(request.encryptionConfiguration()));
+        if (encryptionConfiguration != null) {
+            updated.setEncryptionConfiguration(encryptionConfiguration);
+        }
+        if (!Objects.equals(EncryptionKey.of(updated.getEncryptionConfiguration(), arn).orElse(null), checkedKey)) {
+            return Optional.empty();
         }
 
         updated.setRevisionId(UUID.randomUUID().toString());
@@ -518,7 +593,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 : null;
         stateMachineStore.put(arn, updated);
         LOG.infov("Updated State Machine: {0}", arn);
-        return new UpdateStateMachineResult(copyStateMachine(updated), version);
+        return Optional.of(new UpdateStateMachineResult(copyStateMachine(updated), version));
     }
 
     public StateMachine describeStateMachine(String arn) {
@@ -907,6 +982,15 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     public Execution startSyncExecution(String stateMachineArn, String name, String input, String region) {
+        return startSyncExecution(stateMachineArn, name, input, region, UNCHECKED_KEY);
+    }
+
+    /**
+     * Runs an express state machine for a request, whose caller {@code keyCheck} checks on the customer managed key
+     * of the state machine or version it runs, an alias's being the one this call is routed to, before it runs.
+     */
+    Execution startSyncExecution(String stateMachineArn, String name, String input, String region,
+                                 Consumer<EncryptionKey> keyCheck) {
         TestCaseSelection selection = splitTestCaseSuffix(stateMachineArn);
         if (selection.testCaseName() != null) {
             // Matches Step Functions Local, which rejects a test case suffix here.
@@ -922,6 +1006,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             throw new AwsException("StateMachineTypeNotSupported",
                     "StartSyncExecution is only supported for EXPRESS state machines", 400);
         }
+        encryptionKey(sm).ifPresent(keyCheck);
 
         String execName = (name != null && !name.isBlank()) ? name : UUID.randomUUID().toString();
         // Real AWS express execution ARN format: express:<smName>:<startDate>:<execName>
@@ -1059,22 +1144,62 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      */
     public StateMachine describeStateMachineForExecution(String executionArn) {
         Execution execution = describeExecution(executionArn);
-        StateMachine started = execution.getStartedConfiguration();
-        if (started == null) {
-            String recorded = execution.getStateMachineVersionArn() != null
-                    ? execution.getStateMachineVersionArn() : execution.getStateMachineArn();
-            try {
-                started = startedConfiguration(describeStateMachine(recorded));
-            } catch (AwsException e) {
-                if (!"StateMachineDoesNotExist".equals(e.getErrorCode())) {
-                    throw e;
-                }
-                throw new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400);
-            }
-        }
-        StateMachine described = startedConfiguration(started);
+        StateMachine described = executionConfiguration(execution)
+                .map(this::startedConfiguration)
+                .orElseThrow(() -> new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400));
         described.setStateMachineArn(execution.getStateMachineArn());
         return described;
+    }
+
+    /**
+     * The state machine {@code execution} ran ({@link #describeStateMachineForExecution}); empty for an execution
+     * recorded before Floci kept it whose state machine or version is gone.
+     */
+    private Optional<StateMachine> executionConfiguration(Execution execution) {
+        if (execution.getStartedConfiguration() != null) {
+            return Optional.of(execution.getStartedConfiguration());
+        }
+        String recorded = execution.getStateMachineVersionArn() != null
+                ? execution.getStateMachineVersionArn() : execution.getStateMachineArn();
+        try {
+            return Optional.of(describeStateMachine(recorded));
+        } catch (AwsException e) {
+            if (!"StateMachineDoesNotExist".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * The customer managed key {@code stateMachine}'s data is encrypted with. A version's is bound to the ARN of the
+     * state machine it was published from: PublishStateMachineVersion is none of the APIs the guide gives a KMS
+     * permission, so publishing encrypts nothing anew, and data is decrypted with the context it was encrypted with.
+     */
+    Optional<EncryptionKey> encryptionKey(StateMachine stateMachine) {
+        String arn = stateMachine.getStateMachineArn();
+        QualifiedStateMachineArn qualifiedArn = parseQualifiedStateMachineArn(arn);
+        return EncryptionKey.of(stateMachine.getEncryptionConfiguration(),
+                qualifiedArn == null ? arn : qualifiedArn.baseArn());
+    }
+
+    /** The customer managed key {@code execution}'s data is encrypted with: its state machine's when it started. */
+    Optional<EncryptionKey> encryptionKey(Execution execution) {
+        return executionConfiguration(execution).flatMap(ran ->
+                EncryptionKey.of(ran.getEncryptionConfiguration(), execution.getStateMachineArn()));
+    }
+
+    /**
+     * {@code configuration} naming its customer managed key by the key's ARN, which AWS stores and describes whichever
+     * way a request names the key. An alias pointed at another key later so leaves the data on the key it was
+     * encrypted with. A key KMS holds nothing under stays as it is named.
+     */
+    public JsonNode withKeyArn(JsonNode configuration, String region) {
+        JsonNode stored = copyNode(configuration);
+        EncryptionKey.keyId(stored)
+                .flatMap(keyId -> kmsService.findKeyArnOfAccount(keyId, regionResolver.getAccountId(), region))
+                .ifPresent(keyArn -> ((ObjectNode) stored).put("kmsKeyId", keyArn));
+        return stored;
     }
 
     /**
@@ -1322,13 +1447,29 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // ──────────────────────────── Activities ────────────────────────────
 
     public Activity createActivity(String name, String region, Map<String, String> tags) {
+        return createActivity(name, region, tags, null, UNCHECKED_KEY);
+    }
+
+    /**
+     * Creates an activity for a request, whose caller {@code keyCheck} checks on the customer managed key it is
+     * encrypted with, where it has one, before anything is created.
+     */
+    Activity createActivity(String name, String region, Map<String, String> tags, JsonNode encryptionConfiguration,
+                            Consumer<EncryptionKey> keyCheck) {
         String arn = regionResolver.buildArn("states", region, "activity:" + name);
+        JsonNode storedEncryptionConfiguration = null;
+        if (encryptionConfiguration != null) {
+            validateEncryptionConfiguration(encryptionConfiguration);
+            storedEncryptionConfiguration = withKeyArn(encryptionConfiguration, region);
+            EncryptionKey.of(storedEncryptionConfiguration, arn).ifPresent(keyCheck);
+        }
         if (activityStore.get(arn).isPresent()) {
             throw new AwsException("ActivityAlreadyExists", "Activity already exists: " + arn, 400);
         }
         Activity activity = new Activity();
         activity.setActivityArn(arn);
         activity.setName(name);
+        activity.setEncryptionConfiguration(storedEncryptionConfiguration);
         if (tags != null && !tags.isEmpty()) {
             activity.getTags().putAll(tags);
         }
@@ -1354,8 +1495,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     public void deleteActivity(String arn) {
-        activityStore.delete(arn);
+        // With the queue, so an activity made again under the ARN never takes over the one a worker is polling.
         synchronized (this) {
+            activityStore.delete(arn);
             BlockingQueue<ActivityTask> removed = activityQueues.remove(arn);
             if (removed != null) {
                 queuedActivityTasks.entrySet().removeIf(entry -> entry.getValue().queue() == removed);
@@ -1368,9 +1510,22 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      * Returns null if no task arrives within the timeout.
      */
     public ActivityTask getActivityTask(String activityArn, String workerName) {
-        describeActivity(activityArn); // validate exists
-        BlockingQueue<ActivityTask> queue = activityQueues.computeIfAbsent(activityArn,
-                k -> new LinkedBlockingQueue<>());
+        return getActivityTask(activityArn, workerName, UNCHECKED_KEY);
+    }
+
+    /**
+     * As {@link #getActivityTask(String, String)} for a request, whose caller {@code keyCheck} checks on the customer
+     * managed key of the activity whose queue it polls, before it polls: a worker refused the key takes no task, and
+     * one polling an activity deleted and made again since gets none of the new one's.
+     */
+    ActivityTask getActivityTask(String activityArn, String workerName, Consumer<EncryptionKey> keyCheck) {
+        Activity activity;
+        BlockingQueue<ActivityTask> queue;
+        synchronized (this) {
+            activity = describeActivity(activityArn);
+            queue = activityQueues.computeIfAbsent(activityArn, k -> new LinkedBlockingQueue<>());
+        }
+        EncryptionKey.of(activity.getEncryptionConfiguration(), activityArn).ifPresent(keyCheck);
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         try {
             while (true) {
@@ -1902,7 +2057,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 && Objects.equals(existing.getType(), type)
                 && Objects.equals(existing.getLoggingConfiguration(), loggingConfiguration)
                 && Objects.equals(existing.getTracingConfiguration(), tracingConfiguration)
-                && Objects.equals(existing.getEncryptionConfiguration(), encryptionConfiguration)
+                // One stored by an earlier version may name its key by its id or an alias.
+                && Objects.equals(
+                        withKeyArn(existing.getEncryptionConfiguration(),
+                                AwsArnUtils.parse(existing.getStateMachineArn()).region()),
+                        encryptionConfiguration)
                 && (existing.getCreationVersionArn() != null) == publish
                 && Objects.equals(
                         existing.getCreationVersionDescription(),

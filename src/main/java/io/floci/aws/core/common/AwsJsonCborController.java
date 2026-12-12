@@ -449,6 +449,7 @@ public class AwsJsonCborController {
     public Response handleCborRequest(
             @HeaderParam("X-Amz-Target") String target,
             @Context HttpHeaders httpHeaders,
+            @Context UriInfo uriInfo,
             byte[] body) {
 
         if (target == null) {
@@ -482,7 +483,8 @@ public class AwsJsonCborController {
                 case "sqs" -> sqsJsonHandler.handle(action, request, region);
                 case "sns" -> snsJsonHandler.handle(action, request, region);
                 case "kinesis" -> kinesisJsonHandler.handle(action, request, region);
-                case "states" -> sfnJsonHandler.handle(action, request, region);
+                case "states" -> sfnJsonHandler.handle(action, request, region,
+                        AwsJson11Controller.requestAuthorization(httpHeaders, uriInfo));
                 case "monitoring" -> cloudWatchMetricsJsonHandler.handle(action, request, region);
                 default -> throw new AwsException("UnknownOperationException", "Unknown operation: " + target, 404);
             };
@@ -556,7 +558,8 @@ public class AwsJsonCborController {
             case "sqs" -> sqsJsonHandler.handle(operation, request, region);
             case "sns" -> snsJsonHandler.handle(operation, request, region);
             case "kinesis" -> kinesisJsonHandler.handle(operation, request, region);
-            case "states" -> sfnJsonHandler.handle(operation, request, region);
+            case "states" -> sfnJsonHandler.handle(operation, request, region,
+                    AwsJson11Controller.requestAuthorization(headers, uriInfo));
             case "monitoring" -> cloudWatchMetricsJsonHandler.handle(operation, request, region);
             case "marketplace" -> descriptor.cborSdkServiceIds().contains(serviceId)
                     ? marketplaceEntitlementController.handle(operation, request, region)
@@ -578,7 +581,7 @@ public class AwsJsonCborController {
         }
         String authorization = AwsJson11Controller.requestAuthorization(headers, uriInfo);
         Response response = json11Controller.dispatch(target, request, region, authorization, uriInfo.getBaseUri());
-        return response != null ? response : jsonController.dispatch(target, request, region, null);
+        return response != null ? response : jsonController.dispatch(target, request, region, authorization, null);
     }
 
     private JsonNode responseNode(Object entity) throws IOException {
