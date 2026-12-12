@@ -9,7 +9,9 @@ import com.github.dockerjava.api.model.Info;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
@@ -3668,7 +3670,7 @@ public class EksClusterManager
                     appendMirror(yaml, accountId + ".dkr.ecr." + region + ".localhost.floci.io:" + advertisedPort,
                             endpoint);
                 }
-                appendMirror(yaml, accountId + ".dkr.ecr." + region + "." + AwsRegions.dnsSuffixFor(region), endpoint);
+                appendMirror(yaml, accountId + "." + AwsEndpoints.host("dkr.ecr", region), endpoint);
             }
         }
         appendMirror(yaml, "localhost:" + advertisedPort, endpoint);
@@ -4843,7 +4845,7 @@ public class EksClusterManager
 
     String deriveClusterNodeAvailabilityZone(Cluster cluster, String region) {
         String safeRegion = (region != null && !region.isBlank()) ? region : clusterRegion(cluster);
-        return safeRegion + "a";
+        return AvailabilityZones.first(safeRegion);
     }
 
     String deriveClusterNodeAvailabilityZone(Cluster cluster) {
@@ -5075,7 +5077,7 @@ public class EksClusterManager
         String safeRegion = resolveInstanceRegion(instance, region);
         String az = (instance != null && instance.getPlacement() != null
                 && instance.getPlacement().getAvailabilityZone() != null)
-                ? instance.getPlacement().getAvailabilityZone() : safeRegion + "a";
+                ? instance.getPlacement().getAvailabilityZone() : AvailabilityZones.first(safeRegion);
         return "aws:///" + az + "/" + (instance != null && instance.getInstanceId() != null ? instance.getInstanceId() : "i-00000000000000000");
     }
 
@@ -5397,7 +5399,7 @@ public class EksClusterManager
         boolean createdNode = false;
         try {
             String az = instance.getPlacement() != null && instance.getPlacement().getAvailabilityZone() != null
-                    ? instance.getPlacement().getAvailabilityZone() : region + "a";
+                    ? instance.getPlacement().getAvailabilityZone() : AvailabilityZones.first(region);
             String providerId = deriveInstanceNodeProviderId(instance, region);
             String instanceType = instance.getInstanceType() != null ? instance.getInstanceType() : DEFAULT_NODE_INSTANCE_TYPE;
             String privateIp = instance.getPrivateIpAddress() != null ? instance.getPrivateIpAddress() : "10.0.0.1";

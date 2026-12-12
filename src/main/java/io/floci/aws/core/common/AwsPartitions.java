@@ -152,7 +152,7 @@ public final class AwsPartitions {
 
     /**
      * {@code label} with a {@code <partition>-global} pseudo-region replaced by that partition's
-     * implicit global region ({@code aws-cn-global} becomes {@code cn-north-1}); any other label
+     * implicit global region ({@code aws-cn-global} becomes {@code cn-northwest-1}); any other label
      * is returned trimmed and lower-cased, and null stays null.
      */
     public static String normalizeRegion(String label) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.efs;
 
 import io.floci.aws.core.common.AvailabilityZoneIds;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -486,8 +487,8 @@ public class EfsService implements Resettable {
             mt.setIpAddressType(request.getIpAddressType());
             mt.setLifeCycleState(LifeCycleState.available);
             mt.setVpcId("vpc-12345678");
-            mt.setAvailabilityZoneName(region + "a");
-            mt.setAvailabilityZoneId(AvailabilityZoneIds.forZoneName(region, region + "a"));
+            mt.setAvailabilityZoneName(AvailabilityZones.first(region));
+            mt.setAvailabilityZoneId(AvailabilityZoneIds.forZoneName(region, AvailabilityZones.first(region)));
         mt.setNetworkInterfaceId("eni-" + UUID.randomUUID().toString().replace("-", "").substring(0, 17));
         if (request.getSecurityGroups() != null) {
             mt.setSecurityGroups(new ArrayList<>(request.getSecurityGroups()));

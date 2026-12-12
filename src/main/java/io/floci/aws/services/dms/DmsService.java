@@ -1,5 +1,6 @@
 package io.floci.aws.services.dms;
 
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -209,7 +210,7 @@ public class DmsService implements Resettable {
         attributes.put("AllocatedStorage", 50);
         attributes.put("InstanceCreateTime", now());
         attributes.putArray("VpcSecurityGroups");
-        attributes.put("AvailabilityZone", region + "a");
+        attributes.put("AvailabilityZone", AvailabilityZones.first(region));
         attributes.put("PreferredMaintenanceWindow", "sun:06:00-sun:06:30");
         attributes.put("MultiAZ", false);
         attributes.put("EngineVersion", "3.5.4");

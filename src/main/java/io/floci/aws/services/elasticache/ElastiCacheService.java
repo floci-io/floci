@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.BackupWindows;
@@ -1934,7 +1935,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
         cluster.setPreferredAvailabilityZone(request.preferredAvailabilityZone() != null
                 && !request.preferredAvailabilityZone().isBlank()
                 ? request.preferredAvailabilityZone()
-                : regionResolver.getRegion() + "a");
+                : AvailabilityZones.first(regionResolver.getRegion()));
         cluster.setNetworkType(request.networkType() != null && !request.networkType().isBlank()
                 ? request.networkType() : "ipv4");
         cluster.setIpDiscovery(request.ipDiscovery() != null && !request.ipDiscovery().isBlank()

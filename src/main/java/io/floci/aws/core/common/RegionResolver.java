@@ -312,6 +312,15 @@ public class RegionResolver {
     }
 
     /**
+     * The Region the global services of the current request's partition live in ({@code us-east-1}
+     * in {@code aws}, {@code cn-northwest-1} in {@code aws-cn}), or of the deployment's partition
+     * outside a request.
+     */
+    public String getGlobalRegion() {
+        return AwsPartitions.byId(getPartition()).implicitGlobalRegion();
+    }
+
+    /**
      * Returns the region for the current request when called from a request context,
      * or the configured default region otherwise (async workers, startup, tests).
      */

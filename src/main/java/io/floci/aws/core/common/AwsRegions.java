@@ -34,7 +34,7 @@ public final class AwsRegions {
     public static final String DEFAULT_DNS_SUFFIX = "amazonaws.com"; // partition-literal: the commercial suffix, by definition
 
     /**
-     * The regions a partition publishes, in botocore order, e.g. the 34 commercial regions for
+     * The regions a partition publishes, in botocore order, e.g. the commercial regions for
      * {@code aws} or {@code cn-north-1} and {@code cn-northwest-1} for {@code aws-cn}.
      *
      * @throws IllegalArgumentException when {@code partitionId} names no published partition
@@ -70,6 +70,16 @@ public final class AwsRegions {
      */
     public static String dnsSuffixFor(String region) {
         return AwsPartitions.forRegionOrCommercial(region).dnsSuffix();
+    }
+
+    /**
+     * The Region a partition's global services live in, for the partition {@code region} belongs
+     * to: {@code us-east-1} for any commercial Region, {@code cn-northwest-1} for a China one,
+     * {@code us-gov-west-1} for GovCloud. It is where a CloudFront certificate or a
+     * CLOUDFRONT-scoped resource is kept. Same fallback rule as {@link #partitionFor}.
+     */
+    public static String globalRegionFor(String region) {
+        return AwsPartitions.forRegionOrCommercial(region).implicitGlobalRegion();
     }
 
     /** The private EC2 DNS domain shared by instances, network interfaces, ECS and EKS. */

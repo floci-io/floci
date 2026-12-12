@@ -1899,7 +1899,6 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     // ──────────────────────────── User Pool Domains ────────────────────────────
 
-    private static final String CERTIFICATE_REGION = "us-east-1"; // partition-literal: CloudFront certificates live in us-east-1 by AWS's rule
     private static final String CERTIFICATE_NOT_USABLE = "The specified SSL certificate doesn't exist, "
             + "isn't in us-east-1 region, isn't valid, or doesn't include a valid certificate chain."; // partition-literal: AWS's message text
     /** The partitions where AWS documents user pool custom domains as not available. */
@@ -2088,7 +2087,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         domainStore.put(domain, userPoolDomain);
         if (certificateChanged) {
             acmService.removeInUseBy(previousCertificateArn,
-                    cloudFrontDistributionArn(regionResolver.getPartition(), userPoolDomain), CERTIFICATE_REGION);
+                    cloudFrontDistributionArn(regionResolver.getPartition(), userPoolDomain), certificateRegion());
         }
         LOG.infov("Updated User Pool Domain: {0} for pool {1}", domain, userPoolId);
         return userPoolDomain;
@@ -2102,7 +2101,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         domainStore.delete(domain);
         if (userPoolDomain.isCustomDomain()) {
             acmService.removeInUseBy(userPoolDomain.getCertificateArn(),
-                    cloudFrontDistributionArn(regionResolver.getPartition(), userPoolDomain), CERTIFICATE_REGION);
+                    cloudFrontDistributionArn(regionResolver.getPartition(), userPoolDomain), certificateRegion());
         }
         LOG.infov("Deleted User Pool Domain: {0} for pool {1}", domain, userPoolId);
     }
@@ -2113,7 +2112,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      */
     private void registerCertificateUse(String certificateArn, UserPoolDomain userPoolDomain) {
         try {
-            acmService.addInUseBy(certificateArn, cloudFrontDistributionArn(regionResolver.getPartition(), userPoolDomain), CERTIFICATE_REGION);
+            acmService.addInUseBy(certificateArn, cloudFrontDistributionArn(regionResolver.getPartition(), userPoolDomain), certificateRegion());
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;
@@ -2143,7 +2142,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     }
 
     /**
-     * AWS accepts only an issued ACM certificate from us-east-1 behind a custom domain, and answers
+     * A custom domain is served by CloudFront, whose certificates live in the global Region of the
+     * request's partition: {@code us-east-1} in {@code aws}, which is the one AWS's message names.
+     */
+    private String certificateRegion() {
+        return regionResolver.getGlobalRegion();
+    }
+
+    /**
+     * AWS accepts only an issued ACM certificate from that Region behind a custom domain, and answers
      * anything else with this one message. ACM finds a certificate by its id alone, so the ARN's
      * partition and account are checked here: a certificate in another partition or account is
      * never the caller's.
@@ -2155,7 +2162,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         } catch (IllegalArgumentException e) {
             throw new AwsException("InvalidParameterException", CERTIFICATE_NOT_USABLE, 400);
         }
-        if (!"acm".equals(arn.service()) || !CERTIFICATE_REGION.equals(arn.region())
+        if (!"acm".equals(arn.service()) || !certificateRegion().equals(arn.region())
                 || !arn.partition().equals(regionResolver.getPartition())
                 || !arn.accountId().equals(regionResolver.getAccountId())
                 || !arn.resource().startsWith("certificate/")) {
@@ -2163,7 +2170,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         }
         Certificate certificate;
         try {
-            certificate = acmService.describeCertificate(certificateArn, CERTIFICATE_REGION);
+            certificate = acmService.describeCertificate(certificateArn, certificateRegion());
         } catch (AwsException e) {
             if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
                 throw e;

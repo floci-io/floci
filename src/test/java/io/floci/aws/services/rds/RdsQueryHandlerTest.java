@@ -80,7 +80,8 @@ class RdsQueryHandlerTest {
         EmulatorConfig.RdsServiceConfig rdsConfig = mock(EmulatorConfig.RdsServiceConfig.class);
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.rds()).thenReturn(rdsConfig);
-        when(config.defaultAvailabilityZone()).thenReturn("us-east-1a");
+        when(config.defaultRegion()).thenReturn("us-east-1");
+        when(config.defaultAvailabilityZone()).thenReturn("us-east-1c");
         docDbHandler = mock(DocDbQueryHandler.class);
         neptuneHandler = mock(NeptuneQueryHandler.class);
         exportTaskService = mock(RdsExportTaskService.class);
@@ -455,6 +456,33 @@ class RdsQueryHandlerTest {
         String body = (String) response.getEntity();
         assertTrue(body.contains("<DBInstance>"), "Expected <DBInstance> element in response");
         assertFalse(body.contains("<member><DBInstanceIdentifier>"), "Did not expect <member> wrapping DBInstance");
+    }
+
+    @Test
+    void describeDbInstances_anInstanceWithNoZoneReportsTheDefaultZoneOfItsRegion() {
+        DbInstance elsewhere = makeInstance("elsewhere");
+        elsewhere.setDbInstanceArn("arn:aws:rds:eu-west-1:000000000000:db:elsewhere");
+        DbInstance china = makeInstance("china");
+        china.setDbInstanceArn("arn:aws-cn:rds:cn-north-1:000000000000:db:china");
+        DbInstance home = makeInstance("home");
+        home.setDbInstanceArn("arn:aws:rds:us-east-1:000000000000:db:home");
+        DbInstance stored = makeInstance("stored-without-arn");
+
+        assertEquals("eu-west-1a", describedZone(elsewhere));
+        assertEquals("cn-north-1a", describedZone(china));
+        // The configured zone describes the configured default Region, and a record with no ARN is in it.
+        assertEquals("us-east-1c", describedZone(home));
+        assertEquals("us-east-1c", describedZone(stored));
+    }
+
+    private String describedZone(DbInstance instance) {
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+        String open = "<AvailabilityZone>";
+        int start = body.indexOf(open) + open.length();
+        assertEquals("<Name>" + body.substring(start, body.indexOf("</AvailabilityZone>")) + "</Name>",
+                body.substring(body.indexOf("<Name>"), body.indexOf("</Name>") + "</Name>".length()), body);
+        return body.substring(start, body.indexOf("</AvailabilityZone>"));
     }
 
     @Test

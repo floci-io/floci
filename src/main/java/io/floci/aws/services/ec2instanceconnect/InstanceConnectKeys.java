@@ -1,7 +1,7 @@
 package io.floci.aws.services.ec2instanceconnect;
 
 import io.floci.aws.config.FlociCertificateAuthority;
-import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.acm.CertificateGenerator;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -207,7 +207,7 @@ public class InstanceConnectKeys implements Resettable {
     }
 
     public static String signerCommonName(String region) {
-        return "managed-ssh-signer." + region + "." + AwsRegions.dnsSuffixFor(region);
+        return AwsEndpoints.host("managed-ssh-signer", region);
     }
 
     private synchronized Issued intermediate() {
