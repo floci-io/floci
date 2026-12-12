@@ -433,6 +433,11 @@ public class CloudFormationService implements ResourceProvider {
 
     // ── DescribeStacks ────────────────────────────────────────────────────────
 
+    /** A delete accepted during execution is visible while resource cleanup waits for the execution to finish. */
+    String reportedStackStatus(Stack stack) {
+        return deferredDeletes.containsKey(stack.getStackId()) ? "DELETE_IN_PROGRESS" : stack.getStatus();
+    }
+
     public List<Stack> describeStacks(String stackName, String region) {
         return describeStacks(stackName, region, currentAccount());
     }
@@ -2164,10 +2169,7 @@ public class CloudFormationService implements ResourceProvider {
                         "Stack with id " + stackNameOrArn + " does not exist", 400);
             }
             ChangeSet cs = getChangeSetOrThrow(existing, changeSetName, region, accountId);
-            // A delete deferred to the running execution has been accepted, so the stack is being
-            // deleted even before that execution ends and the delete reports DELETE_IN_PROGRESS.
-            String deletingStatus = deferredDeletes.containsKey(existing.getStackId())
-                    ? "DELETE_IN_PROGRESS" : existing.getStatus();
+            String deletingStatus = reportedStackStatus(existing);
             if (isBeingDeleted(deletingStatus)) {
                 throw new AwsException("InvalidChangeSetStatus", "ChangeSet [" + cs.getChangeSetId()
                         + "] cannot be executed while its stack is in status [" + deletingStatus + "]", 400);
@@ -2280,12 +2282,18 @@ public class CloudFormationService implements ResourceProvider {
                     return existing;
                 }
                 waitConditionSignals.clearCancellation(stackId);
-                DeferredDelete delete = deferredDeletes.remove(stackId);
-                if (delete != null && existing != null && stackId.equals(existing.getStackId())) {
-                    // The delete's own token, not the execution's, from its first status on.
-                    existing.setClientRequestToken(delete.clientRequestToken());
-                    startDelete(existing, delete.retain());
-                    deferred.add(delete.retain());
+                DeferredDelete delete = deferredDeletes.get(stackId);
+                if (delete == null) {
+                    return existing;
+                }
+                try {
+                    if (existing != null && stackId.equals(existing.getStackId())) {
+                        existing.setClientRequestToken(delete.clientRequestToken());
+                        startDelete(existing, delete.retain());
+                        deferred.add(delete.retain());
+                    }
+                } finally {
+                    deferredDeletes.remove(stackId);
                 }
                 return existing;
             });

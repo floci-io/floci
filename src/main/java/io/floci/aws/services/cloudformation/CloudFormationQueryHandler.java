@@ -731,18 +731,19 @@ public class CloudFormationQueryHandler {
 
     private Response listStacks(MultivaluedMap<String, String> params, String region) {
         List<String> statusFilter = extractList(params, "StackStatusFilter.member.");
-        List<Stack> stacks = cfnService.listStacks(region).stream()
-                .filter(stack -> statusFilter.isEmpty() || statusFilter.contains(stack.getStatus()))
-                .toList();
         XmlBuilder xml = new XmlBuilder()
                 .start("ListStacksResponse", CF_NS)
                 .start("ListStacksResult")
                 .start("StackSummaries");
-        for (Stack s : stacks) {
+        for (Stack s : cfnService.listStacks(region)) {
+            String status = cfnService.reportedStackStatus(s);
+            if (!statusFilter.isEmpty() && !statusFilter.contains(status)) {
+                continue;
+            }
             xml.start("member")
                .elem("StackId", s.getStackId())
                .elem("StackName", s.getStackName())
-               .elem("StackStatus", s.getStatus())
+               .elem("StackStatus", status)
                .elem("CreationTime", ISO.format(s.getCreationTime()));
             if (s.getDeletionTime() != null) {
                 xml.elem("DeletionTime", ISO.format(s.getDeletionTime()));
@@ -782,7 +783,7 @@ public class CloudFormationQueryHandler {
         XmlBuilder xml = new XmlBuilder().start("member")
                 .elem("StackId", s.getStackId())
                 .elem("StackName", s.getStackName())
-                .elem("StackStatus", s.getStatus())
+                .elem("StackStatus", cfnService.reportedStackStatus(s))
                 .elem("EnableTerminationProtection", String.valueOf(s.isEnableTerminationProtection()))
                 .elem("CreationTime", ISO.format(s.getCreationTime()));
         if (s.getLastUpdatedTime() != null) {
