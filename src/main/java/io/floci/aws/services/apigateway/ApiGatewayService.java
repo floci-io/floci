@@ -3412,9 +3412,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             }
         }
 
-        if (!Objects.equals(newRestApiId, mapping.getRestApiId()) || !Objects.equals(newStage, mapping.getStage())) {
+        if (patchOperations != null && !patchOperations.isEmpty()) {
             // A mapping the v2 API made to an HTTP or WebSocket API can be retargeted here, and only to a REST
-            // API, after which the custom-domain routes have to serve it as one.
+            // API, after which the custom-domain routes have to serve it as one. AWS checks the target of every
+            // patch, so one that sets the stage or API a WebSocket mapping already has is refused too (measured).
             requireNotAV2Api(region, newRestApiId);
             requireProtocolTypesCompatible(region, domainName, REST_API_TYPE, normalizedPath);
             mapping.setApiType(REST_API_TYPE);
@@ -3679,8 +3680,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     /**
      * The v1 base path mapping calls map only REST APIs. AWS refuses an HTTP or WebSocket API there, even
      * on a domain with no other mapping and for a PATCH of only the stage of a mapping the v2 API made to
-     * one (measured, us-east-1, 2026-12-11). An id that also names a REST API, which only an overridden id
-     * can do, is that REST API here.
+     * one, even one that sets the stage or API the mapping already has (measured, us-east-1, 2026-12-11 and
+     * 2026-12-12). An id that also names a REST API, which only an overridden id can do, is that REST API here.
      */
     private void requireNotAV2Api(String region, String apiId) {
         if (v2ApiType(region, apiId) != null && !restApiExists(region, apiId)) {

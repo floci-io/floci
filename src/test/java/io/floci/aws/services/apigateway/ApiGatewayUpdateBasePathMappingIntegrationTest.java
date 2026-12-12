@@ -71,6 +71,11 @@ class ApiGatewayUpdateBasePathMappingIntegrationTest {
 
         patch("retarget-ws.example.test", "ws", "/stage", "next")
                 .statusCode(400).body("message", equalTo(V1_MAPPING_OF_V2_API));
+        // A patch that leaves the WebSocket target as it is is refused as well.
+        patch("retarget-ws.example.test", "ws", "/stage", "prod")
+                .statusCode(400).body("message", equalTo(V1_MAPPING_OF_V2_API));
+        patch("retarget-ws.example.test", "ws", "/restApiId", webSocketApiId)
+                .statusCode(400).body("message", equalTo(V1_MAPPING_OF_V2_API));
         patch("retarget-ws.example.test", "ws", "/restApiId", restApiId)
                 .statusCode(200).body("restApiId", equalTo(restApiId));
 
