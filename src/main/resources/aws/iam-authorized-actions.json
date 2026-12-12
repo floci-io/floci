@@ -1566,6 +1566,27 @@
       "ListWebFunctions",
       "PassNetworkConnector"
     ],
+    "lex": [
+      "CreateTestSet",
+      "CreateUploadUrl",
+      "GetBotAliases",
+      "GetBots",
+      "GetBuiltinIntent",
+      "GetBuiltinIntents",
+      "GetBuiltinSlotTypes",
+      "GetImport",
+      "GetIntents",
+      "GetMigration",
+      "GetMigrations",
+      "GetSlotTypes",
+      "ListBots",
+      "ListBuiltInIntents",
+      "ListBuiltInSlotTypes",
+      "ListExports",
+      "ListImports",
+      "ListTestExecutions",
+      "ListTestSets"
+    ],
     "macie2": [
       "AcceptInvitation",
       "BatchUpdateAutomatedDiscoveryAccounts",

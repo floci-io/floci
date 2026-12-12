@@ -44,6 +44,8 @@
       "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/CreateLogGroup",
       "https://docs.aws.amazon.com/goto/WebAPI/logs-2014-03-28/UntagLogGroup",
       "https://docs.aws.amazon.com/goto/WebAPI/marketplace-catalog-2018-09-17/StartChangeSet",
+      "https://docs.aws.amazon.com/goto/WebAPI/models.lex.v2-2020-08-07/CreateBot",
+      "https://docs.aws.amazon.com/goto/WebAPI/models.lex.v2-2020-08-07/StartTestSetGeneration",
       "https://docs.aws.amazon.com/goto/WebAPI/redshift-2012-12-01/CreateRedshiftIdcApplication",
       "https://docs.aws.amazon.com/goto/WebAPI/resource-groups-2017-11-27/Untag",
       "https://docs.aws.amazon.com/goto/WebAPI/route53-2013-04-01/ChangeTagsForResource",
@@ -65,7 +67,7 @@
       "https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html"
     ],
     "fetcher": "tools/aws/fetch_tag_member_descriptions.py",
-    "retrieved": "2026-12-10",
+    "retrieved": "2026-12-12",
     "note": "The sentence of each tag member's API reference description saying whether it holds the tags of what the operation makes, whether it lists the keys of the tags the operation removes, which tagging actions the tags need either of, or which they need, copied as it stands, and the guide pages' sentences answering what an API reference does not."
   },
   "requests": [
@@ -338,6 +340,24 @@
       "parameter": "TagsToRemove",
       "question": "keys",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/UntagResource"
+    },
+    {
+      "operation": "lex:CreateBot",
+      "parameter": "botTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/models.lex.v2-2020-08-07/CreateBot"
+    },
+    {
+      "operation": "lex:CreateBot",
+      "parameter": "testBotAliasTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/models.lex.v2-2020-08-07/CreateBot"
+    },
+    {
+      "operation": "lex:StartTestSetGeneration",
+      "parameter": "testSetTags",
+      "question": "attaches",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/models.lex.v2-2020-08-07/StartTestSetGeneration"
     },
     {
       "operation": "logs:CreateLogGroup",
@@ -730,6 +750,27 @@
       "page": "https://docs.aws.amazon.com/goto/WebAPI/glue-2017-03-31/TagResource",
       "attaches": true,
       "sentence": "Tags to add to this resource."
+    },
+    {
+      "operation": "lex:CreateBot",
+      "parameter": "botTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/models.lex.v2-2020-08-07/CreateBot",
+      "attaches": true,
+      "sentence": "A list of tags to add to the bot."
+    },
+    {
+      "operation": "lex:CreateBot",
+      "parameter": "testBotAliasTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/models.lex.v2-2020-08-07/CreateBot",
+      "attaches": true,
+      "sentence": "A list of tags to add to the test alias for a bot."
+    },
+    {
+      "operation": "lex:StartTestSetGeneration",
+      "parameter": "testSetTags",
+      "page": "https://docs.aws.amazon.com/goto/WebAPI/models.lex.v2-2020-08-07/StartTestSetGeneration",
+      "attaches": true,
+      "sentence": "A list of tags to add to the test set."
     },
     {
       "operation": "route53:ChangeTagsForResource",

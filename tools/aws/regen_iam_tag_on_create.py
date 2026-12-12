@@ -154,6 +154,8 @@ OUTPUT = REPO_ROOT / "src/main/resources/aws/iam-tag-on-create.json"
 
 # The IAM namespaces whose operations this file reads: those Floci serves over the JSON and Query
 # protocols and Smithy RPC v2 CBOR, and the REST ones whose routes Floci authorizes by operation.
+# `lex` is read ahead of its service, so a Lex V2 bot created with tags is checked for them as soon as
+# Floci serves it.
 NAMESPACES = (
     "access-analyzer", "acm", "airflow", "apigateway", "app-integrations", "appconfig", "application-autoscaling",
     "appsync", "aps", "athena", "autoscaling", "aws-marketplace", "backup", "batch", "bcm-data-exports",
@@ -163,13 +165,13 @@ NAMESPACES = (
     "datasync", "detective", "dlm", "dms", "dsql", "dynamodb", "ec2", "ecr", "ecs", "eks", "elasticache",
     "elasticbeanstalk", "elasticfilesystem", "elasticloadbalancing", "elasticmapreduce", "emr-containers",
     "emr-serverless", "es", "events", "firehose", "fis", "globalaccelerator", "glue", "guardduty", "iam", "inspector2",
-    "iot", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lightsail", "logs", "macie2",
-    "memorydb", "mq", "network-firewall", "oam", "observabilityadmin", "organizations", "payment-cryptography",
-    "pipes", "quicksight", "ram", "rds", "rds-data", "redshift", "redshift-serverless", "rekognition",
-    "resource-explorer-2", "resource-groups", "route53", "route53resolver", "rum", "s3", "s3tables", "s3vectors",
-    "sagemaker", "scheduler", "secretsmanager", "securityhub", "servicecatalog", "servicediscovery", "servicequotas",
-    "ses", "signer", "sns", "sqs", "ssm", "sso", "states", "sts", "swf", "textract", "timestream-influxdb",
-    "transcribe", "transfer", "translate", "verifiedpermissions", "wafv2", "xray",
+    "iot", "kafka", "kinesis", "kinesisanalytics", "kinesisvideo", "kms", "lambda", "lex", "lightsail", "logs",
+    "macie2", "memorydb", "mq", "network-firewall", "oam", "observabilityadmin", "organizations",
+    "payment-cryptography", "pipes", "quicksight", "ram", "rds", "rds-data", "redshift", "redshift-serverless",
+    "rekognition", "resource-explorer-2", "resource-groups", "route53", "route53resolver", "rum", "s3", "s3tables",
+    "s3vectors", "sagemaker", "scheduler", "secretsmanager", "securityhub", "servicecatalog", "servicediscovery",
+    "servicequotas", "ses", "signer", "sns", "sqs", "ssm", "sso", "states", "sts", "swf", "textract",
+    "timestream-influxdb", "transcribe", "transfer", "translate", "verifiedpermissions", "wafv2", "xray",
 )
 
 # Namespaces Floci serves whose operations list a tagging action but are not read here yet, each with

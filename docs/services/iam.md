@@ -3598,6 +3598,11 @@ role each passes:
   its account or partition by an Automation system variable (`{{global:ACCOUNT_ID}}`, `{{global:AWS_PARTITION}}`) is
   checked in the request's own. Floci serves none of the three operations yet, but IAM enforcement checks the role
   before the request reaches them.
+- **Lex V2:** `CreateBot` and `UpdateBot` pass the bot's `roleArn`, `StartTestSetGeneration` its `roleArn`, and
+  `StartImport` the `roleArn` of the bot or test set it imports, all to `lexv2.amazonaws.com`. That role is a service
+  role now that Lex V2 moves bots off service-linked roles ("Support for service-linked roles ends by the end of
+  2026"). Floci serves no Lex V2 operation yet: its routes, the resources and tags each request names and the roles it
+  passes are read ahead of the service, so a Lex V2 request is checked as AWS checks it as soon as Floci serves it.
 
 Launching an instance from a launch template does not check the template's role, as on AWS: the EC2
 user guide warns that a user who can create launch template versions "can potentially update a launch
@@ -3621,8 +3626,8 @@ be granted the PassRole permission." Removing a role from an RDS instance or clu
 adding one is, since the Service Reference lists `iam:PassRole` for both.
 
 Every other operation the Service Reference lists with `iam:PassRole`, in the services Floci serves
-over the JSON and Query protocols and Smithy RPC v2 CBOR and in the REST services whose routes are
-authorized as operations, is checked from a table generated from the Service Reference and
+over the JSON and Query protocols and Smithy RPC v2 CBOR, in the REST services whose routes are
+authorized as operations, and in Lex V2 ahead of its service, is checked from a table generated from the Service Reference and
 botocore's models, every API version botocore ships of each (Lambda's 2014-11-11 `AddEventSource`
 passes the invocation role its `Role` names), `src/main/resources/aws/iam-passed-roles.json`. A
 request member names a role when its name ends in `Role`, `RoleArn` or `RoleName` (or a plural, or
