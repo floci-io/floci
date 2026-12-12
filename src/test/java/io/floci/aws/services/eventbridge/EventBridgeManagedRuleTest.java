@@ -193,7 +193,8 @@ class EventBridgeManagedRuleTest {
         service.putTargets("plain", null, List.of(new Target("t", "arn:aws:sqs:us-east-1:000000000000:q", null,
                 null)), REGION);
 
-        call("PutEvents", "{\"Entries\":[{\"Source\":\"aws.ssm\",\"DetailType\":\"d\",\"Detail\":\"{}\"}]}");
+        call("PutEvents", "{\"Entries\":[{\"Source\":\"aws.ssm\",\"DetailType\":\"d\",\"Detail\":\"{}\","
+                + "\"ServiceEvent\":true}]}");
         service.putEvents(List.of(Map.<String, Object>of("Source", "aws.ssm", "DetailType", "d", "Detail", "{}")),
                 REGION);
 
