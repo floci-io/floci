@@ -1486,8 +1486,9 @@ in as `rdsadmin`, and the `rdsadmin` database refuses everyone else, as on RDS.
 On RDS, `rds_superuser` can do some things that stock PostgreSQL leaves to a superuser alone. In Floci the master
 cannot:
 
-- create an extension PostgreSQL does not mark trusted, such as `pg_stat_statements`, `postgres_fdw`, `dblink` or
-  `postgis`. An image's init scripts still install theirs in the instance's database, as PostGIS's do;
+- create an extension PostgreSQL does not mark trusted other than `dblink`, `pg_stat_statements` and `vector`
+  (below), such as `postgres_fdw`, `postgis` or `file_fdw`. An image's init scripts still install theirs in the
+  instance's database, as PostGIS's do;
 - run `CREATE PUBLICATION ... FOR ALL TABLES` or `ALTER SYSTEM`. Turn logical replication on with
   `rds.logical_replication` in the DB parameter group, as on RDS;
 - open a replication connection with its password, or use a physical replication slot. As a member of
@@ -1506,6 +1507,22 @@ the command ends, through the event triggers
 `floci_extension_privilege_grant` and `floci_extension_privilege_revoke`. Floci installs them in every database,
 in one created from `template0` the first time a client connects to it, and makes them members of `plpgsql`, so
 `pg_dump` leaves them out.
+
+The master and the other members of `rds_superuser` can also create `dblink`, `pg_stat_statements` and `vector`,
+which PostgreSQL does not mark trusted, on PostgreSQL 13 and later, as on RDS. The master stays a role without
+`SUPERUSER` (`is_superuser` is `off`) and still cannot run `CREATE ROLE ... SUPERUSER`, `ALTER SYSTEM` or
+`COPY ... PROGRAM`. Floci marks the control files of those three extensions trusted when the container starts, so
+PostgreSQL runs their script as the bootstrap superuser, which differs from AWS, where the catalog does not report
+them trusted. The event trigger `floci_extension_guard`, installed in every database beside the two above, refuses
+`CREATE EXTENSION` and `ALTER EXTENSION` of them with `42501` and rolls the command back for a role that is neither
+a superuser nor a member of `rds_superuser`, so such a role gets no more than the trusted-extension rules give it. A
+session that cannot be given the guard is refused at login. The guard checks the current role, as PostgreSQL has
+restored it when the command ends, so a role set with `SET ROLE` or the owner of a `SECURITY DEFINER` function that
+runs the command is the one judged. `vector` only where the image ships it, and
+`pg_stat_statements` only collects statistics with `shared_preload_libraries` set in the DB parameter group. An image
+without `pg_config`, or with read-only control files, still starts: the control files stay untrusted, Floci logs a
+warning with the script's output, and the master gets PostgreSQL's own `must be superuser` refusal for these
+extensions.
 
 Like any role that is not a superuser, it also cannot set a parameter PostgreSQL leaves to superusers, such as
 `log_min_duration_statement`, nor store a custom placeholder parameter as a role default.
