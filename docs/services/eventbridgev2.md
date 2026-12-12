@@ -408,6 +408,8 @@ An `AwsServiceEventsConfiguration` source forwards the events of one AWS service
   as it is. `Metadata` is empty. `SystemMetadata` has `EventGroupId` and `DeduplicationId`, both the event id,
   then `ContentType`, `aws:IngestionTime`, `aws:Source`, `aws:DetailType`, `aws:EventId`, `aws:SequenceNumber` and
   `aws:DeliveryType`. A bus takes one event per event id, however many sources of the service it has.
+- Only an event a Floci service sends meets the managed rule. AWS refuses a `PutEvents` entry whose source starts
+  with `aws.`. Floci still takes one on the default bus, and only your own rules see it.
 - `UpdateEventSource` replaces the whole configuration and rewrites the rule. A `Description` alone leaves the rule
   alone. The type of a source cannot change.
 - A `Pattern` that is no event pattern on its own, such as `{}`, is answered `400` with
