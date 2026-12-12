@@ -292,6 +292,41 @@ class IamConditionContextResolverTest {
                 resolver.resolve("kms", "kms:Encrypt", request));
     }
 
+    /**
+     * Each part of a ReEncrypt reads its own side of the request: {@code kms:ReEncryptFrom} the alias its source key
+     * is named by and its source algorithm, {@code SYMMETRIC_DEFAULT} where it names none, {@code kms:ReEncryptTo}
+     * its destination's; and each takes {@code kms:ReEncryptOnSameKey} from the keys the parts are checked on, but
+     * none where a part is checked on no one key or the operation has one part.
+     */
+    @Test
+    void eachPartOfAReEncryptReadsItsOwnSide() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
+                {"CiphertextBlob":"AA==","SourceKeyId":"alias/source","DestinationKeyId":"alias/destination",
+                 "DestinationEncryptionAlgorithm":"RSAES_OAEP_SHA_256"}"""));
+        assertEquals(Map.of("kms:RequestAlias", List.of("alias/source"),
+                        "kms:EncryptionAlgorithm", List.of("SYMMETRIC_DEFAULT")),
+                resolver.resolve("kms", "kms:ReEncryptFrom", request));
+        assertEquals(Map.of("kms:RequestAlias", List.of("alias/destination"),
+                        "kms:EncryptionAlgorithm", List.of("RSAES_OAEP_SHA_256")),
+                resolver.resolve("kms", "kms:ReEncryptTo", request));
+        String key = "arn:aws:kms:us-east-1:111122223333:key/a";
+        String other = "arn:aws:kms:us-east-1:111122223333:key/b";
+        List<Map<String, List<String>>> contexts = List.of(Map.of("kms:CallerAccount", List.of("111122223333")));
+        assertEquals(List.of(Map.of("kms:CallerAccount", List.of("111122223333"),
+                        "kms:ReEncryptOnSameKey", List.of("true"))),
+                IamConditionContextResolver.withSameResourceKeys(contexts, "kms:ReEncryptTo",
+                        List.of(List.of(key), List.of(key))));
+        assertEquals(List.of("false"), IamConditionContextResolver.withSameResourceKeys(contexts, "kms:ReEncryptFrom",
+                List.of(List.of(key), List.of(other))).getFirst().get("kms:ReEncryptOnSameKey"));
+        assertSame(contexts, IamConditionContextResolver.withSameResourceKeys(contexts, "kms:ReEncryptTo",
+                List.of(List.of("*"), List.of(key))));
+        assertSame(contexts, IamConditionContextResolver.withSameResourceKeys(contexts, "kms:ReEncryptTo",
+                List.of(List.of(key))));
+        assertSame(contexts, IamConditionContextResolver.withSameResourceKeys(contexts, "kms:Decrypt",
+                List.of(List.of(key), List.of(key))));
+    }
+
     @SuppressWarnings("unchecked")
     @BeforeEach
     void setUp() {

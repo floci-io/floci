@@ -20,6 +20,7 @@ import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.DataKeyPairSpec;
 import software.amazon.awssdk.services.kms.model.DataKeySpec;
+import software.amazon.awssdk.services.kms.model.EncryptionAlgorithmSpec;
 import software.amazon.awssdk.services.kms.model.GrantOperation;
 import software.amazon.awssdk.services.kms.model.KeyMetadata;
 import software.amazon.awssdk.services.kms.model.KeySpec;
@@ -449,6 +450,87 @@ class NamedRequestConditionKeysIntegrationTest {
                     admin.scheduleKeyDeletion(r -> r.keyId(deleted).pendingWindowInDays(7));
                 }
             }
+        }
+    }
+
+    /**
+     * A ReEncrypt's parts each read their own side of it: {@code kms:ReEncryptOnSameKey} is whether its destination
+     * key, by ID or by alias, is the key its ciphertext was encrypted under, as the KMS developer guide says ("the same
+     * one used for the original encryption"); {@code kms:ReEncryptFrom} takes {@code kms:RequestAlias} from its
+     * SourceKeyId and {@code kms:EncryptionAlgorithm} from its SourceEncryptionAlgorithm, {@code SYMMETRIC_DEFAULT}
+     * where it gives none, and {@code kms:ReEncryptTo} both from its destination members.
+     */
+    @Test
+    void aKmsReEncryptsPartsEachReadTheirOwnSide() {
+        String alias = "alias/named-keys-" + suffix();
+        UserCredentials sameKeys = deniedWhen("kms:ReEncryptTo", "{\"Bool\":{\"kms:ReEncryptOnSameKey\":\"false\"}}");
+        UserCredentials sourceAliases = deniedWhen("kms:ReEncryptFrom",
+                "{\"StringEquals\":{\"kms:RequestAlias\":\"" + alias + "\"}}");
+        UserCredentials rsaDestinations = deniedWhen("kms:ReEncryptTo",
+                "{\"StringEquals\":{\"kms:EncryptionAlgorithm\":\"RSAES_OAEP_SHA_256\"}}");
+        // A negated operator matches a key the request lacks: the default keeps the re-encryption served.
+        UserCredentials symmetricSources = deniedWhen("kms:ReEncryptFrom",
+                "{\"StringNotEquals\":{\"kms:EncryptionAlgorithm\":\"SYMMETRIC_DEFAULT\"}}");
+        List<String> created = new ArrayList<>();
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient sameCaller = kms(sameKeys);
+             KmsClient aliasCaller = kms(sourceAliases);
+             KmsClient rsaCaller = kms(rsaDestinations);
+             KmsClient symmetricCaller = kms(symmetricSources)) {
+            boolean aliased = false;
+            try {
+                String source = admin.createKey(r -> r.description("re-encrypt source")).keyMetadata().keyId();
+                created.add(source);
+                String other = admin.createKey(r -> r.description("re-encrypt destination")).keyMetadata().keyId();
+                created.add(other);
+                String rsa = admin.createKey(r -> r.keySpec(KeySpec.RSA_2048).keyUsage(KeyUsageType.ENCRYPT_DECRYPT))
+                        .keyMetadata().keyId();
+                created.add(rsa);
+                admin.createAlias(r -> r.aliasName(alias).targetKeyId(source));
+                aliased = true;
+                SdkBytes blob = admin.encrypt(r -> r.keyId(source).plaintext(SdkBytes.fromUtf8String("x")))
+                        .ciphertextBlob();
+                sameCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(source));
+                sameCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(alias));
+                denied(() -> sameCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(other)));
+                denied(() -> aliasCaller.reEncrypt(r -> r.ciphertextBlob(blob).sourceKeyId(alias)
+                        .destinationKeyId(other)));
+                aliasCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(alias));
+                denied(() -> rsaCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(rsa)
+                        .destinationEncryptionAlgorithm(EncryptionAlgorithmSpec.RSAES_OAEP_SHA_256)));
+                rsaCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(other));
+                symmetricCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(rsa)
+                        .destinationEncryptionAlgorithm(EncryptionAlgorithmSpec.RSAES_OAEP_SHA_256));
+                denied(() -> symmetricCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(other)
+                        .sourceEncryptionAlgorithm(EncryptionAlgorithmSpec.RSAES_OAEP_SHA_1)));
+            } finally {
+                try {
+                    if (aliased) {
+                        admin.deleteAlias(r -> r.aliasName(alias));
+                    }
+                } finally {
+                    scheduleDeletion(admin, created);
+                }
+            }
+        }
+    }
+
+    /** Schedules the deletion of each of {@code keys}, every one tried even when one before it fails. */
+    private static void scheduleDeletion(KmsClient admin, List<String> keys) {
+        RuntimeException failed = null;
+        for (String key : keys) {
+            try {
+                admin.scheduleKeyDeletion(r -> r.keyId(key).pendingWindowInDays(7));
+            } catch (RuntimeException e) {
+                if (failed == null) {
+                    failed = e;
+                } else {
+                    failed.addSuppressed(e);
+                }
+            }
+        }
+        if (failed != null) {
+            throw failed;
         }
     }
 

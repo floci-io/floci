@@ -121,6 +121,17 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The keys {@code action}, a part of an operation checked as several, takes whether the operation's parts are
+     * checked on the same resource: {@code kms:ReEncryptOnSameKey} on {@code kms:ReEncryptFrom} and
+     * {@code kms:ReEncryptTo}. Empty for an action taking none.
+     */
+    static List<String> sameResourceKeys(String action) {
+        List<String> keys = new ArrayList<>();
+        TABLE.path("sameResourceKeys").path(action).forEach(key -> keys.add(JsonNodes.asText(key)));
+        return keys;
+    }
+
+    /**
      * The protocol a request for {@code action} is read in, the one botocore gives the SDK client whose model gives its
      * members ({@code rest-xml}); null without one.
      */

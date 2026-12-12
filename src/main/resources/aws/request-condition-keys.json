@@ -1026,11 +1026,13 @@
     "kms:ReEncryptFrom": [
       "kms:CallerAccount",
       "kms:EncryptionAlgorithm",
+      "kms:ReEncryptOnSameKey",
       "kms:RequestAlias"
     ],
     "kms:ReEncryptTo": [
       "kms:CallerAccount",
       "kms:EncryptionAlgorithm",
+      "kms:ReEncryptOnSameKey",
       "kms:RequestAlias"
     ],
     "kms:ReplicateKey": [
@@ -2509,6 +2511,9 @@
     ],
     "kms:PrimaryRegion": [
       "String"
+    ],
+    "kms:ReEncryptOnSameKey": [
+      "Bool"
     ],
     "kms:ReplicaRegion": [
       "String"
@@ -4840,6 +4845,22 @@
       ],
       "kms:PolicyName": [
         "PolicyName"
+      ]
+    },
+    "kms:ReEncryptFrom": {
+      "kms:EncryptionAlgorithm": [
+        "SourceEncryptionAlgorithm"
+      ],
+      "kms:RequestAlias": [
+        "SourceKeyId"
+      ]
+    },
+    "kms:ReEncryptTo": {
+      "kms:EncryptionAlgorithm": [
+        "DestinationEncryptionAlgorithm"
+      ],
+      "kms:RequestAlias": [
+        "DestinationKeyId"
       ]
     },
     "kms:ReplicateKey": {
@@ -7203,6 +7224,14 @@
       "BypassPolicyLockoutSafetyCheck": "BooleanType",
       "PolicyName": "PolicyNameType"
     },
+    "kms:ReEncryptFrom": {
+      "SourceEncryptionAlgorithm": "EncryptionAlgorithmSpec",
+      "SourceKeyId": "KeyIdType"
+    },
+    "kms:ReEncryptTo": {
+      "DestinationEncryptionAlgorithm": "EncryptionAlgorithmSpec",
+      "DestinationKeyId": "KeyIdType"
+    },
     "kms:ReplicateKey": {
       "ReplicaRegion": "RegionType"
     },
@@ -8824,6 +8853,14 @@
       "BypassPolicyLockoutSafetyCheck": "boolean",
       "PolicyName": "string"
     },
+    "kms:ReEncryptFrom": {
+      "SourceEncryptionAlgorithm": "string",
+      "SourceKeyId": "string"
+    },
+    "kms:ReEncryptTo": {
+      "DestinationEncryptionAlgorithm": "string",
+      "DestinationKeyId": "string"
+    },
     "kms:ReplicateKey": {
       "ReplicaRegion": "string"
     },
@@ -9783,6 +9820,8 @@
     "kms:GetPublicKey": "json",
     "kms:ImportKeyMaterial": "json",
     "kms:PutKeyPolicy": "json",
+    "kms:ReEncryptFrom": "json",
+    "kms:ReEncryptTo": "json",
     "kms:ReplicateKey": "json",
     "kms:ScheduleKeyDeletion": "json",
     "kms:Sign": "json",
@@ -9999,6 +10038,12 @@
     },
     "kms:PutKeyPolicy": {
       "kms:PolicyName": "default"
+    },
+    "kms:ReEncryptFrom": {
+      "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    },
+    "kms:ReEncryptTo": {
+      "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
     }
   },
   "memberNames": {
@@ -10009,5 +10054,13 @@
   },
   "namePrefixes": {
     "kms:RequestAlias": "alias/"
+  },
+  "sameResourceKeys": {
+    "kms:ReEncryptFrom": [
+      "kms:ReEncryptOnSameKey"
+    ],
+    "kms:ReEncryptTo": [
+      "kms:ReEncryptOnSameKey"
+    ]
   }
 }

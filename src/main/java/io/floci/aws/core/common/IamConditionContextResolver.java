@@ -580,6 +580,36 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * {@code contexts}, those of the part of an operation checked as {@code action}, each with every key the request
+     * condition key table gives the part whether the operation's parts are checked on the same resource, from the
+     * resources each of {@code parts} is checked on: {@code kms:ReEncryptOnSameKey}, {@code true} where a ReEncrypt's
+     * destination key is the key its ciphertext was encrypted under. As they are where the part takes no such key, or
+     * where the operation has fewer than two parts or one is checked on no one resource it names.
+     */
+    public static List<Map<String, List<String>>> withSameResourceKeys(List<Map<String, List<String>>> contexts,
+                                                                       String action, List<List<String>> parts) {
+        List<String> keys = RequestConditionKeys.sameResourceKeys(action);
+        if (keys.isEmpty() || parts.size() < 2) {
+            return contexts;
+        }
+        Set<String> resources = new LinkedHashSet<>();
+        for (List<String> part : parts) {
+            if (part.size() != 1 || "*".equals(part.getFirst())) {
+                return contexts;
+            }
+            resources.add(part.getFirst());
+        }
+        List<String> same = List.of(String.valueOf(resources.size() == 1));
+        List<Map<String, List<String>>> found = new ArrayList<>();
+        for (Map<String, List<String>> context : contexts) {
+            Map<String, List<String>> with = context == null ? new HashMap<>() : new HashMap<>(context);
+            keys.forEach(key -> with.put(key, same));
+            found.add(with);
+        }
+        return found;
+    }
+
+    /**
      * The tags a request passes as the keys it carries them as, {@code aws:RequestTag/<key>} and {@code aws:TagKeys},
      * written as the caller's own policies read a tagged create's: for a trust policy an operation reads itself with
      * tags that arrive outside the request's members, an assertion's or a token's. Empty for no tags.

@@ -605,7 +605,8 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // with each action the table checks on the same resources as its own (RequestResources#checkedWith).
         // The operation's own action, where it is one of those, is checked as it would be alone, with the request's
         // tags and carried values, and its resources are the ones the checks after it (the tagging action a create
-        // also needs, a companion, a forwarded action) are made on.
+        // also needs, a companion, a forwarded action) are made on. A part taking a key of whether the parts are
+        // checked on the same resource (kms:ReEncryptOnSameKey) has it from the resources of all of them.
         List<String> checkedOn = resources;
         if (RequestResources.checkedByParts(resolvedOperation.operation())) {
             List<RequestResources.Target> targets = arnBuilder.targets(credentialScope, resolvedOperation.operation(),
@@ -615,8 +616,13 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                         .map(checked -> new RequestResources.Target(checked, List.of("*"), null)).toList();
             }
             Set<String> ownResources = new LinkedHashSet<>();
+            List<List<String>> partResources = new ArrayList<>();
             for (RequestResources.Target target : targets) {
-                List<String> targetResources = resolveResourceArns(credentialScope, target.resources());
+                partResources.add(resolveResourceArns(credentialScope, target.resources()));
+            }
+            for (int index = 0; index < targets.size(); index++) {
+                RequestResources.Target target = targets.get(index);
+                List<String> targetResources = partResources.get(index);
                 List<Map<String, List<String>>> contexts;
                 if (target.action().equals(action) && target.element() == null) {
                     contexts = targetContexts;
@@ -629,6 +635,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     callerArns.ifPresent(arns -> arns.putPrincipalKeys(partContext));
                     contexts = List.of(partContext);
                 }
+                contexts = IamConditionContextResolver.withSameResourceKeys(contexts, target.action(), partResources);
                 if (abortIfDenied(ctx, caller, principal, target.action(), action, credentialScope, targetResources,
                         contexts, region, accountId, akid)) {
                     return;
