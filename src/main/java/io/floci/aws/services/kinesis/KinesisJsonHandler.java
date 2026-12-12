@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsEventStreamEncoder;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonBooleanCoercion;
@@ -140,7 +139,7 @@ public class KinesisJsonHandler {
             return null;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(streamArn);
-        if (!arn.partition().equals(AwsRegions.partitionFor(arn.region()))) {
+        if (!service.inRegionPartition(arn)) {
             return null;
         }
         String after = arn.resourceAfterType();

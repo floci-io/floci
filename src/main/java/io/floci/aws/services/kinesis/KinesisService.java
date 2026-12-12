@@ -185,6 +185,14 @@ public class KinesisService implements ResourceProvider {
         enterStatusWindow(stream, "UPDATING", updatingDelayMillis);
     }
 
+    /**
+     * Whether the ARN's partition is the one this deployment places its Region in, the partition stream ARNs are
+     * minted with: a Region no partition holds belongs to the deployment's own.
+     */
+    boolean inRegionPartition(AwsArnUtils.Arn arn) {
+        return arn.partition().equals(regionResolver.partitionForRegion(arn.region()));
+    }
+
     public KinesisStream createStream(String streamName, int shardCount, String region) {
         return createStream(streamName, shardCount, null, region);
     }
