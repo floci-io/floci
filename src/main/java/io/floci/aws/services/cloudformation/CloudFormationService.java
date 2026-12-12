@@ -522,7 +522,7 @@ public class CloudFormationService implements ResourceProvider {
     }
 
     /**
-     * Whether a stack in this status refuses an update, on the two grounds AWS refuses one.
+     * Whether the stack status prevents starting an update.
      *
      * <p>A status ending in {@code _IN_PROGRESS} says an operation owns the stack: a create, an
      * update, a rollback or the cleanup phase of a committed update. AWS refuses to start a second
@@ -541,11 +541,12 @@ public class CloudFormationService implements ResourceProvider {
      * <p>{@code UPDATE_ROLLBACK_FAILED} is refused because the rollback of the last update left
      * resources in an unknown state, and an update would build on them. ContinueUpdateRollback
      * finishes that rollback, and DeleteStack removes the stack; both stay allowed.
+     * A stack in {@code DELETE_FAILED} can retry deletion, including with retained resources.
      */
     static boolean refusesUpdate(String status) {
         return status != null
                 && (status.endsWith("_IN_PROGRESS") || "ROLLBACK_COMPLETE".equals(status)
-                        || "UPDATE_ROLLBACK_FAILED".equals(status));
+                        || "UPDATE_ROLLBACK_FAILED".equals(status) || "DELETE_FAILED".equals(status));
     }
 
     /**
@@ -836,7 +837,7 @@ public class CloudFormationService implements ResourceProvider {
                         && checked.equals(DeployedState.of(existing));
             }
 
-            // The stack can become eligible while preflight runs, for example if a deferred delete fails.
+            // A stack can finish creating while preflight reads the template.
             requireNoMissingParameters(missingParameters);
             if (existing == null && explicitChangeSet) {
                 // SAM reads the placeholder event as soon as CreateChangeSet returns.
@@ -2171,7 +2172,7 @@ public class CloudFormationService implements ResourceProvider {
             }
             ChangeSet cs = getChangeSetOrThrow(existing, changeSetName, region, accountId);
             String deletingStatus = reportedStackStatus(existing);
-            if (isBeingDeleted(deletingStatus)) {
+            if (isBeingDeleted(deletingStatus) || "DELETE_FAILED".equals(deletingStatus)) {
                 throw new AwsException("InvalidChangeSetStatus", "ChangeSet [" + cs.getChangeSetId()
                         + "] cannot be executed while its stack is in status [" + deletingStatus + "]", 400);
             }

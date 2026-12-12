@@ -1471,7 +1471,8 @@ statuses:
 
 Resources in any other status (`DELETE_COMPLETE`, `DELETE_SKIPPED`, an in-progress status) and
 resources without a physical id are skipped. A resource that cannot be deleted leaves the stack in
-`DELETE_FAILED`, named in the status reason.
+`DELETE_FAILED`, named in the status reason. In that state CloudFormation refuses stack updates,
+including updates submitted through a new or previously prepared change set.
 
 A `DELETE_FAILED` stack can be deleted again with `RetainResources` naming the resources to keep:
 they stay in place and are reported as `DELETE_SKIPPED`, and the rest are deleted. As on AWS, the
