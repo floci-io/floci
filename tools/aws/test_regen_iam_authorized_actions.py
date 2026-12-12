@@ -1894,7 +1894,8 @@ ENCRYPTION_CONTEXT = {
 # KMS's requests in botocore: Decrypt's and GenerateDataKey's carry an EncryptionContext.
 KMS_REQUESTS = {"kms": {"Decrypt": {"CiphertextBlob": None, "EncryptionContext": None},
                         "GenerateDataKey": {"KeyId": None, "EncryptionContext": None}}}
-OBJECT_CONTEXT = {"member": "EncryptionContext", "key": "aws:s3:arn", "arn": "object"}
+OBJECT_CONTEXT = {"member": "EncryptionContext", "key": "aws:s3:arn", "arn": "object", "bucketKeyArn": "bucket",
+                  "provided": True}
 
 
 def test_a_guide_row_naming_a_customer_managed_keys_action_is_forwarded_to_the_target_or_the_copys_source():
@@ -1924,6 +1925,30 @@ def test_a_forwarded_request_sends_the_context_only_where_its_request_has_the_me
     unnamed = {**ENCRYPTION_CONTEXT, "values": [{"bucketKey": False, "arn": "object", "sentence": "The object ARN."}]}
     with pytest.raises(ValueError, match="encryption context without an S3 Bucket Key"):
         r.forwarded(documents, FORWARDING_ROWS, "s3", unnamed, KMS_REQUESTS)
+
+
+def test_a_forwarded_context_holds_the_bucket_arn_under_a_bucket_key_and_the_pairs_the_request_provides():
+    # "If you use SSE-KMS and enable an S3 Bucket Key, the bucket ARN is used as the encryption context", and
+    # "Amazon S3 appends the default encryption context of aws:s3:arn to the one that you provide".
+    documents = [service("s3", {"CopyObject": ["s3:PutObject", "s3:GetObject"]}), KMS_KEY_ACTIONS]
+    rows = FORWARDING_ROWS
+    context = r.forwarded(documents, rows, "s3", ENCRYPTION_CONTEXT, KMS_REQUESTS)["s3"]["CopyObject"][1]["context"]
+    assert context == OBJECT_CONTEXT
+    assert r._forwarded_context_holds(context)
+    assert not r._forwarded_context_holds({**context, "bucketKeyArn": "key"})
+    assert not r._forwarded_context_holds({key: value for key, value in context.items() if key != "bucketKeyArn"})
+    # A key sentence naming no pairs the request provides, or another key's, adds none.
+    unprovided = {**ENCRYPTION_CONTEXT, "key": {"key": "aws:s3:arn", "sentence": "S3 sends aws:s3:arn."}}
+    other = {**ENCRYPTION_CONTEXT, "key": {"key": "aws:s3:arn", "sentence": "Amazon S3 appends the default encryption "
+                                                                           "context of aws:s3:key to the one that you "
+                                                                           "provide."}}
+    for source in (unprovided, other):
+        found = r.forwarded(documents, rows, "s3", source, KMS_REQUESTS)["s3"]["CopyObject"][1]["context"]
+        assert "provided" not in found and r._forwarded_context_holds(found)
+    # No one sentence on the Bucket Key's choice fails rather than sending the object's ARN under one.
+    keyless = {**ENCRYPTION_CONTEXT, "values": ENCRYPTION_CONTEXT["values"][:1]}
+    with pytest.raises(ValueError, match="encryption context with an S3 Bucket Key"):
+        r.forwarded(documents, rows, "s3", keyless, KMS_REQUESTS)
 
 
 @pytest.mark.parametrize("rows, kms", [

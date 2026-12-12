@@ -145,6 +145,8 @@ public class S3Controller {
 
     /** The header a CopyObject names whether it copies the source's annotations in, as botocore sends it. */
     private static final String ANNOTATION_DIRECTIVE = "x-amz-object-annotation-directive";
+    /** The header and POST form field a write chooses its S3 Bucket Key in. */
+    private static final String BUCKET_KEY_HEADER = "x-amz-server-side-encryption-bucket-key-enabled";
 
     private static final Logger LOG = Logger.getLogger(S3Controller.class);
     static final DateTimeFormatter ISO_FORMAT = DateTimeFormatter
@@ -1080,8 +1082,8 @@ public class S3Controller {
             String cannedAcl = httpHeaders.getHeaderString("x-amz-acl");
             authorizeObjectCreation(bucket, key, "s3:PutObject", httpHeaders, uriInfo, authorization);
             String written = key;
-            authorizeKmsKeys(httpHeaders, uriInfo, "s3:PutObject", () -> creationKmsKey(bucket, written, httpHeaders),
-                    null);
+            authorizeKmsKeys(httpHeaders, uriInfo, "s3:PutObject",
+                    () -> creationKmsKey(bucket, written, httpHeaders, null), null);
             authorizeConditionalWriteRead(bucket, key, ifMatch, authorization);
             long declaredSize = requireDeclaredSizeWithin(httpHeaders, contentEncoding, contentSha256,
                     S3Service.MAX_PUT_OBJECT_SIZE);
@@ -1100,6 +1102,8 @@ public class S3Controller {
                             .withCacheControl(cacheControl)
                             .withServerSideEncryption(serverSideEncryption)
                             .withSseKmsKeyId(sseKmsKeyId)
+                            .withBucketKeyEnabled(bucketKeyChoice(httpHeaders.getHeaderString(BUCKET_KEY_HEADER)))
+                            .withSseKmsEncryptionContext(providedEncryptionContext(httpHeaders))
                             .withSseCustomerAlgorithm(sseCustomerAlgorithm)
                             .withSseCustomerKey(sseCustomerKey)
                             .withSseCustomerKeyMd5(sseCustomerKeyMd5)
@@ -1799,7 +1803,7 @@ public class S3Controller {
                         authorization);
                 String initiated = key;
                 authorizeKmsKeys(httpHeaders, uriInfo, "s3:CreateMultipartUpload",
-                        () -> creationKmsKey(bucket, initiated, httpHeaders), null);
+                        () -> creationKmsKey(bucket, initiated, httpHeaders, null), null);
                 MultipartUpload upload = s3Service.initiateMultipartUpload(bucket, key, contentType,
                         extractUserMetadata(httpHeaders, uriInfo),
                         httpHeaders.getHeaderString("x-amz-checksum-type"),
@@ -1812,6 +1816,8 @@ public class S3Controller {
                                 .withServerSideEncryption(httpHeaders.getHeaderString("x-amz-server-side-encryption"))
                                 .withSseKmsKeyId(httpHeaders.getHeaderString(
                                         "x-amz-server-side-encryption-aws-kms-key-id"))
+                                .withBucketKeyEnabled(bucketKeyChoice(httpHeaders.getHeaderString(BUCKET_KEY_HEADER)))
+                                .withSseKmsEncryptionContext(providedEncryptionContext(httpHeaders))
                                 .withSseCustomerAlgorithm(httpHeaders.getHeaderString(
                                         "x-amz-server-side-encryption-customer-algorithm"))
                                 .withSseCustomerKey(httpHeaders.getHeaderString(
@@ -3542,7 +3548,8 @@ public class S3Controller {
         authorizeCopiedTags(httpHeaders, uriInfo, sourceObject, destBucket, destKey, authorization);
         authorizeCopiedAnnotations(httpHeaders, uriInfo, sourceObject, destBucket, destKey, annotationDirective,
                 authorization);
-        authorizeKmsKeys(httpHeaders, uriInfo, "s3:CopyObject", () -> creationKmsKey(destBucket, destKey, httpHeaders),
+        authorizeKmsKeys(httpHeaders, uriInfo, "s3:CopyObject",
+                () -> creationKmsKey(destBucket, destKey, httpHeaders, sourceObject),
                 () -> s3Service.objectKmsKey(sourceBucket, sourceObject.objectKey(), sourceObject.versionId()));
         String copyContentEncoding = toPersistedContentEncoding(httpHeaders.getHeaderString("Content-Encoding"));
         String copyContentDisposition = httpHeaders.getHeaderString("Content-Disposition");
@@ -3569,6 +3576,8 @@ public class S3Controller {
                         .withCacheControl(copyCacheControl)
                         .withServerSideEncryption(copyServerSideEncryption)
                         .withSseKmsKeyId(copySseKmsKeyId)
+                        .withBucketKeyEnabled(bucketKeyChoice(httpHeaders.getHeaderString(BUCKET_KEY_HEADER)))
+                        .withSseKmsEncryptionContext(providedEncryptionContext(httpHeaders))
                         .withSseCustomerAlgorithm(httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-algorithm"))
                         .withSseCustomerKey(httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key"))
                         .withSseCustomerKeyMd5(httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key-MD5"))
@@ -4479,6 +4488,9 @@ public class S3Controller {
             metadata.isEmpty() ? null : metadata, new PutObjectOptions()
                 .withServerSideEncryption(encryption)
                 .withSseKmsKeyId(kmsKeyId)
+                .withBucketKeyEnabled(bucketKeyChoice(lcFields.get(BUCKET_KEY_HEADER)))
+                .withSseKmsEncryptionContext(S3Service.providedEncryptionContext(
+                        lcFields.get(S3Service.ENCRYPTION_CONTEXT_HEADER)))
                 .withSseCustomerAlgorithm(lcFields.get("x-amz-server-side-encryption-customer-algorithm"))
                 .withSseCustomerKey(lcFields.get("x-amz-server-side-encryption-customer-key"))
                 .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5")));
@@ -5328,28 +5340,56 @@ public class S3Controller {
     /**
      * The body of the request S3 sends KMS for {@code key}: the encryption context the generated table gives
      * ({@link IamAuthorizedActions.ForwardedContext}), one pair holding the ARN of the object {@code key} encrypts or
-     * of its bucket; null where the table gives none.
+     * of its bucket, as the object uses an S3 Bucket Key or not, after the pairs its write provided where the table
+     * says S3 sends them; null where the table gives none. A provided pair whose key is S3's own in another case is
+     * left out: a condition key is read without regard to case, and S3's pair is the one it appends.
      */
     private ObjectNode forwardedRequest(IamAuthorizedActions.ForwardedContext context, S3Service.NamedKmsKey key) {
         if (context == null) {
             return null;
         }
         String partition = s3Service.bucketPartition(key.bucket());
-        String arn = "object".equals(context.arn()) ? S3ResourceArns.object(partition, key.bucket(), key.key())
+        String arn = "object".equals(context.arn(key.bucketKey()))
+                ? S3ResourceArns.object(partition, key.bucket(), key.key())
                 : S3ResourceArns.bucket(partition, key.bucket());
         ObjectNode request = OBJECT_MAPPER.createObjectNode();
-        request.putObject(context.member()).put(context.key(), arn);
+        ObjectNode pairs = request.putObject(context.member());
+        if (context.provided() && key.context() != null) {
+            for (Map.Entry<String, String> pair : key.context().entrySet()) {
+                if (!pair.getKey().equalsIgnoreCase(context.key())) {
+                    pairs.put(pair.getKey(), pair.getValue());
+                }
+            }
+        }
+        pairs.put(context.key(), arn);
         return request;
     }
 
     /**
      * The KMS key an object a PutObject, CopyObject or CreateMultipartUpload writes to {@code bucket} is encrypted
-     * with, by the encryption its headers name, else the bucket's default ({@link S3Service#creationKmsKey}).
+     * with, by the encryption its headers name, else the bucket's default ({@link S3Service#creationKmsKey}), with
+     * the S3 Bucket Key and the encryption context pairs its headers give it, a copy keeping the Bucket Key of its
+     * {@code source} ({@link S3Service#copiedBucketKey(Boolean, String, String, String)}; null for no copy).
      */
-    private S3Service.NamedKmsKey creationKmsKey(String bucket, String key, HttpHeaders httpHeaders) {
+    private S3Service.NamedKmsKey creationKmsKey(String bucket, String key, HttpHeaders httpHeaders,
+                                                 CopySourceRef source) {
+        Boolean requested = bucketKeyChoice(httpHeaders.getHeaderString(BUCKET_KEY_HEADER));
         return s3Service.creationKmsKey(bucket, key, httpHeaders.getHeaderString("x-amz-server-side-encryption"),
                 httpHeaders.getHeaderString("x-amz-server-side-encryption-aws-kms-key-id"),
-                httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-algorithm") != null);
+                httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-algorithm") != null,
+                source == null ? requested
+                        : s3Service.copiedBucketKey(requested, source.bucket(), source.objectKey(), source.versionId()),
+                providedEncryptionContext(httpHeaders));
+    }
+
+    /** A write's {@link #BUCKET_KEY_HEADER} choice: {@code true} or {@code false}, null where it sends none. */
+    private static Boolean bucketKeyChoice(String header) {
+        return header == null ? null : Boolean.valueOf(header.trim());
+    }
+
+    /** The encryption context pairs a write provides ({@link S3Service#providedEncryptionContext}). */
+    private static Map<String, String> providedEncryptionContext(HttpHeaders httpHeaders) {
+        return S3Service.providedEncryptionContext(httpHeaders.getHeaderString(S3Service.ENCRYPTION_CONTEXT_HEADER));
     }
 
     /** The caller S3's own checks see (see {@link S3RequestAuthorizationParser#parseIfRequired}). */
