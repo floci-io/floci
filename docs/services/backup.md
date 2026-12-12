@@ -230,6 +230,19 @@ Actual backup is simulated — no data is read from or written to the referenced
   operation. The lock fields (`Locked`, `LockDate`, `MinRetentionDays`,
   `MaxRetentionDays`) are on the vault, also matching AWS. A standard vault reports
   `VaultType` `BACKUP_VAULT` in `DescribeBackupVault` and `ListBackupVaults`.
+- **`ListBackupJobs` narrows on its four time bounds.** `createdAfter`, `createdBefore`,
+  `completeAfter` and `completeBefore` (the wire names; the SDK members are `byCreatedAfter` and so
+  on) are applied before the page is cut, and a `NextToken` is bound to the window it was issued for.
+  Each bound includes its own endpoint, so a bound set to a job's own creation or completion instant
+  still returns that job. AWS names the four filters without saying whether the edge belongs to the
+  window; the inclusive reading is the one EMR Containers takes for the same pair of bounds. A job that
+  has not finished has no `CompletionDate`, so a request bounded by completion leaves it out rather
+  than reading the absence as an instant. AWS describes the completion bounds as a date in Unix format
+  and UTC, and the creation bounds as a date without a stated format; Floci accepts epoch seconds and
+  ISO 8601, which is what the SDK sends, and returns `InvalidParameterValueException` (400) for
+  anything else. `byParentJobId` and `byMessageCategory` are not applied, because Floci records no
+  parent job and no message category for a job, and `byAccountId` narrows nothing, because a listing
+  already reaches only the caller's jobs.
 
 ## Configuration
 
