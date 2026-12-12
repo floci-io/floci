@@ -63,7 +63,9 @@ final class TransitGatewayPeeringLinks {
     /**
      * Joins the router {@code containerId} to the link of each peering attachment of {@code peerings} (each with
      * whether the router's gateway is its requester), made when missing, at its end's address, and takes it off the
-     * links of attachments not among them. A link it can't join is left out and logged: the router routes the rest.
+     * links of attachments not among them: networks named like a link that are this deployment's links by their
+     * labels, as {@code VpcNetworkManager.leaveVpcNetwork} checks a VPC network's before a router leaves it. A link it
+     * can't join is left out and logged: the router routes the rest.
      *
      * @return the ends of each link the router is on now, by attachment
      */
@@ -78,7 +80,8 @@ final class TransitGatewayPeeringLinks {
         }
         String prefix = networkName("");
         for (String network : List.copyOf(joined.keySet())) {
-            if (network.startsWith(prefix) && !peerings.containsKey(network.substring(prefix.length()))) {
+            if (network.startsWith(prefix) && !peerings.containsKey(network.substring(prefix.length()))
+                    && isOurLink(network)) {
                 disconnect(network, containerId);
             }
         }
@@ -268,6 +271,22 @@ final class TransitGatewayPeeringLinks {
         } catch (RuntimeException e) {
             LOG.warnv("Could not take router {0} off transit gateway peering link {1}: {2}", containerId, network,
                     e.getMessage());
+        }
+    }
+
+    /**
+     * Whether the network {@code name} is a link of this deployment's, by its labels; not when it is gone, or can't be
+     * looked up (logged), so a network that may be someone else's is left as it is.
+     */
+    private boolean isOurLink(String name) {
+        try {
+            return ours(dockerClient.inspectNetworkCmd().withNetworkId(name).exec());
+        } catch (NotFoundException expected) {
+            // Gone: nothing to leave.
+            return false;
+        } catch (RuntimeException e) {
+            LOG.warnv("Left network {0} in place: it could not be looked up: {1}", name, e.getMessage());
+            return false;
         }
     }
 

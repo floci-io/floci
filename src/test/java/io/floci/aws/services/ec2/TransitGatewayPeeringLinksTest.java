@@ -5,6 +5,7 @@ import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.CreateNetworkCmd;
 import com.github.dockerjava.api.command.DisconnectFromNetworkCmd;
 import com.github.dockerjava.api.command.InspectContainerResponse;
+import com.github.dockerjava.api.command.InspectNetworkCmd;
 import com.github.dockerjava.api.command.RemoveNetworkCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
@@ -74,8 +75,17 @@ class TransitGatewayPeeringLinksTest {
     void aRouterJoinsItsPeeringsLinkAtItsEndAndLeavesTheOthers() {
         String name = links.networkName(ATTACHMENT);
         String stale = links.networkName("tgw-attach-0fedcba9876543210");
-        when(docker.inspectNetworkCmd().withNetworkId(anyString()).exec())
-                .thenThrow(new NotFoundException("no such network"));
+        Map<String, String> own = ownLabels();
+        Network staleLink = mock(Network.class);
+        when(staleLink.getLabels()).thenReturn(own);
+        InspectNetworkCmd inspect = mock(InspectNetworkCmd.class);
+        InspectNetworkCmd missing = mock(InspectNetworkCmd.class);
+        InspectNetworkCmd ofStale = mock(InspectNetworkCmd.class);
+        when(docker.inspectNetworkCmd()).thenReturn(inspect);
+        when(inspect.withNetworkId(anyString())).thenReturn(missing);
+        when(inspect.withNetworkId(stale)).thenReturn(ofStale);
+        when(missing.exec()).thenThrow(new NotFoundException("no such network"));
+        when(ofStale.exec()).thenReturn(staleLink);
         Cidr4 first = TransitGatewayPeeringLinks.freeBlock(ATTACHMENT, List.of()).orElseThrow();
         Network taken = mock(Network.class);
         when(taken.getIpam()).thenReturn(new Network.Ipam().withConfig(
@@ -119,9 +129,7 @@ class TransitGatewayPeeringLinksTest {
     @Test
     void aLinkIsRemovedOnceTheRoutersLeftOnItAreTakenOff() {
         String name = links.networkName(ATTACHMENT);
-        Map<String, String> labels = Map.of(ContainerStorageHelper.COMPONENT_LABEL,
-                TransitGatewayPeeringLinks.COMPONENT, ContainerStorageHelper.OWNER_LABEL,
-                ContainerStorageHelper.ownerIdentity(config));
+        Map<String, String> labels = ownLabels();
         Network link = mock(Network.class);
         when(link.getName()).thenReturn(name);
         when(link.getLabels()).thenReturn(labels);
@@ -141,6 +149,25 @@ class TransitGatewayPeeringLinksTest {
         order.verify(remove).exec();
     }
 
+    /**
+     * A network the router is on whose name looks like a link's, of a peering it doesn't have, but that isn't this
+     * deployment's link by its labels, is left as it is, as a VPC network that isn't this deployment's is.
+     */
+    @Test
+    void aRouterStaysOnANetworkNamedLikeALinkThatIsntOne() {
+        String lookalike = links.networkName("tgw-attach-0fedcba9876543210");
+        Network foreign = mock(Network.class);
+        when(foreign.getLabels()).thenReturn(Map.of());
+        when(docker.inspectNetworkCmd().withNetworkId(lookalike).exec()).thenReturn(foreign);
+        InspectContainerResponse router = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(router.getNetworkSettings().getNetworks()).thenReturn(Map.of(lookalike, new ContainerNetwork()));
+        when(docker.inspectContainerCmd("router").exec()).thenReturn(router);
+
+        assertEquals(Map.of(), links.join("router", Map.of()));
+
+        verify(docker, never()).disconnectFromNetworkCmd();
+    }
+
     /** A network by the link's name that isn't this deployment's link is left as it is. */
     @Test
     void anotherNetworkByTheLinksNameIsLeftAlone() {
@@ -153,5 +180,10 @@ class TransitGatewayPeeringLinksTest {
 
         verify(docker, never()).disconnectFromNetworkCmd();
         verify(docker, never()).removeNetworkCmd(anyString());
+    }
+
+    private Map<String, String> ownLabels() {
+        return Map.of(ContainerStorageHelper.COMPONENT_LABEL, TransitGatewayPeeringLinks.COMPONENT,
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
     }
 }

@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -145,6 +146,8 @@ class Ec2TransitGatewayPeeringRoutingTest {
         service.createTransitGatewayRoute(WEST, westTable, "10.10.0.0/16", peering, false);
 
         service.awaitRouterUpdates();
+        // So the order checked below is the delete's own, not the set-up's updates.
+        clearInvocations(routers);
         service.deleteTransitGatewayPeeringAttachment(WEST, peering);
         service.awaitRouterUpdates();
 
@@ -176,13 +179,18 @@ class Ec2TransitGatewayPeeringRoutingTest {
         service.createTransitGatewayRoute(EAST, otherTable, "10.10.0.0/16", local, false);
 
         assertEquals("deleted", service.deleteTransitGatewayPeeringAttachment(EAST, local).getState());
+        service.awaitRouterUpdates();
+        clearInvocations(routers);
         assertEquals("deleted", service.deleteTransitGatewayPeeringAttachment(EAST, local).getState());
         service.awaitRouterUpdates();
 
         assertEquals(List.of(List.of("10.12.0.0/16", "blackhole", "")), routes(EAST, eastTable));
         assertEquals(List.of(List.of("10.10.0.0/16", "blackhole", "")), routes(EAST, otherTable));
-        // Once, by the delete that deleted it.
-        verify(routers).removeLink(local);
+        // The repeat delete updates the routers and removes the link again, after them, so a link whose removal
+        // failed the first time goes now (removing one that's gone already does nothing).
+        InOrder order = inOrder(routers);
+        order.verify(routers, atLeastOnce()).ensure(eq(east), any());
+        order.verify(routers).removeLink(local);
     }
 
     /**

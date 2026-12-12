@@ -4133,16 +4133,16 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * change that still found it available, is shown active until the pass after the delete turns it into a blackhole
      * too; every call, a repeat delete included, makes that pass before it answers. A delete that fails after the
      * first pass leaves the routes blackholes and the peering available, and one that fails in the second pass leaves
-     * it deleted; either way a repeat delete finishes it. The Region
-     * locks aren't held across the delete, as one of them may share a stripe with a lock another Region's call takes
-     * inside its own.
+     * it deleted; either way a repeat delete finishes it. Every call, a repeat delete too, then brings both gateways'
+     * routers up to date and removes the link between them, so a link whose removal failed goes on the next try. The
+     * Region locks aren't held across the delete, as one of them may share a stripe with a lock another Region's call
+     * takes inside its own.
      */
     public TransitGatewayPeeringAttachment deleteTransitGatewayPeeringAttachment(String region, String attachmentId) {
         requirePeeringAttachmentIdForm(attachmentId);
         TransitGatewayPeeringAttachment found = getRequiredPeeringAttachment(region, attachmentId, true).attachment();
-        boolean blackholed = blackholeRoutesOnBothSides(found);
+        blackholeRoutesOnBothSides(found);
         TransitGatewayPeeringAttachment deleteView;
-        boolean carried;
         TransitGatewayPeeringAttachment attachment;
         synchronized (peeringAttachmentLock(attachmentId)) {
             OwnedPeeringAttachment owned = getRequiredPeeringAttachment(region, attachmentId, true);
@@ -4150,9 +4150,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             if ("deleted".equals(attachment.getState())) {
                 // A repeat delete leaves the attachment as it is, as on AWS; answer with the caller's own tags.
                 deleteView = withStoredTags(attachment, region);
-                carried = false;
             } else {
-                carried = "available".equals(attachment.getState());
                 // Kept, like a rejected one, so the provider's delete waiter can still see "deleted".
                 attachment.setState("deleted");
                 attachment.getRequesterTgwInfo().setAssociationRouteTableId(null);
@@ -4167,46 +4165,37 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 removeTags(accepter.getOwnerId(), accepter.getRegion(), attachmentId);
             }
         }
-        blackholed |= blackholeRoutesOnBothSides(found);
-        if (carried || blackholed) {
-            updatePeeredTransitGatewayRouters(attachment);
-        }
+        blackholeRoutesOnBothSides(found);
+        updatePeeredTransitGatewayRouters(attachment);
         return deleteView;
     }
 
-    /**
-     * {@link #blackholeRoutesTo} in each side's Region of {@code attachment}, under that Region's lock alone; whether
-     * there was any route to it.
-     */
-    private boolean blackholeRoutesOnBothSides(TransitGatewayPeeringAttachment attachment) {
-        boolean blackholed = false;
+    /** {@link #blackholeRoutesTo} in each side's Region of {@code attachment}, under that Region's lock alone. */
+    private void blackholeRoutesOnBothSides(TransitGatewayPeeringAttachment attachment) {
         for (String sideRegion : Stream.of(attachment.getRequesterTgwInfo().getRegion(),
                 attachment.getAccepterTgwInfo().getRegion()).distinct().toList()) {
             synchronized (attachmentTopologyLock(sideRegion)) {
-                blackholed |= blackholeRoutesTo(sideRegion, attachment.getTransitGatewayAttachmentId());
+                blackholeRoutesTo(sideRegion, attachment.getTransitGatewayAttachmentId());
             }
         }
-        return blackholed;
     }
 
     /**
      * Turns every static route to the attachment {@code attachmentId} in {@code region}, in any account's route
-     * table, into a blackhole, as AWS shows a route to a deleted attachment; whether there was any.
+     * table, into a blackhole, as AWS shows a route to a deleted attachment.
      */
-    private boolean blackholeRoutesTo(String region, String attachmentId) {
-        List<AccountAwareStorageBackend.AccountEntry<TransitGatewayRoute>> routes =
-                inRegionInEveryAccount(transitGatewayRoutes, region, TransitGatewayRoute::getRegion).stream()
-                        .filter(entry -> attachmentId.equals(entry.value().getTransitGatewayAttachmentId()))
-                        .toList();
-        routes.forEach(entry -> {
-            TransitGatewayRoute route = entry.value();
-            route.setState("blackhole");
-            route.setTransitGatewayAttachmentId(null);
-            route.setResourceId(null);
-            route.setResourceType(null);
-            putInRecordAccount(transitGatewayRoutes, entry.accountId(), entry.key(), route);
-        });
-        return !routes.isEmpty();
+    private void blackholeRoutesTo(String region, String attachmentId) {
+        inRegionInEveryAccount(transitGatewayRoutes, region, TransitGatewayRoute::getRegion).stream()
+                .filter(entry -> attachmentId.equals(entry.value().getTransitGatewayAttachmentId()))
+                .toList()
+                .forEach(entry -> {
+                    TransitGatewayRoute route = entry.value();
+                    route.setState("blackhole");
+                    route.setTransitGatewayAttachmentId(null);
+                    route.setResourceId(null);
+                    route.setResourceType(null);
+                    putInRecordAccount(transitGatewayRoutes, entry.accountId(), entry.key(), route);
+                });
     }
 
     /** A peering attachment together with the account partition its storage entry lives under. */
