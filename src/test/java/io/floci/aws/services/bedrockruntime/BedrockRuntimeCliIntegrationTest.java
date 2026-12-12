@@ -156,13 +156,7 @@ class BedrockRuntimeCliIntegrationTest {
 
     @Test
     void invokeModel_resolvesAnApplicationInferenceProfileThroughTheControlPlane() {
-        String systemProfileArn = given()
-            .header("Authorization", AUTH_HEADER)
-        .when()
-            .get("/inference-profiles/" + CLAUDE_SYSTEM_PROFILE)
-        .then()
-            .statusCode(200)
-            .extract().path("inferenceProfileArn");
+        String systemProfileArn = systemProfileArn();
         String profileArn = given()
             .contentType("application/json")
             .header("Authorization", AUTH_HEADER)
@@ -190,13 +184,7 @@ class BedrockRuntimeCliIntegrationTest {
 
     @Test
     void invokeModel_returnsNotFoundForAnUnknownApplicationInferenceProfile() {
-        String systemProfileArn = given()
-            .header("Authorization", AUTH_HEADER)
-        .when()
-            .get("/inference-profiles/" + CLAUDE_SYSTEM_PROFILE)
-        .then()
-            .statusCode(200)
-            .extract().path("inferenceProfileArn");
+        String systemProfileArn = systemProfileArn();
         String unknown = systemProfileArn.replace(":inference-profile/" + CLAUDE_SYSTEM_PROFILE,
                 ":application-inference-profile/doesnotexist");
 
@@ -277,6 +265,16 @@ class BedrockRuntimeCliIntegrationTest {
         }
 
         assertProcessGone(ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE);
+    }
+
+    private static String systemProfileArn() {
+        return given()
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .get("/inference-profiles/" + CLAUDE_SYSTEM_PROFILE)
+        .then()
+            .statusCode(200)
+            .extract().path("inferenceProfileArn");
     }
 
     private static void readUntil(InputStream in, String marker) throws IOException {
