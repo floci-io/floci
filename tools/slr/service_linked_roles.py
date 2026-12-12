@@ -1,35 +1,41 @@
 #!/usr/bin/env python3
 """Generate and check the service-linked role table in src/main/resources/iam.
 
-CreateServiceLinkedRole has to know two things per service principal that cannot be
-derived from the principal: the role name AWS mints, and whether the service takes a
-CustomSuffix. Capitalising the principal gets the name wrong for most of the services
-covered here, and the API Reference says only that "some services do not support the
-CustomSuffix parameter" without listing them. The counts live in the generated table's
-own header, where this script keeps them right; quoting them here only creates a second
-number to go stale.
+CreateServiceLinkedRole has to know three things per service principal that cannot be
+derived from the principal: the role name AWS mints, whether the service takes a
+CustomSuffix, and the AWS managed policies the new role starts with. Capitalising the
+principal gets the name wrong for most of the services covered here, the API Reference
+says only that "some services do not support the CustomSuffix parameter" without listing
+them, and neither botocore nor the Service Reference says which policy a service's role
+carries. The counts live in the generated table's own header, where this script keeps
+them right; quoting them here only creates a second number to go stale.
 
-Two sources, in order of authority:
+Three sources, in order of authority:
 
-  recording         An AWS-validated LocalStack snapshot. These are recorded create
-                    responses, so the role name is what AWS actually returned, and the
-                    test parameterisation says whether the suffix was accepted. Highest
-                    authority, and the only source for the suffix column.
+  recording         tools/slr/recordings.json: the service-role tests of LocalStack's
+                    AWS-validated IAM snapshot, copied unchanged by --fetch. These are
+                    recorded create responses, so the role name is what AWS actually
+                    returned, the test parameterisation says whether the suffix was
+                    accepted, and the ListAttachedRolePolicies recorded after the create
+                    names the policies AWS attached. Highest authority, and the only
+                    source for the suffix and policies columns.
   policy-documents  src/main/resources/iam/managed-policy-documents.json, which is
                     vendored AWS data. Role ARNs there carry the principal and the role
                     name together. Names only: a policy document says nothing about
-                    suffix support.
+                    suffix support or about the policies a role starts with.
   docs              AWS's own per-service service-linked role page, which names the
                     role and the principal in prose and usually shows the full ARN.
                     Weaker than a recording only because nothing re-checks it offline,
                     so every such row carries the URL it came from.
 
---check runs offline and is the CI gate: the policy-documents rows must still match the
-vendored JSON, and the table must be internally well formed. Recording-sourced rows
-cannot be re-derived without the snapshot, which is why every row carries its source.
+--check runs offline and is the CI gate: it rebuilds the table from the vendored
+recordings and policy documents and fails on any row that differs, and holds the table to
+its own rules (a suffix state or policies only on a recording row, sorted, no duplicate).
 
---refresh takes a snapshot path and re-derives the recording rows, so pulling in new
-AWS evidence is a deliberate act rather than a side effect of running the tool.
+--refresh rebuilds the table from the vendored files. --fetch copies the snapshot's
+service-role tests into tools/slr/recordings.json first, and --verify fails when that copy
+no longer matches the snapshot, so pulling in new AWS evidence is a deliberate act rather
+than a side effect of running the tool.
 """
 
 from __future__ import annotations
@@ -39,11 +45,39 @@ import hashlib
 import json
 import re
 import sys
+import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TABLE = REPO_ROOT / "src/main/resources/iam/service-linked-roles.tsv"
 POLICY_DOCUMENTS = REPO_ROOT / "src/main/resources/iam/managed-policy-documents.json"
+RECORDINGS = REPO_ROOT / "tools/slr/recordings.json"
+
+# The AWS-validated snapshot the recordings are copied from, and the file that says which of
+# its tests were validated against AWS and when.
+UPSTREAM = "https://raw.githubusercontent.com/localstack/localstack/main/tests/aws/services/iam/"
+SNAPSHOT_URL = UPSTREAM + "test_iam.snapshot.json"
+VALIDATION_URL = UPSTREAM + "test_iam.validation.json"
+
+# The snapshot's service-role tests, one per parameterised principal: the plain create, the
+# create with a CustomSuffix, and the create a service refuses a suffix on.
+RECORDED_TEST_RE = re.compile(
+    r"::test_service_role_lifecycle(?:_custom_suffix(?:_not_allowed)?)?\[[a-z0-9.\-]+\.amazonaws\.com\]$"
+)
+
+# The vendored file's own entry: where the recordings came from, the digest of the snapshot
+# they were copied out of, and each test's AWS validation date. Not a test, so never read as one.
+SOURCE_KEY = "_source"
+
+# A recorded attached policy's ARN, whose partition the snapshot replaces with a placeholder.
+# What follows `policy` is the path and the name, which is what names the policy in every
+# partition's catalog.
+MANAGED_POLICY_ARN_RE = re.compile(r"^arn:[^:]+:iam::aws:policy(?P<path_and_name>/\S+)$")
+
+# The policies column of a row with none: every row that is not a recording, and a recording
+# whose create AWS answered with no attached policy. Policies are joined by a space, which
+# neither an IAM path nor a policy name can hold.
+NO_POLICIES = "-"
 
 ROLE_PREFIX = "AWSServiceRoleFor"
 
@@ -157,6 +191,75 @@ def rows_from_snapshot(path: Path) -> dict[str, tuple[str | None, str]]:
     }
 
 
+def policies_from_snapshot(path: Path) -> tuple[dict[str, tuple[str, ...]], list[str]]:
+    """Principal to the policies AWS attached to its new role, and anything that needs a human.
+
+    Each policy is its path and name, read off the PolicyArn the recorded
+    ListAttachedRolePolicies returned. A principal recorded with no attached policy maps to an
+    empty tuple. Two recordings of one principal that disagree are a problem, not a choice.
+    """
+    snapshot = json.loads(path.read_text())
+    policies: dict[str, tuple[str, ...]] = {}
+    problems: list[str] = []
+    for key, value in snapshot.items():
+        principal = re.search(r"\[([a-z0-9.\-]+\.amazonaws\.com)\]", key)
+        if key == SOURCE_KEY or not principal:
+            continue
+        service = principal.group(1)
+        for body in (value.get("recorded-content") or {}).values():
+            if not isinstance(body, dict) or not isinstance(body.get("AttachedPolicies"), list):
+                continue
+            attached: list[str] = []
+            for policy in body["AttachedPolicies"]:
+                match = MANAGED_POLICY_ARN_RE.match(policy.get("PolicyArn") or "")
+                if match is None:
+                    problems.append(
+                        f"{service}: the recording attaches {policy.get('PolicyArn')}, which is not an "
+                        f"AWS managed policy ARN."
+                    )
+                    continue
+                attached.append(match.group("path_and_name"))
+            recorded = tuple(sorted(attached))
+            previous = policies.setdefault(service, recorded)
+            if previous != recorded:
+                problems.append(
+                    f"{service}: one recording attaches {', '.join(previous) or 'nothing'} and another "
+                    f"{', '.join(recorded) or 'nothing'}."
+                )
+    return policies, problems
+
+
+def select_recordings(snapshot: dict, validation: dict, digest: str) -> tuple[dict, list[str]]:
+    """The vendored recordings: each AWS-validated service-role test of the snapshot, unchanged.
+
+    A test the validation file gives no date for was not recorded against AWS, so it is left
+    out and said so. `digest` is the sha256 of the snapshot file, which the table's header
+    repeats so a later fetch can say whether the evidence moved.
+    """
+    notes: list[str] = []
+    selected: dict[str, dict] = {}
+    validated: dict[str, str] = {}
+    for key in sorted(snapshot):
+        if not RECORDED_TEST_RE.search(key):
+            continue
+        date = (validation.get(key) or {}).get("last_validated_date")
+        if not date:
+            notes.append(f"{key} is left out: the snapshot says nothing of validating it against AWS.")
+            continue
+        selected[key] = snapshot[key]
+        validated[key] = date
+    source = {"snapshot": SNAPSHOT_URL, "validation": VALIDATION_URL, "sha256": digest,
+              "validated": validated}
+    return {SOURCE_KEY: source, **selected}, notes
+
+
+def recordings_digest(path: Path) -> str:
+    """The snapshot digest a vendored recordings file names, or "none" for no file."""
+    if not path.exists():
+        return "none"
+    return json.loads(path.read_text())[SOURCE_KEY]["sha256"]
+
+
 def derived_name(principal: str) -> str:
     """What CreateServiceLinkedRole falls back to when the table does not cover a service."""
     core = principal
@@ -169,18 +272,22 @@ def derived_name(principal: str) -> str:
 
 
 class Row:
-    """One service: its principal, the role name AWS mints, suffix support, and provenance."""
+    """One service: its principal, the role name AWS mints, suffix support, provenance, and
+    the managed policies (path and name) the new role starts with."""
 
-    __slots__ = ("principal", "role", "suffix", "source")
+    __slots__ = ("principal", "role", "suffix", "source", "policies")
 
-    def __init__(self, principal: str, role: str, suffix: str, source: str) -> None:
+    def __init__(self, principal: str, role: str, suffix: str, source: str,
+                 policies: tuple[str, ...] = ()) -> None:
         self.principal = principal
         self.role = role
         self.suffix = suffix
         self.source = source
+        self.policies = policies
 
     def as_tsv(self) -> str:
-        return "\t".join((self.principal, self.role, self.suffix, self.source))
+        return "\t".join((self.principal, self.role, self.suffix, self.source,
+                          " ".join(self.policies) or NO_POLICIES))
 
 
 def build(policy_documents: Path, snapshot: Path | None,
@@ -200,6 +307,8 @@ def build(policy_documents: Path, snapshot: Path | None,
     notes: list[str] = []
     vendored = names_from_policy_documents(policy_documents)
     recorded = rows_from_snapshot(snapshot) if snapshot else {}
+    recorded_policies, policy_problems = policies_from_snapshot(snapshot) if snapshot else ({}, [])
+    problems.extend(policy_problems)
 
     rows: list[Row] = []
     for principal in sorted(set(vendored) | set(recorded) | set(documented)):
@@ -217,7 +326,8 @@ def build(policy_documents: Path, snapshot: Path | None,
                 )
 
         if recorded_name:
-            rows.append(Row(principal, recorded_name, suffix, "recording"))
+            rows.append(Row(principal, recorded_name, suffix, "recording",
+                            recorded_policies.get(principal, ())))
         elif vendored_name:
             rows.append(Row(principal, vendored_name, suffix, "policy-documents"))
         else:
@@ -267,23 +377,27 @@ def build(policy_documents: Path, snapshot: Path | None,
 
 
 HEADER = """\
-# Service-linked roles: the role name AWS mints for a principal, and whether the service
-# takes a CustomSuffix.
+# Service-linked roles: the role name AWS mints for a principal, whether the service
+# takes a CustomSuffix, and the AWS managed policies the new role starts with.
 #
-# Columns: principal, role name, suffix support, source.
+# Columns: principal, role name, suffix support, source, policies.
 #
 # Generated by tools/slr/service_linked_roles.py. Do not hand-edit: run
 # `make slr-table` to regenerate, or `make slr-check` to see what drifted.
 #
-# Neither column can be derived from the principal. Capitalising the principal gives the
+# None of these can be derived from the principal. Capitalising the principal gives the
 # wrong name for {wrong} of these {total} services, and the API Reference says only that
 # "some services do not support the CustomSuffix parameter" without listing which.
 #
 # Suffix support is only ever known from a recorded create: `unknown` means no recording
 # covers it, and CreateServiceLinkedRole keeps taking a suffix there rather than refusing
-# on an inference. Source is the authority the row rests on, weakest last:
+# on an inference. The policies are the path and name of each policy the recorded
+# ListAttachedRolePolicies returned for the new role, separated by a space, so they too
+# come from recordings only: `-` means none was recorded. Source is the authority the row
+# rests on, weakest last:
 #
 #   recording         an AWS-validated create response, and the only source for suffix
+#                     and policies
 #   policy-documents  a role ARN in vendored AWS managed policy documents, name only
 #   docs              AWS's own service-linked role page for that service, cited in
 #                     DOCUMENTED in the generator so the claim can be rechecked
@@ -296,21 +410,14 @@ HEADER = """\
 RECORDINGS_RE = re.compile(r"^#\s*recordings: (?P<digest>[0-9a-f]{64}|none) ")
 
 
-def snapshot_fingerprint(path: Path | None) -> str:
-    """sha256 of the snapshot the recording rows came from, so a refresh can say whether it moved.
+def snapshot_fingerprint(data: bytes) -> str:
+    """sha256 of the snapshot file a fetch copies the recordings out of.
 
-    The recording half of the table cannot be rechecked offline, which `--check` can only report
-    rather than fix. A digest in the header turns the next `--refresh` into a diff against a known
-    source instead of an act of faith: same digest means the recordings are unchanged and any
-    difference in the table came from the vendored policy documents.
+    The vendored recordings carry it as their source, and the table's header repeats it. It
+    covers the whole upstream file, so it names where the copy came from rather than what the
+    copy holds: --verify leaves it out (see evidence()).
     """
-    if path is None:
-        return "none"
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+    return hashlib.sha256(data).hexdigest()
 
 
 def fingerprint_in(table: Path) -> str | None:
@@ -331,18 +438,20 @@ def render(rows: list[Row], recordings: str = "none") -> str:
     for row in rows:
         by_source[row.source] = by_source.get(row.source, 0) + 1
         by_suffix[row.suffix] = by_suffix.get(row.suffix, 0) + 1
+    with_policies = sum(1 for row in rows if row.policies)
     counts = (
         f"{len(rows)} services: "
         + ", ".join(f"{count} {source}" for source, count in sorted(by_source.items()))
         + " / suffix "
         + ", ".join(f"{count} {state}" for state, count in sorted(by_suffix.items()))
+        + f" / {with_policies} with policies"
     )
     recordings_line = (
         f"recordings: {recordings} "
         + ("(no snapshot was given, so no row here rests on a recording)"
            if recordings == "none"
            else "(sha256 of the LocalStack tests/aws/services/iam/test_iam.snapshot.json "
-                "the recording rows came from)")
+                "that tools/slr/recordings.json was copied from)")
     )
     header = HEADER.format(wrong=wrong, total=len(rows), counts=counts,
                            recordings=recordings_line)
@@ -355,17 +464,21 @@ def parse_table(path: Path) -> list[Row]:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        principal, role, suffix, source = stripped.split("\t")
-        rows.append(Row(principal, role, suffix, source))
+        principal, role, suffix, source, policies = stripped.split("\t")
+        rows.append(Row(principal, role, suffix, source,
+                        () if policies == NO_POLICIES else tuple(policies.split(" "))))
     return rows
 
 
 def check(table: Path, policy_documents: Path,
-          documented: dict[str, tuple[str, str]] | None = None) -> list[str]:
-    """What can be verified without the snapshot, which is what CI can run.
+          documented: dict[str, tuple[str, str]] | None = None,
+          recordings: Path | None = None) -> list[str]:
+    """What CI can verify offline: the table's own rules, and, given the vendored recordings,
+    that rebuilding the table from them and the policy documents gives it back row for row.
 
     `documented` is a parameter for the same reason it is on build(): a caller checking a
-    two-row fixture should not see every real DOCUMENTED entry reported missing from it.
+    two-row fixture should not see every real DOCUMENTED entry reported missing from it. For
+    the same reason `recordings` is only read when given; main() always gives it.
     """
     if documented is None:
         documented = DOCUMENTED
@@ -390,6 +503,11 @@ def check(table: Path, policy_documents: Path,
             problems.append(
                 f"{row.principal}: suffix support is {row.suffix} on a {row.source} row, but only "
                 f"a recording can establish it."
+            )
+        if row.source != "recording" and row.policies:
+            problems.append(
+                f"{row.principal}: policies {' '.join(row.policies)} on a {row.source} row, but only "
+                f"a recording can establish them."
             )
 
     if sorted(seen) != [row.principal for row in rows]:
@@ -433,8 +551,8 @@ def check(table: Path, policy_documents: Path,
                 f"{row.principal}: the table says {row.role}, the vendored policy documents now "
                 f"say {current}; regenerate the table."
             )
-    # The digest itself cannot be checked without the snapshot. Its absence can, and a table
-    # that has quietly lost it is a table whose recording rows have no stated source.
+    # A table that has quietly lost its digest is a table whose recording rows have no stated
+    # source.
     recorded_digest = fingerprint_in(table)
     if recorded_digest is None:
         problems.append(
@@ -446,6 +564,31 @@ def check(table: Path, policy_documents: Path,
             f"{table.name} says it was built from no snapshot, yet carries recording rows; "
             f"regenerate it from the snapshot those came from."
         )
+
+    # The recording half, re-derived from the vendored copy of the snapshot: every row and the
+    # digest have to come back exactly as build() writes them.
+    if recordings is not None and not recordings.exists():
+        problems.append(f"{recordings} is missing, so the recording rows have nothing to rest on; "
+                        f"run `make slr-fetch`.")
+    elif recordings is not None:
+        expected_rows, build_problems, _notes = build(policy_documents, recordings,
+                                                      documented=documented)
+        problems.extend(build_problems)
+        expected = {row.principal: row.as_tsv() for row in expected_rows}
+        actual = {row.principal: row.as_tsv() for row in rows}
+        for principal in sorted(set(expected) | set(actual)):
+            if expected.get(principal) != actual.get(principal):
+                problems.append(
+                    f"{principal}: the table has {actual.get(principal) or 'no row'!r}, "
+                    f"{recordings.name} and the policy documents give "
+                    f"{expected.get(principal) or 'no row'!r}; regenerate the table."
+                )
+        vendored_digest = recordings_digest(recordings)
+        if recorded_digest is not None and recorded_digest != vendored_digest:
+            problems.append(
+                f"{table.name} names snapshot {recorded_digest}, {recordings.name} was copied from "
+                f"{vendored_digest}; regenerate the table."
+            )
 
     owners = {row.role: row.principal for row in rows}
     for principal, role in vendored.items():
@@ -464,11 +607,68 @@ def check(table: Path, policy_documents: Path,
 
 
 def audit(rows: list[Row]) -> str:
-    lines = [f"{'principal':52} {'role name':58} {'suffix':8} source", "-" * 134]
+    lines = [f"{'principal':52} {'role name':58} {'suffix':8} {'source':16} policies", "-" * 160]
     for row in rows:
         marker = "" if derived_name(row.principal) == row.role else "  (not derivable)"
-        lines.append(f"{row.principal:52} {row.role:58} {row.suffix:8} {row.source}{marker}")
+        lines.append(f"{row.principal:52} {row.role:58} {row.suffix:8} {row.source:16} "
+                     f"{' '.join(row.policies) or NO_POLICIES}{marker}")
     return "\n".join(lines)
+
+
+def read_upstream(location: str | Path) -> bytes:
+    """A snapshot file's bytes, from its upstream URL or from a local copy."""
+    if isinstance(location, Path):
+        return location.read_bytes()
+    with urllib.request.urlopen(location, timeout=60) as response:
+        return response.read()
+
+
+def upstream_recordings(snapshot: str | Path, validation: str | Path) -> tuple[dict, list[str]]:
+    """What the vendored recordings would be if they were copied from the snapshot now."""
+    data = read_upstream(snapshot)
+    return select_recordings(json.loads(data), json.loads(read_upstream(validation)),
+                             snapshot_fingerprint(data))
+
+
+def evidence(recordings: dict) -> dict[str, tuple[dict, str | None]]:
+    """Each vendored test with the date AWS validated it: what --verify holds the copy to.
+
+    The snapshot digest is left out. It covers the whole upstream file, so an edit to any other
+    IAM test moves it while every service-role recording stays exactly as it was.
+    """
+    validated = (recordings.get(SOURCE_KEY) or {}).get("validated", {})
+    return {key: (value, validated.get(key)) for key, value in recordings.items() if key != SOURCE_KEY}
+
+
+def write_recordings(path: Path, recordings: dict) -> None:
+    path.write_text(json.dumps(recordings, indent=2, ensure_ascii=False) + "\n")
+
+
+def shown(path: Path) -> Path:
+    return path.relative_to(REPO_ROOT) if path.is_relative_to(REPO_ROOT) else path
+
+
+def refresh(table: Path, policy_documents: Path, recordings: Path) -> int:
+    """Rebuild the table from the vendored recordings and policy documents."""
+    rows, problems, notes = build(policy_documents, recordings)
+    for note in notes:
+        print(f"note: {note}", file=sys.stderr)
+    if problems:
+        print("\n".join(f"error: {problem}" for problem in problems), file=sys.stderr)
+        return 1
+    previous = fingerprint_in(table)
+    current = recordings_digest(recordings)
+    table.write_text(render(rows, current))
+    if previous is None:
+        print(f"recordings: {current} (the table recorded none before this)")
+    elif previous == current:
+        print(f"recordings: {current} (unchanged, so any difference came from the "
+              f"vendored policy documents)")
+    else:
+        print(f"recordings: {previous} -> {current} (the snapshot moved; the recording rows "
+              f"may have changed with it)")
+    print(f"wrote {shown(table)} with {len(rows)} services")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -478,41 +678,65 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true",
                       help="exit 1 when the table drifted from the vendored data (CI gate)")
-    mode.add_argument("--refresh", type=Path, metavar="SNAPSHOT",
-                      help="regenerate from an AWS-validated LocalStack IAM snapshot")
+    mode.add_argument("--refresh", action="store_true",
+                      help="regenerate the table from the vendored recordings and policy documents")
+    mode.add_argument("--fetch", action="store_true",
+                      help="copy the snapshot's service-role tests into the vendored recordings, "
+                           "then regenerate the table")
+    mode.add_argument("--verify", action="store_true",
+                      help="exit 1 when the vendored recordings no longer match the snapshot")
     mode.add_argument("--audit", action="store_true", help="print the table (the default)")
+    parser.add_argument("--snapshot", type=Path, default=None,
+                        help="a local copy of the snapshot, instead of fetching it")
+    parser.add_argument("--validation", type=Path, default=None,
+                        help="a local copy of the snapshot's validation file, instead of fetching it")
     parser.add_argument("--table", type=Path, default=TABLE, help=argparse.SUPPRESS)
     parser.add_argument("--policy-documents", type=Path, default=POLICY_DOCUMENTS,
                         help=argparse.SUPPRESS)
+    parser.add_argument("--recordings", type=Path, default=RECORDINGS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    snapshot = args.snapshot or SNAPSHOT_URL
+    validation = args.validation or VALIDATION_URL
 
-    if args.refresh:
-        rows, problems, notes = build(args.policy_documents, args.refresh)
+    if args.fetch:
+        recordings, notes = upstream_recordings(snapshot, validation)
         for note in notes:
             print(f"note: {note}", file=sys.stderr)
-        if problems:
-            print("\n".join(f"error: {problem}" for problem in problems), file=sys.stderr)
-            return 1
-        previous = fingerprint_in(args.table)
-        current = snapshot_fingerprint(args.refresh)
-        args.table.write_text(render(rows, current))
-        if previous is None:
-            print(f"recordings: {current} (the table recorded none before this)")
-        elif previous == current:
-            print(f"recordings: {current} (unchanged, so any difference came from the "
-                  f"vendored policy documents)")
-        else:
-            print(f"recordings: {previous} -> {current} (the snapshot moved; the recording rows "
-                  f"may have changed with it)")
-        print(f"wrote {args.table.relative_to(REPO_ROOT)} with {len(rows)} services")
+        # Staged beside the vendored copy, which is replaced only once the table builds from the
+        # new one, so a fetch the table cannot be built from leaves both files as they were.
+        staged = args.recordings.with_name(args.recordings.name + ".fetched")
+        write_recordings(staged, recordings)
+        status = refresh(args.table, args.policy_documents, staged)
+        if status != 0:
+            staged.unlink()
+            return status
+        staged.replace(args.recordings)
+        print(f"wrote {shown(args.recordings)} with {len(recordings) - 1} recorded tests")
         return 0
 
+    if args.verify:
+        expected_recordings, _notes = upstream_recordings(snapshot, validation)
+        expected = evidence(expected_recordings)
+        vendored = evidence(json.loads(args.recordings.read_text()) if args.recordings.exists() else {})
+        moved = sorted(key for key in set(expected) | set(vendored)
+                       if expected.get(key) != vendored.get(key))
+        if moved:
+            print("\n".join(f"error: {key} differs from the snapshot" for key in moved),
+                  file=sys.stderr)
+            print("       Run 'make slr-fetch' and commit the result.", file=sys.stderr)
+            return 1
+        print(f"{shown(args.recordings)} matches the snapshot")
+        return 0
+
+    if args.refresh:
+        return refresh(args.table, args.policy_documents, args.recordings)
+
     if args.check:
-        problems = check(args.table, args.policy_documents)
+        problems = check(args.table, args.policy_documents, recordings=args.recordings)
         if problems:
             print("\n".join(f"error: {problem}" for problem in problems), file=sys.stderr)
             return 1
-        print(f"{args.table.relative_to(REPO_ROOT)} matches the vendored data")
+        print(f"{shown(args.table)} matches the vendored data")
         return 0
 
     print(audit(parse_table(args.table)))

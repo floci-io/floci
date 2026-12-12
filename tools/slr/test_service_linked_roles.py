@@ -4,6 +4,9 @@ The traps here are all ones the real data walked into, so each has a case: an un
 that is part of a role name rather than a suffix separator, a policy that matches
 suffixed roles with a trailing separator, and a wildcard ARN that names a role without
 saying which principal mints it.
+
+Every fixture key has the shape of a real snapshot key; the snapshot's partition
+placeholder is spelled out the way the recordings carry it.
 """
 
 from __future__ import annotations
@@ -40,6 +43,22 @@ def with_suffix(service: str, role: str) -> tuple[str, dict]:
     key = (f"tests/aws/services/iam/test_iam.py::T::"
            f"test_service_role_lifecycle_custom_suffix[{service}]")
     return key, {"recorded-content": {"describe-response": {"Role": {"RoleName": role}}}}
+
+
+def attached(service: str, role: str, *policies: str) -> tuple[str, dict]:
+    """A plain create whose recorded ListAttachedRolePolicies returned `policies` (path and name)."""
+    key, value = lifecycle(service, role)
+    value["recorded-content"]["attached-role-policies"] = {"AttachedPolicies": [
+        {"PolicyName": policy.rsplit("/", 1)[-1], "PolicyArn": "arn:<partition>:iam::aws:policy" + policy}
+        for policy in policies]}
+    return key, value
+
+
+def vendored(tmp_path: Path, entries: dict[str, dict], digest: str = "b" * 64) -> Path:
+    """A vendored recordings file: the selected tests under the source entry --fetch writes."""
+    source = {"snapshot": slr.SNAPSHOT_URL, "validation": slr.VALIDATION_URL, "sha256": digest,
+              "validated": {key: "2025-03-13T08:30:00+00:00" for key in entries}}
+    return write(tmp_path, "recordings.json", json.dumps({slr.SOURCE_KEY: source, **entries}))
 
 
 def suffix_refused(service: str) -> tuple[str, dict]:
@@ -131,7 +150,8 @@ def table(tmp_path: Path, *rows: str, recordings: str = "none") -> Path:
     return write(tmp_path, "table.tsv", header + "".join(row + "\n" for row in rows))
 
 
-ROW = "{}\t{}\t{}\t{}".format
+def ROW(principal: str, role: str, suffix: str, source: str, policies: str = slr.NO_POLICIES) -> str:
+    return "\t".join((principal, role, suffix, source, policies))
 
 
 class TestCheck:
@@ -225,8 +245,16 @@ class TestRoundTrip:
 
         rendered = write(tmp_path, "rendered.tsv", slr.render(rows))
         read_back = slr.parse_table(rendered)
-        assert [(r.principal, r.role, r.suffix, r.source) for r in read_back] == [
-            (r.principal, r.role, r.suffix, r.source) for r in rows]
+        assert [(r.principal, r.role, r.suffix, r.source, r.policies) for r in read_back] == [
+            (r.principal, r.role, r.suffix, r.source, r.policies) for r in rows]
+
+    def test_two_policies_come_back_as_two(self, tmp_path):
+        snap = snapshot(tmp_path, dict([attached("zzz.amazonaws.com", "AWSServiceRoleForZzz",
+                                                 "/aws-service-role/One", "/aws-service-role/Two")]))
+        rows, problems, _notes = slr.build(policy_documents(tmp_path), snap, conflicts={}, documented={})
+        assert problems == []
+        read_back = slr.parse_table(write(tmp_path, "rendered.tsv", slr.render(rows)))
+        assert read_back[0].policies == ("/aws-service-role/One", "/aws-service-role/Two")
 
     def test_the_header_counts_what_it_wrote(self, tmp_path):
         """The header states totals, and a header that counts wrong is how a table starts lying."""
@@ -327,24 +355,24 @@ class TestDocumentedRows:
 
 class TestSnapshotFingerprint:
     """
-    The recording half of the table cannot be rechecked offline. A digest in the header turns the
-    next refresh into a diff against a known source rather than an act of faith.
+    A digest in the header names the snapshot the vendored recordings were copied from, so the
+    next fetch is a diff against a known source rather than an act of faith.
     """
 
     def test_the_header_records_the_digest_of_the_snapshot_it_was_built_from(self, tmp_path):
         snap = snapshot(tmp_path, dict([lifecycle("x.amazonaws.com", "AWSServiceRoleForX")]))
         rows, _, _ = slr.build(policy_documents(tmp_path), snap, conflicts={}, documented={})
-        digest = slr.snapshot_fingerprint(snap)
+        digest = slr.snapshot_fingerprint(snap.read_bytes())
         assert len(digest) == 64
         assert f"recordings: {digest} " in slr.render(rows, digest)
 
     def test_a_different_snapshot_gives_a_different_digest(self, tmp_path):
         one = snapshot(tmp_path, dict([lifecycle("x.amazonaws.com", "AWSServiceRoleForX")]))
         two = write(tmp_path, "other.json", one.read_text() + " ")
-        assert slr.snapshot_fingerprint(one) != slr.snapshot_fingerprint(two)
+        assert slr.snapshot_fingerprint(one.read_bytes()) != slr.snapshot_fingerprint(two.read_bytes())
 
     def test_no_snapshot_is_recorded_as_none_rather_than_a_made_up_digest(self):
-        assert slr.snapshot_fingerprint(None) == "none"
+        assert slr.recordings_digest(Path("/nonexistent/recordings.json")) == "none"
 
     def test_the_digest_is_read_back_out_of_a_table(self, tmp_path):
         digest = "a" * 64
@@ -369,3 +397,169 @@ class TestSnapshotFingerprint:
                     recordings="none")
         problems = slr.check(tsv, policy_documents(tmp_path), documented={})
         assert any("built from no snapshot" in problem for problem in problems)
+
+
+class TestPolicyExtraction:
+    """The policies column: what the recorded ListAttachedRolePolicies returned after each create."""
+
+    def test_the_recorded_policy_is_read_as_its_path_and_name(self, tmp_path):
+        path = snapshot(tmp_path, dict([attached("ecs.amazonaws.com", "AWSServiceRoleForECS",
+                                                 "/aws-service-role/AmazonECSServiceRolePolicy")]))
+        assert slr.policies_from_snapshot(path) == (
+            {"ecs.amazonaws.com": ("/aws-service-role/AmazonECSServiceRolePolicy",)}, [])
+
+    def test_a_create_recorded_with_no_attached_policy_records_none(self, tmp_path):
+        path = snapshot(tmp_path, dict([attached("ecs.amazonaws.com", "AWSServiceRoleForECS")]))
+        assert slr.policies_from_snapshot(path) == ({"ecs.amazonaws.com": ()}, [])
+
+    def test_two_recordings_that_disagree_are_a_problem_rather_than_a_choice(self, tmp_path):
+        key, plain = attached("ecs.amazonaws.com", "AWSServiceRoleForECS", "/aws-service-role/One")
+        suffixed_key, suffixed = with_suffix("ecs.amazonaws.com", "AWSServiceRoleForECS_<suffix>")
+        suffixed["recorded-content"]["attached-role-policies"] = {"AttachedPolicies": [
+            {"PolicyName": "Two", "PolicyArn": "arn:<partition>:iam::aws:policy/aws-service-role/Two"}]}
+        _, problems = slr.policies_from_snapshot(snapshot(tmp_path, {key: plain, suffixed_key: suffixed}))
+        assert any("one recording attaches" in problem for problem in problems)
+
+    def test_an_attached_policy_that_is_not_aws_managed_is_a_problem(self, tmp_path):
+        key, value = lifecycle("ecs.amazonaws.com", "AWSServiceRoleForECS")
+        value["recorded-content"]["attached-role-policies"] = {"AttachedPolicies": [
+            {"PolicyName": "Mine", "PolicyArn": "arn:<partition>:iam::111122223333:policy/Mine"}]}
+        _, problems = slr.policies_from_snapshot(snapshot(tmp_path, {key: value}))
+        assert any("not an AWS managed policy ARN" in problem for problem in problems)
+
+    def test_only_a_recording_row_carries_policies(self, tmp_path):
+        documents = policy_documents(
+            tmp_path, "arn:aws:iam::*:role/aws-service-role/aaa.amazonaws.com/AWSServiceRoleForAaa")
+        snap = snapshot(tmp_path, dict([attached("ecs.amazonaws.com", "AWSServiceRoleForECS",
+                                                 "/aws-service-role/AmazonECSServiceRolePolicy")]))
+        rows, problems, _notes = slr.build(documents, snap, conflicts={}, documented={})
+        assert problems == []
+        assert [(r.principal, r.policies) for r in rows] == [
+            ("aaa.amazonaws.com", ()),
+            ("ecs.amazonaws.com", ("/aws-service-role/AmazonECSServiceRolePolicy",))]
+
+
+class TestCheckAgainstTheRecordings:
+    """With the vendored recordings, the gate rebuilds the table and holds every row to it."""
+
+    def built(self, tmp_path: Path) -> tuple[Path, Path, Path]:
+        documents = policy_documents(
+            tmp_path, "arn:aws:iam::*:role/aws-service-role/aaa.amazonaws.com/AWSServiceRoleForAaa")
+        recordings = vendored(tmp_path, dict([attached("ecs.amazonaws.com", "AWSServiceRoleForECS",
+                                                       "/aws-service-role/AmazonECSServiceRolePolicy")]))
+        rows, _p, _n = slr.build(documents, recordings, conflicts={}, documented={})
+        tsv = write(tmp_path, "table.tsv", slr.render(rows, slr.recordings_digest(recordings)))
+        return tsv, documents, recordings
+
+    def test_a_table_rebuilt_from_the_recordings_has_no_problems(self, tmp_path):
+        tsv, documents, recordings = self.built(tmp_path)
+        assert slr.check(tsv, documents, documented={}, recordings=recordings) == []
+
+    def test_a_hand_edited_policy_is_caught(self, tmp_path):
+        tsv, documents, recordings = self.built(tmp_path)
+        tsv.write_text(tsv.read_text().replace("AmazonECSServiceRolePolicy", "AdministratorAccess"))
+        problems = slr.check(tsv, documents, documented={}, recordings=recordings)
+        assert any(problem.startswith("ecs.amazonaws.com:") for problem in problems)
+
+    def test_policies_on_a_row_that_is_not_a_recording_are_caught(self, tmp_path):
+        documents = policy_documents(
+            tmp_path, "arn:aws:iam::*:role/aws-service-role/aaa.amazonaws.com/AWSServiceRoleForAaa")
+        tsv = table(tmp_path, ROW("aaa.amazonaws.com", "AWSServiceRoleForAaa", "unknown",
+                                  "policy-documents", "/aws-service-role/SomePolicy"))
+        problems = slr.check(tsv, documents, documented={})
+        assert any("only a recording can establish them" in problem for problem in problems)
+
+    def test_missing_recordings_say_how_to_fetch_them(self, tmp_path):
+        tsv, documents, recordings = self.built(tmp_path)
+        problems = slr.check(tsv, documents, documented={}, recordings=tmp_path / "absent.json")
+        assert len(problems) == 1
+        assert "slr-fetch" in problems[0]
+
+    def test_a_table_naming_another_snapshot_is_caught(self, tmp_path):
+        tsv, documents, recordings = self.built(tmp_path)
+        tsv.write_text(tsv.read_text().replace(slr.recordings_digest(recordings), "c" * 64))
+        problems = slr.check(tsv, documents, documented={}, recordings=recordings)
+        assert any("was copied from" in problem for problem in problems)
+
+
+class TestVendoring:
+    """--fetch copies the snapshot's AWS-validated service-role tests unchanged; --verify compares."""
+
+    def upstream(self, tmp_path: Path) -> tuple[Path, Path]:
+        recorded = dict([attached("ecs.amazonaws.com", "AWSServiceRoleForECS",
+                                  "/aws-service-role/AmazonECSServiceRolePolicy"),
+                         suffix_refused("ecs.amazonaws.com"),
+                         lifecycle("acm.amazonaws.com", "AWSServiceRoleForCertificateManager")])
+        other = "tests/aws/services/iam/test_iam.py::T::test_service_specific_credential_lifecycle[codecommit.amazonaws.com]"
+        snap = snapshot(tmp_path, {**recorded, other: {"recorded-content": {}}})
+        validation = {key: {"last_validated_date": "2025-03-13T08:30:00+00:00"} for key in recorded}
+        # acm's create was never validated against AWS.
+        del validation[lifecycle("acm.amazonaws.com", "x")[0]]
+        validation[other] = {"last_validated_date": "2025-03-13T08:30:00+00:00"}
+        return snap, write(tmp_path, "validation.json", json.dumps(validation))
+
+    def test_only_validated_service_role_tests_are_copied_and_unchanged(self, tmp_path):
+        snap, validation = self.upstream(tmp_path)
+        upstream = json.loads(snap.read_text())
+        recordings, notes = slr.select_recordings(upstream, json.loads(validation.read_text()), "d" * 64)
+        copied = {key for key in recordings if key != slr.SOURCE_KEY}
+        assert copied == {lifecycle("ecs.amazonaws.com", "x")[0], suffix_refused("ecs.amazonaws.com")[0]}
+        assert all(recordings[key] == upstream[key] for key in copied)
+        assert recordings[slr.SOURCE_KEY]["sha256"] == "d" * 64
+        assert set(recordings[slr.SOURCE_KEY]["validated"]) == copied
+        assert any("acm.amazonaws.com" in note for note in notes)
+
+    def test_fetch_writes_the_recordings_and_the_table_check_then_passes(self, tmp_path):
+        snap, validation = self.upstream(tmp_path)
+        documents = policy_documents(tmp_path)
+        recordings, tsv = tmp_path / "vendored.json", tmp_path / "table.tsv"
+        common = ["--snapshot", str(snap), "--validation", str(validation), "--recordings", str(recordings),
+                  "--table", str(tsv), "--policy-documents", str(documents)]
+        assert slr.main(["--fetch", *common]) == 0
+        assert slr.recordings_digest(recordings) == slr.snapshot_fingerprint(snap.read_bytes())
+        written = {r.principal: (r.source, r.policies) for r in slr.parse_table(tsv)}
+        assert written["ecs.amazonaws.com"] == ("recording", ("/aws-service-role/AmazonECSServiceRolePolicy",))
+        # The real DOCUMENTED rows come along, as they do for the real table.
+        assert slr.check(tsv, documents, recordings=recordings) == []
+
+    def test_verify_fails_once_the_snapshot_moves(self, tmp_path):
+        snap, validation = self.upstream(tmp_path)
+        recordings = tmp_path / "vendored.json"
+        common = ["--snapshot", str(snap), "--validation", str(validation), "--recordings", str(recordings),
+                  "--table", str(tmp_path / "table.tsv"), "--policy-documents", str(policy_documents(tmp_path))]
+        assert slr.main(["--fetch", *common]) == 0
+        assert slr.main(["--verify", *common]) == 0
+        snap.write_text(snap.read_text().replace("AmazonECSServiceRolePolicy", "AmazonECSServiceRolePolicyV2"))
+        assert slr.main(["--verify", *common]) == 1
+
+    def test_verify_ignores_a_change_to_another_test_of_the_snapshot(self, tmp_path):
+        """The digest covers the whole upstream file, so it moves with tests nothing here copies."""
+        snap, validation = self.upstream(tmp_path)
+        recordings = tmp_path / "vendored.json"
+        common = ["--snapshot", str(snap), "--validation", str(validation), "--recordings", str(recordings),
+                  "--table", str(tmp_path / "table.tsv"), "--policy-documents", str(policy_documents(tmp_path))]
+        assert slr.main(["--fetch", *common]) == 0
+        upstream = json.loads(snap.read_text())
+        other = next(key for key in upstream if "specific_credential" in key)
+        upstream[other] = {"recorded-content": {"changed": True}}
+        snap.write_text(json.dumps(upstream))
+        assert slr.main(["--verify", *common]) == 0
+
+    def test_a_fetch_the_table_cannot_be_built_from_changes_neither_file(self, tmp_path):
+        snap, validation = self.upstream(tmp_path)
+        recordings, tsv = tmp_path / "vendored.json", tmp_path / "table.tsv"
+        common = ["--snapshot", str(snap), "--validation", str(validation), "--recordings", str(recordings),
+                  "--table", str(tsv), "--policy-documents", str(policy_documents(tmp_path))]
+        assert slr.main(["--fetch", *common]) == 0
+        before = (recordings.read_text(), tsv.read_text())
+
+        # The suffix-refused recording of the same principal now names another policy.
+        upstream = json.loads(snap.read_text())
+        refused = suffix_refused("ecs.amazonaws.com")[0]
+        upstream[refused]["recorded-content"]["attached-role-policies"] = {"AttachedPolicies": [
+            {"PolicyName": "Other", "PolicyArn": "arn:<partition>:iam::aws:policy/aws-service-role/Other"}]}
+        snap.write_text(json.dumps(upstream))
+
+        assert slr.main(["--fetch", *common]) == 1
+        assert (recordings.read_text(), tsv.read_text()) == before
+        assert not recordings.with_name(recordings.name + ".fetched").exists()

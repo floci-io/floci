@@ -4,6 +4,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -110,6 +111,51 @@ class ServiceLinkedRolesTest {
             }
         }
         assertTrue(wrong.isEmpty(), "suffix support can only come from a recorded create: " + wrong);
+    }
+
+    /** The same holds for the policies a role starts with, which only a recorded create names. */
+    @Test
+    void onlyARecordingEverNamesPolicies() {
+        List<String> wrong = new ArrayList<>();
+        for (ServiceLinkedRoles.Entry entry : ServiceLinkedRoles.all().values()) {
+            if (!"recording".equals(entry.source()) && !entry.policies().isEmpty()) {
+                wrong.add(entry.principal() + " is " + entry.source() + " but names " + entry.policies());
+            }
+        }
+        assertTrue(wrong.isEmpty(), "the policies can only come from a recorded create: " + wrong);
+    }
+
+    /**
+     * A recorded policy the managed policy catalog holds must be one the catalog marks as kept for a
+     * service-linked role, which no user, group or role can attach. Both sources are generated, so a
+     * policy one reads as a service-linked role's and the other as attachable means one of them
+     * misread AWS.
+     */
+    @Test
+    void everyRecordedPolicyTheCatalogHoldsIsKeptForAServiceLinkedRole() {
+        Map<String, AwsManagedPolicies.ManagedPolicyDef> catalog = new HashMap<>();
+        for (AwsManagedPolicies.ManagedPolicyDef def : AwsManagedPolicies.POLICIES) {
+            catalog.put(def.path() + def.name(), def);
+        }
+        List<String> attachable = new ArrayList<>();
+        for (ServiceLinkedRoles.Entry entry : ServiceLinkedRoles.all().values()) {
+            for (String policy : entry.policies()) {
+                AwsManagedPolicies.ManagedPolicyDef def = catalog.get(policy);
+                if (def != null && def.attachable()) {
+                    attachable.add(entry.principal() + " -> " + policy);
+                }
+            }
+        }
+        assertTrue(attachable.isEmpty(), "a service-linked role's policy cannot be attachable: " + attachable);
+    }
+
+    @Test
+    void policiesAreFoundForAPrincipalInAnyPartitionForm() {
+        assertEquals(List.of("/aws-service-role/AmazonECSServiceRolePolicy"),
+                ServiceLinkedRoles.policies(ServicePrincipals.of("ecs")));
+        assertEquals(ServiceLinkedRoles.policies(ServicePrincipals.of("ecs")),
+                ServiceLinkedRoles.policies("ecs.amazonaws.com.cn"));
+        assertTrue(ServiceLinkedRoles.policies("unrecordedprobe.amazonaws.com").isEmpty());
     }
 
     /**
