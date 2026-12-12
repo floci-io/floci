@@ -36,12 +36,12 @@ final class LambdaFunctionUrlFixtures {
      * given as the body, and returns the function for a test to adjust (its URL config, for one).
      */
     static LambdaFunction echoInvocationEvent(LambdaService lambdaService, String urlId, String functionArn) {
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(functionArn);
-        String name = arn.resourceAfterType().split(":", 2)[0];
+        LambdaArnUtils.ResolvedFunctionRef ref = LambdaArnUtils.resolve(functionArn);
+        String name = ref.name();
         LambdaFunction function = new LambdaFunction();
         function.setFunctionName(name);
         function.setFunctionArn(functionArn);
-        function.setAccountId(arn.accountId());
+        function.setAccountId(ref.account());
         when(lambdaService.getTargetByUrlId(urlId)).thenReturn(function);
         when(lambdaService.invokeArn(eq(functionArn), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenAnswer(call -> {
