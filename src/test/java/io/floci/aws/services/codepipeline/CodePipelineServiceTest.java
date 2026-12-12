@@ -71,6 +71,8 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.CONFIG_MAPPING)
 class CodePipelineServiceTest {
 
+    private static final String MINIMUM_BATCH_SIZE_MESSAGE = "1 validation error detected: "
+            + "Value at 'maxBatchSize' failed to satisfy constraint: Member must have value greater than or equal to 1";
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
 
@@ -88,13 +90,15 @@ class CodePipelineServiceTest {
     @ParameterizedTest
     @ValueSource(ints = {0, -1})
     void pollForJobsRejectsNonPositiveMaxBatchSize(int maxBatchSize) throws Exception {
-        assertInvalidPollMaximum("PollForJobs", "Custom", Integer.toString(maxBatchSize));
+        AwsException error = assertInvalidPollMaximum("PollForJobs", "Custom", Integer.toString(maxBatchSize));
+        assertEquals(MINIMUM_BATCH_SIZE_MESSAGE, error.getMessage());
     }
 
     @ParameterizedTest
     @ValueSource(ints = {0, -1})
     void pollForThirdPartyJobsRejectsNonPositiveMaxBatchSize(int maxBatchSize) throws Exception {
-        assertInvalidPollMaximum("PollForThirdPartyJobs", "ThirdParty", Integer.toString(maxBatchSize));
+        AwsException error = assertInvalidPollMaximum("PollForThirdPartyJobs", "ThirdParty", Integer.toString(maxBatchSize));
+        assertEquals(MINIMUM_BATCH_SIZE_MESSAGE, error.getMessage());
     }
 
     @ParameterizedTest
@@ -109,13 +113,14 @@ class CodePipelineServiceTest {
         assertInvalidPollMaximum("PollForThirdPartyJobs", "ThirdParty", value);
     }
 
-    private void assertInvalidPollMaximum(String operation, String owner, String maxBatchSize) throws Exception {
+    private AwsException assertInvalidPollMaximum(String operation, String owner, String maxBatchSize) throws Exception {
         AwsException error = assertThrows(AwsException.class, () -> handle(operation, """
                 {"actionTypeId":{"category":"Build","owner":"%s","provider":"Test","version":"1"},
                  "maxBatchSize":%s}
                 """.formatted(owner, maxBatchSize)));
         assertEquals("ValidationException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
+        return error;
     }
 
     @Test

@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DeadlineCharSequence;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.common.ZipEntryStreams;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -1397,7 +1398,9 @@ public class CodePipelineService implements StoredResourceArns {
             }
             maximum = JsonNodes.asInt(maxBatchSize, 0);
             if (maximum < 1) {
-                throw new AwsException("ValidationException", "maxBatchSize must be at least 1", 400);
+                throw SmithyValidationErrors.validationException(
+                        SmithyValidationErrors.Violations.WITHOUT_VALUES.valueTooSmall(
+                                "maxBatchSize", Integer.toString(maximum), 1));
             }
         }
         for (CodePipelineStoredItem item : items(account, region, "job")) {
