@@ -176,8 +176,13 @@ jobs:
           product_version="$(python3 - <<'PYTHON'
           import xml.etree.ElementTree as ET
 
-          project = ET.parse("pom.xml").getroot()
-          print(project.findtext("{http://maven.apache.org/POM/4.0.0}version", default="").strip())
+          try:
+              project = ET.parse("pom.xml")
+              version = project.findtext("{http://maven.apache.org/POM/4.0.0}version", default="")
+          except ET.ParseError:
+              # Let Maven read POMs that ElementTree cannot parse.
+              version = ""
+          print(version.strip())
           PYTHON
           )"
           if [[ -z "$product_version" || "$product_version" == *'${'* ]]; then

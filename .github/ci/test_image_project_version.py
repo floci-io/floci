@@ -48,7 +48,7 @@ class ImageProjectVersionTest(unittest.TestCase):
                 self.assertEqual(0, result.returncode, result.stderr)
                 self.assertIn("product-version=" + version, self.output.read_text().splitlines())
 
-    def test_maven_resolves_inherited_and_property_versions(self):
+    def test_maven_resolves_versions_the_xml_reader_cannot(self):
         wrapper = self.project / "mvnw"
         wrapper.write_text(
             '#!/bin/sh\n'
@@ -56,7 +56,11 @@ class ImageProjectVersionTest(unittest.TestCase):
             'echo 3.2.1\n'
         )
         wrapper.chmod(0o755)
-        for model in ("<parent><version>3.2.1</version></parent>", "<version>${revision}</version>"):
+        for model in (
+            "<parent><version>3.2.1</version></parent>",
+            "<version>${revision}</version>",
+            "<version>3.2.1</version><description>one&nbsp;two</description>",
+        ):
             with self.subTest(model=model):
                 result = self.resolve(model)
                 self.assertEqual(0, result.returncode, result.stderr)
