@@ -477,7 +477,7 @@ public class KmsJsonHandler {
     private Response handleGenerateDataKeyPair(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
         String spec = readDataKeyPairSpec(request);
-        Map<String, String> context = readStrictEncryptionContext(request.path("EncryptionContext"));
+        Map<String, String> context = readEncryptionContext(request.path("EncryptionContext"));
 
         KmsService.DataKeyPair result = service.generateDataKeyPair(keyId, spec, context, region);
 
@@ -489,7 +489,7 @@ public class KmsJsonHandler {
     private Response handleGenerateDataKeyPairWithoutPlaintext(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
         String spec = readDataKeyPairSpec(request);
-        Map<String, String> context = readStrictEncryptionContext(request.path("EncryptionContext"));
+        Map<String, String> context = readEncryptionContext(request.path("EncryptionContext"));
 
         KmsService.DataKeyPair result = service.generateDataKeyPairWithoutPlaintext(keyId, spec, context, region);
 
@@ -528,21 +528,12 @@ public class KmsJsonHandler {
         return Response.ok(response).build();
     }
 
-    private static Map<String, String> readEncryptionContext(JsonNode node) {
-        if (node == null || node.isMissingNode() || node.isNull() || !node.isObject()) {
-            return Map.of();
-        }
-        Map<String, String> result = new HashMap<>();
-        node.properties().iterator().forEachRemaining(e -> result.put(e.getKey(), JsonNodes.asText(e.getValue())));
-        return result;
-    }
-
     /**
-     * EncryptionContextType is a map of string to string, so any other JSON value is refused rather
-     * than read as no context: a private key encrypted without the caller's context would decrypt
-     * without it too.
+     * EncryptionContextType is a map of string to string, so any other JSON value is refused rather than read as no
+     * context, or a value read as its text: data encrypted without the caller's context would decrypt without it too,
+     * and a policy on the context, which reads string values alone, would not see the pair the key is used with.
      */
-    private static Map<String, String> readStrictEncryptionContext(JsonNode node) {
+    private static Map<String, String> readEncryptionContext(JsonNode node) {
         if (node.isMissingNode() || node.isNull()) {
             return Map.of();
         }

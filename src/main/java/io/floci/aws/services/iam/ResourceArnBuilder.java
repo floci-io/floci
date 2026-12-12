@@ -222,7 +222,7 @@ public class ResourceArnBuilder {
     }
 
     /** The registered finder of the namespace's stored ARNs; null when there is none. */
-    private StoredResourceArns storedResourceArns(String namespace) {
+    public StoredResourceArns storedResourceArns(String namespace) {
         if (storedResourceArns == null || storedResourceArns.isUnsatisfied()) {
             return null;
         }

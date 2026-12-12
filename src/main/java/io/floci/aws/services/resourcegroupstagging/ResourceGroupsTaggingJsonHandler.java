@@ -72,9 +72,8 @@ public class ResourceGroupsTaggingJsonHandler {
     // ─── TagResources ──────────────────────────────────────────────────────────
 
     private Response handleTagResources(JsonNode request, String region) {
-        List<String> arns = toStringList(request.path("ResourceARNList"));
-        Map<String, String> tags = new LinkedHashMap<>();
-        request.path("Tags").properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), JsonNodes.asText(e.getValue())));
+        List<String> arns = toStringListOrNull(request.path("ResourceARNList"));
+        Map<String, String> tags = toTagsOrNull(request.path("Tags"));
 
         Map<String, AwsException> failures = service.applyTags(arns, tags, region);
 
@@ -86,8 +85,8 @@ public class ResourceGroupsTaggingJsonHandler {
     // ─── UntagResources ────────────────────────────────────────────────────────
 
     private Response handleUntagResources(JsonNode request, String region) {
-        List<String> arns = toStringList(request.path("ResourceARNList"));
-        List<String> tagKeys = toStringList(request.path("TagKeys"));
+        List<String> arns = toStringListOrNull(request.path("ResourceARNList"));
+        List<String> tagKeys = toStringListOrNull(request.path("TagKeys"));
 
         Map<String, AwsException> failures = service.removeTags(arns, tagKeys, region);
 
@@ -141,6 +140,20 @@ public class ResourceGroupsTaggingJsonHandler {
             info.put("ErrorMessage", e.getMessage());
         });
         return map;
+    }
+
+    /** A collection member the body did not carry stays null, so the write can answer it as a missing member. */
+    private List<String> toStringListOrNull(JsonNode node) {
+        return node.isArray() ? toStringList(node) : null;
+    }
+
+    private Map<String, String> toTagsOrNull(JsonNode node) {
+        if (!node.isObject()) {
+            return null;
+        }
+        Map<String, String> tags = new LinkedHashMap<>();
+        node.properties().iterator().forEachRemaining(e -> tags.put(e.getKey(), JsonNodes.asText(e.getValue())));
+        return tags;
     }
 
     private List<String> toStringList(JsonNode node) {

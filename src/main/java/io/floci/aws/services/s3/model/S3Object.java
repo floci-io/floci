@@ -11,6 +11,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -29,6 +30,13 @@ public class S3Object {
     private String cacheControl;
     private String serverSideEncryption;
     private String sseKmsKeyId;
+    // Whether the object or upload is encrypted with an S3 Bucket Key, and the encryption context pairs its request
+    // provided (x-amz-server-side-encryption-context), which S3 sends AWS KMS beside its own pair. Left out where
+    // unset, so an object written without either persists as before.
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    private boolean bucketKeyEnabled;
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Map<String, String> sseKmsEncryptionContext;
     private String sseCustomerAlgorithm;
     private String sseCustomerKeyMd5;
     private long size;
@@ -113,6 +121,9 @@ public class S3Object {
         this.cacheControl = source.cacheControl;
         this.serverSideEncryption = source.serverSideEncryption;
         this.sseKmsKeyId = source.sseKmsKeyId;
+        this.bucketKeyEnabled = source.bucketKeyEnabled;
+        this.sseKmsEncryptionContext = source.sseKmsEncryptionContext == null ? null
+                : new LinkedHashMap<>(source.sseKmsEncryptionContext);
         this.sseCustomerAlgorithm = source.sseCustomerAlgorithm;
         this.sseCustomerKeyMd5 = source.sseCustomerKeyMd5;
         this.size = source.size;
@@ -167,6 +178,14 @@ public class S3Object {
 
     public String getSseKmsKeyId() { return sseKmsKeyId; }
     public void setSseKmsKeyId(String sseKmsKeyId) { this.sseKmsKeyId = sseKmsKeyId; }
+
+    public boolean isBucketKeyEnabled() { return bucketKeyEnabled; }
+    public void setBucketKeyEnabled(boolean bucketKeyEnabled) { this.bucketKeyEnabled = bucketKeyEnabled; }
+
+    public Map<String, String> getSseKmsEncryptionContext() { return sseKmsEncryptionContext; }
+    public void setSseKmsEncryptionContext(Map<String, String> sseKmsEncryptionContext) {
+        this.sseKmsEncryptionContext = sseKmsEncryptionContext;
+    }
 
     public String getSseCustomerAlgorithm() { return sseCustomerAlgorithm; }
     public void setSseCustomerAlgorithm(String sseCustomerAlgorithm) { this.sseCustomerAlgorithm = sseCustomerAlgorithm; }

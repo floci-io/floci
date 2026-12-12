@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudfront;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
@@ -17,6 +18,7 @@ import io.floci.aws.services.lambdaweb.LambdaWebIamAuth;
 import io.floci.aws.services.lambdaweb.LambdaWebService;
 import io.floci.aws.services.s3.ByteRange;
 import io.floci.aws.services.s3.S3PresignRelay;
+import io.floci.aws.services.s3.S3ResourceArns;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.quarkus.vertx.http.HttpServer;
@@ -140,6 +142,7 @@ public class CloudFrontServingController {
     private final HttpServer httpServer;
     private final TlsProxyServer tlsProxyServer;
     private final S3PresignRelay presignRelay;
+    private final IamEnforcementFilter iamEnforcementFilter;
     private final CloudFrontOriginHttpClient httpClient;
     private final CloudFrontOriginHttpClient flociClient = CloudFrontOriginHttpClient.toFloci();
 
@@ -150,9 +153,10 @@ public class CloudFrontServingController {
                                        ApiGatewayExecuteApiHostFilter executeApiHostFilter,
                                        EmulatorConfig emulatorConfig, CurrentVertxRequest currentVertxRequest,
                                        HttpServer httpServer, TlsProxyServer tlsProxyServer,
-                                       S3PresignRelay presignRelay) {
+                                       S3PresignRelay presignRelay, IamEnforcementFilter iamEnforcementFilter) {
         this.service = service;
         this.presignRelay = presignRelay;
+        this.iamEnforcementFilter = iamEnforcementFilter;
         this.s3Service = s3Service;
         this.lambdaWebService = lambdaWebService;
         this.apiGatewayService = apiGatewayService;
@@ -770,8 +774,10 @@ public class CloudFrontServingController {
                 return;
             }
             if ("no-override".equalsIgnoreCase(signingBehavior) && viewerSigned) {
-                s3Service.authorizeCloudFrontViewerGetObject(
-                        bucket, key, viewerAuthorization);
+                // A viewer signing with temporary credentials sends the session token beside its signature.
+                s3Service.authorizeCloudFrontViewerGetObject(bucket, key, viewerAuthorization,
+                        currentVertxRequest.getCurrent().request().getHeader("X-Amz-Security-Token"));
+                authorizeViewerIdentity(bucket, key, viewerAuthorization);
                 return;
             }
             s3Service.authorizeAnonymousGetObject(bucket, key);
@@ -786,6 +792,34 @@ public class CloudFrontServingController {
             return;
         }
         s3Service.authorizeAnonymousGetObject(bucket, key);
+    }
+
+    /**
+     * Under IAM enforcement, a viewer signature CloudFront forwards to an S3 origin also stands for its principal's
+     * identity policies, as S3 evaluates it on AWS: the read, and for a key that does not exist, the listing that
+     * tells it apart, as S3 answers a signed read of a missing key. {@code IamEnforcementFilter} maps no action to the
+     * viewer's request itself, since CloudFront evaluates no viewer signature. The read reaches S3 from CloudFront, not
+     * over the viewer's connection, so the viewer's address and transport are not its own. S3's bucket policy is
+     * checked by {@link S3Service#authorizeCloudFrontViewerGetObject}.
+     */
+    private void authorizeViewerIdentity(String bucket, String key, String viewerAuthorization) {
+        if (!iamEnforcementFilter.enforces()) {
+            return;
+        }
+        String partition = s3Service.bucketPartition(bucket);
+        try {
+            iamEnforcementFilter.authorizeForwardedEntryResource(viewerAuthorization, "s3:GetObject",
+                    S3ResourceArns.object(partition, bucket, key));
+            if (s3Service.currentObjectMissing(bucket, key)) {
+                iamEnforcementFilter.authorizeForwardedEntryResource(viewerAuthorization, "s3:ListBucket",
+                        S3ResourceArns.bucket(partition, bucket));
+            }
+        } catch (AwsException e) {
+            if ("AccessDenied".equals(e.getErrorCode())) {
+                throw new AwsException("AccessDenied", "Access Denied", 403);
+            }
+            throw e;
+        }
     }
 
     private OriginResponse fetchS3Preflight(Origin origin, String viewerOrigin,

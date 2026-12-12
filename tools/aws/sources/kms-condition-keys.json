@@ -1,0 +1,674 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html",
+      "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html"
+    ],
+    "fetcher": "tools/aws/fetch_kms_conditions.py",
+    "retrieved": "2026-12-12",
+    "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row says it holds the caller's account, or the key of each pair another key's row says it holds the key and value of, with that key, and each key whose section of the guide names the parameter it reads, or the resources it compares, with the sentences it is read from."
+  },
+  "keys": [
+    {
+      "key": "kms:BypassPolicyLockoutSafetyCheck",
+      "member": "BypassPolicyLockoutSafetyCheck",
+      "operations": [
+        "CreateKey",
+        "PutKeyPolicy"
+      ],
+      "sentence": "The kms:BypassPolicyLockoutSafetyCheck condition key controls access to the CreateKey and PutKeyPolicy operations based on the value of the BypassPolicyLockoutSafetyCheck parameter in the request."
+    },
+    {
+      "key": "kms:CallerAccount",
+      "callerAccount": true,
+      "row": "Filters access to specified AWS KMS operations based on the AWS account ID of the caller. You can use this condition key to allow or deny access to all IAM users and roles in an AWS account in a single policy statement"
+    },
+    {
+      "key": "kms:DataKeyPairSpec",
+      "member": "KeyPairSpec",
+      "operations": [
+        "GenerateDataKeyPair",
+        "GenerateDataKeyPairWithoutPlaintext"
+      ],
+      "sentence": "You can use this condition key to control access to the GenerateDataKeyPair and GenerateDataKeyPairWithoutPlaintext operations based on the value of the KeyPairSpec parameter in the request."
+    },
+    {
+      "key": "kms:EncapsulationAlgorithm",
+      "member": "EncapsulationAlgorithm",
+      "operations": [
+        "Decapsulate",
+        "Encapsulate"
+      ],
+      "sentence": "You can use the kms:EncapsulationAlgorithm condition key to control access to the Encapsulate and Decapsulate operations based on the value of the EncapsulationAlgorithm parameter in the request."
+    },
+    {
+      "key": "kms:EncryptionAlgorithm",
+      "member": "EncryptionAlgorithm",
+      "operations": [
+        "Decrypt",
+        "Encrypt",
+        "ReEncrypt"
+      ],
+      "sentence": "For the Encrypt, Decrypt, and ReEncrypt operations, it controls access based on the value of the EncryptionAlgorithm parameter in the request.",
+      "default": "SYMMETRIC_DEFAULT",
+      "defaultSentence": "This allows you to require or forbid the SYMMETRIC_DEFAULT algorithm, which might not be specified in a request because it's the default value.",
+      "always": [
+        "GenerateDataKey",
+        "GenerateDataKeyPair",
+        "GenerateDataKeyPairWithoutPlaintext",
+        "GenerateDataKeyWithoutPlaintext"
+      ],
+      "alwaysValue": "SYMMETRIC_DEFAULT",
+      "alwaysSentence": "These operations use only symmetric encryption KMS keys and the SYMMETRIC_DEFAULT algorithm."
+    },
+    {
+      "key": "kms:EncryptionContextKeys",
+      "keysOf": "kms:EncryptionContext:${EncryptionContextKey}",
+      "row": "Filters access to a symmetric AWS KMS key based on the encryption context in a cryptographic operation. This condition key evaluates only the key in each key-value encryption context pair",
+      "pairedRow": "Filters access to a symmetric AWS KMS key based on the encryption context in a cryptographic operation. This condition evaluates the key and value in each key-value encryption context pair"
+    },
+    {
+      "key": "kms:ExpirationModel",
+      "member": "ExpirationModel",
+      "operations": [
+        "ImportKeyMaterial"
+      ],
+      "sentence": "The kms:ExpirationModel condition key controls access to the ImportKeyMaterial operation based on the value of the ExpirationModel parameter in the request."
+    },
+    {
+      "key": "kms:GrantConstraintSourceArn",
+      "member": "Constraints.SourceArn",
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateGrant operation based on the SourceArn value in the Constraints parameter of the request."
+    },
+    {
+      "key": "kms:GrantConstraintType",
+      "names": [
+        "EncryptionContextEquals",
+        "EncryptionContextSubset"
+      ],
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "can be one of two types: EncryptionContextEquals or EncryptionContextSubset. You can use this condition key to check that the request contains one type or the other.",
+      "operationsSentence": "You can use this condition key to control access to the CreateGrant operation based on the type of grant constraint in the request."
+    },
+    {
+      "key": "kms:GrantOperations",
+      "member": "Operations",
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "If the Operations parameter is missing or has a null value, the CreateGrant request fails."
+    },
+    {
+      "key": "kms:GranteePrincipal",
+      "member": "GranteePrincipal",
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateGrant operation based on the value of the GranteePrincipal parameter in the request."
+    },
+    {
+      "key": "kms:GranteeServicePrincipal",
+      "member": "GranteeServicePrincipal",
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateGrant operation based on the value of the GranteeServicePrincipal parameter in the request."
+    },
+    {
+      "key": "kms:KeyAgreementAlgorithm",
+      "member": "KeyAgreementAlgorithm",
+      "operations": [
+        "DeriveSharedSecret"
+      ],
+      "sentence": "You can use the kms:KeyAgreementAlgorithm condition key to control access to the DeriveSharedSecret operation based on the value of the KeyAgreementAlgorithm parameter in the request."
+    },
+    {
+      "key": "kms:KeyOrigin",
+      "member": "Origin",
+      "operations": [
+        "CreateKey"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateKey operation based on the value of the Origin parameter in the request."
+    },
+    {
+      "key": "kms:KeySpec",
+      "member": "KeySpec",
+      "operations": [
+        "CreateKey"
+      ],
+      "sentence": "You can use this condition key in an IAM policy to control access to the CreateKey operation based on the value of the KeySpec parameter in a CreateKey request."
+    },
+    {
+      "key": "kms:KeyUsage",
+      "member": "KeyUsage",
+      "operations": [
+        "CreateKey"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateKey operation based on the value of the KeyUsage parameter in the request."
+    },
+    {
+      "key": "kms:MacAlgorithm",
+      "member": "MacAlgorithm",
+      "operations": [
+        "GenerateMac",
+        "VerifyMac"
+      ],
+      "sentence": "You can use the kms:MacAlgorithm condition key to control access to the GenerateMac and VerifyMac operations based on the value of the MacAlgorithm parameter in the request."
+    },
+    {
+      "key": "kms:MessageType",
+      "member": "MessageType",
+      "operations": [
+        "Sign",
+        "Verify"
+      ],
+      "sentence": "The kms:MessageType condition key controls access to the Sign and Verify operations based on the value of the MessageType parameter in the request."
+    },
+    {
+      "key": "kms:PolicyName",
+      "member": "PolicyName",
+      "operations": [
+        "GetKeyPolicy",
+        "PutKeyPolicy"
+      ],
+      "sentence": "The kms:PolicyName condition key controls access to the GetKeyPolicy and PutKeyPolicy operations based on the value of the PolicyName parameter in the request.",
+      "default": "default",
+      "defaultSentence": "If the request doesn't include the PolicyName parameter, the value of the condition key is default."
+    },
+    {
+      "key": "kms:PrimaryRegion",
+      "member": "PrimaryRegion",
+      "operations": [
+        "UpdatePrimaryRegion"
+      ],
+      "sentence": "The kms:PrimaryRegion condition key controls access to the UpdatePrimaryRegion operation based on the value of the PrimaryRegion parameter."
+    },
+    {
+      "key": "kms:ReEncryptOnSameKey",
+      "same": true,
+      "operations": [
+        "ReEncrypt"
+      ],
+      "sentence": "You can use this condition key to control access to the ReEncrypt operation based on whether the request specifies a destination KMS key that is the same one used for the original encryption."
+    },
+    {
+      "key": "kms:ReplicaRegion",
+      "member": "ReplicaRegion",
+      "operations": [
+        "ReplicateKey"
+      ],
+      "sentence": "The kms:ReplicaRegion condition key controls access to the ReplicateKey operation based on the value of the ReplicaRegion parameter in the request."
+    },
+    {
+      "key": "kms:RequestAlias",
+      "member": "KeyId",
+      "prefix": "alias/",
+      "sentence": "To satisfy this condition, the value of the KeyId parameter in the request must be a matching alias name or alias ARN.",
+      "example": "However this is permitted only when the value of the KeyId parameter in the request is alias/finance-key or an alias ARN with that alias name, such as arn:aws:kms:us-west-2:111122223333:alias/finance-key."
+    },
+    {
+      "key": "kms:RetiringPrincipal",
+      "member": "RetiringPrincipal",
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateGrant operation based on the value of the RetiringPrincipal parameter in the request."
+    },
+    {
+      "key": "kms:RetiringServicePrincipal",
+      "member": "RetiringServicePrincipal",
+      "operations": [
+        "CreateGrant"
+      ],
+      "sentence": "You can use this condition key to control access to the CreateGrant operation based on the value of the RetiringServicePrincipal parameter in the request."
+    },
+    {
+      "key": "kms:RotationPeriodInDays",
+      "member": "RotationPeriodInDays",
+      "operations": [
+        "EnableKeyRotation"
+      ],
+      "sentence": "You can use this condition key to limit the values that principals can specify in the RotationPeriodInDays parameter of a EnableKeyRotation request."
+    },
+    {
+      "key": "kms:ScheduleKeyDeletionPendingWindowInDays",
+      "member": "PendingWindowInDays",
+      "operations": [
+        "ScheduleKeyDeletion"
+      ],
+      "sentence": "You can use this condition key to limit the values that principals can specify in the PendingWindowInDays parameter of a ScheduleKeyDeletion request."
+    },
+    {
+      "key": "kms:SigningAlgorithm",
+      "member": "SigningAlgorithm",
+      "operations": [
+        "Sign",
+        "Verify"
+      ],
+      "sentence": "You can use the kms:SigningAlgorithm condition key to control access to the Sign and Verify operations based on the value of the SigningAlgorithm parameter in the request."
+    },
+    {
+      "key": "kms:ValidTo",
+      "member": "ValidTo",
+      "operations": [
+        "ImportKeyMaterial"
+      ],
+      "sentence": "The kms:ValidTo condition key controls access to the ImportKeyMaterial operation based on the value of the ValidTo parameter in the request, which determines when the imported key material expires."
+    },
+    {
+      "key": "kms:WrappingAlgorithm",
+      "member": "WrappingAlgorithm",
+      "operations": [
+        "GetParametersForImport"
+      ],
+      "sentence": "This condition key controls access to the GetParametersForImport operation based on the value of the WrappingAlgorithm parameter in the request."
+    },
+    {
+      "key": "kms:WrappingKeySpec",
+      "member": "WrappingKeySpec",
+      "operations": [
+        "GetParametersForImport"
+      ],
+      "sentence": "This condition key controls access to the GetParametersForImport operation based on the value of the WrappingKeySpec parameter in the request."
+    }
+  ],
+  "rows": [
+    {
+      "key": "kms:BypassPolicyLockoutSafetyCheck",
+      "row": "Filters access to the CreateKey and PutKeyPolicy operations based on the value of the BypassPolicyLockoutSafetyCheck parameter in the request"
+    },
+    {
+      "key": "kms:CallerAccount",
+      "row": "Filters access to specified AWS KMS operations based on the AWS account ID of the caller. You can use this condition key to allow or deny access to all IAM users and roles in an AWS account in a single policy statement"
+    },
+    {
+      "key": "kms:CustomerMasterKeySpec",
+      "row": "The kms:CustomerMasterKeySpec condition key is deprecated. Instead, use the kms:KeySpec condition key"
+    },
+    {
+      "key": "kms:CustomerMasterKeyUsage",
+      "row": "The kms:CustomerMasterKeyUsage condition key is deprecated. Instead, use the kms:KeyUsage condition key"
+    },
+    {
+      "key": "kms:DataKeyPairSpec",
+      "row": "Filters access to GenerateDataKeyPair and GenerateDataKeyPairWithoutPlaintext operations based on the value of the KeyPairSpec parameter in the request"
+    },
+    {
+      "key": "kms:EncapsulationAlgorithm",
+      "row": "Filters access to the Encapsulate and Decapsulate operations based on the value of the EncapsulationAlgorithm parameter in the request"
+    },
+    {
+      "key": "kms:EncryptionAlgorithm",
+      "row": "Filters access to encryption operations based on the value of the encryption algorithm in the request"
+    },
+    {
+      "key": "kms:EncryptionContext:${EncryptionContextKey}",
+      "row": "Filters access to a symmetric AWS KMS key based on the encryption context in a cryptographic operation. This condition evaluates the key and value in each key-value encryption context pair"
+    },
+    {
+      "key": "kms:EncryptionContextKeys",
+      "row": "Filters access to a symmetric AWS KMS key based on the encryption context in a cryptographic operation. This condition key evaluates only the key in each key-value encryption context pair"
+    },
+    {
+      "key": "kms:ExpirationModel",
+      "row": "Filters access to the ImportKeyMaterial operation based on the value of the ExpirationModel parameter in the request"
+    },
+    {
+      "key": "kms:GrantConstraintSourceArn",
+      "row": "Filters access to the CreateGrant operation based on the value of SourceArn constraint in the request"
+    },
+    {
+      "key": "kms:GrantConstraintType",
+      "row": "Filters access to the CreateGrant operation based on the grant constraint in the request"
+    },
+    {
+      "key": "kms:GrantIsForAWSResource",
+      "row": "Filters access to the CreateGrant operation when the request comes from a specified AWS service"
+    },
+    {
+      "key": "kms:GrantOperations",
+      "row": "Filters access to the CreateGrant operation based on the operations in the grant"
+    },
+    {
+      "key": "kms:GranteePrincipal",
+      "row": "Filters access to the CreateGrant operation based on the grantee principal in the grant"
+    },
+    {
+      "key": "kms:GranteeServicePrincipal",
+      "row": "Filters access to the CreateGrant operation based on the value of GranteeServicePrincipal in the request"
+    },
+    {
+      "key": "kms:KeyAgreementAlgorithm",
+      "row": "Filters access to the DeriveSharedSecret operation based on the value of the KeyAgreementAlgorithm parameter in the request"
+    },
+    {
+      "key": "kms:KeyOrigin",
+      "row": "Filters access to an API operation based on the Origin property of the AWS KMS key created by or used in the operation. Use it to qualify authorization of the CreateKey operation or any operation that is authorized for a KMS key"
+    },
+    {
+      "key": "kms:KeySpec",
+      "row": "Filters access to an API operation based on the KeySpec property of the AWS KMS key that is created by or used in the operation. Use it to qualify authorization of the CreateKey operation or any operation that is authorized for a KMS key resource"
+    },
+    {
+      "key": "kms:KeyUsage",
+      "row": "Filters access to an API operation based on the KeyUsage property of the AWS KMS key created by or used in the operation. Use it to qualify authorization of the CreateKey operation or any operation that is authorized for a KMS key resource"
+    },
+    {
+      "key": "kms:MacAlgorithm",
+      "row": "Filters access to the GenerateMac and VerifyMac operations based on the MacAlgorithm parameter in the request"
+    },
+    {
+      "key": "kms:MessageType",
+      "row": "Filters access to the Sign and Verify operations based on the value of the MessageType parameter in the request"
+    },
+    {
+      "key": "kms:MultiRegion",
+      "row": "Filters access to an API operation based on the MultiRegion property of the AWS KMS key created by or used in the operation. Use it to qualify authorization of the CreateKey operation or any operation that is authorized for a KMS key resource"
+    },
+    {
+      "key": "kms:MultiRegionKeyType",
+      "row": "Filters access to an API operation based on the MultiRegionKeyType property of the AWS KMS key created by or used in the operation. Use it to qualify authorization of the CreateKey operation or any operation that is authorized for a KMS key resource"
+    },
+    {
+      "key": "kms:PolicyName",
+      "row": "Filters access to the GetKeyPolicy and PutKeyPolicy operations based on the value of the PolicyName parameter in the request"
+    },
+    {
+      "key": "kms:PrimaryRegion",
+      "row": "Filters access to the UpdatePrimaryRegion operation based on the value of the PrimaryRegion parameter in the request"
+    },
+    {
+      "key": "kms:ReEncryptOnSameKey",
+      "row": "Filters access to the ReEncrypt operation when it uses the same AWS KMS key that was used for the Encrypt operation"
+    },
+    {
+      "key": "kms:RecipientAttestation:ImageSha384",
+      "row": "Filters access to the API operations based on the image hash in the attestation document in the request"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR0",
+      "row": "Filters access by the platform configuration register (PCR) 0 in the attestation document in the request. PCR0 is a contiguous measure of core system firmware executable code"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR1",
+      "row": "Filters access by the platform configuration register (PCR) 1 in the attestation document in the request. PCR1 is a contiguous measure of core system firmware data/host platform configuration, typically including serial and model numbers"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR10",
+      "row": "Filters access by the platform configuration register (PCR) 10 in the attestation document in the request. PCR10 is a contiguous measure of protection of the IMA measurement log"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR11",
+      "row": "Filters access by the platform configuration register (PCR) 11 in the attestation document in the request. PCR11 is a contiguous measure of all components of unified kernel images (UKIs)"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR12",
+      "row": "Filters access by the platform configuration register (PCR) 12 in the attestation document in the request. PCR12 is a contiguous measure of kernel command line, system credentials and system configuration images"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR13",
+      "row": "Filters access by the platform configuration register (PCR) 13 in the attestation document in the request. PCR13 is a contiguous measure of all system extension images for the initrd"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR14",
+      "row": "Filters access by the platform configuration register (PCR) 14 in the attestation document in the request. PCR14 is a contiguous measure of \"MOK\" certificates and hashes"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR15",
+      "row": "Filters access by the platform configuration register (PCR) 15 in the attestation document in the request. PCR15 is a contiguous measure of root file system volume encryption key"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR16",
+      "row": "Filters access by the platform configuration register (PCR) 16 in the attestation document in the request. PCR16 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR17",
+      "row": "Filters access by the platform configuration register (PCR) 17 in the attestation document in the request. PCR17 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR18",
+      "row": "Filters access by the platform configuration register (PCR) 18 in the attestation document in the request. PCR18 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR19",
+      "row": "Filters access by the platform configuration register (PCR) 19 in the attestation document in the request. PCR19 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR2",
+      "row": "Filters access by the platform configuration register (PCR) 2 in the attestation document in the request. PCR2 is a contiguous measure of extended or pluggable executable code, including option ROMs on pluggable hardware"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR20",
+      "row": "Filters access by the platform configuration register (PCR) 20 in the attestation document in the request. PCR20 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR21",
+      "row": "Filters access by the platform configuration register (PCR) 21 in the attestation document in the request. PCR21 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR22",
+      "row": "Filters access by the platform configuration register (PCR) 22 in the attestation document in the request. PCR22 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR23",
+      "row": "Filters access by the platform configuration register (PCR) 23 in the attestation document in the request. PCR23 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR3",
+      "row": "Filters access by the platform configuration register (PCR) 3 in the attestation document in the request. PCR3 is a contiguous measure of extended or pluggable firmware data, including information about pluggable hardware"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR4",
+      "row": "Filters access by the platform configuration register (PCR) 4 in the attestation document in the request. PCR4 is a contiguous measure of boot loader and additional drivers, including binaries and extensions loaded by the boot loader"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR5",
+      "row": "Filters access by the platform configuration register (PCR) 5 in the attestation document in the request. PCR5 is a contiguous measure of GPT/Partition table"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR6",
+      "row": "Filters access by the platform configuration register (PCR) 6 in the attestation document in the request. PCR6 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR7",
+      "row": "Filters access by the platform configuration register (PCR) 7 in the attestation document in the request. PCR7 is a contiguous measure of SecureBoot state"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR8",
+      "row": "Filters access by the platform configuration register (PCR) 8 in the attestation document in the request. PCR8 is a contiguous measure of commands and kernel command line"
+    },
+    {
+      "key": "kms:RecipientAttestation:NitroTPMPCR9",
+      "row": "Filters access by the platform configuration register (PCR) 9 in the attestation document in the request. PCR9 is a contiguous measure of all files read (including kernel image)"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR0",
+      "row": "Filters access by the platform configuration register (PCR) 0 in the attestation document in the request. PCR0 is a contiguous measure of the contents of the enclave image file, without the section data"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR1",
+      "row": "Filters access by the platform configuration register (PCR) 1 in the attestation document in the request. PCR1 is a contiguous measurement of the Linux kernel and bootstrap data"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR10",
+      "row": "Filters access by the platform configuration register (PCR) 10 in the attestation document in the request. PCR10 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR11",
+      "row": "Filters access by the platform configuration register (PCR) 11 in the attestation document in the request. PCR11 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR12",
+      "row": "Filters access by the platform configuration register (PCR) 12 in the attestation document in the request. PCR12 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR13",
+      "row": "Filters access by the platform configuration register (PCR) 13 in the attestation document in the request. PCR13 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR14",
+      "row": "Filters access by the platform configuration register (PCR) 14 in the attestation document in the request. PCR14 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR15",
+      "row": "Filters access by the platform configuration register (PCR) 15 in the attestation document in the request. PCR15 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR16",
+      "row": "Filters access by the platform configuration register (PCR) 16 in the attestation document in the request. PCR16 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR17",
+      "row": "Filters access by the platform configuration register (PCR) 17 in the attestation document in the request. PCR17 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR18",
+      "row": "Filters access by the platform configuration register (PCR) 18 in the attestation document in the request. PCR18 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR19",
+      "row": "Filters access by the platform configuration register (PCR) 19 in the attestation document in the request. PCR19 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR2",
+      "row": "Filters access by the platform configuration register (PCR) 2 in the attestation document in the request. PCR2 is a contiguous, in-order measurement of the user applications, without the boot ramfs"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR20",
+      "row": "Filters access by the platform configuration register (PCR) 20 in the attestation document in the request. PCR20 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR21",
+      "row": "Filters access by the platform configuration register (PCR) 21 in the attestation document in the request. PCR21 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR22",
+      "row": "Filters access by the platform configuration register (PCR) 22 in the attestation document in the request. PCR22 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR23",
+      "row": "Filters access by the platform configuration register (PCR) 23 in the attestation document in the request. PCR23 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR24",
+      "row": "Filters access by the platform configuration register (PCR) 24 in the attestation document in the request. PCR24 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR25",
+      "row": "Filters access by the platform configuration register (PCR) 25 in the attestation document in the request. PCR25 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR26",
+      "row": "Filters access by the platform configuration register (PCR) 26 in the attestation document in the request. PCR26 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR27",
+      "row": "Filters access by the platform configuration register (PCR) 27 in the attestation document in the request. PCR27 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR28",
+      "row": "Filters access by the platform configuration register (PCR) 28 in the attestation document in the request. PCR28 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR29",
+      "row": "Filters access by the platform configuration register (PCR) 29 in the attestation document in the request. PCR29 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR3",
+      "row": "Filters access by the platform configuration register (PCR) 3 in the attestation document in the request. PCR3 is a contiguous measurement of the IAM role assigned to the parent instance"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR30",
+      "row": "Filters access by the platform configuration register (PCR) 30 in the attestation document in the request. PCR30 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR31",
+      "row": "Filters access by the platform configuration register (PCR) 31 in the attestation document in the request. PCR31 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR4",
+      "row": "Filters access by the platform configuration register (PCR) 4 in the attestation document in the request. PCR4 is a contiguous measurement of the ID of the parent instance"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR5",
+      "row": "Filters access by the platform configuration register (PCR) 5 in the attestation document in the request. PCR5 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR6",
+      "row": "Filters access by the platform configuration register (PCR) 6 in the attestation document in the request. PCR6 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR7",
+      "row": "Filters access by the platform configuration register (PCR) 7 in the attestation document in the request. PCR7 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR8",
+      "row": "Filters access by the platform configuration register (PCR) 8 in the attestation document in the request. PCR8 is a measure of the signing certificate specified for the enclave image file"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR8:ServiceName",
+      "row": "Filters access by the AWS Service Name corresponding to the platform configuration register (PCR) 8 in the attestation document in the request. PCR8 is a measure of the signing certificate specified for the enclave image file"
+    },
+    {
+      "key": "kms:RecipientAttestation:PCR9",
+      "row": "Filters access by the platform configuration register (PCR) 9 in the attestation document in the request. PCR9 is a custom PCR that can be defined by the user for specific use cases"
+    },
+    {
+      "key": "kms:ReplicaRegion",
+      "row": "Filters access to the ReplicateKey operation based on the value of the ReplicaRegion parameter in the request"
+    },
+    {
+      "key": "kms:RequestAlias",
+      "row": "Filters access to cryptographic operations, DescribeKey, and GetPublicKey based on the alias in the request"
+    },
+    {
+      "key": "kms:ResourceAliases",
+      "row": "Filters access to specified AWS KMS operations based on aliases associated with the AWS KMS key"
+    },
+    {
+      "key": "kms:RetiringPrincipal",
+      "row": "Filters access to the CreateGrant operation based on the retiring principal in the grant"
+    },
+    {
+      "key": "kms:RetiringServicePrincipal",
+      "row": "Filters access to the CreateGrant operation based on the value of RetiringServicePrincipal in the request"
+    },
+    {
+      "key": "kms:RotationPeriodInDays",
+      "row": "Filters access to the EnableKeyRotation operation based on the value of the RotationPeriodInDays parameter in the request"
+    },
+    {
+      "key": "kms:ScheduleKeyDeletionPendingWindowInDays",
+      "row": "Filters access to the ScheduleKeyDeletion operation based on the value of the PendingWindowInDays parameter in the request"
+    },
+    {
+      "key": "kms:SigningAlgorithm",
+      "row": "Filters access to the Sign and Verify operations based on the signing algorithm in the request"
+    },
+    {
+      "key": "kms:TrailingDaysWithoutKeyUsage",
+      "row": "Filters access to the ScheduleKeyDeletion and DisableKey operations based on the number of days since the AWS KMS key was last used"
+    },
+    {
+      "key": "kms:ValidTo",
+      "row": "Filters access to the ImportKeyMaterial operation based on the value of the ValidTo parameter in the request. You can use this condition key to allow users to import key material only when it expires by the specified date"
+    },
+    {
+      "key": "kms:ViaService",
+      "row": "Filters access when a request made on the principal's behalf comes from a specified AWS service"
+    },
+    {
+      "key": "kms:WrappingAlgorithm",
+      "row": "Filters access to the GetParametersForImport operation based on the value of the WrappingAlgorithm parameter in the request"
+    },
+    {
+      "key": "kms:WrappingKeySpec",
+      "row": "Filters access to the GetParametersForImport operation based on the value of the WrappingKeySpec parameter in the request"
+    }
+  ]
+}

@@ -15,8 +15,10 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.eventbridgev2.model.EventBusV2;
 import io.floci.aws.services.eventbridgev2.model.EventSourceV2;
+import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.stepfunctions.JsonataEvaluator;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -106,6 +108,7 @@ public class EventBridgeV2Service implements Resettable {
 
     private final AccountAwareStorageBackend<EventBusV2> buses;
     private final AccountAwareStorageBackend<SubscriberV2> subscribers;
+    private final RetainedEvents retained;
     private final RegionResolver regionResolver;
     private final EventBridgeV2Delivery delivery;
     private final EventBridgeV2EventSources eventSources;
@@ -128,15 +131,19 @@ public class EventBridgeV2Service implements Resettable {
                         new TypeReference<Map<String, EventBusV2>>() {}),
                 storageFactory.create("eventbridgev2", "eventbridgev2-subscribers.json",
                         new TypeReference<Map<String, SubscriberV2>>() {}),
+                storageFactory.create("eventbridgev2", "eventbridgev2-retained-events.json",
+                        new TypeReference<Map<String, RetainedEventV2>>() {}, WriteProfile.APPEND_HEAVY),
                 regionResolver, delivery, eventSources, Clock.systemUTC(), config.services().eventbridgev2().enabled());
     }
 
     EventBridgeV2Service(AccountAwareStorageBackend<EventBusV2> buses,
-                         AccountAwareStorageBackend<SubscriberV2> subscribers, RegionResolver regionResolver,
+                         AccountAwareStorageBackend<SubscriberV2> subscribers,
+                         AccountAwareStorageBackend<RetainedEventV2> retained, RegionResolver regionResolver,
                          EventBridgeV2Delivery delivery, EventBridgeV2EventSources eventSources, Clock clock,
                          boolean enabled) {
         this.buses = buses;
         this.subscribers = subscribers;
+        this.retained = new RetainedEvents(retained);
         this.regionResolver = regionResolver;
         this.delivery = delivery;
         this.eventSources = eventSources;
@@ -278,6 +285,7 @@ public class EventBridgeV2Service implements Resettable {
         if (retention != null && !retention.isNull()) {
             int days = JsonNodes.intValue(retention);
             if (days != Objects.requireNonNullElse(bus.getRetentionPeriodInDays(), 1)) {
+                retained.expire(bus.getArn(), retentionCutoff(bus));
                 changed.setRetentionPeriodInDays(days);
                 modified = true;
             }
@@ -314,6 +322,7 @@ public class EventBridgeV2Service implements Resettable {
             subscribers.delete(subscriberKey(region, bus.getName(), orphan.getName()));
         }
         buses.delete(storageKey(region, bus.getName()));
+        retained.forget(bus.getArn());
         deliveriesByBus.remove(bus.getArn());
         serviceEventDeduplication.forget(bus.getArn());
         putEventsDeduplication.forget(bus.getArn());
@@ -457,7 +466,18 @@ public class EventBridgeV2Service implements Resettable {
      * to its target, an Amazon SQS queue of the caller's. A retry with the {@code ClientToken} of an earlier create
      * returns that subscriber when it repeats the request, and fails when it changes it.
      */
-    public synchronized SubscriberV2 createSubscriber(JsonNode request, String region) {
+    public SubscriberV2 createSubscriber(JsonNode request, String region) {
+        CreatedSubscriber created = storeSubscriber(request, region);
+        if (created.replay() != null) {
+            startWorker(created.subscriber(), created.replay());
+        }
+        return created.subscriber();
+    }
+
+    private record CreatedSubscriber(SubscriberV2 subscriber, OrderedQueue<EventBridgeV2Delivery.Batch> replay) {
+    }
+
+    private synchronized CreatedSubscriber storeSubscriber(JsonNode request, String region) {
         String name = requireName(request);
         String eventBusArn = requireText(request, "EventBusArn");
         Map<String, String> tags = readTags(request.get("Tags"));
@@ -467,6 +487,7 @@ public class EventBridgeV2Service implements Resettable {
         if (filterConfiguration != null) {
             SubscriberFilters.validate(filterConfiguration);
         }
+        requirePointType(request);
         String createRequest = withoutClientToken(request);
         List<SubscriberV2> inRegion = clientToken == null ? List.of()
                 : subscribers.scan(key -> key.startsWith(region + "::"));
@@ -476,7 +497,7 @@ public class EventBridgeV2Service implements Resettable {
                 clientToken, createRequest, SubscriberV2::getClientToken, SubscriberV2::getCreateRequest,
                 () -> idempotentMismatch(clientToken));
         if (retried.isPresent()) {
-            return retried.get();
+            return new CreatedSubscriber(retried.get(), null);
         }
         EventBusV2 bus = requireEventBus(eventBusArn, region);
         String key = subscriberKey(region, bus.getName(), name);
@@ -492,15 +513,18 @@ public class EventBridgeV2Service implements Resettable {
         subscriber.setType(optionalEnum(request, "Type", Set.of("FIFO", "UNORDERED"), "UNORDERED"));
         subscriber.setStartingPosition(optionalEnum(request, "StartingPosition", Set.of("LATEST", "POINT_IN_TIME"),
                 "LATEST"));
-        subscriber.setPointInTimeConfiguration(pointInTimeConfiguration(request, subscriber.getStartingPosition()));
+        subscriber.setPointInTimeConfiguration(pointInTimeConfiguration(request));
         applySettings(subscriber, request, filterConfiguration, region);
+        requirePointInTime(request, subscriber, bus);
         requireStoredTagLimit(tags.size());
         subscriber.setCreationTime(now);
         subscriber.setLastModifiedTime(now);
         subscriber.setClientToken(clientToken);
         subscriber.setCreateRequest(createRequest);
         subscribers.put(key, subscriber);
-        return subscriber;
+        return new CreatedSubscriber(subscriber,
+                "POINT_IN_TIME".equals(subscriber.getStartingPosition()) && RUNNING.equals(subscriber.getState())
+                        ? enqueueReplay(bus, subscriber) : null);
     }
 
     /**
@@ -1055,12 +1079,11 @@ public class EventBridgeV2Service implements Resettable {
         }
         List<PutEventsResult> results = new ArrayList<>();
         List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries = new ArrayList<>();
+        List<PublishedEvent> accepted = new ArrayList<>();
         OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered;
         synchronized (this) {
             EventBusV2 bus = requireEventBus(eventBusArn, region);
-            List<SubscriberV2> running = subscribersOf(bus, region).stream()
-                    .filter(subscriber -> RUNNING.equals(subscriber.getState()) && !subscriber.isRevoked())
-                    .toList();
+            List<SubscriberV2> running = takingLiveEvents(bus, region);
             Map<EventIds, PutEventsResult> publishedInCall = new LinkedHashMap<>();
             long block = 0;
             for (Draft draft : drafts) {
@@ -1082,6 +1105,7 @@ public class EventBridgeV2Service implements Resettable {
                 }
                 String sequenceNumber = sequenceNumberOf(block + publishedInCall.size());
                 PublishedEvent event = accept(running, deliveries, draft.build().apply(bus, sequenceNumber));
+                accepted.add(event);
                 PutEventsResult published = new PutEventsResult(
                         JsonNodes.asText(event.systemMetadata().get("aws:EventId")),
                         JsonNodes.asText(event.systemMetadata().get("aws:SequenceNumber")), "PUBLISHED", null, null);
@@ -1089,6 +1113,7 @@ public class EventBridgeV2Service implements Resettable {
                 results.add(published);
             }
             ordered = enqueue(bus, region, deliveries);
+            accepted.forEach(kept -> retain(bus, kept));
             publishedInCall.forEach((key, result) -> putEventsDeduplication.record(bus.getArn(), key, result));
         }
         send(ordered);
@@ -1106,11 +1131,10 @@ public class EventBridgeV2Service implements Resettable {
         OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered;
         synchronized (this) {
             EventBusV2 bus = requireEventBus(eventBusArn, region);
-            List<SubscriberV2> running = subscribersOf(bus, region).stream()
-                    .filter(subscriber -> RUNNING.equals(subscriber.getState()) && !subscriber.isRevoked())
-                    .toList();
+            List<SubscriberV2> running = takingLiveEvents(bus, region);
             event = accept(running, deliveries, build.apply(sequenceNumberOf(nextSequenceBlock(bus))));
             ordered = enqueue(bus, region, deliveries);
+            retain(bus, event);
         }
         send(ordered);
         return event;
@@ -1174,6 +1198,73 @@ public class EventBridgeV2Service implements Resettable {
 
     private static String sequenceNumberOf(long counter) {
         return "1" + String.format(Locale.ROOT, "%019d", counter);
+    }
+
+    private List<SubscriberV2> takingLiveEvents(EventBusV2 bus, String region) {
+        return subscribersOf(bus, region).stream()
+                .filter(subscriber -> RUNNING.equals(subscriber.getState()) && !subscriber.isRevoked()
+                        && !hasEndPoint(subscriber))
+                .toList();
+    }
+
+    private static boolean hasEndPoint(SubscriberV2 subscriber) {
+        JsonNode configuration = subscriber.getPointInTimeConfiguration();
+        return "POINT_IN_TIME".equals(subscriber.getStartingPosition())
+                && configuration != null && configuration.hasNonNull("EndPoint");
+    }
+
+    private Instant retentionCutoff(EventBusV2 bus) {
+        return clock.instant().minus(Objects.requireNonNullElse(bus.getRetentionPeriodInDays(), 1), ChronoUnit.DAYS);
+    }
+
+    Instant retentionWindowStart(EventBusV2 bus) {
+        Instant cutoff = retentionCutoff(bus);
+        return bus.getCreationTime().isAfter(cutoff) ? bus.getCreationTime() : cutoff;
+    }
+
+    private void retain(EventBusV2 bus, PublishedEvent event) {
+        String sequenceNumber = JsonNodes.asText(event.systemMetadata().get("aws:SequenceNumber"));
+        RetainedEventV2 kept = new RetainedEventV2();
+        kept.setEventBusArn(bus.getArn());
+        kept.setSequenceNumber(sequenceNumber);
+        kept.setIngestionTime(Instant.parse(JsonNodes.asText(event.systemMetadata().get("aws:IngestionTime"))));
+        kept.setData(event.data());
+        kept.setMetadata(event.metadata());
+        kept.setSystemMetadata(event.systemMetadata());
+        kept.setRawData(event.rawData());
+        kept.setForwardedFrom(event.forwardedFrom());
+        kept.setAwsService(event.awsService());
+        retained.add(bus.getArn(), kept);
+        retained.expire(bus.getArn(), retentionCutoff(bus));
+    }
+
+    private OrderedQueue<EventBridgeV2Delivery.Batch> enqueueReplay(EventBusV2 bus, SubscriberV2 subscriber) {
+        JsonNode configuration = subscriber.getPointInTimeConfiguration();
+        Instant start = "HORIZON".equals(configuration.path("PointType").stringValue(null)) ? null
+                : AwsJsonTimestamp.epochSeconds(configuration, "StartingPoint", "InvalidInputException");
+        Instant end = AwsJsonTimestamp.epochSeconds(configuration, "EndPoint", "InvalidInputException");
+        retained.expire(bus.getArn(), retentionCutoff(bus));
+        Map<String, List<PublishedEvent>> blocks = new LinkedHashMap<>();
+        for (RetainedEventV2 kept : retained.range(bus.getArn(), start, end)) {
+            PublishedEvent event = replayed(kept);
+            if (SubscriberFilters.matches(subscriber.getFilterConfiguration(), event)) {
+                String sequenceNumber = kept.getSequenceNumber();
+                blocks.computeIfAbsent(sequenceNumber.substring(0, sequenceNumber.length() - 3),
+                        block -> new ArrayList<>()).add(event);
+            }
+        }
+        if (blocks.isEmpty()) {
+            return null;
+        }
+        return invocationsFor(subscriber, blocks.values().stream()
+                .map(events -> delivery.waiting(subscriber, events)).toList());
+    }
+
+    private static PublishedEvent replayed(RetainedEventV2 kept) {
+        ObjectNode system = ((ObjectNode) kept.getSystemMetadata()).deepCopy();
+        system.put("aws:DeliveryType", "REPLAY");
+        return new PublishedEvent(kept.getData(), (ObjectNode) kept.getMetadata(), system, kept.getRawData(),
+                kept.getForwardedFrom(), kept.isAwsService());
     }
 
     private PublishedEvent accept(List<SubscriberV2> running,
@@ -1391,6 +1482,7 @@ public class EventBridgeV2Service implements Resettable {
     public void clear() {
         buses.clear();
         subscribers.clear();
+        retained.clear();
         deliveriesByBus.values().forEach(OrderedQueue::clear);
         deliveriesByBus.clear();
         synchronized (invocationsLock) {
@@ -1731,14 +1823,75 @@ public class EventBridgeV2Service implements Resettable {
         return configuration;
     }
 
-    private static JsonNode pointInTimeConfiguration(JsonNode request, String startingPosition) {
-        JsonNode configuration = normalizedPointInTime(optionalStructure(request, "PointInTimeConfiguration"));
-        if (configuration != null) {
-            optionalEnum(configuration, "PointType", Set.of("HORIZON", "TIMESTAMP"), null);
-        } else if ("POINT_IN_TIME".equals(startingPosition)) {
-            throw invalidInput("StartingPosition POINT_IN_TIME requires PointInTimeConfiguration.");
+    private static JsonNode pointInTimeConfiguration(JsonNode request) {
+        return normalizedPointInTime(optionalStructure(request, "PointInTimeConfiguration"));
+    }
+
+    private static void requirePointType(JsonNode request) {
+        JsonNode configuration = optionalStructure(request, "PointInTimeConfiguration");
+        if (configuration == null) {
+            return;
         }
-        return configuration;
+        String path = "pointInTimeConfiguration.pointType";
+        String pointType = text(configuration, "PointType");
+        if (pointType == null) {
+            throw SmithyValidationErrors.exception("InvalidInputException", SmithyValidationErrors.notNull(path));
+        }
+        // AWS lists TIMESTAMP first, unlike botocore's model.
+        List<String> pointTypes = List.of("TIMESTAMP", "HORIZON");
+        if (!pointTypes.contains(pointType)) {
+            throw SmithyValidationErrors.exception("InvalidInputException",
+                    SmithyValidationErrors.notInEnum(pointType, path, pointTypes));
+        }
+    }
+
+    private void requirePointInTime(JsonNode request, SubscriberV2 subscriber, EventBusV2 bus) {
+        JsonNode configuration = subscriber.getPointInTimeConfiguration();
+        String startingPosition = subscriber.getStartingPosition();
+        if ("POINT_IN_TIME".equals(startingPosition) && configuration == null) {
+            throw invalidInput("PointInTimeConfiguration is required when StartingPosition is POINT_IN_TIME");
+        }
+        if (configuration == null) {
+            return;
+        }
+        if ("LATEST".equals(startingPosition)) {
+            throw invalidInput(request.hasNonNull("StartingPosition")
+                    ? "PointInTimeConfiguration must not be provided when StartingPosition is LATEST"
+                    : "PointInTimeConfiguration must not be provided when StartingPosition is absent");
+        }
+        String pointType = configuration.path("PointType").stringValue(null);
+        Instant start = AwsJsonTimestamp.epochSeconds(configuration, "StartingPoint", "InvalidInputException");
+        Instant end = AwsJsonTimestamp.epochSeconds(configuration, "EndPoint", "InvalidInputException");
+        if ("TIMESTAMP".equals(pointType) && (start == null || start.toEpochMilli() <= 0)) {
+            throw invalidInput("PointInTimeConfiguration.StartingPoint is required and must be > 0 when PointType "
+                    + "is TIMESTAMP");
+        }
+        if ("HORIZON".equals(pointType) && start != null) {
+            throw invalidInput("PointInTimeConfiguration.StartingPoint must not be provided when PointType is "
+                    + "HORIZON");
+        }
+        Instant now = clock.instant();
+        Instant windowStart = retentionWindowStart(bus);
+        if (start != null && start.isAfter(now)) {
+            throw invalidInput("PointInTimeConfiguration.StartingPoint must not be in the future");
+        }
+        if (start != null && end == null && start.isAfter(now.minus(5, ChronoUnit.MINUTES))) {
+            throw invalidInput("PointInTimeConfiguration.StartingPoint must be at least 5 minutes in the past");
+        }
+        if (start != null && start.getEpochSecond() < windowStart.getEpochSecond()) {
+            throw invalidInput("PointInTimeConfiguration.StartingPoint (" + start
+                    + ") falls outside the bus's retention window");
+        }
+        if (end != null && end.isAfter(now)) {
+            throw invalidInput("PointInTimeConfiguration.EndPoint must not be in the future");
+        }
+        if (end != null && end.getEpochSecond() < windowStart.getEpochSecond()) {
+            throw invalidInput("PointInTimeConfiguration.EndPoint (" + end
+                    + ") falls outside the bus's retention window");
+        }
+        if (start != null && end != null && !end.isAfter(start)) {
+            throw invalidInput("PointInTimeConfiguration.EndPoint must be greater than StartingPoint");
+        }
     }
 
     /**

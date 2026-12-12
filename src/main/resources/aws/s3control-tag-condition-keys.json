@@ -90,19 +90,23 @@
       "s3:ResourceAccount"
     ],
     "s3:DeleteObjectAnnotation": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:DeleteObjectTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:DeleteObjectVersion": [
       "s3:ResourceAccount"
     ],
     "s3:DeleteObjectVersionAnnotation": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:DeleteObjectVersionTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:DeleteStorageLensConfiguration": [
       "s3:ResourceAccount"
@@ -225,7 +229,8 @@
       "s3:ResourceAccount"
     ],
     "s3:GetIncompleteUpload": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetIntelligentTieringConfiguration": [
       "s3:ResourceAccount"
@@ -255,16 +260,20 @@
       "s3:ResourceAccount"
     ],
     "s3:GetObject": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectAcl": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectAnnotation": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectAttributes": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectLegalHold": [
       "s3:ResourceAccount"
@@ -273,31 +282,37 @@
       "s3:ResourceAccount"
     ],
     "s3:GetObjectTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectTorrent": [
       "s3:ResourceAccount"
     ],
     "s3:GetObjectVersion": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectVersionAcl": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectVersionAnnotation": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectVersionAnnotationForReplication": [
       "s3:ResourceAccount"
     ],
     "s3:GetObjectVersionAttributes": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectVersionForReplication": [
       "s3:ResourceAccount"
     ],
     "s3:GetObjectVersionTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:GetObjectVersionTorrent": [
       "s3:ResourceAccount"
@@ -360,10 +375,12 @@
       "s3:ResourceAccount"
     ],
     "s3:ListObjectAnnotations": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:ListObjectVersionAnnotations": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:ListStorageLensConfigurations": [
       "s3:ResourceAccount"
@@ -468,10 +485,12 @@
       "s3:ResourceAccount"
     ],
     "s3:PutObjectAcl": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:PutObjectAnnotation": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:PutObjectLegalHold": [
       "s3:ResourceAccount"
@@ -480,16 +499,20 @@
       "s3:ResourceAccount"
     ],
     "s3:PutObjectTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:PutObjectVersionAcl": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:PutObjectVersionAnnotation": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:PutObjectVersionTagging": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:PutReplicationConfiguration": [
       "s3:ResourceAccount"
@@ -543,7 +566,8 @@
       "s3:ResourceAccount"
     ],
     "s3:UpdateObjectEncryption": [
-      "s3:ResourceAccount"
+      "s3:ResourceAccount",
+      "s3:ExistingObjectTag/<key>"
     ],
     "s3:UpdateStorageLensGroup": [
       "s3:ResourceAccount"

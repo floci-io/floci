@@ -18,6 +18,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -74,6 +75,8 @@ public final class IamAuthorizedActions {
      * policy would grant every key.
      */
     private static final Set<String> KEPT_FOR_ITEM_CHECKS = Set.of("dynamodb:TransactGetItems");
+    /** What a forwarded request's encryption context pair holds the ARN of: an object, or its bucket. */
+    private static final Set<String> CONTEXT_ARNS = Set.of("object", "bucket");
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** A JWT claim's name, and the name a condition key gives it after the issuer's host and path. */
@@ -99,7 +102,38 @@ public final class IamAuthorizedActions {
                  Map<String, List<ReturnedOnlyIf>> returnedOnlyIf, WebIdentityClaims webIdentityClaims,
                  WebIdentitySession webIdentitySession, Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, Map<String, AuthToken> authTokens,
-                 Map<String, BearerToken> bearerTokens) {
+                 Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
+                 Map<String, List<Forwarded>> forwarded) {
+    }
+
+    /**
+     * A request an operation's service makes to another as the caller, on what the operation's target holds, which the
+     * caller needs permission for too: a PutObject has S3 ask KMS for {@code kms:GenerateDataKey} "if you want to
+     * encrypt an object with an AWS KMS customer managed key", on the key the object is encrypted with. The action acts
+     * on a resource of {@code type}, and takes its namespace's {@code viaService} key, where the file gives one, naming
+     * the service's {@code endpoint}. With {@code source}, it acts on what the source a copy reads holds rather than on
+     * what the copy writes: a CopyObject's {@code kms:Decrypt} on the key its source is encrypted with. The request
+     * carries {@code context}, where the file gives one.
+     */
+    public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
+                            ForwardedContext context) {
+    }
+
+    /**
+     * The encryption context a forwarded request sends, as the S3 user guide gives it: its request's {@code member}
+     * holds one pair, under {@code key}, of the ARN of what the operation acts on, its {@code object} or its
+     * {@code bucket}: {@code arn} without an S3 Bucket Key ("If you use SSE-KMS without enabling an S3 Bucket Key,
+     * the object ARN is used as the encryption context"), {@code bucketKeyArn} with one ("If you use SSE-KMS and
+     * enable an S3 Bucket Key, the bucket ARN is used as the encryption context"). Where {@code provided}, the pairs
+     * the object was written with go beside it ("Amazon S3 appends the default encryption context of aws:s3:arn to
+     * the one that you provide").
+     */
+    public record ForwardedContext(String member, String key, String arn, String bucketKeyArn, boolean provided) {
+
+        /** The ARN the pair holds for an object written with an S3 Bucket Key or without one. */
+        public String arn(boolean bucketKey) {
+            return bucketKey ? bucketKeyArn : arn;
+        }
     }
 
     /**
@@ -202,9 +236,11 @@ public final class IamAuthorizedActions {
     /**
      * A member an operation's response carries only when its caller is allowed {@code action} on what the operation
      * reads, which its handler leaves out otherwise: "Lambda returns tag data only if you have explicit allow
-     * permissions for lambda:ListTags" (GetFunction's {@code Tags}).
+     * permissions for lambda:ListTags" (GetFunction's {@code Tags}). {@code header} is the header the member is
+     * returned in, null for one returned in the body: S3's HeadObject returns {@code ObjectLockMode} in
+     * {@code x-amz-object-lock-mode} only "if the requester has the s3:GetObjectRetention permission".
      */
-    public record ReturnedOnlyIf(String member, String action) {
+    public record ReturnedOnlyIf(String member, String action, String header) {
     }
 
     /**
@@ -244,16 +280,45 @@ public final class IamAuthorizedActions {
      * ({@code RequestResources#ofTypes}): S3 Tables' Iceberg createTable needs
      * {@code s3tables:PutTableData}, which acts on a table, on the table it creates, not on the table bucket its
      * {@code s3tables:CreateTable} acts on. One without is checked where the operation is.
+     *
+     * <p>A member sent in a header names it ({@code header}): an S3 CreateBucket sending
+     * {@code x-amz-object-ownership} needs {@code s3:PutBucketOwnershipControls}. With {@code values}, only a request
+     * setting the member to one of them needs the action ("if you set x-amz-bucket-object-lock-enabled to true"); an
+     * empty list stands for any value. A request not sending the header sets the member to {@code defaultValue},
+     * where the file gives one: "If this header isn't specified, COPY is the default behavior." With {@code source},
+     * the action is needed on the source object a copy reads, where its read is checked, rather than on the copy's
+     * target: a CopyObject copying annotations needs {@code s3:GetObjectAnnotation} "on the source object". With
+     * {@code copied}, the action is needed for what a copy carries over from its source, which only the source holds,
+     * so the copy's handler checks it where it reads the source, and only where the copy carries any: annotations.
      */
     public record Companion(String action, String member, String attribute, String claim, String key,
-                            String carried, boolean callerPolicyWhenChained, boolean always, List<String> types) {
+                            String carried, boolean callerPolicyWhenChained, boolean always, List<String> types,
+                            String header, List<String> values, boolean source, String defaultValue,
+                            boolean copied) {
 
         /**
          * A companion every request of an operation needs, whatever it sets, of no one's carried value, on resources of
          * {@code types}.
          */
         public static Companion onEveryRequest(String action, List<String> types) {
-            return new Companion(action, null, null, null, null, null, false, true, List.copyOf(types));
+            return new Companion(action, null, null, null, null, null, false, true, List.copyOf(types), null,
+                    List.of(), false, null, false);
+        }
+
+        /**
+         * Whether a request whose headers {@code headers} reads (null for one it does not send) sets the member this
+         * companion reads from a header, to one of its {@code values} where it names any, letter case aside; one not
+         * sending it sets it to {@code defaultValue}, where there is one. False for a companion reading no header.
+         */
+        public boolean setIn(Function<String, String> headers) {
+            String value = header == null ? null : headers.apply(header);
+            if (value == null || value.isBlank()) {
+                value = header == null ? null : defaultValue;
+            }
+            if (value == null) {
+                return false;
+            }
+            return values.isEmpty() || values.stream().anyMatch(value.strip()::equalsIgnoreCase);
         }
 
         /**
@@ -372,6 +437,39 @@ public final class IamAuthorizedActions {
      */
     public static List<Companion> companions(String operation) {
         return Holder.TABLE.companions().getOrDefault(operation, List.of());
+    }
+
+    /**
+     * The actions the S3 user guide marks conditionally required for {@code operation}, as
+     * {@code <namespace>:<Operation>}, whatever it says needs them; none for an operation the file gives none. A delete
+     * takes {@code s3:BypassGovernanceRetention} "if you want to delete an object that's protected by governance mode",
+     * which S3 decides on the object it deletes.
+     */
+    public static Set<String> conditionallyRequired(String operation) {
+        return Holder.TABLE.conditionallyRequired().getOrDefault(operation, Set.of());
+    }
+
+    /**
+     * The requests {@code operation}, as {@code <namespace>:<Operation>}, has its service make to another as the
+     * caller, on what its target or a copy's source holds; none for an operation the file gives none.
+     */
+    public static List<Forwarded> forwarded(String operation) {
+        return Holder.TABLE.forwarded().getOrDefault(operation, List.of());
+    }
+
+    /**
+     * The action {@code action}, as {@code <namespace>:<Action>}, is checked as for a request naming the parameter of
+     * an operation's version choice ({@link Versioned}): {@code s3:GetObjectVersion} for {@code s3:GetObject}. The
+     * action itself where no operation's choice gives it a counterpart.
+     */
+    public static String versionedAction(String action) {
+        return Holder.TABLE.versioned().values().stream().filter(choice -> choice.without().equals(action))
+                .map(Versioned::with).findFirst().orElse(action);
+    }
+
+    /** Whether {@code action} is checked only for a request naming the parameter of an operation's version choice. */
+    public static boolean isVersionedAction(String action) {
+        return Holder.TABLE.versioned().values().stream().anyMatch(choice -> choice.with().equals(action));
     }
 
     /**
@@ -552,7 +650,70 @@ public final class IamAuthorizedActions {
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")), authTokens(document.path("authTokens")),
-                bearerTokens(document.path("bearerTokens")));
+                bearerTokens(document.path("bearerTokens")),
+                conditionallyRequired(document.path("conditionallyRequired")), forwarded(document.path("forwarded")));
+    }
+
+    /** A forwarded request's encryption context; null where the file gives none. */
+    private static ForwardedContext forwardedContext(JsonNode context) {
+        if (context.isMissingNode()) {
+            return null;
+        }
+        String member = JsonNodes.asText(context.path("member"), null);
+        String key = JsonNodes.asText(context.path("key"), null);
+        String arn = JsonNodes.asText(context.path("arn"), null);
+        String bucketKeyArn = JsonNodes.asText(context.path("bucketKeyArn"), null);
+        if (member == null || key == null || !CONTEXT_ARNS.contains(arn) || !CONTEXT_ARNS.contains(bucketKeyArn)) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives a forwarded request a context " + context
+                    + " that is not a member, the key of its pair and the ARN it holds without an S3 Bucket Key and"
+                    + " with one");
+        }
+        return new ForwardedContext(member, key, arn, bucketKeyArn,
+                JsonNodes.asBoolean(context.path("provided"), false));
+    }
+
+    /** Each namespace's operations' forwarded requests, keyed {@code <namespace>:<Operation>}. */
+    private static Map<String, List<Forwarded>> forwarded(JsonNode namespaces) {
+        Map<String, List<Forwarded>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            List<Forwarded> uses = new ArrayList<>();
+            for (JsonNode use : operation.getValue()) {
+                String action = JsonNodes.asText(use.path("action"), "");
+                String type = JsonNodes.asText(use.path("type"), null);
+                String viaService = JsonNodes.asText(use.path("viaService"), null);
+                String endpoint = JsonNodes.asText(use.path("endpoint"), null);
+                int colon = action.indexOf(':');
+                if (colon <= 0 || action.endsWith(":") || action.startsWith(namespace.getKey() + ":")
+                        || type == null || endpoint == null
+                        || viaService != null && !viaService.equals(action.substring(0, colon) + ":ViaService")) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a forwarded request " + use + " that is not another service's"
+                            + " action on a type, sent from an endpoint");
+                }
+                uses.add(new Forwarded(action, type, viaService, endpoint,
+                        JsonNodes.asBoolean(use.path("source"), false), forwardedContext(use.path("context"))));
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
+        }));
+        return Map.copyOf(found);
+    }
+
+    /** Each namespace's operations' conditionally required actions, keyed {@code <namespace>:<Operation>}. */
+    private static Map<String, Set<String>> conditionallyRequired(JsonNode namespaces) {
+        Map<String, Set<String>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            Set<String> needed = new HashSet<>();
+            for (JsonNode action : operation.getValue()) {
+                String name = JsonNodes.asText(action, "");
+                if (name.indexOf(':') <= 0 || name.endsWith(":")) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a conditionally required action " + action + " that is none");
+                }
+                needed.add(name);
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), Set.copyOf(needed));
+        }));
+        return Map.copyOf(found);
     }
 
     /** What a call made with a bearer token is checked for, keyed by its namespace. */
@@ -789,7 +950,7 @@ public final class IamAuthorizedActions {
                             + operation.getKey() + " a response member returned only with an action naming none");
                 }
                 gated.add(new ReturnedOnlyIf(member, actionOf(namespace.getKey(), operation.getKey(),
-                        gate.path("action"))));
+                        gate.path("action")), JsonNodes.asText(gate.path("header"), null)));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(gated));
         }));
@@ -831,8 +992,8 @@ public final class IamAuthorizedActions {
                         throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                                 + operation.getKey() + " a companion every request needs that also names a source");
                     }
-                    needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
-                            null, null, null, null, null, false, true, List.of()));
+                    needed.add(Companion.onEveryRequest(
+                            actionOf(namespace.getKey(), operation.getKey(), companion.path("action")), List.of()));
                     continue;
                 }
                 boolean fromMember = member != null && attribute == null && claim == null;
@@ -844,9 +1005,20 @@ public final class IamAuthorizedActions {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " a companion naming no source of its value or no global key");
                 }
+                String header = JsonNodes.asText(companion.path("header"), null);
+                List<String> values = new ArrayList<>();
+                companion.path("values").forEach(value -> values.add(JsonNodes.asText(value, "")));
+                String defaultValue = JsonNodes.asText(companion.path("default"), null);
+                if ((header != null || !values.isEmpty()) && member == null || values.contains("")
+                        || defaultValue != null && (values.isEmpty() || defaultValue.isBlank())) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a companion naming a header, values or a default of no member");
+                }
                 needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
                         member, attribute, claim, key, carried,
-                        JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false, List.of()));
+                        JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false, List.of(),
+                        header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
+                        defaultValue, JsonNodes.asBoolean(companion.path("copied"), false)));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));

@@ -5,6 +5,7 @@ import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -57,11 +58,17 @@ final class EventBridgeV2DeliveryFixture {
     }
 
     static EventBridgeV2Service service(EventBridgeV2Delivery delivery, Clock clock) {
+        return service(delivery, clock, AccountAwareStorageBackend.inMemory(ACCOUNT));
+    }
+
+    static EventBridgeV2Service service(EventBridgeV2Delivery delivery, Clock clock,
+            AccountAwareStorageBackend<RetainedEventV2> retained) {
         RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
         EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
                 AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
                 BASE_URL, mock(TlsCertificateManager.class), mock(EventBridgeService.class), mock(KmsService.class));
         return new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+                AccountAwareStorageBackend.inMemory(ACCOUNT), retained, regionResolver, delivery, eventSources, clock,
+                true);
     }
 }

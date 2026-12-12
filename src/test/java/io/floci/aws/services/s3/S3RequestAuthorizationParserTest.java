@@ -115,7 +115,7 @@ class S3RequestAuthorizationParserTest {
         String authorization = "not-a-valid-signature";
 
         S3Service.RequestAuthorization parsed = S3RequestAuthorizationParser.parseIfRequired(
-                false, authorization, query());
+                false, false, authorization, query(), null);
 
         assertFalse(parsed.signed());
         assertNull(parsed.accessKeyId());
@@ -127,10 +127,66 @@ class S3RequestAuthorizationParserTest {
         query.add("X-Amz-Algorithm", "AWS4-HMAC-SHA256");
 
         S3Service.RequestAuthorization parsed = S3RequestAuthorizationParser.parseIfRequired(
-                false, null, query);
+                false, false, null, query, null);
 
         assertFalse(parsed.signed());
         assertNull(parsed.accessKeyId());
+    }
+
+    @Test
+    void underIamEnforcementAloneASignatureIsTheCallerIamDecidedWhateverItsScope() {
+        // IamEnforcementFilter has evaluated this credential, and S3 verifies no signature without enforce-auth.
+        S3Service.RequestAuthorization parsed = S3RequestAuthorizationParser.parseIfRequired(false, true,
+                "AWS4-HMAC-SHA256 Credential=AKIAOTHER/20260101/us-east-1/ssm/aws4_request, "
+                        + "SignedHeaders=host, Signature=abc", query(), "token");
+
+        assertTrue(parsed.signed());
+        assertEquals("AKIAOTHER", parsed.accessKeyId());
+        assertEquals("token", parsed.sessionToken());
+    }
+
+    @Test
+    void underIamEnforcementAloneAPresignedCredentialIsTheCaller() {
+        MultivaluedMap<String, String> query = query();
+        query.add("X-Amz-Credential", "AKIAPRESIGNED/20260101/us-east-1/s3/aws4_request");
+        query.add("X-Amz-Security-Token", "query-token");
+
+        S3Service.RequestAuthorization parsed = S3RequestAuthorizationParser.parseIfRequired(
+                false, true, null, query, null);
+
+        assertTrue(parsed.signed());
+        assertEquals("AKIAPRESIGNED", parsed.accessKeyId());
+        assertEquals("query-token", parsed.sessionToken());
+    }
+
+    @Test
+    void underIamEnforcementAloneAHeaderNamingNoSigV4CredentialIsAnonymous() {
+        // The filter passes these to S3 as unsigned, so S3 decides them as the anonymous requests they are.
+        for (String authorization : new String[] {"Bearer token", "AWS AKIAEXAMPLE:signature", "  "}) {
+            S3Service.RequestAuthorization parsed = S3RequestAuthorizationParser.parseIfRequired(
+                    false, true, authorization, query(), null);
+
+            assertFalse(parsed.signed(), authorization);
+            assertNull(parsed.accessKeyId(), authorization);
+        }
+    }
+
+    @Test
+    void underIamEnforcementAloneASigV4CredentialNamingNoKeyIsRefusedAsMalformed() {
+        // The filter cannot evaluate a credential it cannot read, so S3 refuses it rather than serving it as anonymous.
+        AwsException header = assertThrows(AwsException.class, () -> S3RequestAuthorizationParser.parseIfRequired(
+                false, true, "AWS4-HMAC-SHA256 Credential=not-a-credential, SignedHeaders=host, Signature=abc",
+                query(), null));
+        assertEquals("AuthorizationHeaderMalformed", header.getErrorCode());
+        assertEquals(400, header.getHttpStatus());
+
+        MultivaluedMap<String, String> query = query();
+        query.add("X-Amz-Algorithm", "AWS4-HMAC-SHA256");
+        query.add("X-Amz-Credential", "not-a-credential");
+        AwsException presigned = assertThrows(AwsException.class,
+                () -> S3RequestAuthorizationParser.parseIfRequired(false, true, null, query, null));
+        assertEquals("AuthorizationQueryParametersError", presigned.getErrorCode());
+        assertEquals(400, presigned.getHttpStatus());
     }
 
     @Test

@@ -13,6 +13,10 @@ public class PutObjectOptions {
     private String cacheControl;
     private String serverSideEncryption;
     private String sseKmsKeyId;
+    // The write's x-amz-server-side-encryption-bucket-key-enabled choice, null where it makes none, and the
+    // encryption context pairs its x-amz-server-side-encryption-context provides, null where it sends none.
+    private Boolean bucketKeyEnabled;
+    private Map<String, String> sseKmsEncryptionContext;
     private String sseCustomerAlgorithm;
     private String sseCustomerKey;
     private String sseCustomerKeyMd5;
@@ -53,6 +57,18 @@ public class PutObjectOptions {
 
     public String getSseKmsKeyId() { return sseKmsKeyId; }
     public PutObjectOptions withSseKmsKeyId(String sseKmsKeyId) { this.sseKmsKeyId = sseKmsKeyId; return this; }
+
+    public Boolean getBucketKeyEnabled() { return bucketKeyEnabled; }
+    public PutObjectOptions withBucketKeyEnabled(Boolean bucketKeyEnabled) {
+        this.bucketKeyEnabled = bucketKeyEnabled;
+        return this;
+    }
+
+    public Map<String, String> getSseKmsEncryptionContext() { return sseKmsEncryptionContext; }
+    public PutObjectOptions withSseKmsEncryptionContext(Map<String, String> sseKmsEncryptionContext) {
+        this.sseKmsEncryptionContext = sseKmsEncryptionContext;
+        return this;
+    }
 
     public String getSseCustomerAlgorithm() { return sseCustomerAlgorithm; }
     public PutObjectOptions withSseCustomerAlgorithm(String sseCustomerAlgorithm) { this.sseCustomerAlgorithm = sseCustomerAlgorithm; return this; }

@@ -59,8 +59,8 @@ class IamAuthorizedActionsTest {
         assertEquals("cloudwatch:ListMetrics", IamAuthorizedActions.actionFor("cloudwatch", "GetSeries"));
         assertEquals("cloudwatch:ListMetrics", IamAuthorizedActions.actionFor("cloudwatch", "GetLabels"));
         assertEquals("cloudwatch:GetMetricData", IamAuthorizedActions.actionFor("cloudwatch", "QueryMetrics"));
-        assertEquals(List.of(new IamAuthorizedActions.Companion("cloudwatch:ListMetrics", null, null, null, null, null,
-                false, true, List.of())), IamAuthorizedActions.companions("cloudwatch:QueryMetrics"));
+        assertEquals(List.of(IamAuthorizedActions.Companion.onEveryRequest("cloudwatch:ListMetrics", List.of())),
+                IamAuthorizedActions.companions("cloudwatch:QueryMetrics"));
         assertEquals(List.of(), IamAuthorizedActions.companions("cloudwatch:GetSeries"));
     }
 
@@ -247,6 +247,93 @@ class IamAuthorizedActionsTest {
         assertEquals("s3:PutObject", IamAuthorizedActions.actionFor("s3", "CopyObject", "PUT", "s3", none));
         // A model the file gives nothing for keeps the answer the operation gets otherwise.
         assertEquals("apigateway:PUT", IamAuthorizedActions.actionFor("apigateway", "TagResource", "PUT", null, none));
+    }
+
+    /**
+     * The S3 API reference's CreateBucket permissions name the headers and values that need an action beside
+     * s3:CreateBucket ("if you set x-amz-bucket-object-lock-enabled to true"), and a request sets one only with a
+     * value it names, whatever its letter case; one naming no values is set by any.
+     */
+    @Test
+    void anS3CompanionIsSetByItsHeaderToAValueItNames() {
+        List<IamAuthorizedActions.Companion> companions = IamAuthorizedActions.companions("s3:CreateBucket");
+        IamAuthorizedActions.Companion lock = companions.stream()
+                .filter(companion -> companion.action().equals("s3:PutBucketObjectLockConfiguration"))
+                .findFirst().orElseThrow();
+        assertEquals("x-amz-bucket-object-lock-enabled", lock.header());
+        assertEquals(List.of("true"), lock.values());
+        assertTrue(lock.setIn(Map.of("x-amz-bucket-object-lock-enabled", "TRUE")::get));
+        assertFalse(lock.setIn(Map.of("x-amz-bucket-object-lock-enabled", "false")::get));
+        assertFalse(lock.setIn(Map.<String, String>of()::get));
+        IamAuthorizedActions.Companion acl = companions.stream()
+                .filter(companion -> companion.action().equals("s3:PutBucketAcl")).findFirst().orElseThrow();
+        assertFalse(acl.setIn(Map.of("x-amz-acl", "private")::get));
+        assertTrue(acl.setIn(Map.of("x-amz-acl", "public-read")::get));
+        IamAuthorizedActions.Companion ownership = companions.stream()
+                .filter(companion -> companion.action().equals("s3:PutBucketOwnershipControls")).findFirst()
+                .orElseThrow();
+        assertTrue(ownership.setIn(Map.of("x-amz-object-ownership", "ObjectWriter")::get));
+        assertFalse(ownership.setIn(Map.of("x-amz-object-ownership", " ")::get));
+        assertTrue(IamAuthorizedActions.companions("s3:PutObject").stream()
+                .anyMatch(companion -> companion.action().equals("s3:PutObjectAcl")
+                        && companion.setIn(Map.of("x-amz-acl", "bucket-owner-read")::get)));
+    }
+
+    /**
+     * A CopyObject's annotation actions are needed for what it carries over from its source, the one on the source
+     * object as well, under the COPY directive a copy naming none is under, and under no other.
+     */
+    @Test
+    void aKeyUseThroughS3SendsTheArnOfWhatItEncryptsAsItsEncryptionContext() {
+        // The S3 user guide: "If you use SSE-KMS without enabling an S3 Bucket Key, the object ARN is used as the
+        // encryption context", in the EncryptionContext of KMS's request.
+        IamAuthorizedActions.Forwarded decrypt = IamAuthorizedActions.forwarded("s3:GetObject").get(0);
+        assertEquals("kms:Decrypt", decrypt.action());
+        assertEquals(new IamAuthorizedActions.ForwardedContext("EncryptionContext", "aws:s3:arn", "object", "bucket",
+                true), decrypt.context());
+        // "If you use SSE-KMS and enable an S3 Bucket Key, the bucket ARN is used as the encryption context."
+        assertEquals("bucket", decrypt.context().arn(true));
+        assertEquals("object", decrypt.context().arn(false));
+    }
+
+    @Test
+    void aCopysAnnotationActionsAreCopiedUnderTheDirectivesDefault() {
+        List<IamAuthorizedActions.Companion> copied = IamAuthorizedActions.companions("s3:CopyObject").stream()
+                .filter(IamAuthorizedActions.Companion::copied).toList();
+        assertEquals(List.of("s3:GetObjectAnnotation", "s3:PutObjectAnnotation"),
+                copied.stream().map(IamAuthorizedActions.Companion::action).toList());
+        assertEquals(List.of(true, false), copied.stream().map(IamAuthorizedActions.Companion::source).toList());
+        for (IamAuthorizedActions.Companion companion : copied) {
+            assertEquals("COPY", companion.defaultValue());
+            assertTrue(companion.setIn(Map.<String, String>of()::get));
+            assertTrue(companion.setIn(Map.of("x-amz-object-annotation-directive", "copy")::get));
+            assertFalse(companion.setIn(Map.of("x-amz-object-annotation-directive", "EXCLUDE")::get));
+        }
+        assertFalse(IamAuthorizedActions.companions("s3:CreateBucket").stream()
+                .anyMatch(companion -> companion.copied() || companion.defaultValue() != null));
+    }
+
+    /**
+     * HeadObject's Object Lock headers are returned only with the action its API reference names, each read from the
+     * header botocore returns its member in; the conditionally required actions are the user guide's, and the
+     * version counterparts the generated version choices.
+     */
+    @Test
+    void s3sResponseGatesConditionalActionsAndVersionCounterpartsAreTheTables() {
+        assertTrue(IamAuthorizedActions.returnedOnlyIf("s3:HeadObject").contains(
+                new IamAuthorizedActions.ReturnedOnlyIf("ObjectLockMode", "s3:GetObjectRetention",
+                        "x-amz-object-lock-mode")));
+        assertTrue(IamAuthorizedActions.returnedOnlyIf("s3:GetObject").contains(
+                new IamAuthorizedActions.ReturnedOnlyIf("ObjectLockLegalHoldStatus", "s3:GetObjectLegalHold",
+                        "x-amz-object-lock-legal-hold")));
+        assertTrue(IamAuthorizedActions.conditionallyRequired("s3:DeleteObject")
+                .contains("s3:BypassGovernanceRetention"));
+        assertFalse(IamAuthorizedActions.conditionallyRequired("s3:DeleteObjectTagging")
+                .contains("s3:BypassGovernanceRetention"));
+        assertEquals("s3:GetObjectVersion", IamAuthorizedActions.versionedAction("s3:GetObject"));
+        assertEquals("s3:PutObjectRetention", IamAuthorizedActions.versionedAction("s3:PutObjectRetention"));
+        assertTrue(IamAuthorizedActions.isVersionedAction("s3:DeleteObjectVersionTagging"));
+        assertFalse(IamAuthorizedActions.isVersionedAction("s3:DeleteObjectTagging"));
     }
 
     /** An action the reference spells otherwise than its operation, in case alone, is named with its spelling. */

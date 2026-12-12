@@ -479,14 +479,25 @@ These operations store what they are given and return it, so code that manages t
   CloudFront signing parameters are excluded from that resource and are never sent to the origin.
 - S3-origin reads honor anonymous access, OAI bucket-policy or object-ACL grants, and OAC
   service-principal bucket-policy grants (including the distribution `AWS:SourceArn`) when strict S3
-  authentication is enabled. OAC `always`, `never`, and unsigned `no-override` requests follow their
-  documented signing behavior; signed `no-override` viewer requests retain their authorization.
-- With strict S3 authentication enabled, a missing key, or one whose current version is a delete
+  authentication (`floci.services.s3.enforce-auth`) or IAM enforcement is enabled. The bucket policy is evaluated
+  as IAM evaluates any resource policy: the OAC reads as the call a service makes on its own behalf, with
+  `aws:PrincipalIsAWSService` true, and the OAI as its user, by its ARN. Either read carries the
+  `s3:ExistingObjectTag/<key>` tags of the object it reads, as any read of the object does. OAC `always`, `never`,
+  and unsigned `no-override` requests follow their documented signing behavior; signed `no-override`
+  viewer requests retain their authorization, and a forwarded key IAM does not hold is refused.
+- CloudFront evaluates no viewer signature itself, so IAM enforcement maps no action to a viewer request.
+  A signed `no-override` viewer's signature is evaluated at the S3 origin instead, as S3 evaluates it on
+  AWS: under IAM enforcement its principal's identity policies must allow `s3:GetObject` on the object. The read
+  reaches S3 from CloudFront, not over the viewer's connection, so it carries none of the viewer's `aws:SourceIp`,
+  `aws:SecureTransport` or `aws:referer`. A viewer
+  signing with temporary credentials sends their session token in `X-Amz-Security-Token`, which S3 reads with it.
+- With strict S3 authentication or IAM enforcement enabled, a missing key, or one whose current version is a delete
   marker, answers 404 only when the requester may also `s3:ListBucket` the bucket, and 403 otherwise,
   as S3 does. The requester is the OAC (`always`, or `no-override` without a viewer signature), the
   OAI, the signed viewer of a `no-override` OAC, or an anonymous viewer, and the listing grant can come
   from the bucket policy, a bucket ACL `READ` grant to an OAI, or a public bucket ACL. A signed viewer's
-  identity policies are not evaluated on this path, so its listing is refused only by the bucket policy.
+  identity policies are evaluated for the listing under IAM enforcement, and under strict S3
+  authentication alone its listing is refused only by the bucket policy.
 - Requests to custom origins carry what the matched cache behavior forwards. With a cache policy,
   the viewer headers, cookies and query strings selected by the cache policy's
   `ParametersInCacheKeyAndForwardedToOrigin` and by the origin request policy are forwarded (the

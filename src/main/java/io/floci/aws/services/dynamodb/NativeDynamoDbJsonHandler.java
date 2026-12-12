@@ -1993,32 +1993,35 @@ public class NativeDynamoDbJsonHandler {
             items.put(entry.getKey(), entry.getValue());
         }
 
-        // AWS weighs the two projection styles across the whole request, so one table
-        // entry naming AttributesToGet and another naming ProjectionExpression conflict.
+        // DynamoDB checks one table entry at a time, in an order that changes per request. It compares
+        // each entry's account and projection style with those of the entries before it.
+        String firstTable = null;
         boolean usesAttributesToGet = false;
         boolean usesProjectionExpression = false;
-        for (JsonNode tableRequest : items.values()) {
+        for (Map.Entry<String, JsonNode> entry : requestItems.properties()) {
+            if (firstTable == null) {
+                firstTable = entry.getKey();
+            }
+            dynamoDbService.requireOneAccount(List.of(firstTable, entry.getKey()), region);
+            JsonNode tableRequest = entry.getValue();
             usesAttributesToGet |= tableRequest.hasNonNull("AttributesToGet");
             usesProjectionExpression |= tableRequest.hasNonNull("ProjectionExpression");
-        }
-        if (usesAttributesToGet && usesProjectionExpression) {
-            throw new AwsException("ValidationException",
-                    "Can not use both expression and non-expression parameters in the same request: "
-                    + "Non-expression parameters: {AttributesToGet} Expression parameters: {ProjectionExpression}", 400);
-        }
+            if (usesAttributesToGet && usesProjectionExpression) {
+                throw new AwsException("ValidationException",
+                        "Can not use both expression and non-expression parameters in the same request: "
+                        + "Non-expression parameters: {AttributesToGet} Expression parameters: {ProjectionExpression}",
+                        400);
+            }
 
-        for (Map.Entry<String, JsonNode> entry : items.entrySet()) {
-            JsonNode projection = entry.getValue().path("ProjectionExpression");
+            JsonNode projection = tableRequest.path("ProjectionExpression");
             if (projection.isString()) {
                 requireNonEmptyExpression(JsonNodes.asText(projection), "ProjectionExpression");
                 DynamoDbExpressionSize.checkRead(JsonNodes.asText(projection), "ProjectionExpression");
                 ProjectionEvaluator.validateExpression(JsonNodes.asText(projection),
-                        entry.getValue().get("ExpressionAttributeNames"));
+                        tableRequest.get("ExpressionAttributeNames"));
             }
-        }
 
-        // DynamoDB looks at each key as sent before it reads the values in the keys.
-        for (JsonNode tableRequest : items.values()) {
+            // DynamoDB looks at each key as sent before it reads the values in the keys.
             Set<JsonNode> sent = new HashSet<>();
             for (JsonNode key : tableRequest.path("Keys")) {
                 for (JsonNode value : key) {
@@ -3102,6 +3105,7 @@ public class NativeDynamoDbJsonHandler {
 
         List<JsonNode> transactItems = new ArrayList<>();
         transactItemsNode.forEach(transactItems::add);
+        dynamoDbService.requireOneAccount(transactTableNames(checked.actions()), region);
         try {
             dynamoDbService.validateTransactMemberKeysAndSizes(transactItems, region);
         } catch (TransactionCanceledException e) {
@@ -3525,6 +3529,7 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
+        dynamoDbService.requireOneAccount(transactTableNames(checked.actions()), region);
         Map<String, TableDefinition> tableCache = new HashMap<>();
         Set<String> seenGet = new HashSet<>();
         for (JsonNode txItem : transactItemsNode) {
@@ -4030,6 +4035,10 @@ public class NativeDynamoDbJsonHandler {
         capacityByTable.forEach((tableName, cost) -> entries.add(writeCapacityNode(
                 tableArns.getOrDefault(tableName, tableName), cost, "INDEXES".equals(returnCC), unitsField)));
         response.set("ConsumedCapacity", entries);
+    }
+
+    private static List<String> transactTableNames(List<TransactAction> actions) {
+        return actions.stream().map(action -> JsonNodes.asText(action.op().path("TableName"), null)).toList();
     }
 
     private static Map<String, String> tableArnsByName(List<TransactAction> actions) {

@@ -2,6 +2,7 @@ package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -10,106 +11,122 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 /**
- * The IAM actions AWS checks for an S3 object request in place of, or besides, the one its operation
- * names, and the condition keys an object creation offers those checks. The sources are the user
- * guide's "Required permissions for S3 API operations" table, and the Service Authorization Reference
- * for the version actions and the condition keys. An object's tags, the s3:PutObjectTagging they need
- * and their {@code s3:RequestObjectTag} keys are read from the tag-on-create table
+ * The IAM actions AWS checks for an S3 request in place of, or besides, the one its operation names, and the
+ * condition keys an object creation offers those checks. The actions are the generated table's
+ * ({@link IamAuthorizedActions}): a request's version counterparts ({@link IamAuthorizedActions#versionedAction}), and
+ * the actions what its headers set needs ({@link IamAuthorizedActions#companions}), which the S3 API reference and the
+ * user guide's "Required permissions for Amazon S3 API operations" table give. An object's tags, the
+ * s3:PutObjectTagging they need and their {@code s3:RequestObjectTag} keys are read from the tag-on-create table
  * ({@code TagOnCreate}).
  */
 public final class S3ObjectActions {
 
     /**
-     * The object actions that have a version counterpart, which AWS checks in their place when the
-     * request names a {@code versionId}. Retention, legal hold, restore and the multipart actions
-     * have none, and are checked as they are.
+     * GetObjectAttributes' own action, which the Service Reference leaves out of the operation's actions, and its
+     * version counterpart. Its API reference: "If you pass a version ID in your request, you need both the
+     * s3:GetObjectVersion and s3:GetObjectVersionAttributes permissions. If you do not pass a version ID in your
+     * request, you need the s3:GetObject and s3:GetObjectAttributes permissions."
      */
-    private static final Map<String, String> VERSION_ACTIONS = Map.ofEntries(
-            Map.entry("s3:GetObject", "s3:GetObjectVersion"),
-            Map.entry("s3:DeleteObject", "s3:DeleteObjectVersion"),
-            Map.entry("s3:GetObjectAcl", "s3:GetObjectVersionAcl"),
-            Map.entry("s3:PutObjectAcl", "s3:PutObjectVersionAcl"),
-            Map.entry("s3:GetObjectTagging", "s3:GetObjectVersionTagging"),
-            Map.entry("s3:PutObjectTagging", "s3:PutObjectVersionTagging"),
-            Map.entry("s3:DeleteObjectTagging", "s3:DeleteObjectVersionTagging"),
-            Map.entry("s3:GetObjectAttributes", "s3:GetObjectVersionAttributes"),
-            Map.entry("s3:GetObjectAnnotation", "s3:GetObjectVersionAnnotation"),
-            Map.entry("s3:ListObjectAnnotations", "s3:ListObjectVersionAnnotations"),
-            Map.entry("s3:PutObjectAnnotation", "s3:PutObjectVersionAnnotation"),
-            Map.entry("s3:DeleteObjectAnnotation", "s3:DeleteObjectVersionAnnotation"));
+    public static final String GET_OBJECT_ATTRIBUTES = "s3:GetObjectAttributes";
+    private static final String GET_OBJECT_VERSION_ATTRIBUTES = "s3:GetObjectVersionAttributes";
+
+    /**
+     * The grant headers, which set an ACL as the canned ACL's {@code x-amz-acl} does. The table's companion of an ACL
+     * reads only the canned ACL's member, {@code ACL}, while each grant is a member of its own.
+     */
+    /** botocore's member of an S3 request's canned ACL. */
+    private static final String ACL_MEMBER = "ACL";
 
     private static final List<String> GRANT_HEADERS = List.of(
             "x-amz-grant-read", "x-amz-grant-write", "x-amz-grant-read-acp", "x-amz-grant-write-acp",
             "x-amz-grant-full-control");
+
+    /**
+     * The headers an object creation sets an Object Lock retention period or a legal hold in, each with the action
+     * the user guide's table marks conditionally required for setting it ("Required if you want to set an Object
+     * Lock retention configuration on an object", "Required if you want to apply an Object Lock legal hold
+     * configuration"), which names no member of the request.
+     */
+    private static final Map<String, String> OBJECT_LOCK_HEADERS = Map.of(
+            "x-amz-object-lock-mode", "s3:PutObjectRetention",
+            "x-amz-object-lock-retain-until-date", "s3:PutObjectRetention",
+            "x-amz-object-lock-legal-hold", "s3:PutObjectLegalHold");
 
     private S3ObjectActions() {
     }
 
     /** What a request naming {@code versionId} is checked as: {@code action}'s version counterpart, if it has one. */
     public static String forVersion(String action, String versionId) {
-        return versionId == null ? action : VERSION_ACTIONS.getOrDefault(action, action);
+        if (versionId == null) {
+            return action;
+        }
+        return GET_OBJECT_ATTRIBUTES.equals(action) ? GET_OBJECT_VERSION_ATTRIBUTES
+                : IamAuthorizedActions.versionedAction(action);
     }
 
     /** True for an action AWS checks only for a request naming a version, which carries {@code s3:versionid}. */
     public static boolean isVersionAction(String action) {
-        return VERSION_ACTIONS.containsValue(action);
+        return GET_OBJECT_VERSION_ATTRIBUTES.equals(action) || IamAuthorizedActions.isVersionedAction(action);
     }
 
     /**
-     * The actions a PutObject, CopyObject or CreateMultipartUpload needs besides {@code s3:PutObject},
-     * one for each thing its headers set on the new object: an ACL, a retention period, a legal hold.
-     * The permissions table marks each one conditionally required for all three operations. The
-     * s3:PutObjectTagging the tags it sets need is the tag-on-create table's.
+     * The actions {@code operation}, as {@code s3:<Operation>}, needs besides its own for what its headers set on what
+     * it creates: each companion the generated table gives it that the request sets
+     * ({@link IamAuthorizedActions.Companion#setIn}), a CreateBucket's {@code x-amz-object-ownership} needing
+     * s3:PutBucketOwnershipControls, and those of {@link #settingActionsNamingNoMember}. The s3:PutObjectTagging the
+     * tags it sets need is the tag-on-create table's. A companion needed on a copy's source, or for what a copy
+     * carries over from it ({@link IamAuthorizedActions.Companion#copied}), is not among them.
      *
      * @param header reads one request header, null when it is absent
      */
-    public static List<String> objectCreationActions(Function<String, String> header) {
+    public static List<String> settingActions(String operation, Function<String, String> header) {
         List<String> actions = new ArrayList<>();
-        if (header.apply("x-amz-acl") != null || GRANT_HEADERS.stream().anyMatch(name -> header.apply(name) != null)) {
-            actions.add("s3:PutObjectAcl");
+        for (IamAuthorizedActions.Companion companion : IamAuthorizedActions.companions(operation)) {
+            if (!companion.source() && !companion.copied() && companion.setIn(header)
+                    && !actions.contains(companion.action())) {
+                actions.add(companion.action());
+            }
         }
-        if (header.apply("x-amz-object-lock-mode") != null
-                || header.apply("x-amz-object-lock-retain-until-date") != null) {
-            actions.add("s3:PutObjectRetention");
-        }
-        if (header.apply("x-amz-object-lock-legal-hold") != null) {
-            actions.add("s3:PutObjectLegalHold");
+        for (String action : settingActionsNamingNoMember(operation, header)) {
+            if (!actions.contains(action)) {
+                actions.add(action);
+            }
         }
         return actions;
     }
 
     /**
-     * The actions a CreateBucket needs besides {@code s3:CreateBucket}, one for each thing its headers
-     * set on the new bucket, as the CreateBucket API reference lists them: an ACL other than
-     * {@code private}, or any grant header, needs s3:PutBucketAcl; Object Lock needs
-     * s3:PutBucketObjectLockConfiguration and s3:PutBucketVersioning; an Object Ownership needs
-     * s3:PutBucketOwnershipControls. A blank header counts as absent.
+     * The actions {@code operation} needs for what its headers set where the generated table names no member setting
+     * it: an ACL set by a grant header needs the action the table gives the operation's canned ACL, and an Object Lock
+     * retention period or legal hold the action the user guide's table marks conditionally required for the operation
+     * ({@link IamAuthorizedActions#conditionallyRequired}). A blank header counts as absent.
      *
      * @param header reads one request header, null when it is absent
      */
-    public static List<String> bucketCreationActions(Function<String, String> header) {
+    public static List<String> settingActionsNamingNoMember(String operation, Function<String, String> header) {
         List<String> actions = new ArrayList<>();
-        String cannedAcl = header.apply("x-amz-acl");
-        if ((!isBlank(cannedAcl) && !"private".equals(cannedAcl))
-                || GRANT_HEADERS.stream().anyMatch(name -> !isBlank(header.apply(name)))) {
-            actions.add("s3:PutBucketAcl");
+        if (GRANT_HEADERS.stream().anyMatch(name -> !isBlank(header.apply(name)))) {
+            IamAuthorizedActions.companions(operation).stream()
+                    .filter(companion -> ACL_MEMBER.equals(companion.member()))
+                    .map(IamAuthorizedActions.Companion::action).findFirst().ifPresent(actions::add);
         }
-        if ("true".equalsIgnoreCase(header.apply("x-amz-bucket-object-lock-enabled"))) {
-            actions.add("s3:PutBucketObjectLockConfiguration");
-            actions.add("s3:PutBucketVersioning");
-        }
-        if (!isBlank(header.apply("x-amz-object-ownership"))) {
-            actions.add("s3:PutBucketOwnershipControls");
-        }
+        Set<String> conditional = IamAuthorizedActions.conditionallyRequired(operation);
+        OBJECT_LOCK_HEADERS.forEach((name, action) -> {
+            if (!isBlank(header.apply(name)) && conditional.contains(action) && !actions.contains(action)) {
+                actions.add(action);
+            }
+        });
+        actions.sort(null);
         return actions;
     }
 
     /**
      * The condition keys an object creation offers {@code s3:PutObject} and each of
-     * {@link #objectCreationActions} from its headers: the Object Lock keys and the encryption keys.
+     * {@link #settingActions} from its headers: the Object Lock keys and the encryption keys.
      * Null when it offers none. Its {@code s3:RequestObjectTag} keys are the tag-on-create table's.
      *
      * @param header reads one request header, null when it is absent

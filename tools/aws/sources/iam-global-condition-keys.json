@@ -1,0 +1,606 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html#principaltable",
+      "https://docs.aws.amazon.com/athena/latest/ug/odbc-v2-driver-release-notes.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html"
+    ],
+    "fetcher": "tools/aws/fetch_iam_global_condition_keys.py",
+    "retrieved": "2026-12-11",
+    "note": "Every key entry of the IAM user guide's global condition keys page, with its section, availability, data type and value type as they stand, and the sentence stating each fact the entry gives: always in the request context, included or not for anonymous requests, its value for one, redacted on a call a service makes on a caller's behalf, provided by the caller in an HTTP header and which one, taking the requester's IP address, whether the request was sent using TLS or the Region called, and its value on a call a service makes with forward access sessions and on one the principal makes directly. Then every row of the policy variables page's principal key values table, and the row of the anonymous caller; each header the Athena ODBC driver's release notes say a key is matched against; and the sentence of each granted service's page saying it serves a resource only at the endpoint of the Region the resource is in."
+  },
+  "keys": {
+    "aws:PrincipalArn": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context for all signed requests. Anonymous requests do not include this key. You can specify the following types of principals in this condition key:",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "anonymous": {
+        "included": false,
+        "sentence": "Anonymous requests do not include this key."
+      }
+    },
+    "aws:PrincipalAccount": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context for all requests, including anonymous requests.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "anonymousValue": {
+        "value": "anonymous",
+        "sentence": "For anonymous requests, the request context returns anonymous."
+      },
+      "anonymous": {
+        "included": true,
+        "sentence": "This key is included in the request context for all requests, including anonymous requests."
+      }
+    },
+    "aws:PrincipalOrgPaths": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context only if the principal is a member of an organization. Anonymous requests do not include this key.",
+      "dataType": "String (list)",
+      "valueType": "Multivalued",
+      "anonymous": {
+        "included": false,
+        "sentence": "Anonymous requests do not include this key."
+      }
+    },
+    "aws:PrincipalOrgID": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context only if the principal is a member of an organization. Anonymous requests do not include this key.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "anonymous": {
+        "included": false,
+        "sentence": "Anonymous requests do not include this key."
+      }
+    },
+    "aws:PrincipalTag/tag-key": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context if the principal is using an IAM user with attached tags. It is included for a principal using an IAM role with attached tags or session tags. Anonymous requests do not include this key.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "anonymous": {
+        "included": false,
+        "sentence": "Anonymous requests do not include this key."
+      }
+    },
+    "aws:PrincipalIsAWSService": {
+      "section": "Properties of the principal",
+      "availability": "This key is present in the request context for all signed API requests that use AWS credentials. Anonymous requests do not include this key.",
+      "dataType": "Boolean",
+      "valueType": "Single-valued",
+      "anonymous": {
+        "included": false,
+        "sentence": "Anonymous requests do not include this key."
+      }
+    },
+    "aws:PrincipalServiceName": {
+      "section": "Properties of the principal",
+      "availability": "This key is present in the request when the call is made by an AWS service principal. This key is not present in any other situation, including the following:",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:PrincipalServiceNamesList": {
+      "section": "Properties of the principal",
+      "availability": "This key is present in the request when the call is made by an AWS service principal. This key is not present in any other situation, including the following:",
+      "dataType": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:PrincipalType": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context for all requests, including anonymous requests.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "anonymous": {
+        "included": true,
+        "sentence": "This key is included in the request context for all requests, including anonymous requests."
+      }
+    },
+    "aws:userid": {
+      "section": "Properties of the principal",
+      "availability": "This key is included in the request context for all requests, including anonymous requests.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "anonymous": {
+        "included": true,
+        "sentence": "This key is included in the request context for all requests, including anonymous requests."
+      }
+    },
+    "aws:username": {
+      "section": "Properties of the principal",
+      "availability": "This key is always included in the request context for IAM users. Anonymous requests and requests that are made using the AWS account root user or IAM roles do not include this key. Requests made using IAM Identity Center credentials do not include this key in the context.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "anonymous": {
+        "included": false,
+        "sentence": "Anonymous requests and requests that are made using the AWS account root user or IAM roles do not include this key."
+      }
+    },
+    "aws:AssumedRoot": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context only when the principal uses credentials from AssumeRoot to make the request.",
+      "dataType": "Boolean",
+      "valueType": "Single-valued"
+    },
+    "aws:FederatedProvider": {
+      "section": "Properties of a role session",
+      "availability": "This key is present in the role-session of a role that was assumed using OpenID Connect (OIDC) provider, and in the role-trust policy when an OIDC provider is used to call AssumeRoleWithWebIdentity.",
+      "dataType": "String*",
+      "valueType": "Single-valued"
+    },
+    "aws:CrossPartitionSourceRegion": {
+      "section": "Properties of a role session",
+      "availability": "This key is present in the request context only for role sessions created through cross-partition identity federation by calling AssumeRoleWithWebIdentity with a token issued by GetWebIdentityToken. It is not present for sessions created with tokens from other OpenID Connect (OIDC) identity providers.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:TokenIssueTime": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context only when the principal uses temporary credentials to make the request. The key is not present in AWS CLI, AWS API, or AWS SDK requests that are made using access keys.",
+      "dataType": "Date",
+      "valueType": "Single-valued"
+    },
+    "aws:SignInSessionArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context when the request originates from an AWS Sign-In OAuth session. This key is not available for console sessions.",
+      "dataType": "ARN",
+      "valueType": "Single-valued"
+    },
+    "aws:MultiFactorAuthAge": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context only when the principal uses temporary security credentials to make the request. Policies with MFA conditions can be attached to:",
+      "dataType": "Numeric",
+      "valueType": "Single-valued"
+    },
+    "aws:MultiFactorAuthPresent": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context only when the principal uses temporary credentials to make the request. Policies with MFA conditions can be attached to:",
+      "dataType": "Boolean",
+      "valueType": "Single-valued"
+    },
+    "aws:ChatbotSourceArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context by the Amazon Q Developer in chat applications service whenever a role session is assumed. The key value is the chat configuration ARN, such as when you run an AWS CLI command from a chat channel.",
+      "dataType": "ARN",
+      "valueType": "Single-valued"
+    },
+    "aws:Ec2InstanceSourceVpc": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever the requester is signing requests with an Amazon EC2 role credential. It can be used in IAM policies, service control policies, VPC endpoint policies, and resource policies.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:Ec2InstanceSourcePrivateIPv4": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever the requester is signing requests with an Amazon EC2 role credential. It can be used in IAM policies, service control policies, VPC endpoint policies, and resource policies.",
+      "dataType": "IP address",
+      "valueType": "Single-valued"
+    },
+    "aws:SourceIdentity": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context after a source identity has been set when a role is assumed using any AWS STS assume-role CLI command, or AWS STS AssumeRole API operation.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "ec2:RoleDelivery": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever the role session is created by an Amazon EC2 instance.",
+      "dataType": "Numeric",
+      "valueType": "Single-valued"
+    },
+    "ec2:SourceInstanceArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever the role session is created by an Amazon EC2 instance.",
+      "dataType": "ARN",
+      "valueType": "Single-valued"
+    },
+    "glue:RoleAssumedBy": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context when AWS Glue makes a request using a service role on the customer's behalf.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "glue:CredentialIssuingService": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context when AWS Glue makes a request that comes from a job or developer endpoint.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "codebuild:BuildArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever a request is made by a role assumed by CodeBuild.",
+      "dataType": "ARN",
+      "valueType": "Single-valued"
+    },
+    "codebuild:ProjectArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever a request is made by a role assumed by CodeBuild.",
+      "dataType": "ARN",
+      "valueType": "Single-valued"
+    },
+    "lambda:SourceFunctionArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever Lambda function code is invoked.",
+      "dataType": "ARN",
+      "valueType": "Single-valued"
+    },
+    "ssm:SourceInstanceArn": {
+      "section": "Properties of a role session",
+      "availability": "This key is included in the request context whenever role credentials are delivered to an AWS Systems Manager managed instance.",
+      "dataType": "ARN",
+      "valueType": "Single-valued"
+    },
+    "identitystore:UserId": {
+      "section": "Properties of a role session",
+      "availability": "This key is included when the caller of the request is a user in IAM Identity Center.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/Subject": {
+      "section": "Properties of an agent or workload identity",
+      "availability": "Present in the request context when the role session carries an agent or workload identity or a propagated user identity.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/SubjectType": {
+      "section": "Properties of an agent or workload identity",
+      "availability": "Always present, with the value workload, when the role session carries an agent or workload identity. Optional for a trusted identity propagation session from IAM federation.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/Issuer": {
+      "section": "Properties of an agent or workload identity",
+      "availability": "Present when aws:OriginIdentity/Subject is present.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/WorkloadIdentityTemplateArn": {
+      "section": "Properties of an agent or workload identity",
+      "availability": "Present when the role session carries an agent or workload identity. Absent for a propagated user identity.",
+      "dataType": "ARN",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/IssuedFor": {
+      "section": "Properties of an agent or workload identity",
+      "availability": "Present when the role session carries an agent or workload identity that was created from an organization-level template. Absent for an account-level template.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/IdentityProviderAccount": {
+      "section": "Properties of an agent or workload identity",
+      "availability": "Present when the role session carries an agent or workload identity created from an account-level resource, or a propagated user identity from IAM federation. Absent for an organization-level template.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/IdentityProviderOrgID": {
+      "section": "Properties of an agent or workload identity",
+      "availability": "Present when aws:OriginIdentity/IdentityProviderAccount is present and that account is in an organization. Absent, never blank, when it isn't.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:WorkloadAttestation/<tier>/<provider>/<key>": {
+      "section": "Properties of an agent or workload identity",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:SourceIp": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context, except when the requester uses a VPC endpoint to make the request.",
+      "dataType": "IP address",
+      "valueType": "Single-valued",
+      "requesterAddress": "Use this key to compare the requester's IP address with the IP address that you specify in the policy.",
+      "redactedOnServiceCalls": "When AWS services make calls to other AWS services on your behalf (service-to-service calls), certain network-specific authorization context is redacted."
+    },
+    "aws:SourceVpc": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context only if the requester uses a VPC endpoint to make the request.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "redactedOnServiceCalls": "When AWS services make calls to other AWS services on your behalf (service-to-service calls), certain network-specific authorization context is redacted."
+    },
+    "aws:SourceVpcArn": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context for supported services when a request is made through a VPC endpoint. The key is not included for requests made through public service endpoints. The following services support this key:",
+      "dataType": "ARN",
+      "valueType": "Single-valued",
+      "redactedOnServiceCalls": "When AWS services make calls to other AWS services on your behalf (service-to-service calls), certain network-specific authorization context is redacted."
+    },
+    "aws:SourceVpce": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context only if the requester uses a VPC endpoint to make the request.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "redactedOnServiceCalls": "When AWS services make calls to other AWS services on your behalf (service-to-service calls), certain network-specific authorization context is redacted."
+    },
+    "aws:VpceAccount": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context when a request is made through a VPC endpoint. The key is not included for requests made through public service endpoints.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:VpceOrgID": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context when a request is made through a VPC endpoint and the VPC endpoint owner account is a member of an AWS organization. The key is not included for requests made through other network paths or when the VPC endpoint owner account is not part of an organization.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "redactedOnServiceCalls": "When AWS services make calls to other AWS services on your behalf (service-to-service calls), certain network-specific authorization context is redacted."
+    },
+    "aws:VpceOrgPaths": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context when a request is made through a VPC endpoint and the VPC endpoint owner account is a member of an organization. The key is not included for requests made through other network paths or when the VPC endpoint owner account is not part of an organization.",
+      "dataType": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:VpcSourceIp": {
+      "section": "Properties of the network",
+      "availability": "This key is included in the request context only if the request is made using a VPC endpoint.",
+      "dataType": "IP address",
+      "valueType": "Single-valued",
+      "redactedOnServiceCalls": "When AWS services make calls to other AWS services on your behalf (service-to-service calls), certain network-specific authorization context is redacted."
+    },
+    "aws:ResourceAccount": {
+      "section": "Properties of the resource",
+      "availability": "This key is always included in the request context for most service actions. The following actions don't support this key:",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:ResourceOrgPaths": {
+      "section": "Properties of the resource",
+      "availability": "This key is included in the request context only if the account that owns the resource is a member of an organization. This global condition key does not support the following actions:",
+      "dataType": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:ResourceOrgID": {
+      "section": "Properties of the resource",
+      "availability": "This key is included in the request context only if the account that owns the resource is a member of an organization. This global condition key does not support the following actions:",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:ResourceTag/tag-key": {
+      "section": "Properties of the resource",
+      "availability": "This key is included in the request context when the requested resource already has attached tags or in requests that create a resource with an attached tag. This key is returned only for resources that support authorization based on tags. There is one context key for each tag key-value pair.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:CalledVia": {
+      "section": "Properties of the request",
+      "availability": "This key is present in the request when a service that supports aws:CalledVia uses the credentials of an IAM principal to make a request to another service. This key is not present if the service uses a service role or service-linked role to make a call on the principal's behalf. This key is also not present when the principal makes the call directly.",
+      "dataType": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:CalledViaFirst": {
+      "section": "Properties of the request",
+      "availability": "This key is present in the request when a service uses the credentials of an IAM principal to make at least one other request to a different service. This key is not present if the service uses a service role or service-linked role to make a call on the principal's behalf. This key is also not present when the principal makes the call directly.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:CalledViaLast": {
+      "section": "Properties of the request",
+      "availability": "This key is present in the request when a service uses the credentials of an IAM principal to make at least one other request to a different service. This key is not present if the service uses a service role or service-linked role to make a call on the principal's behalf. This key is also not present when the principal makes the call directly.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:ViaAWSService": {
+      "section": "Properties of the request",
+      "availability": "This key is always included in the request context.",
+      "dataType": "Boolean",
+      "valueType": "Single-valued",
+      "forwardedCallValue": {
+        "value": "true",
+        "sentence": "The request context key returns true when a service uses forward access sessions to make a request on behalf of the original IAM principal."
+      },
+      "directCallValue": {
+        "value": "false",
+        "sentence": "The request context key also returns false when the principal makes the call directly."
+      },
+      "always": "This key is always included in the request context."
+    },
+    "aws:ViaCustomerDomain": {
+      "section": "Properties of the request",
+      "availability": "This key is present in the request context when a principal uses credentials obtained through a TAD token exchange.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:CalledViaAWSMCP": {
+      "section": "Properties of the request",
+      "availability": "This key is present in the request when an AWS MCP service uses the credentials of an IAM principal to make a request to an AWS service. This key is also not present when the principal makes the call directly.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:ViaAWSMCPService": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context when an AWS MCP server makes a request to a downstream AWS service on behalf of an IAM principal.",
+      "dataType": "Boolean",
+      "valueType": "Single-valued",
+      "directCallValue": {
+        "value": "false",
+        "sentence": "The request context key also returns false when the principal makes the call directly."
+      }
+    },
+    "aws:CurrentTime": {
+      "section": "Properties of the request",
+      "availability": "This key is always included in the request context.",
+      "dataType": "Date",
+      "valueType": "Single-valued",
+      "always": "This key is always included in the request context."
+    },
+    "aws:EpochTime": {
+      "section": "Properties of the request",
+      "availability": "This key is always included in the request context.",
+      "dataType": "Date, Numeric",
+      "valueType": "Single-valued",
+      "always": "This key is always included in the request context."
+    },
+    "aws:referer": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context only if the request to the AWS resource was invoked by linking from a web page URL in the browser. This key is not included for programmatic requests because it doesn't use a browser link to access the AWS resource.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "fromHeader": {
+        "sentence": "The aws:referer request context value is provided by the caller in an HTTP header.",
+        "header": "Referer",
+        "headerSentence": "The Referer header is included in a web browser request when you select a link on a web page."
+      }
+    },
+    "aws:RequestedRegion": {
+      "section": "Properties of the request",
+      "availability": "This key is always included in the request context.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "regionCalled": "Use this key to compare the AWS Region that was called in the request with the Region that you specify in the policy.",
+      "always": "This key is always included in the request context."
+    },
+    "aws:RequestTag/tag-key": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context when tag key-value pairs are passed in the request. When multiple tags are passed in the request, there is one context key for each tag key-value pair.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:TagKeys": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context if the operation supports passing tags in the request.",
+      "dataType": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:SecureTransport": {
+      "section": "Properties of the request",
+      "availability": "This key is always included in the request context.",
+      "dataType": "Boolean",
+      "valueType": "Single-valued",
+      "sentOverTls": "Use this key to check whether the request was sent using TLS.",
+      "always": "This key is always included in the request context."
+    },
+    "aws:SourceAccount": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context only when the call to your resource is being made directly by an AWS service principal on behalf of a resource for which the configuration triggered the service-to-service request. The calling service passes the account ID of the original resource to the called service.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:SourceArn": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context only when the call to your resource is being made directly by an AWS service principal on behalf of a resource for which the configuration triggered the service-to-service request. The calling service passes the ARN of the original resource to the called service.",
+      "dataType": "ARN",
+      "valueType": "Single-valued"
+    },
+    "aws:SourceOrgID": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context only when the call to your resource is being made directly by an AWS service principal on behalf of a resource owned by an account which is a member of an organization. The calling service passes the organization ID of the original resource to the called service.",
+      "dataType": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:SourceOrgPaths": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context only when the call to your resource is being made directly by an AWS service principal on behalf of a resource owned by an account which is a member of an organization. The calling service passes the organization path of the original resource to the called service.",
+      "dataType": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:UserAgent": {
+      "section": "Properties of the request",
+      "availability": "This key is always included in the request context.",
+      "dataType": "String",
+      "valueType": "Single-valued",
+      "always": "This key is always included in the request context.",
+      "fromHeader": {
+        "sentence": "Since the aws:UserAgent value is provided by the caller in an HTTP header, unauthorized parties can use modified or custom browsers to provide any aws:UserAgent value that they choose."
+      }
+    },
+    "aws:IsMcpServiceAction": {
+      "section": "Properties of the request",
+      "availability": "This key is included in the request context and set to True only when the MCP service is authorizing an MCP service action.",
+      "dataType": "Boolean",
+      "valueType": "Single-valued"
+    }
+  },
+  "principalValues": {
+    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html#principaltable",
+    "rows": [
+      {
+        "principal": "AWS account root user",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "AWS account ID",
+          "aws:PrincipalType": "Account"
+        }
+      },
+      {
+        "principal": "IAM user",
+        "values": {
+          "aws:username": "IAM-user-name",
+          "aws:userid": "unique ID",
+          "aws:PrincipalType": "User"
+        }
+      },
+      {
+        "principal": "AWS STS federated user principal",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "account:caller-specified-name",
+          "aws:PrincipalType": "FederatedUser"
+        }
+      },
+      {
+        "principal": "OIDC federated principal For information about policy keys that are available when you use web identity federation, see Available keys for AWS OIDC federation.",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "role-id:caller-specified-role-name where role-id is the unique id of the role and the caller-specified-role-name is specified by the RoleSessionName parameter passed to the AssumeRoleWithWebIdentity request.",
+          "aws:PrincipalType": "AssumedRole"
+        }
+      },
+      {
+        "principal": "SAML federated principal For information about policy keys that are available when you use SAML federation, see Uniquely identifying users in SAML-based federation.",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "role-id:caller-specified-role-name where role-id is the unique id of the role and the caller-specified-role-name is specified by the Attribute element with the Name attribute set to https://aws.amazon.com/SAML/attributes/RoleSessionName.",
+          "aws:PrincipalType": "AssumedRole"
+        }
+      },
+      {
+        "principal": "Assumed role",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "role-id:caller-specified-role-name where role-id is the unique id of the role and the caller-specified-role-name is specified by the RoleSessionName parameter passed to the AssumeRole request.",
+          "aws:PrincipalType": "AssumedRole"
+        }
+      },
+      {
+        "principal": "Role assigned to an Amazon EC2 instance",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "role-id:ec2-instance-id where role-id is the unique id of the role and the ec2-instance-id is the unique identifier of the EC2 instance.",
+          "aws:PrincipalType": "AssumedRole"
+        }
+      },
+      {
+        "principal": "Anonymous caller (Amazon SQS, Amazon SNS, and Amazon S3 only)",
+        "values": {
+          "aws:username": "(not present)",
+          "aws:userid": "anonymous",
+          "aws:PrincipalType": "Anonymous"
+        }
+      }
+    ],
+    "anonymousCaller": {
+      "principal": "Anonymous caller (Amazon SQS, Amazon SNS, and Amazon S3 only)",
+      "values": {
+        "aws:username": "(not present)",
+        "aws:userid": "anonymous",
+        "aws:PrincipalType": "Anonymous"
+      }
+    }
+  },
+  "headerKeys": [
+    {
+      "key": "aws:UserAgent",
+      "header": "User-Agent",
+      "sentence": "If you match the driver's User-Agent in IAM aws:UserAgent policy conditions, log filters, or identity provider sign-on rules, update the pattern to *lib/AmazonAthenaODBC#*.",
+      "headerSentence": "This release changes the driver User-Agent header for Athena, AWS Glue, Amazon S3, and supported identity provider requests."
+    }
+  ],
+  "calledInResourceRegion": {
+    "s3": {
+      "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html",
+      "sentence": "If you try to access a bucket with the legacy global endpoint or another endpoint that is different than the one for the Region where the bucket resides, you receive an HTTP response code 301 Permanent Redirect error and a message that indicates the correct URI for your resource."
+    }
+  }
+}

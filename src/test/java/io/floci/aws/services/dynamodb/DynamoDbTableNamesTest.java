@@ -12,6 +12,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DynamoDbTableNamesTest {
 
@@ -118,6 +119,64 @@ class DynamoDbTableNamesTest {
                     "arn:aws:dynamodb:us-east-1:" + account + ":table/Orders", "000000000000"));
             assertEquals("AccessDeniedException", ex.getErrorCode());
             assertEquals("Access is denied", ex.getMessage());
+        }
+    }
+
+    @Test
+    void requireOneAccountAcceptsNamesTheCallersArnAndOneOtherAccount() {
+        String own = "arn:aws:dynamodb:us-east-1:000000000000:table/Orders";
+        String other = "arn:aws:dynamodb:us-east-1:111111111111:table/Orders";
+        DynamoDbTableNames.requireOneAccount(List.of("Orders", own), "000000000000");
+        DynamoDbTableNames.requireOneAccount(List.of(other, other.replace("Orders", "Items")), "000000000000");
+        DynamoDbTableNames.requireOneAccount(List.of("Orders", own), "us-east-1", "000000000000");
+        DynamoDbTableNames.requireOneAccount(List.of(other), "us-east-1", "000000000000");
+    }
+
+    @Test
+    void requireOneAccountRefusesTwoAccounts() {
+        String single = "Invalid request! All tables in the request must be from a single account.";
+        String other = "arn:aws:dynamodb:us-east-1:111111111111:table/Orders";
+        String second = "arn:aws:dynamodb:us-east-1:222222222222:table/Orders";
+        for (List<String> inputs : List.of(List.of("Orders", other), List.of(other, second),
+                List.of("arn:aws:dynamodb:us-east-1:000000000000:table/Orders", other))) {
+            AwsException raw = assertThrows(AwsException.class,
+                    () -> DynamoDbTableNames.requireOneAccount(inputs, "000000000000"));
+            assertEquals("ValidationException", raw.getErrorCode());
+            assertEquals(single, raw.getMessage());
+            AwsException regional = assertThrows(AwsException.class,
+                    () -> DynamoDbTableNames.requireOneAccount(inputs, "us-east-1", "000000000000"));
+            assertEquals(single, regional.getMessage());
+        }
+    }
+
+    @Test
+    void requireOneAccountCountsAMalformedAccountAsAnotherAccount() {
+        for (String account : List.of("12345", "")) {
+            String malformed = "arn:aws:dynamodb:us-east-1:" + account + ":table/Orders";
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> DynamoDbTableNames.requireOneAccount(List.of("Orders", malformed), "000000000000"));
+            assertEquals("Invalid request! All tables in the request must be from a single account.",
+                    ex.getMessage());
+        }
+    }
+
+    @Test
+    void requireOneAccountWithARegionReportsAMalformedArnFirst() {
+        AwsException malformed = assertThrows(AwsException.class, () -> DynamoDbTableNames.requireOneAccount(
+                List.of("Orders", "arn:aws:dynamodb:us-east-1:12345:table/Orders"), "us-east-1", "000000000000"));
+        assertEquals("ValidationException", malformed.getErrorCode());
+        assertTrue(malformed.getMessage().startsWith("Table ARN has invalid account id"), malformed.getMessage());
+
+        AwsException region = assertThrows(AwsException.class, () -> DynamoDbTableNames.requireOneAccount(
+                List.of("Orders", "arn:aws:dynamodb:eu-west-1:111111111111:table/Orders"), "us-east-1",
+                "000000000000"));
+        assertEquals("Region 'eu-west-1' in ARN does not match request region 'us-east-1'", region.getMessage());
+
+        for (String partition : List.of("", "notaws")) {
+            String unknown = "arn:" + partition + ":dynamodb:us-east-1:111111111111:table/Orders";
+            AwsException partitionError = assertThrows(AwsException.class, () -> DynamoDbTableNames.requireOneAccount(
+                    List.of("Orders", unknown), "us-east-1", "000000000000"));
+            assertEquals("Invalid table ARN: " + unknown, partitionError.getMessage());
         }
     }
 

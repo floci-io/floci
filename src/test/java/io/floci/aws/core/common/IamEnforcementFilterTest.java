@@ -2997,7 +2997,11 @@ class IamEnforcementFilterTest {
         when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIABYPASS");
         when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
         when(containerRequest.getHeaderString("x-amz-bypass-governance-retention")).thenReturn("true");
-        when(actionRegistry.resolve("s3", containerRequest)).thenReturn("s3:DeleteObjectVersion");
+        // Matched to its route, as S3's REST requests are: the operation is DeleteObject, its action the version's.
+        when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
+        when(actionRegistry.resolveRoute("s3", containerRequest)).thenReturn("s3:DeleteObjectVersion");
+        when(actionRegistry.operationForRoute("s3", "s3:DeleteObjectVersion", containerRequest))
+                .thenReturn("s3:DeleteObject");
         when(iamService.resolveCallerContext(eq("AKIABYPASS"), any())).thenReturn(CallerContext.of(List.of()));
         when(arnBuilder.buildResources(eq("s3"), any(), eq(containerRequest), eq("us-east-1"), eq("222233334444"), eq("aws")))
                 .thenReturn(List.of("arn:aws:s3:::bucket/object"));
@@ -3033,7 +3037,10 @@ class IamEnforcementFilterTest {
         when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAEXTRA");
         when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
         when(containerRequest.getHeaderString(header)).thenReturn(headerValue);
-        when(actionRegistry.resolve("s3", containerRequest)).thenReturn(allowedAction);
+        // Matched to the route of the operation, as S3's REST requests are.
+        when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
+        when(actionRegistry.resolveRoute("s3", containerRequest)).thenReturn(allowedAction);
+        when(actionRegistry.operationForRoute("s3", allowedAction, containerRequest)).thenReturn(operation);
         when(iamService.resolveCallerContext(eq("AKIAEXTRA"), any())).thenReturn(CallerContext.of(List.of()));
         when(arnBuilder.buildResources(eq("s3"), any(), eq(containerRequest), eq("us-east-1"), eq("222233334444"), eq("aws")))
                 .thenReturn(List.of("arn:aws:s3:::bucket/object"));

@@ -101,6 +101,191 @@ def test_a_key_two_pages_give_is_refused(monkeypatch, tmp_path):
         r.vendored_service("lambda")
 
 
+def test_a_key_a_page_gives_the_caller_s_account_or_the_key_of_each_pair_is_read_from_no_member_of_its_own(
+        monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [
+        {"key": "kms:CallerAccount", "callerAccount": True},
+        {"key": "kms:EncryptionContextKeys", "keysOf": "kms:EncryptionContext:${EncryptionContextKey}"}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "kms", [{"model": "kms", "source": page}])
+    service = r.vendored_service("kms")
+    assert service["caller"] == ("kms:CallerAccount",)
+    assert service["keysOf"] == {"kms:EncryptionContextKeys": "kms:EncryptionContext:${EncryptionContextKey}"}
+    assert service["request"] == {} and service["stored"] == ()
+    monkeypatch.setitem(r.SERVICES, "kms", service)
+    # Neither is read by name, nor refused for having no member of its name.
+    assert r.page_reads("kms", "kms:CallerAccount", "DescribeKey")
+    assert r.page_reads("kms", "kms:EncryptionContextKeys", "Encrypt")
+    model = {"metadata": {"protocol": "json"}, "operations": {
+        "Encrypt": {"input": {"shape": "EncryptInput"}}, "DescribeKey": {"input": {"shape": "DescribeInput"}}},
+        "shapes": {"EncryptInput": {"type": "structure", "members": {"KeyId": {"shape": "String"},
+                                                                     "EncryptionContext": {"shape": "Context"}}},
+                   "DescribeInput": {"type": "structure", "members": {"KeyId": {"shape": "String"}}},
+                   "Context": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+                   "String": {"type": "string"}}}
+    context = "kms:EncryptionContext:${EncryptionContextKey}"
+    reference = {"Name": "kms", "Resources": [{"Name": "key"}], "Actions": [
+        {"Name": "Encrypt", "ActionConditionKeys": ["kms:CallerAccount", context, "kms:EncryptionContextKeys"],
+         "Resources": [{"Name": "key"}]},
+        # A key of each pair is taken only where the action reads the pairs.
+        {"Name": "DescribeKey", "ActionConditionKeys": ["kms:CallerAccount", "kms:EncryptionContextKeys"],
+         "Resources": [{"Name": "key"}]}]}
+    assert action_keys("kms", reference, {"kms": model}) == {
+        "kms:DescribeKey": ["kms:CallerAccount"],
+        "kms:Encrypt": ["kms:CallerAccount", context, "kms:EncryptionContextKeys"]}
+
+
+def test_the_vendored_table_reads_the_kms_caller_s_account_and_the_key_of_each_encryption_context_pair():
+    document = json.loads(OUTPUT.read_text())
+    assert document["callerAccountKeys"] == ["kms:CallerAccount"]
+    assert "kms:CallerAccount" in document["actions"]["kms:Decrypt"]
+    # The caller's account is no member's.
+    assert "kms:CallerAccount" not in document["members"].get("kms:DescribeKey", {})
+    for operation in ("Encrypt", "Decrypt", "GenerateDataKey", "GenerateDataKeyWithoutPlaintext", "GenerateDataKeyPair",
+                      "GenerateDataKeyPairWithoutPlaintext"):
+        read = document["members"][f"kms:{operation}"]
+        assert read["kms:EncryptionContextKeys"] == read["kms:EncryptionContext:${EncryptionContextKey}"] == [
+            "EncryptionContext.*()"]
+
+
+def test_a_page_s_names_name_prefix_and_default_are_read_where_it_says(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [
+        {"key": "kms:GrantConstraintType", "names": ["EncryptionContextEquals", "EncryptionContextSubset"],
+         "operations": ["CreateGrant"]},
+        {"key": "kms:RequestAlias", "member": "KeyId", "prefix": "alias/"},
+        {"key": "kms:EncryptionAlgorithm", "member": "EncryptionAlgorithm", "operations": ["Encrypt", "ReEncrypt"],
+         "default": "SYMMETRIC_DEFAULT", "always": ["GenerateDataKey"], "alwaysValue": "SYMMETRIC_DEFAULT"},
+        {"key": "kms:ReEncryptOnSameKey", "same": True, "operations": ["ReEncrypt"]}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "kms", [{"model": "kms", "source": page}])
+    service = r.vendored_service("kms")
+    assert service["names"] == {"kms:GrantConstraintType": ["EncryptionContextEquals", "EncryptionContextSubset"]}
+    assert service["prefixes"] == {"kms:RequestAlias": "alias/"}
+    assert service["request"] == {"kms:RequestAlias": "KeyId", "kms:EncryptionAlgorithm": "EncryptionAlgorithm"}
+    # An operation always giving the key its value is one of the key's, though its request carries no member of it.
+    assert service["operations"]["kms:EncryptionAlgorithm"] == {"Encrypt", "ReEncrypt", "GenerateDataKey"}
+    assert service["defaults"]["kms:EncryptionAlgorithm"]["value"] == "SYMMETRIC_DEFAULT"
+    # A key of whether the operation's resources are one is read from no member, wherever it is taken.
+    assert service["same"] == {"kms:ReEncryptOnSameKey": {"ReEncrypt"}}
+    assert "kms:ReEncryptOnSameKey" not in service["request"]
+    monkeypatch.setitem(r.SERVICES, "kms", service)
+    assert r.page_reads("kms", "kms:ReEncryptOnSameKey", "ReEncryptTo")
+    # The names are read on the operation the page names alone.
+    assert r.page_reads("kms", "kms:GrantConstraintType", "CreateGrant")
+    assert not r.page_reads("kms", "kms:GrantConstraintType", "RetireGrant")
+    model = {"metadata": {"protocol": "json"}, "operations": {
+        "CreateGrant": {"input": {"shape": "GrantInput"}}, "ReEncrypt": {"input": {"shape": "ReEncryptInput"}}},
+        "shapes": {"GrantInput": {"type": "structure", "members": {"Constraints": {"shape": "Constraints"},
+                                                                   "Name": {"shape": "String"}}},
+                   "Constraints": {"type": "structure", "members": {
+                       "EncryptionContextEquals": {"shape": "String"}, "EncryptionContextSubset": {"shape": "String"},
+                       "SourceArn": {"shape": "String"}}},
+                   "ReEncryptInput": {"type": "structure", "members": {
+                       "SourceEncryptionAlgorithm": {"shape": "String"}}},
+                   "String": {"type": "string"}}}
+    assert r.names_member("kms:CreateGrant", model, ["EncryptionContextEquals", "EncryptionContextSubset"]) == \
+        "Constraints"
+    with pytest.raises(ValueError, match="0 members holding"):
+        r.names_member("kms:CreateGrant", model, ["EncryptionContextEquals", "Missing"])
+    # ReEncrypt, which the request resources table checks as kms:ReEncryptFrom and kms:ReEncryptTo, is read where
+    # both of them take the key, and unread where one does not.
+    taken = {"kms:Encrypt": ["kms:EncryptionAlgorithm"], "kms:GenerateDataKey": ["kms:EncryptionAlgorithm"],
+             "kms:CreateGrant": ["kms:GrantConstraintType"],
+             "kms:ReEncryptFrom": ["kms:EncryptionAlgorithm", "kms:ReEncryptOnSameKey"],
+             "kms:ReEncryptTo": ["kms:EncryptionAlgorithm", "kms:ReEncryptOnSameKey"]}
+    assert [unread for unread in r.unread_operations(taken) if unread.split(" on ")[1].startswith("kms:")] == []
+    del taken["kms:ReEncryptTo"]
+    assert [unread for unread in r.unread_operations(taken) if unread.split(" on ")[1].startswith("kms:")] == [
+        "kms:EncryptionAlgorithm on kms:ReEncrypt", "kms:ReEncryptOnSameKey on kms:ReEncrypt"]
+
+
+def test_a_part_of_an_operation_reads_the_member_of_its_own_side(monkeypatch):
+    # ReEncrypt has no EncryptionAlgorithm or KeyId: each of its parts reads the one of the source and destination
+    # members botocore documents as used to do what its key's member is, or the one the other part leaves.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "parts", lambda: {
+        "kms:ReEncryptFrom": {"kms:ReEncrypt": ["SourceKeyId"]},
+        "kms:ReEncryptTo": {"kms:ReEncrypt": ["DestinationKeyId"]},
+        "kms:CreateKey": {"kms:ReplicateKey": []}})
+    model = {"metadata": {"protocol": "json"}, "operations": {
+        "Encrypt": {"input": {"shape": "EncryptInput"}}, "ReEncrypt": {"input": {"shape": "ReEncryptInput"}},
+        "CreateKey": {"input": {"shape": "EncryptInput"}}},
+        "shapes": {"EncryptInput": {"type": "structure", "members": {
+            "KeyId": {"shape": "KeyIdType"}, "EncryptionAlgorithm": {"shape": "Algorithm"}}},
+            "ReEncryptInput": {"type": "structure", "members": {
+                "SourceKeyId": {"shape": "KeyIdType", "documentation": "<p>The KMS key that KMS will use to "
+                                                                       "decrypt the ciphertext.</p>"},
+                "DestinationKeyId": {"shape": "KeyIdType", "documentation": "<p>The KMS key that is used to "
+                                                                            "reencrypt the data.</p>"},
+                "SourceEncryptionAlgorithm": {"shape": "Algorithm", "documentation": "<p>The algorithm that KMS "
+                                                                                     "will use to decrypt it.</p>"},
+                "DestinationEncryptionAlgorithm": {"shape": "Algorithm", "documentation": "<p>The algorithm KMS "
+                                                                                          "will use to reecrypt it."
+                                                                                          "</p>"}}},
+            "KeyIdType": {"type": "string"}, "Algorithm": {"type": "string"}}}
+    assert r.part_operation("kms:ReEncryptFrom", model) == "ReEncrypt"
+    # An action of its own operation is read from its own request.
+    assert r.part_operation("kms:CreateKey", model) is None
+    assert r.part_member("kms:ReEncryptFrom", "ReEncrypt", "KeyId", model) == "SourceKeyId"
+    assert r.part_member("kms:ReEncryptTo", "ReEncrypt", "KeyId", model) == "DestinationKeyId"
+    assert r.part_member("kms:ReEncryptFrom", "ReEncrypt", "EncryptionAlgorithm", model) == "SourceEncryptionAlgorithm"
+    # "use to reecrypt" names no verb DestinationKeyId's does: the algorithm the source side leaves.
+    assert r.part_member("kms:ReEncryptTo", "ReEncrypt", "EncryptionAlgorithm", model) == \
+        "DestinationEncryptionAlgorithm"
+    # A key read by its own name, of a member the operation's request lacks, is read from the part's own; one whose
+    # name the request has, or whose shape it holds none of for each part, is left as it is.
+    assert r._part_named("kms:ReEncryptFrom", "ReEncrypt", "EncryptionAlgorithm", model) == "SourceEncryptionAlgorithm"
+    assert r._part_named("kms:ReEncryptTo", "ReEncrypt", "KeyId:${Name}", model) == "DestinationKeyId:${Name}"
+    assert r._part_named("kms:ReEncryptFrom", "ReEncrypt", "SourceKeyId", model) == "SourceKeyId"
+    assert r._part_named("kms:ReEncryptFrom", "ReEncrypt", "GrantTokens", model) == "GrantTokens"
+    assert r.request_operations("kms:ReEncryptFrom", model) == ["ReEncrypt"]
+    assert r.request_operations("kms:CreateKey", model) == ["CreateKey"]
+    del model["shapes"]["ReEncryptInput"]["members"]["DestinationEncryptionAlgorithm"]
+    assert not r.part_holds("kms:ReEncryptTo", "ReEncrypt", "EncryptionAlgorithm", model)
+    assert r._part_named("kms:ReEncryptTo", "ReEncrypt", "EncryptionAlgorithm", model) == "EncryptionAlgorithm"
+    with pytest.raises(ValueError, match="2 parts hold 1 members"):
+        r.part_member("kms:ReEncryptTo", "ReEncrypt", "EncryptionAlgorithm", model)
+
+
+def test_the_vendored_table_reads_the_kms_keys_the_developer_guide_names_the_parameters_of():
+    document = json.loads(OUTPUT.read_text())
+    members = document["members"]
+    assert members["kms:GenerateDataKeyPair"]["kms:DataKeyPairSpec"] == ["KeyPairSpec"]
+    assert members["kms:CreateKey"]["kms:KeyOrigin"] == ["Origin"]
+    assert members["kms:ScheduleKeyDeletion"]["kms:ScheduleKeyDeletionPendingWindowInDays"] == ["PendingWindowInDays"]
+    assert members["kms:CreateGrant"]["kms:GrantOperations"] == ["Operations.*"]
+    assert members["kms:CreateGrant"]["kms:GrantConstraintSourceArn"] == ["Constraints.SourceArn"]
+    assert members["kms:CreateGrant"]["kms:GrantConstraintType"] == ["Constraints.*()"]
+    assert document["memberNames"] == {"kms:GrantConstraintType": ["EncryptionContextEquals",
+                                                                   "EncryptionContextSubset"]}
+    assert document["namePrefixes"] == {"kms:RequestAlias": "alias/"}
+    for operation in ("Decrypt", "DescribeKey", "GetPublicKey", "Sign"):
+        assert members[f"kms:{operation}"]["kms:RequestAlias"] == ["KeyId"]
+    defaults = document["memberDefaults"]
+    for operation in ("Encrypt", "Decrypt", "GenerateDataKey", "GenerateDataKeyPair",
+                      "GenerateDataKeyPairWithoutPlaintext", "GenerateDataKeyWithoutPlaintext"):
+        assert defaults[f"kms:{operation}"] == {"kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"}
+    # A data key's request carries no algorithm; each of ReEncrypt's parts reads its own side's.
+    assert "kms:EncryptionAlgorithm" not in members["kms:GenerateDataKey"]
+    for part, side in (("kms:ReEncryptFrom", "Source"), ("kms:ReEncryptTo", "Destination")):
+        assert members[part]["kms:EncryptionAlgorithm"] == [f"{side}EncryptionAlgorithm"]
+        assert members[part]["kms:RequestAlias"] == [f"{side}KeyId"]
+    assert defaults["kms:ReEncryptFrom"] == defaults["kms:ReEncryptTo"] == {
+        "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"}
+    assert document["sameResourceKeys"] == {"kms:ReEncryptFrom": ["kms:ReEncryptOnSameKey"],
+                                            "kms:ReEncryptTo": ["kms:ReEncryptOnSameKey"]}
+    # The encryption context keys, read by the key's own name, read each part's own context too.
+    context = "kms:EncryptionContext:${EncryptionContextKey}"
+    for part, side in (("kms:ReEncryptFrom", "Source"), ("kms:ReEncryptTo", "Destination")):
+        assert members[part][context] == members[part]["kms:EncryptionContextKeys"] == [
+            f"{side}EncryptionContext.*()"]
+    assert defaults["kms:GetKeyPolicy"] == defaults["kms:PutKeyPolicy"] == {"kms:PolicyName": "default"}
+    # A parameter's default the guide does not give the key is not its value: BypassPolicyLockoutSafetyCheck's.
+    assert "kms:CreateKey" not in defaults
+
+
 def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others_where_granted():
     # Lambda's guide gives lambda:FunctionUrlAuthType the AuthType of the two requests configuring a URL; AddPermission's
     # request names it FunctionUrlAuthType, which is read by name.
@@ -200,6 +385,102 @@ def test_a_member_of_the_query_string_and_a_list_in_a_json_body_are_read():
     assert named_member("svc:CreateThing", "svc:Mode", {"svc": query}) == ("svc", "Mode")
     listed = json_model({"Names": {"shape": "Names"}})
     assert named_member("svc:CreateThing", "svc:Names", {"svc": listed}) == ("svc", "Names")
+
+
+def s3_listing_model() -> dict:
+    """S3's ListObjectsV2 and HeadBucket, as botocore gives them: the listing sends MaxKeys and Prefix in the query
+    string as `max-keys` and `prefix`, and HeadBucket names the bucket alone."""
+    return {"metadata": {"protocol": "rest-xml"},
+            "operations": {"ListObjectsV2": {"input": {"shape": "ListInput"}},
+                           "HeadBucket": {"input": {"shape": "HeadInput"}}},
+            "shapes": {"ListInput": {"members": {
+                "Bucket": {"shape": "String", "location": "uri", "locationName": "Bucket"},
+                "MaxKeys": {"shape": "Integer", "location": "querystring", "locationName": "max-keys"},
+                "Prefix": {"shape": "String", "location": "querystring", "locationName": "prefix"}}},
+                       "HeadInput": {"members": {
+                           "Bucket": {"shape": "String", "location": "uri", "locationName": "Bucket"}}},
+                       "Integer": {"type": "integer"}, "String": {"type": "string"}}}
+
+
+def test_an_s3_key_is_read_from_the_query_member_sent_under_its_name_in_the_operations_authorized_as_it(monkeypatch):
+    # s3:ListBucket names no operation: its keys are read in the requests of the operations AWS authorizes as it, and
+    # s3:max-keys from MaxKeys, which botocore sends as `max-keys`. Each operation's own entry carries its members, and
+    # HeadBucket, authorized the same, carries none.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "SERVICES", {})
+    monkeypatch.setattr(r, "authorized_as", lambda: {"s3": {"ListObjectsV2": "s3:ListBucket",
+                                                            "HeadBucket": "s3:ListBucket"}})
+    models = {"s3": s3_listing_model()}
+    assert r.request_operations("s3:ListBucket", models["s3"]) == ["HeadBucket", "ListObjectsV2"]
+    assert named_member("s3:ListBucket", "s3:max-keys", models) == ("s3", "MaxKeys")
+    assert named_member("s3:ListObjectsV2", "s3:max-keys", models) == ("s3", "MaxKeys")
+    assert named_carried(models["s3"], "ListInput", "MaxKeys") == ("?max-keys", "Integer")
+    assert named_member("s3:HeadBucket", "s3:max-keys", models) is None
+    actions = {"s3:ListBucket": ["s3:max-keys", "s3:prefix"]}
+    assert r.operation_entries(actions, {}, lambda namespace: models) == {
+        "s3:HeadBucket": [], "s3:ListObjectsV2": ["s3:max-keys", "s3:prefix"]}
+
+
+def s3_copy_model() -> dict:
+    """PutObject and CopyObject as botocore models them, each header under its own name."""
+    def header(name: str) -> dict:
+        return {"shape": "String", "location": "header", "locationName": name}
+    return {"metadata": {"protocol": "rest-xml"},
+            "operations": {"PutObject": {"input": {"shape": "PutInput"}},
+                           "CopyObject": {"input": {"shape": "CopyInput"}}},
+            "shapes": {"PutInput": {"members": {"ACL": header("x-amz-acl")}},
+                       "CopyInput": {"members": {"ACL": header("x-amz-acl"),
+                                                 "CopySource": header("x-amz-copy-source"),
+                                                 "MetadataDirective": header("x-amz-metadata-directive")}},
+                       "String": {"type": "string"}}}
+
+
+def test_an_s3_key_is_read_from_the_header_sent_under_its_name(monkeypatch):
+    # s3:x-amz-acl is read from PutObject's ACL, which botocore sends as the x-amz-acl header. s3:PutObject also takes
+    # s3:x-amz-copy-source, which only CopyObject's request sends: CopyObject, authorized as s3:PutObject, takes it in
+    # its own entry, and PutObject's own request is not read for it.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "SERVICES", {})
+    monkeypatch.setattr(r, "authorized_as", lambda: {"s3": {"CopyObject": "s3:PutObject"}})
+    models = {"s3": s3_copy_model()}
+    assert named_member("s3:PutObject", "s3:x-amz-acl", models) == ("s3", "ACL")
+    assert named_carried(models["s3"], "PutInput", "ACL") == ("^x-amz-acl", "String")
+    assert named_member("s3:PutObject", "s3:x-amz-copy-source", models) is None
+    assert named_member("s3:CopyObject", "s3:x-amz-copy-source", models) == ("s3", "CopySource")
+    actions = {"s3:PutObject": ["s3:x-amz-acl"]}
+    candidates = {"s3:PutObject": {"s3:x-amz-acl", "s3:x-amz-copy-source", "s3:x-amz-metadata-directive",
+                                   "s3:x-amz-storage-class"}}
+    assert r.operation_entries(actions, {}, lambda namespace: models, candidates) == {
+        "s3:CopyObject": ["s3:x-amz-acl", "s3:x-amz-copy-source", "s3:x-amz-metadata-directive"]}
+    assert r.operation_entries(actions, {}, lambda namespace: models) == {"s3:CopyObject": ["s3:x-amz-acl"]}
+
+
+def test_another_namespace_reads_no_key_from_a_header_by_its_name(monkeypatch):
+    # A namespace HEADER_NAMED_NAMESPACES does not grant reads no member under its header's name.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "SERVICES", {})
+    assert named_member("svc:PutObject", "svc:x-amz-acl", {"svc": s3_copy_model()}) is None
+    assert named_member("svc:PutObject", "svc:acl", {"svc": s3_copy_model()}) == ("svc", "ACL")
+
+
+def test_the_vendored_table_reads_s3_keys_from_their_headers():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["s3:PutObjectAcl"]["s3:x-amz-acl"] == ["^x-amz-acl"]
+    assert document["members"]["s3:PutBucketAcl"]["s3:x-amz-grant-read"] == ["^x-amz-grant-read"]
+    assert document["members"]["s3:CopyObject"]["s3:x-amz-copy-source"] == ["^x-amz-copy-source"]
+    assert document["members"]["s3:CopyObject"]["s3:x-amz-metadata-directive"] == ["^x-amz-metadata-directive"]
+    assert "s3:x-amz-copy-source" not in document["members"].get("s3:PutObject", {})
+
+
+def test_another_namespace_reads_a_key_under_its_members_own_name_alone(monkeypatch):
+    # A namespace QUERY_NAMED_NAMESPACES does not grant reads no member under its query string name, and no action
+    # through the operations authorized as it.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "authorized_as", lambda: {"svc": {"ListObjectsV2": "svc:ListBucket"}})
+    model = s3_listing_model()
+    assert r.request_operations("svc:ListBucket", model) == []
+    assert named_member("svc:ListObjectsV2", "svc:max-keys", {"svc": model}) is None
+    assert named_member("svc:ListObjectsV2", "svc:prefix", {"svc": model}) == ("svc", "Prefix")
 
 
 @pytest.mark.parametrize("protocol", ["rest-json", "rest-xml"])

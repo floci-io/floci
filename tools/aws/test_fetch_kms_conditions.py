@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Tests for fetch_kms_conditions.py, on pages in the Service Authorization Reference's and the KMS developer guide's
+markup."""
+from __future__ import annotations
+
+import pytest
+
+import fetch_kms_conditions as f
+
+CONTEXT = "kms:EncryptionContext:${EncryptionContextKey}"
+
+
+def row(key: str, description: str, kind: str = "String") -> str:
+    return f'<tr><td><a id="kms_{key}">{key}</a></td><td>{description}</td><td>{kind}</td></tr>'
+
+
+ROWS = (row("kms:CallerAccount", "Filters access to specified AWS KMS operations based on the AWS account ID of the "
+                                 "caller. You can use this condition key to allow or deny access")
+        + row(CONTEXT, "Filters access to a symmetric AWS KMS key based on the encryption context in a cryptographic "
+                       "operation. This condition evaluates the key and value in each key-value encryption context "
+                       "pair")
+        + row("kms:EncryptionContextKeys", "Filters access to a symmetric AWS KMS key based on the encryption context "
+                                           "in a cryptographic operation. This condition key evaluates only the key in "
+                                           "each key-value encryption context pair", "ArrayOfString")
+        + row("kms:KeySpec", "Filters access to an API operation based on the KeySpec property of the AWS KMS key"))
+
+
+def page(rows: str = ROWS) -> str:
+    # The actions table comes first, its rows naming actions and keys too.
+    actions = '<table><tr><td><a id="kms-Decrypt">Decrypt</a></td><td>kms:CallerAccount</td></tr></table>'
+    return (f'<h2 id="list_kms-actions-as-permissions">Actions</h2>{actions}'
+            f'<h2 id="list_kms-policy-keys">Condition keys</h2>'
+            f"<table><tr><th>Condition keys</th><th>Description</th><th>Type</th></tr>{rows}</table>")
+
+
+def section(key: str, operations: list[str], prose: str) -> str:
+    """A key's section of the guide, as the guide marks it up: a table, each operation in its own paragraph, then
+    paragraphs and examples."""
+    cells = "".join(f'<p><code class="code">{name}</code></p>' if name[:1].isupper() and " " not in name
+                    else f"<p>{name}</p>" for name in operations)
+    return (f'<h2 id="conditions-kms-{key.split(":")[1].lower()}">{key}</h2><div><table><thead><tr><th>AWS KMS '
+            f"condition keys</th><th>Condition type</th><th>Value type</th><th>API operations</th><th>Policy "
+            f'type</th></tr></thead><tr><td><p><code class="code">{key}</code></p></td><td><p>String</p></td>'
+            f"<td>Single-valued</td><td>{cells}</td><td><p>Key policies and IAM policies</p></td></tr></table></div>"
+            f'{prose}<pre class="programlisting">{{"Condition": {{"Null": {{"{key}": true}}}}}}</pre>')
+
+
+SECTIONS = (
+    section("kms:DataKeyPairSpec", ["GenerateDataKeyPair", "GenerateDataKeyPairWithoutPlaintext"],
+            "<p>You can use this condition key to control access to the <code>GenerateDataKeyPair</code> and "
+            "<code>GenerateDataKeyPairWithoutPlaintext</code> operations based on the value of the "
+            "<code>KeyPairSpec</code> parameter in the request.</p>")
+    + section("kms:EncryptionAlgorithm", ["Decrypt", "Encrypt", "GenerateDataKey", "GenerateDataKeyPair", "ReEncrypt"],
+              "<p>For the <code>Encrypt</code> , <code>Decrypt</code> , and <code>ReEncrypt</code> operations, it "
+              "controls access based on the value of the <code>EncryptionAlgorithm</code> parameter in the "
+              "request.</p><p>This allows you to require or forbid the <code>SYMMETRIC_DEFAULT</code> algorithm, which "
+              "might not be specified in a request because it's the default value.</p><p>These operations use only "
+              "symmetric encryption KMS keys and the <code>SYMMETRIC_DEFAULT</code> algorithm.</p>")
+    + section("kms:GrantConstraintType", ["CreateGrant", "RetireGrant"],
+              "<p>You can use this condition key to control access to the <code>CreateGrant</code> operation based on "
+              "the type of grant constraint in the request.</p><p>The grant constraint can be one of two types: "
+              "<code>EncryptionContextEquals</code> or <code>EncryptionContextSubset</code>. You can use this "
+              "condition key to check that the request contains one type or the other.</p>")
+    + section("kms:GrantConstraintSourceArn", ["CreateGrant"],
+              "<p>You can use this condition key to control access to the <code>CreateGrant</code> operation based on "
+              "the <code>SourceArn</code> value in the <code>Constraints</code> parameter of the request.</p>")
+    + section("kms:GrantOperations", ["CreateGrant"],
+              "<p>You can use this condition key to control access to the <code>CreateGrant</code> operation based on "
+              "the grant operations in the request.</p><p>If the <code>Operations</code> parameter is missing or has "
+              "a null value, the <code>CreateGrant</code> request fails.</p>")
+    + section("kms:KeyOrigin", ["CreateKey", "KMS key resource operations"],
+              "<p>You can use this condition key to control access to the <code>CreateKey</code> operation based on "
+              "the value of the <code>Origin</code> parameter in the request.</p>")
+    + section("kms:PolicyName", ["GetKeyPolicy", "PutKeyPolicy"],
+              "<p>The <code>kms:PolicyName</code> condition key controls access to the <code>GetKeyPolicy</code> and "
+              "<code>PutKeyPolicy</code> operations based on the value of the <code>PolicyName</code> parameter in the "
+              "request.</p><p>If the request doesn't include the <code>PolicyName</code> parameter, the value of the "
+              "condition key is <code>default</code> .</p>")
+    + section("kms:RequestAlias", ["Cryptographic operations", "DescribeKey", "GetPublicKey"],
+              "<p>To satisfy this condition, the value of the <code>KeyId</code> parameter in the request must be a "
+              "matching alias name or alias ARN.</p><p>However this is permitted only when the value of the "
+              "<code>KeyId</code> parameter in the request is <code>alias/finance-key</code> or an alias ARN with "
+              "that alias name, such as <code>arn:aws:kms:us-west-2:111122223333:alias/finance-key</code> .</p>")
+    + section("kms:ReEncryptOnSameKey", ["ReEncrypt"],
+              "<p>You can use this condition key to control access to the <code>ReEncrypt</code> operation based on "
+              "whether the request specifies a destination KMS key that is the same one used for the original "
+              "encryption.</p><p>For example, the following key policy statement uses the "
+              "<code>kms:ReEncryptOnSameKey</code> condition key to to reencrypt only when the destination KMS key "
+              "is the same one used for the original encryption.</p>")
+    + section("kms:ScheduleKeyDeletionPendingWindowInDays", ["ScheduleKeyDeletion"],
+              "<p>You can use this condition key to limit the values that principals can specify in the "
+              "<code>PendingWindowInDays</code> parameter of a <code>ScheduleKeyDeletion</code> request.</p>")
+    # A key whose section names no parameter is not read from the guide.
+    + section("kms:MultiRegionKeyType", ["CreateKey", "KMS key resource operations"],
+              "<p>The <code>kms:MultiRegionKeyType</code> condition key controls access based on the "
+              "<code>MultiRegionKeyType</code> property of the KMS key.</p>")
+    # The guide's section of a key the reference's rows already read is left to them.
+    + section("kms:CallerAccount", ["Decrypt"],
+              "<p>Filters access based on the value of the <code>Account</code> parameter in the request.</p>"))
+
+
+def guide(sections: str = SECTIONS) -> str:
+    return f"<h1>AWS KMS condition keys</h1><p>Intro.</p>{sections}<h2>Related</h2>"
+
+
+def pages(rows: str = ROWS, sections: str = SECTIONS):
+    return {f.PAGE: page(rows), f.GUIDE: guide(sections)}.__getitem__
+
+
+def test_each_key_the_rows_give_the_caller_s_account_or_the_key_of_each_pair_is_read():
+    built = f.build(pages())
+    keys = {entry["key"]: entry for entry in built["keys"]}
+    assert keys["kms:CallerAccount"] == {"key": "kms:CallerAccount", "callerAccount": True,
+                                         "row": keys["kms:CallerAccount"]["row"]}
+    assert keys["kms:EncryptionContextKeys"]["keysOf"] == CONTEXT
+    assert keys["kms:EncryptionContextKeys"]["pairedRow"].endswith("the key and value in each key-value encryption "
+                                                                   "context pair")
+    # Every row of the table of condition keys is copied, and none of the actions table.
+    assert [entry["key"] for entry in built["rows"]] == sorted(
+        ["kms:CallerAccount", CONTEXT, "kms:EncryptionContextKeys", "kms:KeySpec"])
+
+
+def test_each_key_whose_section_of_the_guide_names_its_parameter_is_read_from_it():
+    keys = {entry["key"]: entry for entry in f.build(pages())["keys"]}
+    assert "kms:MultiRegionKeyType" not in keys
+    read = {key: (entry.get("member"), entry.get("operations")) for key, entry in keys.items()
+            if "member" in entry and "prefix" not in entry}
+    assert read == {
+        "kms:DataKeyPairSpec": ("KeyPairSpec", ["GenerateDataKeyPair", "GenerateDataKeyPairWithoutPlaintext"]),
+        "kms:EncryptionAlgorithm": ("EncryptionAlgorithm", ["Decrypt", "Encrypt", "ReEncrypt"]),
+        "kms:GrantConstraintSourceArn": ("Constraints.SourceArn", ["CreateGrant"]),
+        # The section's one parameter, named where it says what a request lacking it does.
+        "kms:GrantOperations": ("Operations", ["CreateGrant"]),
+        # The operation its sentence names, not the resource operations its table gives too.
+        "kms:KeyOrigin": ("Origin", ["CreateKey"]),
+        "kms:PolicyName": ("PolicyName", ["GetKeyPolicy", "PutKeyPolicy"]),
+        "kms:ScheduleKeyDeletionPendingWindowInDays": ("PendingWindowInDays", ["ScheduleKeyDeletion"]),
+    }
+    assert keys["kms:DataKeyPairSpec"]["sentence"].endswith("based on the value of the KeyPairSpec parameter in the "
+                                                            "request.")
+
+
+def test_a_name_or_arn_the_types_a_request_has_and_the_value_a_request_without_one_gives_are_read():
+    keys = {entry["key"]: entry for entry in f.build(pages())["keys"]}
+    alias = keys["kms:RequestAlias"]
+    assert (alias["member"], alias["prefix"], "operations" in alias) == ("KeyId", "alias/", False)
+    assert alias["example"].endswith("such as arn:aws:kms:us-west-2:111122223333:alias/finance-key.")
+    constraint = keys["kms:GrantConstraintType"]
+    # RetireGrant, which the table gives too, has no constraint its sentence reads.
+    assert (constraint["names"], constraint["operations"]) == (
+        ["EncryptionContextEquals", "EncryptionContextSubset"], ["CreateGrant"])
+    algorithm = keys["kms:EncryptionAlgorithm"]
+    assert (algorithm["default"], algorithm["always"], algorithm["alwaysValue"]) == (
+        "SYMMETRIC_DEFAULT", ["GenerateDataKey", "GenerateDataKeyPair"], "SYMMETRIC_DEFAULT")
+    assert algorithm["alwaysSentence"].startswith("These operations use only symmetric encryption KMS keys")
+    assert (keys["kms:PolicyName"]["default"], "always" in keys["kms:PolicyName"]) == ("default", False)
+    assert "default" not in keys["kms:DataKeyPairSpec"]
+
+
+def test_a_key_of_whether_two_resources_are_the_same_one_is_read_as_such():
+    keys = {entry["key"]: entry for entry in f.build(pages())["keys"]}
+    # The key is read from no parameter: the resources it compares are left to the request resource table.
+    assert keys["kms:ReEncryptOnSameKey"] == {
+        "key": "kms:ReEncryptOnSameKey", "same": True, "operations": ["ReEncrypt"],
+        "sentence": "You can use this condition key to control access to the ReEncrypt operation based on whether the "
+                    "request specifies a destination KMS key that is the same one used for the original encryption."}
+
+
+def test_a_page_whose_layout_or_wording_changed_is_refused():
+    with pytest.raises(ValueError, match="no section of condition keys"):
+        f.build({f.PAGE: ROWS, f.GUIDE: guide()}.__getitem__)
+    with pytest.raises(ValueError, match="no key the caller's account"):
+        f.build(pages(ROWS.replace("account ID of the caller", "account of the caller")))
+    with pytest.raises(ValueError, match="0 keys the key and value"):
+        f.build(pages(ROWS.replace("evaluates the key and value", "evaluates the pair")))
+    with pytest.raises(ValueError, match="no key the key of each pair"):
+        f.build(pages(ROWS.replace("evaluates only the key in", "evaluates only")))
+    with pytest.raises(ValueError, match="no section of a condition key"):
+        f.build(pages(sections="<p>Nothing</p>"))
+    with pytest.raises(ValueError, match="a table of 4 columns"):
+        f.build(pages(sections=SECTIONS.replace("<td>Single-valued</td>", "", 1)))
+    with pytest.raises(ValueError, match="without one example of both"):
+        f.build(pages(sections=SECTIONS.replace("alias/finance-key</code> or", "finance-key</code> or")))
+    with pytest.raises(ValueError, match="not one"):
+        f.build(pages(sections=SECTIONS.replace("<code>ScheduleKeyDeletion</code> request.</p>",
+                                                "<code>ScheduleKeyDeletion</code> request.</p><p>It is also based "
+                                                "on the value of the <code>Days</code> parameter.</p>")))
+    with pytest.raises(ValueError, match="a default for Name"):
+        f.build(pages(sections=SECTIONS.replace("doesn't include the <code>PolicyName</code>",
+                                                "doesn't include the <code>Name</code>")))
+    for kind, wording in (("prefix", "must be a matching"), ("names", "can be one of two types"),
+                          ("default", "the value of the condition key is"), ("always", "These operations use only"),
+                          ("same", "that is the same one used for")):
+        with pytest.raises(ValueError, match=f"gives no key a {kind}"):
+            changed = SECTIONS.replace(wording, "reworded")
+            if kind == "default":
+                changed = changed.replace("because it's the default value", "reworded")
+            f.build(pages(sections=changed))
+
+
+def test_the_file_is_stale_when_a_page_says_something_else():
+    vendored = f.build(pages())
+    assert not f.stale(vendored, page(), guide())
+    assert f.stale(vendored, page(ROWS.replace("KeySpec property", "KeySpec value")), guide())
+    assert f.stale(vendored, page(), guide(SECTIONS.replace("PendingWindowInDays", "PendingWindow")))

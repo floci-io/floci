@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.SmithyValidationErrors;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.regex.Pattern;
 
@@ -17,6 +18,7 @@ public final class DynamoDbTableNames {
 
     static final Pattern TABLE_NAME_CHARS = Pattern.compile("[a-zA-Z0-9_.\\-]+");
     private static final Pattern ACCOUNT_PATTERN = Pattern.compile("\\d{12}");
+    private static final Pattern KNOWN_PARTITION = Pattern.compile(AwsArnUtils.PARTITION_REGEX);
 
     private DynamoDbTableNames() {}
 
@@ -69,14 +71,42 @@ public final class DynamoDbTableNames {
     }
 
     public static boolean namesAnotherAccount(String input, String callerAccount) {
+        return isAnotherAccount(accountOf(input, callerAccount), callerAccount);
+    }
+
+    // The calls other than BatchWriteItem refuse a malformed table ARN first.
+    public static void requireOneAccount(Collection<String> inputs, String region, String callerAccount) {
+        for (String input : inputs) {
+            if (input != null && AwsArnUtils.looksLikeArn(input)) {
+                resolveWithRegion(input, region);
+                requireKnownPartition(input);
+            }
+        }
+        requireOneAccount(inputs, callerAccount);
+    }
+
+    public static void requireKnownPartition(String arn) {
+        if (!KNOWN_PARTITION.matcher(AwsArnUtils.parse(arn).partition()).matches()) {
+            throw invalid("Invalid table ARN: " + arn);
+        }
+    }
+
+    public static void requireOneAccount(Collection<String> inputs, String callerAccount) {
+        if (inputs.stream().map(input -> accountOf(input, callerAccount)).distinct().count() > 1) {
+            throw new AwsException("ValidationException",
+                    "Invalid request! All tables in the request must be from a single account.", 400);
+        }
+    }
+
+    private static String accountOf(String input, String callerAccount) {
         if (input == null || !AwsArnUtils.looksLikeArn(input)) {
-            return false;
+            return callerAccount;
         }
         try {
-            return isAnotherAccount(AwsArnUtils.parse(input).accountId(), callerAccount);
+            return AwsArnUtils.parse(input).accountId();
         } catch (IllegalArgumentException ignored) {
             // The checks that follow refuse a malformed ARN.
-            return false;
+            return callerAccount;
         }
     }
 

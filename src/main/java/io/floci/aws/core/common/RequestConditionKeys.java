@@ -4,7 +4,9 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -67,6 +69,65 @@ final class RequestConditionKeys {
     static List<String> requestKeys(String action) {
         List<String> keys = new ArrayList<>();
         TABLE.path("members").path(action).properties().forEach(key -> keys.add(key.getKey()));
+        return keys;
+    }
+
+    /**
+     * The keys {@code action} takes that hold the caller's account, read from no member: the Service Authorization
+     * Reference gives {@code kms:CallerAccount} as "based on the AWS account ID of the caller". Empty when none.
+     */
+    static List<String> callerAccountKeys(String action) {
+        List<String> keys = new ArrayList<>();
+        for (JsonNode key : TABLE.path("callerAccountKeys")) {
+            if (takes(action, JsonNodes.asText(key))) {
+                keys.add(JsonNodes.asText(key));
+            }
+        }
+        return keys;
+    }
+
+    /**
+     * The value each key {@code action} takes holds where its request gives none: the KMS developer guide gives
+     * {@code kms:PolicyName} as {@code default} on a request without a PolicyName, and {@code kms:EncryptionAlgorithm}
+     * as {@code SYMMETRIC_DEFAULT}, the algorithm an Encrypt without one and every data key operation uses. Empty when
+     * none.
+     */
+    static Map<String, String> defaults(String action) {
+        Map<String, String> defaults = new LinkedHashMap<>();
+        TABLE.path("memberDefaults").path(action).properties()
+                .forEach(entry -> defaults.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return defaults;
+    }
+
+    /**
+     * The members {@code key} takes the names of where its request has them, of those its member holds:
+     * {@code kms:GrantConstraintType}, the encryption context constraints of a grant, not its SourceArn. Empty when the
+     * key takes every one.
+     */
+    static Set<String> memberNames(String key) {
+        Set<String> names = new HashSet<>();
+        TABLE.path("memberNames").path(key).forEach(name -> names.add(JsonNodes.asText(name)));
+        return names;
+    }
+
+    /**
+     * The start of the name {@code key} holds, given by its member as that name or as an ARN ending in it:
+     * {@code alias/} for {@code kms:RequestAlias}, a key identifier that is an alias name or alias ARN. Null when the
+     * key holds the member's value as it is.
+     */
+    static String namePrefix(String key) {
+        JsonNode prefix = TABLE.path("namePrefixes").path(key);
+        return prefix.isString() ? JsonNodes.asText(prefix) : null;
+    }
+
+    /**
+     * The keys {@code action}, a part of an operation checked as several, takes whether the operation's parts are
+     * checked on the same resource: {@code kms:ReEncryptOnSameKey} on {@code kms:ReEncryptFrom} and
+     * {@code kms:ReEncryptTo}. Empty for an action taking none.
+     */
+    static List<String> sameResourceKeys(String action) {
+        List<String> keys = new ArrayList<>();
+        TABLE.path("sameResourceKeys").path(action).forEach(key -> keys.add(JsonNodes.asText(key)));
         return keys;
     }
 
