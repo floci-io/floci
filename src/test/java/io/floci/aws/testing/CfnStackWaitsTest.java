@@ -87,6 +87,7 @@ class CfnStackWaitsTest {
                 response(Stack.builder().stackId(stackId).stackStatus("UPDATE_IN_PROGRESS").build()),
                 response(Stack.builder().stackId(stackId).stackStatus("UPDATE_COMPLETE").build()));
         when(client.describeStacks(byId)).thenReturn(
+                response(Stack.builder().stackId(stackId).stackStatus("UPDATE_COMPLETE").build()),
                 response(Stack.builder().stackId(stackId).stackStatus("DELETE_IN_PROGRESS").build()),
                 response(Stack.builder().stackId(stackId).stackStatus("DELETE_COMPLETE").build()));
 
@@ -94,7 +95,7 @@ class CfnStackWaitsTest {
 
         verify(client, times(2)).describeStacks(REQUEST);
         verify(client).deleteStack(DeleteStackRequest.builder().stackName(stackId).build());
-        verify(client, times(2)).describeStacks(byId);
+        verify(client, times(3)).describeStacks(byId);
     }
 
     @Test
@@ -112,6 +113,23 @@ class CfnStackWaitsTest {
         assertEquals("Stack " + stackId + " reached DELETE_FAILED instead of DELETE_COMPLETE: Version has an alias",
                 failure.getMessage());
         verify(client).describeStacks(byId);
+    }
+
+    @Test
+    void sdkDeleteRetryReportsTheSameFailureAfterDeletionStarted() {
+        String stackId = "arn:aws:cloudformation:us-east-1:123456789012:stack/waiter-stack/id";
+        DescribeStacksRequest byId = DescribeStacksRequest.builder().stackName(stackId).build();
+        Stack failed = Stack.builder().stackId(stackId).stackStatus("DELETE_FAILED")
+                .stackStatusReason("Bucket is not empty").build();
+        when(client.describeStacks(REQUEST)).thenReturn(response(failed));
+        when(client.describeStacks(byId)).thenReturn(response(failed),
+                response(Stack.builder().stackId(stackId).stackStatus("DELETE_IN_PROGRESS").build()), response(failed));
+
+        AssertionError failure = assertThrows(AssertionError.class, () -> CfnStackWaits.deleteStack(client, NAME));
+
+        assertEquals("Stack " + stackId + " reached DELETE_FAILED instead of DELETE_COMPLETE: Bucket is not empty",
+                failure.getMessage());
+        verify(client, times(3)).describeStacks(byId);
     }
 
     private static DescribeStacksResponse response(Stack stack) {

@@ -139,13 +139,28 @@ public final class CfnStackWaits {
 
     /** SDK counterpart of {@link #awaitStatus(String, String)}, retaining the complete stack response. */
     public static Stack awaitStatus(CloudFormationClient client, String stackName, String expectedStatus) {
+        return awaitStatus(client, stackName, expectedStatus, null);
+    }
+
+    private static Stack awaitStatus(CloudFormationClient client, String stackName, String expectedStatus,
+                                     StackState beforeRequest) {
         DescribeStacksRequest request = DescribeStacksRequest.builder().stackName(stackName).build();
+        AtomicReference<StackState> awaitingDeparture = new AtomicReference<>(beforeRequest);
         return await("Stack " + stackName + " to reach " + expectedStatus)
                 .atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(50))
-                .until(() -> describeStack(client, request),
-                        stack -> hasExpectedStatus(stackName, expectedStatus,
-                        new StackState(stack.stackStatusAsString(),
-                                stack.stackStatusReason() == null ? "" : stack.stackStatusReason())));
+                .until(() -> describeStack(client, request), stack -> {
+                    StackState current = stateOf(stack);
+                    if (current.equals(awaitingDeparture.get())) {
+                        return false;
+                    }
+                    awaitingDeparture.set(null);
+                    return hasExpectedStatus(stackName, expectedStatus, current);
+                });
+    }
+
+    private static StackState stateOf(Stack stack) {
+        return new StackState(stack.stackStatusAsString(),
+                stack.stackStatusReason() == null ? "" : stack.stackStatusReason());
     }
 
     /** Creates {@code stackName} from {@code template} through the SDK and waits for {@code expectedStatus}. */
@@ -174,7 +189,8 @@ public final class CfnStackWaits {
         }
         String stackId = stack.stackId();
         client.deleteStack(DeleteStackRequest.builder().stackName(stackId).build());
-        awaitStatus(client, stackId, "DELETE_COMPLETE");
+        // DeleteStack can return while DescribeStacks still reports the state seen before the request.
+        awaitStatus(client, stackId, "DELETE_COMPLETE", stateOf(stack));
     }
 
     private static Stack describeStack(CloudFormationClient client, DescribeStacksRequest request) {
