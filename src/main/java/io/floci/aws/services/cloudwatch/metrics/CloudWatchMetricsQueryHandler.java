@@ -87,6 +87,7 @@ public class CloudWatchMetricsQueryHandler {
             case "PutMetricAlarm" -> handlePutMetricAlarm(params, region);
             case "PutCompositeAlarm" -> handlePutCompositeAlarm(params, region);
             case "DescribeAlarms" -> handleDescribeAlarms(params, region);
+            case "DescribeAlarmsForMetric" -> handleDescribeAlarmsForMetric(params, region);
             case "DeleteAlarms" -> handleDeleteAlarms(params, region);
             case "DisableAlarmActions" -> handleAlarmActions(params, region, false);
             case "EnableAlarmActions" -> handleAlarmActions(params, region, true);
@@ -375,6 +376,21 @@ public class CloudWatchMetricsQueryHandler {
         }
         xml.end("CompositeAlarms").start("LogAlarms").end("LogAlarms");
         return Response.ok(AwsQueryResponse.envelope("DescribeAlarms", null, xml.build())).build();
+    }
+
+    private Response handleDescribeAlarmsForMetric(MultivaluedMap<String, String> params, String region) {
+        String period = params.getFirst("Period");
+        List<MetricAlarm> alarms = metricsService.describeAlarmsForMetric(
+                new CloudWatchMetricsService.MetricAlarmFilter(params.getFirst("Namespace"),
+                        params.getFirst("MetricName"), parseDimensionFilters(params), params.getFirst("Statistic"),
+                        params.getFirst("ExtendedStatistic"), period == null ? null : Integer.valueOf(period),
+                        params.getFirst("Unit")), region);
+        XmlBuilder xml = new XmlBuilder().start("MetricAlarms");
+        for (MetricAlarm alarm : alarms) {
+            toAlarmXml(xml, alarm);
+        }
+        xml.end("MetricAlarms");
+        return Response.ok(AwsQueryResponse.envelope("DescribeAlarmsForMetric", null, xml.build())).build();
     }
 
     /**
