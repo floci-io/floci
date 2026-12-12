@@ -116,7 +116,7 @@ The operations served are `GetConfig`, `ListNamespaces`, `CreateNamespace`, `Loa
 
 Under IAM enforcement, each route is checked as the first S3 Tables action the S3 User Guide lists for its operation, on the table bucket its `{prefix}` (or `GetConfig`'s `warehouse`) names, or on the table its path names (for `RenameTable`, its body's `source`), and each of its requests needs the actions the guide lists after it too: `LoadTable` also needs `s3tables:GetTableData`, and `CreateTable` and `UpdateTable` `s3tables:PutTableData`, `CreateTable`'s on the table it creates. The `s3tables:namespace` and `s3tables:tableName` condition keys take the namespace and the table from the path, never from a query parameter the caller adds. A request IAM refuses keeps the AWS JSON error, `AccessDeniedException` (403), where AWS answers in the Iceberg REST error model.
 
-Not yet: `UpdateNamespaceProperties` is not served, nor are other accounts' table buckets.
+Not yet: other accounts' table buckets are not served.
 
 ## Example
 
