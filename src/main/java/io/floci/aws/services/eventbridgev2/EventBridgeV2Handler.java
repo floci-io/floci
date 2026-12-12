@@ -119,7 +119,7 @@ public class EventBridgeV2Handler {
         ObjectNode storage = response.putObject("StorageConfiguration");
         storage.put("RetentionPeriodInDays",
                 bus.getRetentionPeriodInDays() == null ? 1 : bus.getRetentionPeriodInDays());
-        storage.put("RetentionWindowStartTime", epochSeconds(bus.getCreationTime()));
+        storage.put("RetentionWindowStartTime", epochSeconds(service.retentionWindowStart(bus)));
     }
 
     private Response handleUpdateEventBus(JsonNode request, String region) {
