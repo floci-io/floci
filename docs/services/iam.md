@@ -5218,7 +5218,11 @@ once it carries `MaxSessionDuration`, and then writes neither field. `TagRole` a
 allowed, as on AWS. Within the IAM API `DeleteServiceLinkedRole` is the only way to remove such a
 role — the emulator's own `/_floci/state/reset` still clears it along with everything else.
 
-Four deviations to be aware of:
+Like AWS, Floci creates the role with its service's managed policy in place: `ListAttachedRolePolicies`
+lists it, and the policy's `AttachmentCount` includes the role. Such a policy lives under
+`/aws-service-role/`, and no attach action can place it anywhere.
+
+Five deviations to be aware of:
 
 - **The role name comes from a table of AWS evidence, and is derived only where that table does
   not reach.** The name is not computable from the service principal: `acm.amazonaws.com` is
@@ -5240,6 +5244,11 @@ Four deviations to be aware of:
   64-character `RoleName` limit, which is `InvalidInput` for the length rather than for the suffix.
   Creating the same service-linked role twice is `InvalidInput` naming the role, "Service role name
   `<name>` has been taken in this account, please try a different suffix."
+- **Only some services get their permissions policy.** The service each policy belongs to is not in
+  the managed policy catalog, so `ServiceLinkedRoles` lists the pairings the services' user guides
+  give: Amazon EC2 Auto Scaling, Application Auto Scaling for DynamoDB tables, Amazon ECS, Amazon EKS
+  and its node groups, Elastic Load Balancing, Amazon OpenSearch Service, AWS RAM and Amazon RDS. The
+  role of any other service starts with no attached policy.
 - **Deletion is synchronous.** `DeleteServiceLinkedRole` completes before it returns, so the
   task id it hands back is already finished and `GetServiceLinkedRoleDeletionStatus` always
   reports `SUCCEEDED`. The `IN_PROGRESS`, `NOT_STARTED` and `FAILED` states never occur, and no

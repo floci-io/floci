@@ -58,6 +58,17 @@ public final class ServiceLinkedRoles {
     static final String ROLE_NAME_PREFIX = "AWSServiceRoleFor";
     private static final String RESOURCE_NAME = "iam/service-linked-roles.tsv";
     private static final Map<String, Entry> BY_PRINCIPAL = load();
+    private static final Map<String, String> PERMISSIONS_POLICIES = Map.ofEntries(
+            Map.entry(ServicePrincipals.of("autoscaling"), "AutoScalingServiceRolePolicy"),
+            Map.entry(ServicePrincipals.of("dynamodb.application-autoscaling"),
+                    "AWSApplicationAutoscalingDynamoDBTablePolicy"),
+            Map.entry(ServicePrincipals.of("ecs"), "AmazonECSServiceRolePolicy"),
+            Map.entry(ServicePrincipals.of("eks"), "AmazonEKSServiceRolePolicy"),
+            Map.entry(ServicePrincipals.of("eks-nodegroup"), "AWSServiceRoleForAmazonEKSNodegroup"),
+            Map.entry(ServicePrincipals.of("elasticloadbalancing"), "AWSElasticLoadBalancingServiceRolePolicy"),
+            Map.entry(ServicePrincipals.of("opensearchservice"), "AmazonOpenSearchServiceRolePolicy"),
+            Map.entry(ServicePrincipals.of("ram"), "AWSResourceAccessManagerServiceRolePolicy"),
+            Map.entry(ServicePrincipals.of("rds"), "AmazonRDSServiceRolePolicy"));
 
     private ServiceLinkedRoles() {
     }
@@ -85,6 +96,15 @@ public final class ServiceLinkedRoles {
         return ROLE_NAME_PREFIX.equals(derived) ? Optional.empty() : Optional.of(derived);
     }
 
+    /**
+     * Name of the managed policy a principal's service-linked role starts out with. Empty when this
+     * class has no pairing for the service, and that role then starts with no attached policy. The
+     * pairings come from each service's user guide and managed policy reference.
+     */
+    public static Optional<String> permissionsPolicyName(String awsServiceName) {
+        return Optional.ofNullable(PERMISSIONS_POLICIES.get(ServicePrincipals.canonical(awsServiceName)));
+    }
+
     /** Suffix support for a principal, {@code UNKNOWN} when nothing records it. */
     public static CustomSuffixSupport customSuffixSupport(String awsServiceName) {
         return find(awsServiceName).map(Entry::customSuffix).orElse(CustomSuffixSupport.UNKNOWN);
@@ -108,6 +128,11 @@ public final class ServiceLinkedRoles {
             }
         }
         return derived.toString();
+    }
+
+    /** Every recorded permissions policy by canonical principal, for tests that hold it to the catalog. */
+    static Map<String, String> permissionsPolicies() {
+        return PERMISSIONS_POLICIES;
     }
 
     /** Every row, in the table's order, for tests that hold the tree to it. */

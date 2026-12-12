@@ -933,6 +933,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         return awsManagedPoliciesByPartition.computeIfAbsent(partition, IamService::buildAwsManagedPolicies);
     }
 
+    /** The AWS managed policy of this name in the request's partition, empty when that catalog lacks it. */
+    private Optional<IamPolicy> awsManagedPolicyNamed(String policyName) {
+        return awsManagedPolicies(regionResolver.getPartition()).values().stream()
+                .filter(policy -> policyName.equals(policy.getPolicyName()))
+                .findFirst();
+    }
+
     /** The managed policy catalog of the partition an ARN names, or empty for an unpublished one. */
     private Map<String, IamPolicy> awsManagedPoliciesFor(String managedPolicyArn) {
         try {
@@ -1915,6 +1922,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             IamRole role = createRole(roleName, ServiceLinkedRoles.PATH + principal + "/",
                     trustPolicy, description, 0, Map.of());
             role.setServiceLinkedRole(true);
+            ServiceLinkedRoles.permissionsPolicyName(principal)
+                    .flatMap(this::awsManagedPolicyNamed)
+                    .ifPresent(policy -> role.getAttachedPolicyArns().add(policy.getArn()));
             roles.put(roleName, role);
             return role;
         }

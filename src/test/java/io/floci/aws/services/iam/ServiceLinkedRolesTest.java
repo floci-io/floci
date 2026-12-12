@@ -139,4 +139,26 @@ class ServiceLinkedRolesTest {
         }
         assertTrue(malformed.isEmpty(), "every role name starts with the AWS prefix: " + malformed);
     }
+
+    /**
+     * A recorded permissions policy names a role the table mints and a policy the catalog serves as
+     * a service-linked role policy. A name that misses the catalog would leave the role without its
+     * policy, and one outside {@code /aws-service-role/} is not a service-linked role policy at all.
+     */
+    @Test
+    void everyPermissionsPolicyIsAServiceLinkedRolePolicyInTheCatalog() {
+        List<String> wrong = new ArrayList<>();
+        for (Map.Entry<String, String> mapping : ServiceLinkedRoles.permissionsPolicies().entrySet()) {
+            if (ServiceLinkedRoles.find(mapping.getKey()).isEmpty()) {
+                wrong.add(mapping.getKey() + " has no row in the table");
+            }
+            boolean served = AwsManagedPolicies.POLICIES.stream()
+                    .anyMatch(policy -> policy.name().equals(mapping.getValue())
+                            && policy.path().equals(ServiceLinkedRoles.PATH) && !policy.attachable());
+            if (!served) {
+                wrong.add(mapping.getValue() + " is not an unattachable /aws-service-role/ policy in the catalog");
+            }
+        }
+        assertTrue(wrong.isEmpty(), String.join("; ", wrong));
+    }
 }
