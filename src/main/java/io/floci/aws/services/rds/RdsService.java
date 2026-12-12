@@ -4737,13 +4737,13 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         // A new subnet group can move the instance to another VPC, so the groups are checked against that VPC.
         DbSubnetGroup newSubnetGroup = isBlank(dbSubnetGroupName)
                 ? null : getDbSubnetGroup(dbSubnetGroupName, effectiveRegion);
-        if (newSubnetGroup != null && instance.isMultiAz() && !isClusterMember(instance)) {
+        if (newSubnetGroup != null && !isClusterMember(instance)) {
             Collection<String> zones = newSubnetGroup.getSubnetAvailabilityZones().values();
             if (!zones.contains(instance.getAvailabilityZone())
-                    || zones.stream().filter(Objects::nonNull).distinct().count() < 2) {
+                    || (instance.isMultiAz() && zones.stream().filter(Objects::nonNull).distinct().count() < 2)) {
                 throw new AwsException("InvalidVPCNetworkStateFault",
                         "DB subnet group " + dbSubnetGroupName
-                                + " must cover the primary and a secondary Availability Zone.", 400);
+                                + " must cover the primary Availability Zone and, for Multi-AZ, a secondary zone.", 400);
             }
         }
         String vpcIdAfter = newSubnetGroup != null ? newSubnetGroup.getVpcId() : instance.getVpcId();
@@ -9486,7 +9486,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         return modifyDbSubnetGroup(name, subnetIds, regionResolver.getDefaultRegion());
     }
 
-    public DbSubnetGroup modifyDbSubnetGroup(String name, List<String> subnetIds, String region) {
+    public synchronized DbSubnetGroup modifyDbSubnetGroup(String name, List<String> subnetIds, String region) {
         DbSubnetGroup existing = getDbSubnetGroup(name, region);
         if (subnetIds == null || subnetIds.isEmpty()) {
             throw new AwsException("InvalidParameterValue",
@@ -9494,13 +9494,15 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         }
         DbSubnetGroup group = buildSubnetGroup(name, existing.getDescription(), subnetIds, effectiveRegion(region));
         Collection<String> zones = group.getSubnetAvailabilityZones().values();
+        Set<String> removedZones = new HashSet<>(existing.getSubnetAvailabilityZones().values());
+        removedZones.removeAll(zones);
         for (DbInstance instance : listDbInstances(null, region)) {
             if (!name.equals(instance.getDbSubnetGroupName()) || isClusterMember(instance)) {
                 continue;
             }
             String standby = standbyAvailabilityZone(instance);
-            if (!zones.contains(instance.getAvailabilityZone())
-                    || (standby != null && !zones.contains(standby))) {
+            if (removedZones.contains(instance.getAvailabilityZone())
+                    || (standby != null && removedZones.contains(standby))) {
                 throw new AwsException("SubnetAlreadyInUse",
                         "The DB subnet is already in use in the Availability Zone.", 400);
             }

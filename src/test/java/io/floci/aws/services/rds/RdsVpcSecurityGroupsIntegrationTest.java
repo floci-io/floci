@@ -134,6 +134,53 @@ class RdsVpcSecurityGroupsIntegrationTest {
     }
 
     @Test
+    void singleAzMoveRefusesMissingPrimaryWithoutApplyingOtherSettings() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1);
+             RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
+            String vpc = ec2.createVpc(request -> request.cidrBlock("10.45.0.0/16")).vpc().vpcId();
+            String a = subnet(ec2, vpc, "10.45.1.0/24", "us-east-1a");
+            String b = subnet(ec2, vpc, "10.45.2.0/24", "us-east-1b");
+            String both = "single-placement-two-zones";
+            String one = "single-placement-other-zone";
+            String id = "placement-single-az";
+            try {
+                rds.createDBSubnetGroup(request -> request.dbSubnetGroupName(both)
+                        .dbSubnetGroupDescription(both).subnetIds(a, b));
+                rds.createDBInstance(request -> request.dbInstanceIdentifier(id).engine("postgres")
+                        .dbInstanceClass("db.t3.micro").allocatedStorage(20).masterUsername("dbadmin")
+                        .masterUserPassword("password123").dbSubnetGroupName(both).multiAZ(false));
+                DBInstance before = rds.describeDBInstances(request -> request.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst();
+                String standby = before.secondaryAvailabilityZone();
+                String otherSubnet = "us-east-1a".equals(before.availabilityZone()) ? b : a;
+                rds.createDBSubnetGroup(request -> request.dbSubnetGroupName(one)
+                        .dbSubnetGroupDescription(one).subnetIds(otherSubnet));
+
+                assertAwsError("InvalidVPCNetworkStateFault", 400, () -> rds.modifyDBInstance(request -> request
+                        .dbInstanceIdentifier(id).dbSubnetGroupName(one).enableIAMDatabaseAuthentication(true)));
+
+                assertEquals(both, rds.describeDBInstances(request -> request.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst().dbSubnetGroup().dbSubnetGroupName());
+                assertEquals(false, rds.describeDBInstances(request -> request.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst().iamDatabaseAuthenticationEnabled());
+                assertEquals(standby, rds.describeDBInstances(request -> request.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst().secondaryAvailabilityZone());
+                rds.modifyDBInstance(request -> request.dbInstanceIdentifier(id).dbSubnetGroupName(both)
+                        .enableIAMDatabaseAuthentication(true));
+                assertEquals(true, rds.describeDBInstances(request -> request.dbInstanceIdentifier(id))
+                        .dbInstances().getFirst().iamDatabaseAuthenticationEnabled());
+            } finally {
+                rds.deleteDBInstance(request -> request.dbInstanceIdentifier(id).skipFinalSnapshot(true));
+                rds.deleteDBSubnetGroup(request -> request.dbSubnetGroupName(one));
+                rds.deleteDBSubnetGroup(request -> request.dbSubnetGroupName(both));
+                ec2.deleteSubnet(request -> request.subnetId(b));
+                ec2.deleteSubnet(request -> request.subnetId(a));
+                ec2.deleteVpc(request -> request.vpcId(vpc));
+            }
+        }
+    }
+
+    @Test
     void subnetGroupCannotRemoveAnOccupiedStandbyZone() {
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), ACCOUNT, Region.US_EAST_1);
              RdsClient rds = rdsClient("us-east-1", ACCOUNT)) {
