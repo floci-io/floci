@@ -48,6 +48,12 @@ public final class ResteasyRequests {
                         || "x-amz-cbor-1.1".equalsIgnoreCase(mediaType.getSubtype()));
     }
 
+    /** The JAX-RS context of the request this thread is serving, or null off one. */
+    public static ContainerRequestContext current() {
+        ResteasyReactiveRequestContext request = CurrentRequestManager.get();
+        return request == null ? null : request.getContainerRequestContext();
+    }
+
     /** The RESTEasy Reactive context under a JAX-RS one, or null for a synthetic context. */
     public static ResteasyReactiveRequestContext of(ContainerRequestContext ctx) {
         return ctx instanceof ResteasyReactiveContainerRequestContext container

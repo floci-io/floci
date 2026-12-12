@@ -4,6 +4,7 @@ import io.floci.aws.config.ProxyPeerAddresses;
 import io.quarkus.arc.Arc;
 import io.quarkus.arc.ArcContainer;
 import io.quarkus.arc.InstanceHandle;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.http.HttpConnection;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.net.SocketAddress;
@@ -19,6 +20,14 @@ import io.vertx.core.net.SocketAddress;
 public final class RequestSourceAddress {
 
     private RequestSourceAddress() {
+    }
+
+    /**
+     * The address of the request {@code current} holds, or null off a request ({@link RequestConnection#ofCurrent}).
+     */
+    public static String ofCurrent(CurrentVertxRequest current) {
+        RequestConnection connection = RequestConnection.ofCurrent(current);
+        return connection == null ? null : connection.sourceIp();
     }
 
     /** The request's remote host, or null when the connection names none. */

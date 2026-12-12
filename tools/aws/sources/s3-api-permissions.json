@@ -1,0 +1,215 @@
+{
+  "_source": {
+    "pages": [
+      "https://servicereference.us-east-1.amazonaws.com/v1/s3/s3.json",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_Operations_Amazon_Simple_Storage_Service.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CopyObject.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucketMetadataConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateMultipartUpload.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketAnalyticsConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketCors.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketEncryption.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketIntelligentTieringConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketInventoryConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketLifecycle.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketMetadataConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketMetricsConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketOwnershipControls.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketReplication.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteBucketTagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjectTagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjects.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeletePublicAccessBlock.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketAccelerateConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketAnalyticsConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketCors.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketEncryption.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketIntelligentTieringConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketInventoryConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketLifecycle.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketLifecycleConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketMetadataConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketMetricsConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketNotificationConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketReplication.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectAcl.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectAttributes.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectLockConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectTagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectTorrent.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetPublicAccessBlock.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListBucketAnalyticsConfigurations.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListBucketIntelligentTieringConfigurations.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListBucketInventoryConfigurations.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListBucketMetricsConfigurations.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListBuckets.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListMultipartUploads.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectVersions.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjects.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListParts.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketAccelerateConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketAnalyticsConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketCors.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketEncryption.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketIntelligentTieringConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketInventoryConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketLifecycle.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketLifecycleConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketMetricsConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketNotificationConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketReplication.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectAcl.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectLockConfiguration.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectRetention.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectTagging.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutPublicAccessBlock.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_SelectObjectContent.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPart.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPartCopy.html"
+    ],
+    "fetcher": "tools/aws/fetch_s3_api_permissions.py",
+    "retrieved": "2026-12-12",
+    "note": "Each sentence the API reference page of an operation the Service Reference lists as authorized by an action beside its own says a request needs an action beside its own in, with the element, header or words naming what the request sets, the values it must have, the value a request not sending the element is taken to have where the element says so (with that sentence), and whether the action is needed on the source object a copy reads; and each response element it says is returned only with a permission, with the sentence that says so and the action."
+  },
+  "required": [
+    {
+      "operation": "CopyObject",
+      "sentence": "When set to COPY, you must have s3:GetObjectAnnotation permission on the source object and s3:PutObjectAnnotation permission on the destination.",
+      "defaultSentence": "If this header isn't specified, COPY is the default behavior.",
+      "permissions": [
+        {
+          "action": "s3:GetObjectAnnotation",
+          "member": "AnnotationDirective",
+          "values": [
+            "COPY"
+          ],
+          "default": "COPY",
+          "source": true
+        },
+        {
+          "action": "s3:PutObjectAnnotation",
+          "member": "AnnotationDirective",
+          "values": [
+            "COPY"
+          ],
+          "default": "COPY"
+        }
+      ]
+    },
+    {
+      "operation": "CreateBucket",
+      "sentence": "You must have the s3:TagResource permission to create a general purpose bucket with tags or the s3express:TagResource permission to create a directory bucket with tags.",
+      "permissions": [
+        {
+          "action": "s3:TagResource",
+          "member": "Tags"
+        }
+      ]
+    },
+    {
+      "operation": "CreateBucket",
+      "sentence": "Access control lists (ACLs) - In your CreateBucket request, if you specify an access control list (ACL) and set it to public-read, public-read-write, authenticated-read, or if you explicitly specify any other custom ACLs, both s3:CreateBucket and s3:PutBucketAcl permissions are required.",
+      "permissions": [
+        {
+          "action": "s3:PutBucketAcl",
+          "when": "ACL",
+          "values": [
+            "public-read",
+            "public-read-write",
+            "authenticated-read"
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "CreateBucket",
+      "sentence": "Object Lock - In your CreateBucket request, if you set x-amz-bucket-object-lock-enabled to true, the s3:PutBucketObjectLockConfiguration and s3:PutBucketVersioning permissions are required.",
+      "permissions": [
+        {
+          "action": "s3:PutBucketObjectLockConfiguration",
+          "header": "x-amz-bucket-object-lock-enabled",
+          "values": [
+            "true"
+          ]
+        },
+        {
+          "action": "s3:PutBucketVersioning",
+          "header": "x-amz-bucket-object-lock-enabled",
+          "values": [
+            "true"
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "CreateBucket",
+      "sentence": "S3 Object Ownership - If your CreateBucket request includes the x-amz-object-ownership header, then the s3:PutBucketOwnershipControls permission is required.",
+      "permissions": [
+        {
+          "action": "s3:PutBucketOwnershipControls",
+          "header": "x-amz-object-ownership"
+        }
+      ]
+    },
+    {
+      "operation": "PutObject",
+      "sentence": "s3:PutObjectAcl - To successfully change the objects ACL of your PutObject request, you must have the s3:PutObjectAcl.",
+      "permissions": [
+        {
+          "action": "s3:PutObjectAcl",
+          "when": "ACL"
+        }
+      ]
+    },
+    {
+      "operation": "PutObject",
+      "sentence": "s3:PutObjectTagging - To successfully set the tag-set with your PutObject request, you must have the s3:PutObjectTagging.",
+      "permissions": [
+        {
+          "action": "s3:PutObjectTagging",
+          "when": "tag-set"
+        }
+      ]
+    }
+  ],
+  "returnedOnlyIf": [
+    {
+      "operation": "GetObject",
+      "element": "ObjectLockEventHold",
+      "sentence": "This header is only returned if the requester has the s3:GetObjectRetention permission.",
+      "action": "s3:GetObjectRetention"
+    },
+    {
+      "operation": "HeadObject",
+      "element": "ObjectLockEventHold",
+      "sentence": "This header is only returned if the requester has the s3:GetObjectRetention permission.",
+      "action": "s3:GetObjectRetention"
+    },
+    {
+      "operation": "HeadObject",
+      "element": "ObjectLockLegalHoldStatus",
+      "sentence": "This header is only returned if the requester has the s3:GetObjectLegalHold permission.",
+      "action": "s3:GetObjectLegalHold"
+    },
+    {
+      "operation": "HeadObject",
+      "element": "ObjectLockMode",
+      "sentence": "This header is only returned if the requester has the s3:GetObjectRetention permission.",
+      "action": "s3:GetObjectRetention"
+    },
+    {
+      "operation": "HeadObject",
+      "element": "ObjectLockRetainUntilDate",
+      "sentence": "This header is only returned if the requester has the s3:GetObjectRetention permission.",
+      "action": "s3:GetObjectRetention"
+    }
+  ]
+}

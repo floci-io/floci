@@ -92,6 +92,10 @@
 # service's block public access page and the data type AWS gives each key, which
 # tools/aws/fetch_public_access_trusted_keys.py vendors, and what AWS was measured to accept beyond
 # them, by tools/aws/regen_public_access_trusted_keys.py (make public-access-trusted-keys-sync).
+# src/main/resources/aws/iam-global-condition-keys.json, every AWS global condition key and what the
+# IAM user guide says of when a request carries it, is generated from the guide's global condition keys
+# page and principal key values table, which tools/aws/fetch_iam_global_condition_keys.py vendors, by
+# tools/aws/regen_iam_global_condition_keys.py (make iam-global-condition-keys-sync).
 # src/main/resources/aws/iot-policy-variables.json, the policy variables AWS IoT Core gives a connection
 # and where the connection carries each, is generated from the IoT developer guide's pages, which
 # tools/aws/fetch_iot_policy_variables.py vendors, and botocore's IoT model by
@@ -146,6 +150,7 @@ PREFIX ?= $(HOME)/.local
         cloudwatch-otel-enrichment-sync cloudwatch-otel-enrichment-check cloudwatch-otel-enrichment-verify \
         elasticache-otel-metrics-sync elasticache-otel-metrics-check elasticache-otel-metrics-verify \
         public-access-trusted-keys-sync public-access-trusted-keys-check public-access-trusted-keys-verify \
+        iam-global-condition-keys-sync iam-global-condition-keys-check iam-global-condition-keys-verify \
         iot-policy-variables-sync iot-policy-variables-check iot-policy-variables-verify
 
 help: ## List the targets below
@@ -609,6 +614,7 @@ aws-data-check-botocore: ## The AWS data derived from botocore must match a fres
 	}
 	@$(MAKE) --no-print-directory cloudtrail-s3-data-events-check
 	@$(MAKE) --no-print-directory public-access-trusted-keys-check
+	@$(MAKE) --no-print-directory iam-global-condition-keys-check
 	@$(MAKE) --no-print-directory iot-policy-variables-check
 	@$(MAKE) --no-print-directory cloudwatch-otel-enrichment-check
 	@$(MAKE) --no-print-directory elasticache-otel-metrics-check
@@ -696,6 +702,10 @@ IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.js
 	tools/aws/regen_iam_authorized_actions.py tools/aws/test_regen_iam_authorized_actions.py \
 	src/main/resources/aws/rest-routes.json tools/aws/sources/s3-required-actions.json \
 	tools/aws/fetch_s3_required_actions.py tools/aws/test_fetch_s3_required_actions.py \
+	tools/aws/sources/s3-api-permissions.json tools/aws/fetch_s3_api_permissions.py \
+	tools/aws/test_fetch_s3_api_permissions.py \
+	tools/aws/sources/s3-encryption-context.json tools/aws/fetch_s3_encryption_context.py \
+	tools/aws/test_fetch_s3_encryption_context.py \
 	tools/aws/sources/sts-source-identity.json tools/aws/fetch_sts_source_identity.py \
 	tools/aws/test_fetch_sts_source_identity.py tools/aws/sources/sts-session-tags.json \
 	tools/aws/fetch_sts_session_tags.py tools/aws/test_fetch_sts_session_tags.py \
@@ -860,6 +870,10 @@ PUBLIC_ACCESS_TRUSTED_KEYS_PATHS := src/main/resources/aws/public-access-trusted
 	tools/aws/sources/public-access-trusted-keys.json tools/aws/fetch_public_access_trusted_keys.py \
 	tools/aws/test_fetch_public_access_trusted_keys.py tools/aws/regen_public_access_trusted_keys.py \
 	tools/aws/test_regen_public_access_trusted_keys.py
+IAM_GLOBAL_CONDITION_KEYS_PATHS := src/main/resources/aws/iam-global-condition-keys.json \
+	tools/aws/sources/iam-global-condition-keys.json tools/aws/fetch_iam_global_condition_keys.py \
+	tools/aws/test_fetch_iam_global_condition_keys.py tools/aws/regen_iam_global_condition_keys.py \
+	tools/aws/test_regen_iam_global_condition_keys.py
 IOT_POLICY_VARIABLES_PATHS := src/main/resources/aws/iot-policy-variables.json \
 	tools/aws/sources/iot-policy-variables.json tools/aws/fetch_iot_policy_variables.py \
 	tools/aws/test_fetch_iot_policy_variables.py tools/aws/regen_iot_policy_variables.py \
@@ -869,7 +883,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	@# Every check runs even when an earlier one fails, so one file's drift cannot hide another's
 	@# state. Sequential steps in CI stop at the first failure, which once left the action
 	@# resource gate unexercised while the namespace list was stale.
-	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; publicaccess=0; iotvariables=0; \
+	@namespaces=0; actions=0; authorized=0; passed=0; connectors=0; tagged=0; requested=0; dynamodb=0; conditionkeys=0; s3control=0; requestkeys=0; routes=0; cloudtrail=0; otelenrichment=0; elasticacheotel=0; publicaccess=0; iotvariables=0; globalkeys=0; \
 	changed="$(strip $(CHANGED))"; \
 	if [ -n "$(CHANGED_FILE)" ]; then changed=$$(cat "$(CHANGED_FILE)") || exit 1; fi; \
 	covers() { \
@@ -929,11 +943,14 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 	if covers "$(IOT_POLICY_VARIABLES_PATHS)" "the policy variables AWS IoT Core gives a connection"; then \
 		$(MAKE) --no-print-directory iot-policy-variables-verify || iotvariables=$$?; \
 	fi; \
+	if covers "$(IAM_GLOBAL_CONDITION_KEYS_PATHS)" "the global condition keys the IAM user guide describes"; then \
+		$(MAKE) --no-print-directory iam-global-condition-keys-verify || globalkeys=$$?; \
+	fi; \
 	if [ $$namespaces -ne 0 ] || [ $$actions -ne 0 ] || [ $$authorized -ne 0 ] || [ $$passed -ne 0 ] \
 			|| [ $$connectors -ne 0 ] || [ $$tagged -ne 0 ] || [ $$requested -ne 0 ] || [ $$dynamodb -ne 0 ] \
 			|| [ $$conditionkeys -ne 0 ] || [ $$s3control -ne 0 ] || [ $$requestkeys -ne 0 ] || [ $$routes -ne 0 ] \
 			|| [ $$cloudtrail -ne 0 ] || [ $$otelenrichment -ne 0 ] || [ $$elasticacheotel -ne 0 ] \
-			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ]; then \
+			|| [ $$publicaccess -ne 0 ] || [ $$iotvariables -ne 0 ] || [ $$globalkeys -ne 0 ]; then \
 		echo ""; \
 		echo "error: vendored IAM data does not match upstream:"; \
 		if [ $$namespaces -ne 0 ]; then \
@@ -967,6 +984,7 @@ iam-data-verify: ## CI gate (online): every vendored IAM file must still match A
 		if [ $$elasticacheotel -ne 0 ]; then echo "       the OpenTelemetry metrics ElastiCache emits, see its message above"; fi; \
 		if [ $$publicaccess -ne 0 ]; then echo "       the condition keys services trust to keep a policy private, see its message above"; fi; \
 		if [ $$iotvariables -ne 0 ]; then echo "       the policy variables AWS IoT Core gives a connection, see its message above"; fi; \
+		if [ $$globalkeys -ne 0 ]; then echo "       the global condition keys the IAM user guide describes, see its message above"; fi; \
 		exit 1; \
 	fi
 
@@ -1256,6 +1274,20 @@ public-access-trusted-keys-check: ## CI gate (offline): the public access truste
 
 public-access-trusted-keys-verify: ## CI gate (online): the vendored block public access pages must still say what AWS's do
 	$(PYTHON) tools/aws/fetch_public_access_trusted_keys.py --verify
+
+iam-global-condition-keys-sync: ## Regenerate src/main/resources/aws/iam-global-condition-keys.json from the vendored pages (commit the result)
+	$(PYTHON) tools/aws/regen_iam_global_condition_keys.py
+
+iam-global-condition-keys-check: ## CI gate (offline): the global condition keys must be what the vendored pages give
+	@$(PYTHON) tools/aws/regen_iam_global_condition_keys.py --check || { \
+		echo ""; \
+		echo "error: src/main/resources/aws/iam-global-condition-keys.json is out of date."; \
+		echo "       Run 'make iam-global-condition-keys-sync' and commit the result."; \
+		exit 1; \
+	}
+
+iam-global-condition-keys-verify: ## CI gate (online): the vendored IAM user guide pages must still say what AWS's do
+	$(PYTHON) tools/aws/fetch_iam_global_condition_keys.py --verify
 
 iot-policy-variables-sync: ## Regenerate src/main/resources/aws/iot-policy-variables.json from the vendored pages and botocore (commit the result)
 	$(PYTHON) tools/aws/regen_iot_policy_variables.py

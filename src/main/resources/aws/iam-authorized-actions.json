@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-11",
+    "retrieved": "2026-12-12",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -2408,6 +2408,92 @@
         }
       ]
     },
+    "s3": {
+      "CopyObject": [
+        {
+          "action": "s3:GetObjectAnnotation",
+          "member": "AnnotationDirective",
+          "header": "x-amz-object-annotation-directive",
+          "values": [
+            "COPY"
+          ],
+          "default": "COPY",
+          "source": true,
+          "copied": true,
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3:PutObjectAnnotation",
+          "member": "AnnotationDirective",
+          "header": "x-amz-object-annotation-directive",
+          "values": [
+            "COPY"
+          ],
+          "default": "COPY",
+          "copied": true,
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3:PutObjectAcl",
+          "member": "ACL",
+          "header": "x-amz-acl",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateBucket": [
+        {
+          "action": "s3:PutBucketAcl",
+          "member": "ACL",
+          "header": "x-amz-acl",
+          "values": [
+            "public-read",
+            "public-read-write",
+            "authenticated-read"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3:PutBucketObjectLockConfiguration",
+          "member": "ObjectLockEnabledForBucket",
+          "header": "x-amz-bucket-object-lock-enabled",
+          "values": [
+            "true"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3:PutBucketVersioning",
+          "member": "ObjectLockEnabledForBucket",
+          "header": "x-amz-bucket-object-lock-enabled",
+          "values": [
+            "true"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3:PutBucketOwnershipControls",
+          "member": "ObjectOwnership",
+          "header": "x-amz-object-ownership",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateMultipartUpload": [
+        {
+          "action": "s3:PutObjectAcl",
+          "member": "ACL",
+          "header": "x-amz-acl",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "PutObject": [
+        {
+          "action": "s3:PutObjectAcl",
+          "member": "ACL",
+          "header": "x-amz-acl",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "secretsmanager": {
       "BatchGetSecretValue": [
         {
@@ -2483,6 +2569,255 @@
         {
           "member": "Tags",
           "action": "lambda:ListTags"
+        }
+      ]
+    },
+    "s3": {
+      "GetObject": [
+        {
+          "member": "ObjectLockEventHold",
+          "action": "s3:GetObjectRetention",
+          "header": "x-amz-object-lock-event-hold"
+        },
+        {
+          "member": "ObjectLockLegalHoldStatus",
+          "action": "s3:GetObjectLegalHold",
+          "header": "x-amz-object-lock-legal-hold"
+        }
+      ],
+      "HeadObject": [
+        {
+          "member": "ObjectLockEventHold",
+          "action": "s3:GetObjectRetention",
+          "header": "x-amz-object-lock-event-hold"
+        },
+        {
+          "member": "ObjectLockLegalHoldStatus",
+          "action": "s3:GetObjectLegalHold",
+          "header": "x-amz-object-lock-legal-hold"
+        },
+        {
+          "member": "ObjectLockMode",
+          "action": "s3:GetObjectRetention",
+          "header": "x-amz-object-lock-mode"
+        },
+        {
+          "member": "ObjectLockRetainUntilDate",
+          "action": "s3:GetObjectRetention",
+          "header": "x-amz-object-lock-retain-until-date"
+        }
+      ]
+    }
+  },
+  "conditionallyRequired": {
+    "s3": {
+      "CopyObject": [
+        "s3:PutObjectAcl",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging"
+      ],
+      "CreateBucket": [
+        "s3:PutBucketAcl",
+        "s3:PutBucketObjectLockConfiguration",
+        "s3:PutBucketOwnershipControls",
+        "s3:PutBucketVersioning"
+      ],
+      "CreateMultipartUpload": [
+        "s3:PutObjectAcl",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging"
+      ],
+      "CreateStorageLensGroup": [
+        "s3:TagResource"
+      ],
+      "DeleteObject": [
+        "s3:BypassGovernanceRetention"
+      ],
+      "DeleteObjects": [
+        "s3:BypassGovernanceRetention"
+      ],
+      "GetObject": [
+        "s3:GetObjectLegalHold",
+        "s3:GetObjectRetention",
+        "s3:GetObjectTagging"
+      ],
+      "HeadObject": [
+        "s3:GetObjectLegalHold",
+        "s3:GetObjectRetention"
+      ],
+      "ListObjects": [
+        "s3:GetObjectAcl"
+      ],
+      "ListObjectsV2": [
+        "s3:GetObjectAcl"
+      ],
+      "PutObject": [
+        "s3:PutObjectAcl",
+        "s3:PutObjectLegalHold",
+        "s3:PutObjectRetention",
+        "s3:PutObjectTagging"
+      ],
+      "PutObjectRetention": [
+        "s3:BypassGovernanceRetention"
+      ]
+    }
+  },
+  "forwarded": {
+    "s3": {
+      "CompleteMultipartUpload": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object"
+          }
+        }
+      ],
+      "CopyObject": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "source": true,
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object"
+          }
+        }
+      ],
+      "CreateMultipartUpload": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object"
+          }
+        }
+      ],
+      "GetObject": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object"
+          }
+        }
+      ],
+      "GetObjectAttributes": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object"
+          }
+        }
+      ],
+      "ListParts": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object"
+          }
+        }
+      ],
+      "PutObject": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object"
+          }
+        }
+      ],
+      "SelectObjectContent": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object"
+          }
+        }
+      ],
+      "UploadPart": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object"
+          }
+        }
+      ],
+      "UploadPartCopy": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "source": true,
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "s3",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:s3:arn",
+            "arn": "object"
+          }
         }
       ]
     }

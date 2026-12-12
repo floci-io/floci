@@ -773,6 +773,8 @@ class IamConditionContextResolverTest {
 
         when(containerRequest.getUriInfo()).thenReturn(uriInfo);
         when(uriInfo.getQueryParameters()).thenReturn(query);
+        when(containerRequest.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY))
+                .thenReturn("s3:ListObjectsV2");
 
         Map<String, List<String>> conditions =
                 resolver.resolve("s3", "s3:ListBucket", containerRequest);
@@ -780,11 +782,30 @@ class IamConditionContextResolverTest {
         assertEquals(List.of("my_namespace/table/"), conditions.get("s3:prefix"));
         assertEquals(List.of("/"), conditions.get("s3:delimiter"));
         assertEquals(List.of("100"), conditions.get("s3:max-keys"));
+        when(containerRequest.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY)).thenReturn(null);
+        assertEquals(conditions, resolver.resolve("s3", "s3:ListBucket", "s3:ListObjectsV2", containerRequest));
     }
 
+    /**
+     * HeadBucket, which AWS authorizes as {@code s3:ListBucket}, carries none of a listing's keys, as the generated
+     * table gives its request none: a query string a caller adds to it gives no key a value.
+     */
     @Test
-    void s3BucketListConditionContextReturnsNullWhenNoSupportedQueryParametersArePresent() {
-        assertNull(resolver.s3BucketListConditionContext(new MultivaluedHashMap<>()));
+    void aHeadBucketCarriesNoneOfAListingsKeys() {
+        ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
+        UriInfo uriInfo = mock(UriInfo.class);
+        MultivaluedMap<String, String> query = new MultivaluedHashMap<>();
+        query.add("max-keys", "100");
+        when(containerRequest.getUriInfo()).thenReturn(uriInfo);
+        when(uriInfo.getQueryParameters()).thenReturn(query);
+        when(containerRequest.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY))
+                .thenReturn("s3:HeadBucket");
+
+        Map<String, List<String>> conditions = resolver.resolve("s3", "s3:ListBucket", containerRequest);
+
+        assertTrue(conditions == null || !conditions.containsKey("s3:max-keys"));
+        Map<String, List<String>> named = resolver.resolve("s3", "s3:ListBucket", "s3:HeadBucket", containerRequest);
+        assertTrue(named == null || !named.containsKey("s3:max-keys"));
     }
 
     @Test
@@ -1987,6 +2008,7 @@ class IamConditionContextResolverTest {
         assertEquals(Map.of(
                 "aws:PrincipalIsAWSService", List.of("true"),
                 "aws:ViaAWSService", List.of("false"),
+                "aws:ViaAWSMCPService", List.of("false"),
                 "aws:PrincipalServiceName", List.of("ses.amazonaws.com"),
                 "aws:PrincipalServiceNamesList", List.of("ses.amazonaws.com"),
                 "aws:SourceArn", List.of("arn:aws:ses:eu-west-2:444455556666:configuration-set/my-set"),
