@@ -331,12 +331,8 @@ class Ec2TransitGatewayVpcAttachmentAcceptanceTest {
 
     /** An attachment of a new VPC of the caller's, {@code cidr}, to {@code gateway}. */
     private TransitGatewayVpcAttachment attachment(TransitGateway gateway, String cidr) {
-        String vpcId = service.createVpc(REGION, cidr, false).getVpcId();
-        String subnetId = service.createSubnet(REGION, vpcId, cidr.replace(".0.0/16", ".1.0/24"), REGION + "a")
-                .getSubnetId();
-        return service.createTransitGatewayVpcAttachment(REGION, gateway.getTransitGatewayId(), vpcId,
-                List.of(subnetId), null, List.of(new Tag("Name", context.getAccountId().equals(OWNER)
-                        ? "owner" : "consumer")));
+        return Ec2ServiceFixtures.attachNewVpc(service, REGION, gateway.getTransitGatewayId(), cidr,
+                List.of(new Tag("Name", context.getAccountId().equals(OWNER) ? "owner" : "consumer")));
     }
 
     private TransitGatewayVpcAttachment consumersAttachment(TransitGateway gateway, String cidr) {
