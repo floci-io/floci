@@ -100,6 +100,7 @@ public class CloudFormationService implements ResourceProvider {
     // Texts a client may match on, kept here so each has one place to change. All but
     // SKIP_NESTED_UNSUPPORTED are the texts real CloudFormation emits, measured against a real
     // account; that one is Floci's own, for a skip AWS accepts and Floci does not support.
+    private static final String USER_INITIATED = "User Initiated";
     private static final String UPDATE_REFUSED = "Stack:%s is in %s state and can not be updated.";
     private static final String CONTINUE_ROLLBACK_REFUSED =
             "RollbackUpdatedStack cannot be called from current stack status";
@@ -841,7 +842,7 @@ public class CloudFormationService implements ResourceProvider {
             if (existing == null && explicitChangeSet) {
                 // SAM reads the placeholder event as soon as CreateChangeSet returns.
                 addEvent(target, target.getStackName(), target.getStackId(),
-                        STACK_TYPE, "REVIEW_IN_PROGRESS", "User Initiated");
+                        STACK_TYPE, "REVIEW_IN_PROGRESS", USER_INITIATED);
             }
 
             ChangeSet cs = new ChangeSet();
@@ -2210,7 +2211,7 @@ public class CloudFormationService implements ResourceProvider {
             existing.setStatus(isCreate ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS");
             existing.setLastUpdatedTime(now());
             recordEvent(existing, existing.getStackName(), existing.getStackId(),
-                    STACK_TYPE, isCreate ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS", null);
+                    STACK_TYPE, isCreate ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS", USER_INITIATED);
             CompletableFuture<Void> done = new CompletableFuture<>();
             runningExecutions.put(existing.getStackId(), done);
             claimed[0] = new ClaimedExecution(cs, isCreate, done);
@@ -2247,7 +2248,7 @@ public class CloudFormationService implements ResourceProvider {
         Map<String, String> params = cs.getParameters() != null ? cs.getParameters() : Map.of();
 
         return submitOperation(() -> RequestScopes.runAs(accountId, region, () -> {
-            publishStackStatus(stack, claimed.isCreate() ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS", null);
+            publishStackStatus(stack, claimed.isCreate() ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS", USER_INITIATED);
             try {
                 executeTemplate(stack, cs.getTemplateBody(), cs.templateForExecution(), params, cs.getTags(),
                         claimed.isCreate(), region, accountId, cs.getStackPolicyBody(), cs.getResourceTypes());
@@ -2299,7 +2300,7 @@ public class CloudFormationService implements ResourceProvider {
                 return existing;
             });
             if (!deferred.isEmpty()) {
-                publishStackStatus(stack, "DELETE_IN_PROGRESS", null);
+                publishStackStatus(stack, "DELETE_IN_PROGRESS", USER_INITIATED);
                 deleteStackResources(stack, deferred.getFirst(), region, accountId);
             }
             done.complete(null);
@@ -2315,7 +2316,7 @@ public class CloudFormationService implements ResourceProvider {
         stack.setStatusReason(null);
         stack.setStatus("DELETE_IN_PROGRESS");
         recordEvent(stack, stack.getStackName(), stack.getStackId(),
-                STACK_TYPE, "DELETE_IN_PROGRESS", null);
+                STACK_TYPE, "DELETE_IN_PROGRESS", USER_INITIATED);
     }
 
     // ── DeleteChangeSet ───────────────────────────────────────────────────────
@@ -2444,7 +2445,7 @@ public class CloudFormationService implements ResourceProvider {
             startDelete(existing, retain);
             try {
                 submitted[0] = submitOperation(() -> RequestScopes.runAs(accountId, region, () -> {
-                    publishStackStatus(existing, "DELETE_IN_PROGRESS", null);
+                    publishStackStatus(existing, "DELETE_IN_PROGRESS", USER_INITIATED);
                     deleteStackResources(existing, retain, region, accountId);
                 }));
             } catch (AwsException e) {
@@ -2513,13 +2514,13 @@ public class CloudFormationService implements ResourceProvider {
             existing.setClientRequestToken(clientRequestToken);
             existing.setStatus("UPDATE_ROLLBACK_IN_PROGRESS");
             recordEvent(existing, existing.getStackName(), existing.getStackId(),
-                    STACK_TYPE, "UPDATE_ROLLBACK_IN_PROGRESS", "User Initiated");
+                    STACK_TYPE, "UPDATE_ROLLBACK_IN_PROGRESS", USER_INITIATED);
             return existing;
         });
         try {
             persistStack(stack);
             return submitOperation(() -> RequestScopes.runAs(accountId, region, () -> {
-                publishStackStatus(stack, "UPDATE_ROLLBACK_IN_PROGRESS", "User Initiated");
+                publishStackStatus(stack, "UPDATE_ROLLBACK_IN_PROGRESS", USER_INITIATED);
                 resumeUpdateRollback(stack, skips, forceRollback, region);
             }));
         } catch (AwsException e) {

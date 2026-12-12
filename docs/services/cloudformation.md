@@ -1396,7 +1396,8 @@ account and Region, with source `aws.cloudformation` and detail type
 holds `stack-id`, `client-request-token` where there is one, and `status-details` with `status`,
 `detailed-status` and `status-reason`, each of the last two empty where there is nothing to say. A
 resource's progress sends nothing, a parent's record of a nested stack included. Each status is sent
-once.
+once. When a caller creates, updates or deletes a stack, its own start event reports
+`User Initiated` in both `DescribeStackEvents` and the EventBridge status detail.
 
 A failed create or update ends as it does on AWS. A root whose nested stack fails goes from
 `CREATE_IN_PROGRESS` to `ROLLBACK_IN_PROGRESS` and `ROLLBACK_COMPLETE`, or from `UPDATE_IN_PROGRESS`
