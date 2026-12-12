@@ -90,11 +90,7 @@ final class RedshiftDestinationValidator {
     }
 
     private static void collectMemberViolations(RedshiftDestination dest, String shape, List<String> violations) {
-        String roleArn = dest.getRoleArn();
-        if (roleArn != null) {
-            checkLength(roleArn, 1, 512, shape, "roleARN", violations);
-            checkPattern(roleArn, ROLE_ARN, ROLE_ARN_REGEX, shape, "roleARN", violations);
-        }
+        collectRoleViolations(dest.getRoleArn(), shape, "roleARN", violations);
         String url = dest.getClusterJdbcUrl();
         if (url != null) {
             checkLength(url, 1, 512, shape, "clusterJDBCURL", violations);
@@ -141,26 +137,7 @@ final class RedshiftDestinationValidator {
         if (dest.getS3BackupMode() != null && !BACKUP_MODES.contains(dest.getS3BackupMode())) {
             violations.add(violation(shape, "s3BackupMode", "Member must satisfy enum value set: [Disabled, Enabled]"));
         }
-        RedshiftDestination.SecretsManagerConfiguration secrets = dest.getSecretsManagerConfiguration();
-        if (secrets != null) {
-            if (secrets.getEnabled() == null) {
-                violations.add(violation(shape, "secretsManagerConfiguration.enabled", "Member must not be null"));
-            }
-            if (Boolean.TRUE.equals(secrets.getEnabled()) && secrets.getSecretArn() == null) {
-                violations.add(violation(shape, "secretsManagerConfiguration.secretARN",
-                        "Member must not be null when Enabled is true"));
-            }
-            if (secrets.getRoleArn() != null) {
-                checkLength(secrets.getRoleArn(), 1, 512, shape, "secretsManagerConfiguration.roleARN", violations);
-                checkPattern(secrets.getRoleArn(), ROLE_ARN, ROLE_ARN_REGEX, shape,
-                        "secretsManagerConfiguration.roleARN", violations);
-            }
-            if (secrets.getSecretArn() != null) {
-                checkLength(secrets.getSecretArn(), 1, 2048, shape, "secretsManagerConfiguration.secretARN", violations);
-                checkPattern(secrets.getSecretArn(), SECRET_ARN, SECRET_ARN_REGEX, shape,
-                        "secretsManagerConfiguration.secretARN", violations);
-            }
-        }
+        collectSecretsViolations(dest.getSecretsManagerConfiguration(), shape, violations);
         collectS3RoleViolations(dest.getS3(), shape, "s3Configuration", violations);
         collectS3RoleViolations(dest.getS3Backup(), shape, "s3BackupConfiguration", violations);
         S3DestinationValidator.collectProcessingViolations(dest.getProcessingConfiguration(), shape, violations);
@@ -173,6 +150,33 @@ final class RedshiftDestinationValidator {
                 && UNSUPPORTED_COMPRESSION.contains(s3.getCompressionFormat().toLowerCase(Locale.ROOT))) {
             violations.add(violation(shape, "s3Configuration.compressionFormat",
                     "Member must not be SNAPPY or ZIP: the Amazon Redshift COPY command cannot read these formats"));
+        }
+    }
+
+    static void collectSecretsViolations(RedshiftDestination.SecretsManagerConfiguration secrets, String shape,
+                                         List<String> violations) {
+        if (secrets == null) {
+            return;
+        }
+        if (secrets.getEnabled() == null) {
+            violations.add(violation(shape, "secretsManagerConfiguration.enabled", "Member must not be null"));
+        }
+        if (Boolean.TRUE.equals(secrets.getEnabled()) && secrets.getSecretArn() == null) {
+            violations.add(violation(shape, "secretsManagerConfiguration.secretARN",
+                    "Member must not be null when Enabled is true"));
+        }
+        collectRoleViolations(secrets.getRoleArn(), shape, "secretsManagerConfiguration.roleARN", violations);
+        if (secrets.getSecretArn() != null) {
+            checkLength(secrets.getSecretArn(), 1, 2048, shape, "secretsManagerConfiguration.secretARN", violations);
+            checkPattern(secrets.getSecretArn(), SECRET_ARN, SECRET_ARN_REGEX, shape,
+                    "secretsManagerConfiguration.secretARN", violations);
+        }
+    }
+
+    static void collectRoleViolations(String roleArn, String shape, String member, List<String> violations) {
+        if (roleArn != null) {
+            checkLength(roleArn, 1, 512, shape, member, violations);
+            checkPattern(roleArn, ROLE_ARN, ROLE_ARN_REGEX, shape, member, violations);
         }
     }
 
@@ -195,13 +199,13 @@ final class RedshiftDestinationValidator {
         require(s3.getRoleArn(), shape, member + ".roleARN", violations);
     }
 
-    private static void require(String value, String shape, String member, List<String> violations) {
+    static void require(String value, String shape, String member, List<String> violations) {
         if (value == null) {
             violations.add(violation(shape, member, "Member must not be null"));
         }
     }
 
-    private static void checkLength(String value, int min, int max, String shape, String member,
+    static void checkLength(String value, int min, int max, String shape, String member,
                                     List<String> violations) {
         if (value.length() < min) {
             violations.add(violation(shape, member, "Member must have length greater than or equal to " + min));
@@ -210,18 +214,18 @@ final class RedshiftDestinationValidator {
         }
     }
 
-    private static void checkPattern(String value, Pattern pattern, String regex, String shape, String member,
+    static void checkPattern(String value, Pattern pattern, String regex, String shape, String member,
                                      List<String> violations) {
         if (!pattern.matcher(value).matches()) {
             violations.add(violation(shape, member, "Member must satisfy regular expression pattern: " + regex));
         }
     }
 
-    private static String violation(String shape, String member, String constraint) {
+    static String violation(String shape, String member, String constraint) {
         return "Value at '" + shape + "." + member + "' failed to satisfy constraint: " + constraint;
     }
 
-    private static void throwIfAny(List<String> violations) {
+    static void throwIfAny(List<String> violations) {
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }

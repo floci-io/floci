@@ -207,6 +207,10 @@ public class DeliveryStreamDescription {
         if (destinations == null || destinations.isEmpty()) {
             return;
         }
+        HttpEndpointDestination httpEndpoint = destinations.get(0).getHttpEndpointDestinationDescription();
+        if (httpEndpoint != null) {
+            httpEndpoint.applyDefaults();
+        }
         RedshiftDestination redshift = destinations.get(0).getRedshiftDestinationDescription();
         if (redshift != null && redshift.getS3Backup() != null) {
             redshift.getS3Backup().applyDefaults();
@@ -228,9 +232,19 @@ public class DeliveryStreamDescription {
 
         private RedshiftDestination redshift;
 
+        private HttpEndpointDestination httpEndpoint;
+
         public Destination() {}
         public Destination(S3Destination s3) { this.s3 = s3; }
         public Destination(RedshiftDestination redshift) { this.redshift = redshift; }
+        public Destination(HttpEndpointDestination httpEndpoint) { this.httpEndpoint = httpEndpoint; }
+
+        @JsonProperty("HttpEndpointDestinationDescription")
+        public HttpEndpointDestination getHttpEndpointDestinationDescription() { return httpEndpoint; }
+        @JsonProperty("HttpEndpointDestinationDescription")
+        public void setHttpEndpointDestinationDescription(HttpEndpointDestination httpEndpoint) {
+            this.httpEndpoint = httpEndpoint;
+        }
 
         @JsonProperty("RedshiftDestinationDescription")
         public RedshiftDestination getRedshiftDestinationDescription() { return redshift; }
