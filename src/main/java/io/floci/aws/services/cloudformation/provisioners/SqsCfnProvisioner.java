@@ -326,6 +326,7 @@ public class SqsCfnProvisioner implements CfnResourceProvisioner {
         r.setPhysicalId(ctx.isUpdate()
                 ? ctx.priorPhysicalId()
                 : "queue-policy-" + UUID.randomUUID().toString().substring(0, 8));
+        r.getAttributes().put("Id", r.getPhysicalId());
         r.getAttributes().put(POLICY_QUEUES_ATTR, writeQueueUrls(queues));
     }
 

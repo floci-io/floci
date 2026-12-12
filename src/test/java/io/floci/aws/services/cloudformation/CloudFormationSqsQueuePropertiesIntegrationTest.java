@@ -13,6 +13,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * {@code AWS::SQS::Queue} properties end to end through the real SQS service: every mutable property
@@ -31,6 +32,7 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String FIFO_FALSE_STACK = "cfn-sqs-queue-fifo-false";
     private static final String FIFO_NO_VALUE_STACK = "cfn-sqs-queue-fifo-no-value";
     private static final String POLICY_STACK = "cfn-sqs-queue-policy-malformed";
+    private static final String POLICY_ID_STACK = "cfn-sqs-queue-policy-id";
 
     @Test
     void declaredPropertiesReachTheQueueAndDroppedOnesReturnToTheirDefaults() {
@@ -289,6 +291,38 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
 
         assertEquals("{\"Statement\":[]}", queueAttributes(queueUrl).get("Policy"));
         cloudFormation(POLICY_STACK, "DeleteStack", null);
+    }
+
+    @Test
+    void aQueuePolicyIdIsItsPhysicalIdAndSurvivesAnUpdate() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue"},
+                    "Policy": {
+                      "Type": "AWS::SQS::QueuePolicy",
+                      "Properties": {"Queues": [{"Ref": "Queue"}], "PolicyDocument": {"Version": "%s"}}
+                    }
+                  },
+                  "Outputs": {
+                    "PolicyId": {"Value": {"Fn::GetAtt": ["Policy", "Id"]}},
+                    "PolicyRef": {"Value": {"Ref": "Policy"}}
+                  }
+                }
+                """;
+        cloudFormation(POLICY_ID_STACK, "CreateStack", template.formatted("2008-10-17"));
+        Map<String, String> created = XmlParser.extractPairs(describeStacks(POLICY_ID_STACK, "CREATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue");
+
+        cloudFormation(POLICY_ID_STACK, "UpdateStack", template.formatted("2012-10-17"));
+        Map<String, String> updated = XmlParser.extractPairs(describeStacks(POLICY_ID_STACK, "UPDATE_COMPLETE"),
+                "Outputs", "OutputKey", "OutputValue");
+
+        assertTrue(created.get("PolicyId").startsWith("queue-policy-"), created.get("PolicyId"));
+        assertEquals(created.get("PolicyRef"), created.get("PolicyId"));
+        assertEquals(created.get("PolicyId"), updated.get("PolicyId"));
+        assertEquals(updated.get("PolicyRef"), updated.get("PolicyId"));
+        cloudFormation(POLICY_ID_STACK, "DeleteStack", null);
     }
 
     private static void cloudFormation(String stack, String action, String templateBody) {

@@ -436,6 +436,7 @@ class SqsCfnProvisionerTest {
         provisioner.provision(r, queuePolicyProps(List.of(queueB), "2012-10-17"), updateCtx(priorId));
 
         assertEquals(priorId, r.getPhysicalId());
+        assertEquals(priorId, r.getAttributes().get("Id"));
         verify(sqs).setQueueAttributes(queueA, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
         verify(sqs).setQueueAttributes(queueB, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
         verify(sqs).setQueueAttributes(queueA, Map.of("Policy", ""), "us-east-1");
@@ -466,6 +467,7 @@ class SqsCfnProvisionerTest {
 
         assertNotNull(r.getPhysicalId());
         assertTrue(r.getPhysicalId().startsWith("queue-policy-"));
+        assertEquals(r.getPhysicalId(), r.getAttributes().get("Id"));
         verify(sqs).setQueueAttributes(queueA, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
         verify(sqs).setQueueAttributes(queueB, Map.of("Policy", "{\"Version\":\"2012-10-17\"}"), "us-east-1");
     }
