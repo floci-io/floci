@@ -79,6 +79,15 @@ Tables must use `ICEBERG` format. `UpdateTableMetadataLocation` implements
 optimistic concurrency: supply the table's current `versionToken`; a stale
 token returns `ConflictException`.
 
+`ListTables` pages the way S3 Tables does: `maxTables` bounds how many tables the
+response carries, and a list that did not fit answers with a `continuationToken` that
+resumes after the last table of the page. A page carries no token once the list is
+exhausted. A `maxTables` outside 1 to 1000, a `maxTables` that is not a number, and a
+token the operation did not issue all answer `BadRequestException` (400). Tables are
+listed in name order, so a page boundary is a name. `ListTableBuckets` and
+`ListNamespaces` take the same two members on AWS and are not paged here yet; each
+returns everything it holds.
+
 `GetTableBucketEncryption` returns the encryption configuration stored by
 `CreateTableBucket`, including a configured KMS key ARN. Buckets created
 without an explicit configuration, including those loaded from older

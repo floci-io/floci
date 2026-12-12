@@ -14,24 +14,28 @@ import software.amazon.awssdk.services.s3tables.S3TablesClient;
 import software.amazon.awssdk.services.s3tables.model.GetNamespaceResponse;
 import software.amazon.awssdk.services.s3tables.model.GetTableBucketResponse;
 import software.amazon.awssdk.services.s3tables.model.GetTableResponse;
+import software.amazon.awssdk.services.s3tables.model.ListTablesResponse;
 import software.amazon.awssdk.services.s3tables.model.NamespaceSummary;
 import software.amazon.awssdk.services.s3tables.model.TableBucketSummary;
 import software.amazon.awssdk.services.s3tables.model.TableSummary;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Pattern;
 
 import static io.floci.aws.testing.S3TablesRequests.s3tables;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 
 @QuarkusTest
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
@@ -369,5 +373,61 @@ class S3TablesIntegrationTest {
         .then()
                 .statusCode(400)
                 .body("__type", equalTo("BadRequestException"));
+    }
+
+    @Test
+    @Order(9)
+    void pagesListTablesByMaxTablesAndResumesWithTheTokenItReturns() {
+        String bucketArn = s3tables()
+                .urlEncodingEnabled(false)
+                .contentType(JSON_CONTENT_TYPE)
+                .body("{ \"name\": \"s3tables-paging-bucket\" }")
+        .when()
+                .put("/buckets")
+        .then()
+                .statusCode(200)
+                .extract()
+                .path("arn");
+        String encodedBucket = URLEncoder.encode(bucketArn, StandardCharsets.UTF_8);
+        s3tables()
+                .urlEncodingEnabled(false)
+                .contentType(JSON_CONTENT_TYPE)
+                .body("{ \"namespace\": [\"paging\"] }")
+        .when()
+                .put("/namespaces/" + encodedBucket)
+        .then()
+                .statusCode(200);
+        for (String name : List.of("tab1", "tab2", "tab3", "tab4")) {
+            s3tables()
+                    .urlEncodingEnabled(false)
+                    .contentType(JSON_CONTENT_TYPE)
+                    .body("""
+                            {
+                              "name": "%s",
+                              "format": "ICEBERG",
+                              "metadata": { "iceberg": { "metadataLocation": "s3://warehouse/%s/metadata/v1.json" } }
+                            }
+                            """.formatted(name, name))
+            .when()
+                    .put("/tables/" + encodedBucket + "/paging")
+            .then()
+                    .statusCode(200);
+        }
+
+        try (S3TablesClient client = AwsTestClients.create(S3TablesClient.builder(), ACCOUNT_ID, Region.of(REGION))) {
+            ListTablesResponse first = client.listTables(request -> request
+                    .tableBucketARN(bucketArn).namespace("paging").maxTables(2));
+            assertThat(first.tables().size(), equalTo(2));
+            assertThat(first.continuationToken(), notNullValue());
+
+            ListTablesResponse second = client.listTables(request -> request
+                    .tableBucketARN(bucketArn).namespace("paging").maxTables(2)
+                    .continuationToken(first.continuationToken()));
+            assertThat(second.tables().size(), equalTo(2));
+
+            List<String> listed = new ArrayList<>(first.tables().stream().map(TableSummary::name).toList());
+            listed.addAll(second.tables().stream().map(TableSummary::name).toList());
+            assertThat(listed, containsInAnyOrder("tab1", "tab2", "tab3", "tab4"));
+        }
     }
 }

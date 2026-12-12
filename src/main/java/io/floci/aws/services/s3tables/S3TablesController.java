@@ -1,6 +1,8 @@
 package io.floci.aws.services.s3tables;
 
 import io.floci.aws.core.common.MediaTypes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
@@ -210,10 +212,17 @@ public class S3TablesController {
     @GET
     @Path("/tables/{tableBucketARN}")
     public Response listTables(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
-                               @QueryParam("namespace") String namespace, @QueryParam("prefix") String prefix) {
-        List<Map<String, Object>> tables = service.listTables(decode(tableBucketArn), namespace, prefix, region(headers)).stream()
-                .map(this::tableRepresentation).toList();
-        return Response.ok(Map.of("tables", tables)).build();
+                               @QueryParam("namespace") String namespace, @QueryParam("prefix") String prefix,
+                               @QueryParam("continuationToken") String continuationToken,
+                               @QueryParam("maxTables") String maxTables) {
+        PaginatedResult<S3Table> page = service.listTables(decode(tableBucketArn), namespace, prefix,
+                Pagination.parseMaxResults(maxTables, "maxTables", "BadRequestException"), continuationToken,
+                region(headers));
+        List<Map<String, Object>> tables = page.items().stream().map(this::tableRepresentation).toList();
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("tables", tables);
+        putIfNotNull(response, "continuationToken", page.nextToken());
+        return Response.ok(response).build();
     }
 
     @DELETE
