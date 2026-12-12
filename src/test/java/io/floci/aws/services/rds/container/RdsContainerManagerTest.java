@@ -30,6 +30,7 @@ import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.testing.ParallelLocks;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -516,6 +517,7 @@ class RdsContainerManagerTest {
         writeStubPgConfig();
         assertTrue(extension.toFile().setWritable(false));
         try {
+            Assumptions.assumeFalse(Files.isWritable(extension), "the runner ignores directory permissions");
             assertNotEquals(0, runControlsScript());
             assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink.control")));
         } finally {
