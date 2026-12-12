@@ -294,21 +294,24 @@ class IamConditionContextResolverTest {
 
     /**
      * Each part of a ReEncrypt reads its own side of the request: {@code kms:ReEncryptFrom} the alias its source key
-     * is named by and its source algorithm, {@code SYMMETRIC_DEFAULT} where it names none, {@code kms:ReEncryptTo}
-     * its destination's; and each takes {@code kms:ReEncryptOnSameKey} from the keys the parts are checked on, but
-     * none where a part is checked on no one key or the operation has one part.
+     * is named by, its source algorithm, {@code SYMMETRIC_DEFAULT} where it names none, and its source encryption
+     * context, {@code kms:ReEncryptTo} its destination's; and each takes {@code kms:ReEncryptOnSameKey} from the keys
+     * the parts are checked on, but none where a part is checked on no one key or the operation has one part.
      */
     @Test
     void eachPartOfAReEncryptReadsItsOwnSide() {
         ContainerRequestContext request = mock(ContainerRequestContext.class);
         when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("""
                 {"CiphertextBlob":"AA==","SourceKeyId":"alias/source","DestinationKeyId":"alias/destination",
-                 "DestinationEncryptionAlgorithm":"RSAES_OAEP_SHA_256"}"""));
+                 "DestinationEncryptionAlgorithm":"RSAES_OAEP_SHA_256","SourceEncryptionContext":{"Team":"a"},
+                 "DestinationEncryptionContext":{"Stage":"b"}}"""));
         assertEquals(Map.of("kms:RequestAlias", List.of("alias/source"),
-                        "kms:EncryptionAlgorithm", List.of("SYMMETRIC_DEFAULT")),
+                        "kms:EncryptionAlgorithm", List.of("SYMMETRIC_DEFAULT"),
+                        "kms:EncryptionContext:Team", List.of("a"), "kms:EncryptionContextKeys", List.of("Team")),
                 resolver.resolve("kms", "kms:ReEncryptFrom", request));
         assertEquals(Map.of("kms:RequestAlias", List.of("alias/destination"),
-                        "kms:EncryptionAlgorithm", List.of("RSAES_OAEP_SHA_256")),
+                        "kms:EncryptionAlgorithm", List.of("RSAES_OAEP_SHA_256"),
+                        "kms:EncryptionContext:Stage", List.of("b"), "kms:EncryptionContextKeys", List.of("Stage")),
                 resolver.resolve("kms", "kms:ReEncryptTo", request));
         String key = "arn:aws:kms:us-east-1:111122223333:key/a";
         String other = "arn:aws:kms:us-east-1:111122223333:key/b";

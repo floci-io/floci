@@ -234,7 +234,17 @@ def test_a_part_of_an_operation_reads_the_member_of_its_own_side(monkeypatch):
     # "use to reecrypt" names no verb DestinationKeyId's does: the algorithm the source side leaves.
     assert r.part_member("kms:ReEncryptTo", "ReEncrypt", "EncryptionAlgorithm", model) == \
         "DestinationEncryptionAlgorithm"
+    # A key read by its own name, of a member the operation's request lacks, is read from the part's own; one whose
+    # name the request has, or whose shape it holds none of for each part, is left as it is.
+    assert r._part_named("kms:ReEncryptFrom", "ReEncrypt", "EncryptionAlgorithm", model) == "SourceEncryptionAlgorithm"
+    assert r._part_named("kms:ReEncryptTo", "ReEncrypt", "KeyId:${Name}", model) == "DestinationKeyId:${Name}"
+    assert r._part_named("kms:ReEncryptFrom", "ReEncrypt", "SourceKeyId", model) == "SourceKeyId"
+    assert r._part_named("kms:ReEncryptFrom", "ReEncrypt", "GrantTokens", model) == "GrantTokens"
+    assert r.request_operations("kms:ReEncryptFrom", model) == ["ReEncrypt"]
+    assert r.request_operations("kms:CreateKey", model) == ["CreateKey"]
     del model["shapes"]["ReEncryptInput"]["members"]["DestinationEncryptionAlgorithm"]
+    assert not r.part_holds("kms:ReEncryptTo", "ReEncrypt", "EncryptionAlgorithm", model)
+    assert r._part_named("kms:ReEncryptTo", "ReEncrypt", "EncryptionAlgorithm", model) == "EncryptionAlgorithm"
     with pytest.raises(ValueError, match="2 parts hold 1 members"):
         r.part_member("kms:ReEncryptTo", "ReEncrypt", "EncryptionAlgorithm", model)
 
@@ -259,14 +269,18 @@ def test_the_vendored_table_reads_the_kms_keys_the_developer_guide_names_the_par
         assert defaults[f"kms:{operation}"] == {"kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"}
     # A data key's request carries no algorithm; each of ReEncrypt's parts reads its own side's.
     assert "kms:EncryptionAlgorithm" not in members["kms:GenerateDataKey"]
-    assert members["kms:ReEncryptFrom"] == {"kms:EncryptionAlgorithm": ["SourceEncryptionAlgorithm"],
-                                            "kms:RequestAlias": ["SourceKeyId"]}
-    assert members["kms:ReEncryptTo"] == {"kms:EncryptionAlgorithm": ["DestinationEncryptionAlgorithm"],
-                                          "kms:RequestAlias": ["DestinationKeyId"]}
+    for part, side in (("kms:ReEncryptFrom", "Source"), ("kms:ReEncryptTo", "Destination")):
+        assert members[part]["kms:EncryptionAlgorithm"] == [f"{side}EncryptionAlgorithm"]
+        assert members[part]["kms:RequestAlias"] == [f"{side}KeyId"]
     assert defaults["kms:ReEncryptFrom"] == defaults["kms:ReEncryptTo"] == {
         "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"}
     assert document["sameResourceKeys"] == {"kms:ReEncryptFrom": ["kms:ReEncryptOnSameKey"],
                                             "kms:ReEncryptTo": ["kms:ReEncryptOnSameKey"]}
+    # The encryption context keys, read by the key's own name, read each part's own context too.
+    context = "kms:EncryptionContext:${EncryptionContextKey}"
+    for part, side in (("kms:ReEncryptFrom", "Source"), ("kms:ReEncryptTo", "Destination")):
+        assert members[part][context] == members[part]["kms:EncryptionContextKeys"] == [
+            f"{side}EncryptionContext.*()"]
     assert defaults["kms:GetKeyPolicy"] == defaults["kms:PutKeyPolicy"] == {"kms:PolicyName": "default"}
     # A parameter's default the guide does not give the key is not its value: BypassPolicyLockoutSafetyCheck's.
     assert "kms:CreateKey" not in defaults

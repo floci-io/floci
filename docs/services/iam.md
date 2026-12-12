@@ -5050,7 +5050,11 @@ floci populates:
   key that is the same one used for the original encryption", which the same fetcher vendors as a key of whether
   the operation's resources are one (`sameResourceKeys`): each part holds `true` when the keys the two parts are
   checked on, an alias's or a ciphertext's resolved to the key, are the same key, `false` when they are not, and
-  nothing when one of them names no one key.
+  nothing when one of them names no one key. A key read by its own name is read in the parts the same way:
+  `kms:EncryptionContext:${EncryptionContextKey}`, whose `EncryptionContext` ReEncrypt's request does not have, is
+  read on `kms:ReEncryptFrom` from `SourceEncryptionContext`, "the encryption context to use to decrypt the
+  ciphertext", and on `kms:ReEncryptTo` from `DestinationEncryptionContext`, and `kms:EncryptionContextKeys` with
+  it.
 - `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
   access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
   on every operation acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,

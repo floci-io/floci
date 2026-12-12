@@ -515,6 +515,49 @@ class NamedRequestConditionKeysIntegrationTest {
         }
     }
 
+    /**
+     * A ReEncrypt's {@code kms:ReEncryptFrom} holds the encryption context it decrypts with, its
+     * SourceEncryptionContext, and its {@code kms:ReEncryptTo} the one it encrypts with, its
+     * DestinationEncryptionContext, as {@code kms:EncryptionContext:<key>} and {@code kms:EncryptionContextKeys}, which
+     * the KMS developer guide gives ReEncrypt; neither part holds the other's.
+     */
+    @Test
+    void aKmsReEncryptsPartsEachReadTheirOwnEncryptionContext() {
+        UserCredentials teams = deniedWhen("kms:ReEncryptFrom",
+                "{\"StringEquals\":{\"kms:EncryptionContext:Team\":\"a\"}}");
+        UserCredentials stages = deniedWhen("kms:ReEncryptTo",
+                "{\"ForAnyValue:StringEquals\":{\"kms:EncryptionContextKeys\":\"Stage\"}}");
+        Map<String, String> team = Map.of("Team", "a");
+        Map<String, String> stage = Map.of("Stage", "b");
+        List<String> created = new ArrayList<>();
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient teamCaller = kms(teams);
+             KmsClient stageCaller = kms(stages)) {
+            try {
+                String source = admin.createKey(r -> r.description("re-encrypt context source")).keyMetadata()
+                        .keyId();
+                created.add(source);
+                String destination = admin.createKey(r -> r.description("re-encrypt context destination"))
+                        .keyMetadata().keyId();
+                created.add(destination);
+                SdkBytes teamBlob = admin.encrypt(r -> r.keyId(source).plaintext(SdkBytes.fromUtf8String("x"))
+                        .encryptionContext(team)).ciphertextBlob();
+                SdkBytes stageBlob = admin.encrypt(r -> r.keyId(source).plaintext(SdkBytes.fromUtf8String("x"))
+                        .encryptionContext(stage)).ciphertextBlob();
+                denied(() -> teamCaller.reEncrypt(r -> r.ciphertextBlob(teamBlob).sourceEncryptionContext(team)
+                        .destinationKeyId(destination)));
+                teamCaller.reEncrypt(r -> r.ciphertextBlob(stageBlob).sourceEncryptionContext(stage)
+                        .destinationKeyId(destination).destinationEncryptionContext(team));
+                denied(() -> stageCaller.reEncrypt(r -> r.ciphertextBlob(teamBlob).sourceEncryptionContext(team)
+                        .destinationKeyId(destination).destinationEncryptionContext(stage)));
+                stageCaller.reEncrypt(r -> r.ciphertextBlob(stageBlob).sourceEncryptionContext(stage)
+                        .destinationKeyId(destination));
+            } finally {
+                scheduleDeletion(admin, created);
+            }
+        }
+    }
+
     /** Schedules the deletion of each of {@code keys}, every one tried even when one before it fails. */
     private static void scheduleDeletion(KmsClient admin, List<String> keys) {
         RuntimeException failed = null;
