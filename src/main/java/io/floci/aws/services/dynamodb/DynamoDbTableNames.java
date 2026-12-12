@@ -73,7 +73,7 @@ public final class DynamoDbTableNames {
             return false;
         }
         try {
-            return !AwsArnUtils.parse(input).accountId().equals(callerAccount);
+            return isAnotherAccount(AwsArnUtils.parse(input).accountId(), callerAccount);
         } catch (IllegalArgumentException ignored) {
             // The checks that follow refuse a malformed ARN.
             return false;
@@ -86,9 +86,13 @@ public final class DynamoDbTableNames {
     }
 
     static void requireSameAccount(String account, String callerAccount) {
-        if (!account.equals(callerAccount)) {
+        if (isAnotherAccount(account, callerAccount)) {
             throw accessDenied();
         }
+    }
+
+    private static boolean isAnotherAccount(String account, String callerAccount) {
+        return !account.equals(callerAccount);
     }
 
     private static AwsException accessDenied() {

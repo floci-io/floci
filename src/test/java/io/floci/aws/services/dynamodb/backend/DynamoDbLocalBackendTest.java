@@ -414,8 +414,9 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
-    void tagArnOfAnotherRegionOrPartitionIsNotFound() throws Exception {
-        for (String foreign : List.of("arn:aws:dynamodb:us-east-1:123456789012:table/orders",
+    void tagArnOfAnotherAccountRegionOrPartitionIsNotFound() throws Exception {
+        for (String foreign : List.of("arn:aws:dynamodb:eu-west-1:999999999999:table/orders",
+                "arn:aws:dynamodb:us-east-1:123456789012:table/orders",
                 "arn:aws-cn:dynamodb:cn-north-1:123456789012:table/orders")) {
             AwsException error = assertThrows(AwsException.class,
                     () -> execute("UntagResource", "{\"ResourceArn\":\"" + foreign + "\",\"TagKeys\":[]}"));

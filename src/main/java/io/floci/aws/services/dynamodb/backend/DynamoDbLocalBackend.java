@@ -253,17 +253,18 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
             return value;
         }
         DynamoDbTableNames.resolveWithRegion(value, scope.region());
+        if (PARTITION.matcher(AwsArnUtils.parse(value).partition()).matches()
+                && DynamoDbTableNames.namesAnotherAccount(value, scope.accountId())) {
+            throw DynamoDbTableNames.callerNotAuthorized();
+        }
         return ownTableName(scope, value);
     }
 
-    // A well-formed table ARN of another region or partition names no table in this namespace.
+    // A well-formed table ARN of another account, region or partition names no table in this namespace.
     private static String ownTableName(Scope scope, String arn) {
         String name = DynamoDbTableNames.resolve(arn);
         if (!PARTITION.matcher(AwsArnUtils.parse(arn).partition()).matches()) {
             throw new AwsException("ValidationException", "Invalid table ARN: " + arn, 400);
-        }
-        if (DynamoDbTableNames.namesAnotherAccount(arn, scope.accountId())) {
-            throw DynamoDbTableNames.callerNotAuthorized();
         }
         if (!arn.startsWith(publicPrefix(scope))) {
             throw new AwsException("ResourceNotFoundException",
