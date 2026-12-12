@@ -1,7 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -17,7 +15,6 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -55,9 +52,10 @@ public class LambdaRuntimeManagementConfigController {
                                                @QueryParam("Qualifier") String qualifier,
                                                String body) {
         String region = regionResolver.resolveRegion(headers);
-        JsonNode request = parse(body);
+        JsonNode request = LambdaRequestBodies.read(objectMapper, body);
         return response(lambdaService.putRuntimeManagementConfig(region, functionName, qualifier,
-                text(request, "UpdateRuntimeOn"), text(request, "RuntimeVersionArn")));
+                LambdaRequestBodies.text(request, "UpdateRuntimeOn"),
+                LambdaRequestBodies.text(request, "RuntimeVersionArn")));
     }
 
     @GET
@@ -66,20 +64,6 @@ public class LambdaRuntimeManagementConfigController {
                                                @QueryParam("Qualifier") String qualifier) {
         String region = regionResolver.resolveRegion(headers);
         return response(lambdaService.getRuntimeManagementConfig(region, functionName, qualifier));
-    }
-
-    private JsonNode parse(String body) {
-        try {
-            return objectMapper.readTree(body == null ? "" : body);
-        } catch (JacksonException e) {
-            throw new AwsException("InvalidRequestContentException",
-                    "Could not parse request body into json: " + e.getOriginalMessage(), 400);
-        }
-    }
-
-    private static String text(JsonNode request, String field) {
-        JsonNode value = request == null ? null : request.get(field);
-        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private Response response(LambdaFunction function) {

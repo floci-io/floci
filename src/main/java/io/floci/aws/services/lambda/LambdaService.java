@@ -110,6 +110,9 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             List.of(DEFAULT_UPDATE_RUNTIME_ON, UPDATE_RUNTIME_ON_MANUAL, "FunctionUpdate");
     private static final String RUNTIME_VERSION_ARN_PATTERN =
             "arn:(aws[a-zA-Z-]*):lambda:[a-z]{2}((-gov)|(-iso(b?)))?-[a-z]+-\\d{1}::runtime:.+"; // partition-literal[arn-regex]: Lambda model PutRuntimeManagementConfigRequest.RuntimeVersionArn
+    private static final Pattern RUNTIME_VERSION_ARN = Pattern.compile(RUNTIME_VERSION_ARN_PATTERN);
+    private static final int RUNTIME_VERSION_ARN_MIN_LENGTH = 26;
+    private static final int RUNTIME_VERSION_ARN_MAX_LENGTH = 2048;
 
     /**
      * Qualifier constraint the live service enforces, taken from its own ValidationException
@@ -2827,6 +2830,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             snapshot.setDurableExecutionTimeout(fn.getDurableExecutionTimeout());
             snapshot.setDurableRetentionPeriodInDays(fn.getDurableRetentionPeriodInDays());
             snapshot.setDurableKmsKeyArn(fn.getDurableKmsKeyArn());
+            snapshot.setUpdateRuntimeOn(fn.getUpdateRuntimeOn());
+            snapshot.setRuntimeVersionArn(fn.getRuntimeVersionArn());
 
             functionStore.save(region, snapshot);
             versionCounters.put(counterKey, version);
@@ -3918,12 +3923,15 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     public static void validateRecursiveLoop(String recursiveLoop) {
-        if (recursiveLoop == null) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("recursiveLoop"));
+        requireEnumMember(recursiveLoop, "recursiveLoop", RECURSIVE_LOOP_VALUES);
+    }
+
+    private static void requireEnumMember(String value, String path, List<String> allowed) {
+        if (value == null) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(path));
         }
-        if (!RECURSIVE_LOOP_VALUES.contains(recursiveLoop)) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notInEnum(recursiveLoop, "recursiveLoop", RECURSIVE_LOOP_VALUES));
+        if (!allowed.contains(value)) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(value, path, allowed));
         }
     }
 
@@ -3984,31 +3992,23 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     private static void validateRuntimeManagementConfig(String updateRuntimeOn, String runtimeVersionArn) {
-        if (updateRuntimeOn == null) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("updateRuntimeOn"));
-        }
-        if (!UPDATE_RUNTIME_ON_VALUES.contains(updateRuntimeOn)) {
-            throw SmithyValidationErrors.validationException(
-                    SmithyValidationErrors.notInEnum(updateRuntimeOn, "updateRuntimeOn", UPDATE_RUNTIME_ON_VALUES));
-        }
-        if (runtimeVersionArn != null && !isRuntimeVersionArn(runtimeVersionArn)) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.pattern(
-                    "runtimeVersionArn", runtimeVersionArn, RUNTIME_VERSION_ARN_PATTERN));
+        requireEnumMember(updateRuntimeOn, "updateRuntimeOn", UPDATE_RUNTIME_ON_VALUES);
+        if (runtimeVersionArn != null) {
+            if (runtimeVersionArn.length() < RUNTIME_VERSION_ARN_MIN_LENGTH
+                    || runtimeVersionArn.length() > RUNTIME_VERSION_ARN_MAX_LENGTH) {
+                throw SmithyValidationErrors.validationException(SmithyValidationErrors.lengthOutOfRange(
+                        "runtimeVersionArn", runtimeVersionArn,
+                        RUNTIME_VERSION_ARN_MIN_LENGTH, RUNTIME_VERSION_ARN_MAX_LENGTH));
+            }
+            if (!RUNTIME_VERSION_ARN.matcher(runtimeVersionArn).matches()) {
+                throw SmithyValidationErrors.validationException(SmithyValidationErrors.pattern(
+                        "runtimeVersionArn", runtimeVersionArn, RUNTIME_VERSION_ARN_PATTERN));
+            }
         }
         if (UPDATE_RUNTIME_ON_MANUAL.equals(updateRuntimeOn) && runtimeVersionArn == null) {
             throw new AwsException("InvalidParameterValueException",
                     "RuntimeVersionArn is required when UpdateRuntimeOn is Manual", 400);
         }
-    }
-
-    /** A Region-scoped Lambda runtime ARN with no account, {@code arn:aws:lambda:us-east-1::runtime:<id>}. */
-    private static boolean isRuntimeVersionArn(String value) {
-        if (!AwsArnUtils.isArnFor(value, "lambda", "runtime")) {
-            return false;
-        }
-        AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
-        return arn.hasPublishedPartition() && !arn.region().isEmpty() && arn.accountId().isEmpty()
-                && arn.resource().length() > "runtime:".length();
     }
 
     /**

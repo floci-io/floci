@@ -126,6 +126,21 @@ class LambdaRuntimeManagementConfigIntegrationTest {
     }
 
     @Test
+    void publishingAVersionSnapshotsTheSettingOfLatest() {
+        String name = createFunction(client);
+        client.putRuntimeManagementConfig(request -> request
+                .functionName(name).updateRuntimeOn(UpdateRuntimeOn.MANUAL).runtimeVersionArn(RUNTIME_VERSION_ARN));
+        String version = client.publishVersion(request -> request.functionName(name)).version();
+
+        client.putRuntimeManagementConfig(request -> request.functionName(name).updateRuntimeOn(UpdateRuntimeOn.AUTO));
+
+        GetRuntimeManagementConfigResponse published = client.getRuntimeManagementConfig(
+                request -> request.functionName(name).qualifier(version));
+        assertEquals(UpdateRuntimeOn.MANUAL, published.updateRuntimeOn());
+        assertEquals(RUNTIME_VERSION_ARN, published.runtimeVersionArn());
+    }
+
+    @Test
     void manualWithoutARuntimeVersionIsRefused() {
         String name = createFunction(client);
 
@@ -153,6 +168,21 @@ class LambdaRuntimeManagementConfigIntegrationTest {
                 request -> request.functionName(name).updateRuntimeOn(UpdateRuntimeOn.MANUAL)
                         .runtimeVersionArn("arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:" + name)));
         assertEquals(400, error.statusCode());
+    }
+
+    @Test
+    void aRuntimeArnWithASlashOrAMalformedRegionIsRefused() {
+        String name = createFunction(client);
+
+        for (String arn : List.of("arn:aws:lambda:us-east-1::runtime/0b2e8c1a7f3d4e5b",
+                "arn:aws:lambda:x::runtime:0b2e8c1a7f3d4e5b6a7c8d9e0f1a2b3c")) {
+            LambdaException error = assertThrows(LambdaException.class, () -> client.putRuntimeManagementConfig(
+                    request -> request.functionName(name).updateRuntimeOn(UpdateRuntimeOn.MANUAL)
+                            .runtimeVersionArn(arn)));
+            assertEquals(400, error.statusCode());
+        }
+        assertEquals(UpdateRuntimeOn.AUTO,
+                client.getRuntimeManagementConfig(request -> request.functionName(name)).updateRuntimeOn());
     }
 
     @Test

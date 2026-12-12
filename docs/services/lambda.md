@@ -236,7 +236,8 @@ function that continues itself through a destination runs on until it stops invo
 `PutRuntimeManagementConfig` stores `UpdateRuntimeOn` (`Auto`, `FunctionUpdate` or `Manual`) on
 `$LATEST`, or on the published version its `Qualifier` names, and `GetRuntimeManagementConfig`
 reads it back, `Auto` until one is put. `Manual` requires a `RuntimeVersionArn`, which Get returns;
-the other modes return none. Floci stores the setting only: every function runs on the image its
+the other modes return none. `PublishVersion` copies the setting of `$LATEST` into the new version,
+which then keeps its own. Floci stores the setting only: every function runs on the image its
 `Runtime` names, whatever the mode.
 
 ### Asynchronous Invocation Retries and Dead-Letter Queues
