@@ -52,12 +52,12 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_empty_diff_keeps_full_verification(self):
         result, calls = self.run_gate(self.changed_file(""))
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(20, len(calls))
+        self.assertEqual(21, len(calls))
 
     def test_weekly_run_checks_every_file(self):
         result, calls = self.run_gate()
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertEqual(20, len(calls))
+        self.assertEqual(21, len(calls))
 
     def test_the_cloudtrail_s3_data_events_check_covers_its_fetcher(self):
         result, calls = self.run_gate(self.changed_file("tools/aws/fetch_cloudtrail_s3_data_events.py\n"))
@@ -122,6 +122,17 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_the_request_resources_check_covers_every_page_its_generator_vendors(self):
         self.assert_covers_every_source_vendored("regen_iam_request_resources", "iam-request-resources",
                                                  "fetch_dms_tag_keys")
+
+    def test_the_kms_request_shapes_check_covers_the_page_its_generator_vendors(self):
+        self.assert_covers_every_source_vendored("regen_kms_shapes", "kms-request-shapes",
+                                                 "fetch_kms_parameter_windows")
+
+    def test_the_kms_request_shapes_check_covers_the_helpers_its_fetcher_imports(self):
+        for path in ("tools/aws/fetch_iam_identifiers.py", "tools/aws/fetch_sqs_redrive_permissions.py"):
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("kms-request-shapes-verify", calls, path)
 
     def test_the_tag_on_create_check_covers_every_source_its_generator_vendors(self):
         self.assert_covers_every_source_vendored("regen_iam_tag_on_create", "iam-tag-on-create",
