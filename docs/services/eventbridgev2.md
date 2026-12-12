@@ -62,9 +62,10 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
   An ARN of another account, or an AWS managed key, fails with `AccessDeniedException` and
   `KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.`
   An empty value is accepted. The state of the key is not checked.
-- `StorageConfiguration.RetentionPeriodInDays` is stored and returned, and is 1 when it was never set.
-  `RetentionWindowStartTime` is the time the bus was created. Events are not retained, so they cannot
-  be replayed.
+- `StorageConfiguration.RetentionPeriodInDays` is stored and returned, and is 1 when it was never set. The bus
+  keeps every event it accepts for that many days, for subscribers that start in the past. See
+  [Replaying retained events](#replaying-retained-events). `RetentionWindowStartTime` is the later of the time the
+  bus was created and the start of the retention period.
 - `UpdateEventBus` applies at once and changes only the settings the request gives. An empty
   `Description` clears the description. An empty `EncryptionConfiguration`, or an empty
   `KmsKeyIdentifier`, removes the key. `LastModifiedTime` moves only when a value changes.
@@ -242,8 +243,7 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   restart or deleting the subscriber drops them.
 - The `OnFailureConfiguration` queue must be in the caller's Region and account, or `CreateSubscriber` and
   `UpdateSubscriber` answer `InvalidInputException`. A FIFO queue is accepted, and so is a queue that does not exist.
-- A `STOPPED` subscriber receives nothing. `StartingPosition` `POINT_IN_TIME` is stored but delivers
-  from the latest event, since events are not retained.
+- A `STOPPED` subscriber receives nothing.
 - With IAM enforcement on, each delivery and each dead-letter send is made as the `RoleArn` role. The role must
   trust `events.amazonaws.com`, and `aws:SourceArn` is the subscriber's ARN. A delivery is checked as the same
   `SendMessageBatch`, `PublishBatch`, `Invoke` or `PutRawEvents` request made directly, the target's tags included, and a
@@ -289,12 +289,35 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
 - An event that already passed through the target bus, or whose original did, is dropped without a dead-letter
   record. This stops loops such as a bus forwarding back to the bus it got the event from.
 
+### Replaying retained events
+
+A subscriber created with `StartingPosition` `POINT_IN_TIME` first receives the events the bus retained, then the
+events published after it was created.
+
+- `PointType` `HORIZON` starts at `RetentionWindowStartTime`. `TIMESTAMP` starts at `StartingPoint`. An event
+  ingested exactly at `StartingPoint` is included.
+- With `EndPoint`, the subscriber receives the retained events ingested before `EndPoint` and nothing after them.
+  Its `State` stays `RUNNING`.
+- The subscriber's filters, transformer and target parameters apply as they do to live events. A replayed event
+  keeps its `aws:EventId`, `aws:SequenceNumber`, `aws:IngestionTime`, `EventGroupId` and `DeduplicationId`, and its
+  `aws:DeliveryType` is `REPLAY`. The events published after the subscriber was created are `LIVE`. AWS starts a
+  replay after a short delay and marks events `REPLAY` until it has caught up. Floci queues the retained events when
+  it creates the subscriber, ahead of any later event.
+- `CreateSubscriber` checks the configuration in this order, after the target and batch settings, and answers
+  `InvalidInputException` with AWS's wording. `PointInTimeConfiguration` must be given with `POINT_IN_TIME`, and only
+  then. `TIMESTAMP` needs a `StartingPoint` after the epoch, and `HORIZON` takes none. `StartingPoint` must not be
+  in the future. Without `EndPoint`, it must be at least 5 minutes in the past. It must be inside the retention
+  window. `EndPoint` must not be in the future, must be inside the retention window, and must be after
+  `StartingPoint`. The window is compared in whole seconds, as AWS accepted a point 1 ms before it.
+- Retained events are stored like the bus's other state. An event older than the retention period is not replayed,
+  and is deleted when the bus next takes an event. Deleting the bus deletes its events.
+
 ### Updating a subscriber
 
 `UpdateSubscriber` changes only the settings the request gives. Its `InvokeConfiguration` replaces the role and
 the target parameters but has no `TargetArn`: a subscriber keeps its target. An update is checked as a whole, so a
-request with one invalid setting changes nothing. `ResumePosition` is accepted and has no effect, since events are
-not retained. `DescribeSubscriber` and `ListSubscribers` return `Revoked` once the subscriber is revoked, and leave it out before.
+request with one invalid setting changes nothing. `ResumePosition` is accepted and has no effect: a resumed
+subscriber receives the events published from then on. `DescribeSubscriber` and `ListSubscribers` return `Revoked` once the subscriber is revoked, and leave it out before.
 
 ## Revoking a resource
 

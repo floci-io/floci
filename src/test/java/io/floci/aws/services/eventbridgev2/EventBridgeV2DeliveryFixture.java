@@ -62,6 +62,7 @@ final class EventBridgeV2DeliveryFixture {
                 AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
                 BASE_URL, mock(TlsCertificateManager.class), mock(EventBridgeService.class), mock(KmsService.class));
         return new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+                AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
+                regionResolver, delivery, eventSources, clock, true);
     }
 }

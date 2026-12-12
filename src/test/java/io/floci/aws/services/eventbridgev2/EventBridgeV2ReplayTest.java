@@ -1,0 +1,498 @@
+package io.floci.aws.services.eventbridgev2;
+
+import io.floci.aws.config.TlsCertificateManager;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.eventbridgev2.model.EventBusV2;
+import io.floci.aws.services.eventbridgev2.model.RetainedEventV2;
+import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
+import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.secretsmanager.SecretsManagerService;
+import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsService;
+import io.floci.aws.services.stepfunctions.JsonataEvaluator;
+import io.floci.aws.testing.ManualClock;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class EventBridgeV2ReplayTest {
+
+    private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
+    private static final String BASE_URL = "http://floci.test:4566";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
+    private static final Instant START = Instant.parse("2026-12-11T10:00:00.000Z");
+    private static final String HORIZON = "{\"PointType\":\"HORIZON\"}";
+
+    private final List<String> live = new CopyOnWriteArrayList<>();
+    private final List<String> replay = new CopyOnWriteArrayList<>();
+    private final List<String> bounded = new CopyOnWriteArrayList<>();
+
+    private ManualClock clock;
+    private EventBridgeV2Service service;
+    private AccountAwareStorageBackend<RetainedEventV2> retained;
+    private String bus;
+
+    @BeforeEach
+    void setUp() {
+        SqsService sqsService = mock(SqsService.class);
+        clock = new ManualClock(START);
+        RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
+        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class),
+                mock(LambdaService.class), EventBridgeV2DeliveryFixture.config(), clock,
+                new JsonataEvaluator(MAPPER), EventBridgeV2DeliveryFixture.allowingRole(),
+                (duration, scope) -> false, () -> service);
+        EventBridgeV2EventSources eventSources = new EventBridgeV2EventSources(
+                AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
+                BASE_URL, mock(TlsCertificateManager.class), mock(EventBridgeService.class), mock(KmsService.class));
+        retained = AccountAwareStorageBackend.inMemory(ACCOUNT);
+        service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
+                AccountAwareStorageBackend.inMemory(ACCOUNT), retained, regionResolver, delivery, eventSources, clock,
+                true);
+        when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            String queueUrl = call.getArgument(0);
+            String body = call.getArgument(1);
+            if (queueUrl.endsWith("/live")) {
+                live.add(body);
+            } else if (queueUrl.endsWith("/bounded")) {
+                bounded.add(body);
+            } else {
+                replay.add(body);
+            }
+            return null;
+        });
+        bus = createBus("orders");
+    }
+
+    @AfterEach
+    void clear() {
+        service.clear();
+    }
+
+    @Test
+    void horizon_earlierEvents_replayedInOrderWithTheLiveIdentity() {
+        subscribe("live", "");
+        put(bus, "one");
+        clock.advance(Duration.ofSeconds(1));
+        put(bus, "two");
+        clock.advance(Duration.ofSeconds(1));
+
+        subscribe("replayer", pit(HORIZON));
+
+        assertEquals(2, live.size());
+        assertEquals(2, replay.size());
+        for (int i = 0; i < 2; i++) {
+            JsonNode liveSystem = body(live, i).path("SystemMetadata");
+            JsonNode replaySystem = body(replay, i).path("SystemMetadata");
+            assertEquals("LIVE", liveSystem.path("aws:DeliveryType").asString());
+            assertEquals("REPLAY", replaySystem.path("aws:DeliveryType").asString());
+            for (String member : List.of("aws:EventId", "aws:SequenceNumber", "aws:IngestionTime", "EventGroupId",
+                    "DeduplicationId", "aws:Source", "ContentType")) {
+                assertEquals(liveSystem.path(member).asString(), replaySystem.path(member).asString(), member);
+            }
+            assertEquals(body(live, i).path("Data"), body(replay, i).path("Data"));
+        }
+        assertEquals("one", body(replay, 0).path("Data").path("detail").path("n").asString());
+        assertEquals("two", body(replay, 1).path("Data").path("detail").path("n").asString());
+        assertEquals(List.of("EventGroupId", "DeduplicationId", "ContentType", "aws:IngestionTime", "aws:Source",
+                "aws:DetailType", "aws:EventId", "aws:SequenceNumber", "aws:DeliveryType"),
+                body(replay, 0).path("SystemMetadata").propertyNames().stream().toList());
+
+        put(bus, "three");
+
+        assertEquals(3, replay.size());
+        assertEquals("LIVE", body(replay, 2).path("SystemMetadata").path("aws:DeliveryType").asString());
+        assertEquals("three", body(replay, 2).path("Data").path("detail").path("n").asString());
+    }
+
+    @Test
+    void horizon_putEventsOfOneCallShareABlockAndStayInSequenceOrder() {
+        put(bus, "one", "two", "three");
+        put(bus, "four");
+
+        subscribe("replayer", pit(HORIZON));
+
+        assertEquals(4, replay.size());
+        List<String> sequences = replay.stream()
+                .map(body -> json(body).path("SystemMetadata").path("aws:SequenceNumber").asString()).toList();
+        assertEquals(sequences.stream().sorted().toList(), sequences);
+        assertEquals("four", body(replay, 3).path("Data").path("detail").path("n").asString());
+    }
+
+    @Test
+    void horizon_putRawEventsEvent_replayed() {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("EventBusArn", bus);
+        request.putArray("Entries").add(RawEntries.of("{\"n\":1.50}".getBytes(StandardCharsets.UTF_8),
+                "application/json"));
+        service.putRawEvents(request, REGION);
+
+        subscribe("replayer", pit(HORIZON));
+
+        assertEquals(1, replay.size());
+        JsonNode system = body(replay, 0).path("SystemMetadata");
+        assertEquals("REPLAY", system.path("aws:DeliveryType").asString());
+        assertEquals("application/json", system.path("ContentType").asString());
+    }
+
+    @Test
+    void horizon_filterConfiguration_appliesToTheReplay() {
+        put(bus, "one");
+        ObjectNode other = entry("two");
+        other.put("Source", "other");
+        putEntries(bus, other);
+
+        subscribe("replayer", pit(HORIZON) + ",\"FilterConfiguration\":{\"Filters\":[{\"Scope\":\"DATA\","
+                + "\"Pattern\":\"{\\\"source\\\":[\\\"other\\\"]}\"}]}");
+
+        assertEquals(1, replay.size());
+        assertEquals("two", body(replay, 0).path("Data").path("detail").path("n").asString());
+    }
+
+    @Test
+    void timestamp_startInclusiveAndEndExclusive() {
+        clock.advance(Duration.ofSeconds(10));
+        put(bus, "one");
+        clock.advance(Duration.ofSeconds(10));
+        put(bus, "two");
+        Instant second = clock.instant();
+        clock.advance(Duration.ofSeconds(10));
+        put(bus, "three");
+        Instant third = clock.instant();
+        clock.advance(Duration.ofMinutes(10));
+
+        subscribe("bounded", pit(timestamp(second, third)));
+
+        assertEquals(1, bounded.size());
+        assertEquals("two", body(bounded, 0).path("Data").path("detail").path("n").asString());
+
+        put(bus, "four");
+
+        assertEquals(1, bounded.size());
+    }
+
+    @Test
+    void timestamp_openEnded_skipsEarlierEventsAndThenGetsLiveOnes() {
+        clock.advance(Duration.ofSeconds(10));
+        put(bus, "one");
+        clock.advance(Duration.ofSeconds(10));
+        put(bus, "two");
+        Instant second = clock.instant();
+        clock.advance(Duration.ofSeconds(10));
+        put(bus, "three");
+        clock.advance(Duration.ofMinutes(10));
+
+        subscribe("replayer", pit(timestamp(second, null)));
+
+        assertEquals(2, replay.size());
+        assertEquals("two", body(replay, 0).path("Data").path("detail").path("n").asString());
+        assertEquals("three", body(replay, 1).path("Data").path("detail").path("n").asString());
+
+        put(bus, "four");
+
+        assertEquals(3, replay.size());
+        assertEquals("LIVE", body(replay, 2).path("SystemMetadata").path("aws:DeliveryType").asString());
+    }
+
+    @Test
+    void timestamp_boundedSubscriber_staysRunningAndTakesNoLiveEvents() {
+        put(bus, "one");
+        clock.advance(Duration.ofMinutes(10));
+
+        String arn = subscribe("bounded", pit(timestamp(START, clock.instant()))).getArn();
+        put(bus, "two");
+
+        assertEquals(1, bounded.size());
+        assertEquals("RUNNING", service.findSubscriber(arn, REGION).orElseThrow().getState());
+    }
+
+    @Test
+    void expiredEvents_notReplayedAndTheWindowStartMoves() {
+        put(bus, "one");
+        assertEquals(1, retained.scan(key -> true).size());
+        clock.advance(Duration.ofHours(25));
+
+        EventBusV2 described = service.describeEventBus(json("{\"EventBusArn\":\"" + bus + "\"}"), REGION);
+        assertEquals(clock.instant().minus(Duration.ofDays(1)), service.retentionWindowStart(described));
+        subscribe("replayer", pit(HORIZON));
+        assertEquals(0, replay.size());
+        assertEquals(1, retained.scan(key -> true).size());
+
+        put(bus, "two");
+
+        assertEquals(1, retained.scan(key -> true).size());
+        assertEquals("two", body(replay, 0).path("Data").path("detail").path("n").asString());
+        assertEquals("LIVE", body(replay, 0).path("SystemMetadata").path("aws:DeliveryType").asString());
+    }
+
+    @Test
+    void longerRetention_keepsEventsPastADay() {
+        String longBus = service.createEventBus(json("{\"Name\":\"long\",\"StorageConfiguration\":"
+                + "{\"RetentionPeriodInDays\":3}}"), REGION).getArn();
+        put(longBus, "one");
+        clock.advance(Duration.ofHours(25));
+        put(longBus, "two");
+
+        subscribe("replayer", longBus, pit(HORIZON));
+
+        assertEquals(2, replay.size());
+    }
+
+    @Test
+    void deletingABus_dropsItsRetainedEvents() {
+        String temp = createBus("temp");
+        put(temp, "one");
+        assertEquals(1, retained.scan(key -> key.startsWith(temp)).size());
+
+        service.deleteEventBus(json("{\"EventBusArn\":\"" + temp + "\"}"), REGION);
+
+        assertEquals(0, retained.scan(key -> key.startsWith(temp)).size());
+        String again = createBus("temp");
+        subscribe("replayer", again, pit(HORIZON));
+        assertEquals(0, replay.size());
+    }
+
+    @Test
+    void clientTokenRetry_doesNotReplayAgain() {
+        put(bus, "one");
+        String extra = pit(HORIZON) + ",\"ClientToken\":\"token-1\"";
+
+        subscribe("replayer", extra);
+        subscribe("replayer", extra);
+
+        assertEquals(1, replay.size());
+    }
+
+    @Test
+    void pointInTime_withoutConfiguration_refused() {
+        assertRefused("PointInTimeConfiguration is required when StartingPosition is POINT_IN_TIME",
+                ",\"StartingPosition\":\"POINT_IN_TIME\"");
+    }
+
+    @Test
+    void pointInTime_latestWithConfiguration_refused() {
+        assertRefused("PointInTimeConfiguration must not be provided when StartingPosition is LATEST",
+                ",\"StartingPosition\":\"LATEST\",\"PointInTimeConfiguration\":" + HORIZON);
+    }
+
+    @Test
+    void pointInTime_absentPositionWithConfiguration_refused() {
+        assertRefused("PointInTimeConfiguration must not be provided when StartingPosition is absent",
+                ",\"PointInTimeConfiguration\":" + HORIZON);
+    }
+
+    @Test
+    void pointInTime_timestampWithoutStartingPoint_refused() {
+        String message = "PointInTimeConfiguration.StartingPoint is required and must be > 0 when PointType is "
+                + "TIMESTAMP";
+        assertRefused(message, pit("{\"PointType\":\"TIMESTAMP\"}"));
+        assertRefused(message, pit("{\"PointType\":\"TIMESTAMP\",\"StartingPoint\":0}"));
+    }
+
+    @Test
+    void pointInTime_horizonWithStartingPoint_refused() {
+        assertRefused("PointInTimeConfiguration.StartingPoint must not be provided when PointType is HORIZON",
+                pit("{\"PointType\":\"HORIZON\",\"StartingPoint\":" + seconds(START) + "}"));
+    }
+
+    @Test
+    void pointInTime_startingPointInTheFuture_refused() {
+        clock.advance(Duration.ofHours(1));
+        assertRefused("PointInTimeConfiguration.StartingPoint must not be in the future",
+                pit(timestamp(clock.instant().plusSeconds(1), null)));
+    }
+
+    @Test
+    void pointInTime_openEndedStartingPointUnderFiveMinutesOld_refused() {
+        clock.advance(Duration.ofHours(1));
+        assertRefused("PointInTimeConfiguration.StartingPoint must be at least 5 minutes in the past",
+                pit(timestamp(clock.instant().minus(Duration.ofMinutes(4)), null)));
+    }
+
+    @Test
+    void pointInTime_startingPointBeforeTheWindow_refusedWithItsOwnSpelling() {
+        clock.advance(Duration.ofHours(1));
+        assertRefused("PointInTimeConfiguration.StartingPoint (2026-12-11T09:59:50Z) falls outside the bus's "
+                + "retention window", pit(timestamp(START.minusSeconds(10), clock.instant())));
+        assertRefused("PointInTimeConfiguration.StartingPoint (2026-12-11T09:59:49.662Z) falls outside the bus's "
+                + "retention window", pit(timestamp(START.minusMillis(10338), clock.instant())));
+    }
+
+    @Test
+    void pointInTime_endPointInTheFuture_refused() {
+        clock.advance(Duration.ofHours(1));
+        assertRefused("PointInTimeConfiguration.EndPoint must not be in the future",
+                pit("{\"PointType\":\"HORIZON\",\"EndPoint\":" + seconds(clock.instant().plusSeconds(1)) + "}"));
+    }
+
+    @Test
+    void pointInTime_endPointBeforeTheWindow_refused() {
+        clock.advance(Duration.ofHours(1));
+        assertRefused("PointInTimeConfiguration.EndPoint (2026-12-11T09:59:50Z) falls outside the bus's retention "
+                + "window", pit("{\"PointType\":\"HORIZON\",\"EndPoint\":" + seconds(START.minusSeconds(10)) + "}"));
+    }
+
+    @Test
+    void pointInTime_endPointNotAfterStartingPoint_refused() {
+        clock.advance(Duration.ofHours(1));
+        Instant point = START.plus(Duration.ofMinutes(10));
+        assertRefused("PointInTimeConfiguration.EndPoint must be greater than StartingPoint",
+                pit(timestamp(point, point)));
+    }
+
+    @Test
+    void pointInTime_horizonWithAnEndPoint_accepted() {
+        clock.advance(Duration.ofHours(1));
+        service.createSubscriber(json(request("s", bus, pit("{\"PointType\":\"HORIZON\",\"EndPoint\":"
+                + seconds(clock.instant()) + "}"))), REGION);
+    }
+
+    @Test
+    void pointInTime_badBatchSizeComesBeforeAFutureStartingPoint() {
+        clock.advance(Duration.ofHours(1));
+        String extra = pit(timestamp(clock.instant().plusSeconds(60), null))
+                + ",\"BatchConfiguration\":{\"MaxBatchSize\":11}";
+        assertRefused("BatchConfiguration.MaxBatchSize must be between 1 and 10 for this target", extra);
+    }
+
+    @Test
+    void pointInTime_latestWithAFutureStartingPoint_givesTheLatestMessage() {
+        clock.advance(Duration.ofHours(1));
+        assertRefused("PointInTimeConfiguration must not be provided when StartingPosition is LATEST",
+                ",\"StartingPosition\":\"LATEST\",\"PointInTimeConfiguration\":"
+                        + timestamp(clock.instant().plusSeconds(60), null));
+    }
+
+    @Test
+    void pointInTime_oneMinuteOldStartingPointBeforeTheWindow_givesTheFiveMinuteMessage() {
+        assertRefused("PointInTimeConfiguration.StartingPoint must be at least 5 minutes in the past",
+                pit(timestamp(clock.instant().minus(Duration.ofMinutes(1)), null)));
+    }
+
+    @Test
+    void pointInTime_endPointBeforeTheWindowAndTheStartingPoint_givesTheEndPointWindowMessage() {
+        clock.advance(Duration.ofHours(1));
+        Instant end = START.minusSeconds(10);
+        assertRefused("PointInTimeConfiguration.EndPoint (2026-12-11T09:59:50Z) falls outside the bus's retention "
+                + "window", pit(timestamp(START.plus(Duration.ofMinutes(10)), end)));
+    }
+
+    @Test
+    void pointInTime_windowIsComparedInWholeSeconds() {
+        clock.advance(Duration.ofMillis(500));
+        String late = createBus("late");
+        Instant now = clock.instant();
+
+        service.createSubscriber(json(request("accepted", late, pit(timestamp(now.minusMillis(1), now)))), REGION);
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createSubscriber(
+                json(request("refused", late, pit(timestamp(now.minusSeconds(1), now)))), REGION));
+        assertEquals("InvalidInputException", refused.getErrorCode());
+        assertEquals("PointInTimeConfiguration.StartingPoint (2026-12-11T09:59:59.500Z) falls outside the bus's "
+                + "retention window", refused.getMessage());
+    }
+
+    private void assertRefused(String message, String extra) {
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.createSubscriber(json(request("s", bus, extra)), REGION));
+        assertEquals("InvalidInputException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(message, refused.getMessage());
+    }
+
+    private String createBus(String name) {
+        return service.createEventBus(json("{\"Name\":\"" + name + "\"}"), REGION).getArn();
+    }
+
+    private SubscriberV2 subscribe(String queue, String extra) {
+        return subscribe(queue, bus, extra);
+    }
+
+    private SubscriberV2 subscribe(String queue, String eventBus, String extra) {
+        String target = "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + queue;
+        return service.createSubscriber(json("{\"Name\":\"" + queue + "\",\"EventBusArn\":\"" + eventBus
+                + "\",\"InvokeConfiguration\":{\"TargetArn\":\"" + target + "\",\"RoleArn\":\"" + ROLE + "\"},"
+                + "\"Transformer\":{\"Type\":\"WITH_METADATA\"}" + extra
+                + "}"), REGION);
+    }
+
+    private static String request(String name, String eventBus, String extra) {
+        return "{\"Name\":\"" + name + "\",\"EventBusArn\":\"" + eventBus + "\",\"InvokeConfiguration\":"
+                + "{\"TargetArn\":\"arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":q\",\"RoleArn\":\"" + ROLE + "\"}"
+                + extra + "}";
+    }
+
+    private static String pit(String configuration) {
+        return ",\"StartingPosition\":\"POINT_IN_TIME\",\"PointInTimeConfiguration\":" + configuration;
+    }
+
+    private static String timestamp(Instant start, Instant end) {
+        return "{\"PointType\":\"TIMESTAMP\",\"StartingPoint\":" + seconds(start)
+                + (end == null ? "" : ",\"EndPoint\":" + seconds(end)) + "}";
+    }
+
+    private static String seconds(Instant instant) {
+        return BigDecimal.valueOf(instant.toEpochMilli()).movePointLeft(3).toPlainString();
+    }
+
+    private void put(String eventBus, String... markers) {
+        ObjectNode[] entries = new ObjectNode[markers.length];
+        for (int i = 0; i < markers.length; i++) {
+            entries[i] = entry(markers[i]);
+        }
+        putEntries(eventBus, entries);
+    }
+
+    private void putEntries(String eventBus, ObjectNode... entries) {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("EventBusArn", eventBus);
+        ArrayNode array = request.putArray("Entries");
+        for (ObjectNode entry : entries) {
+            array.add(entry);
+        }
+        service.putEvents(request, REGION);
+    }
+
+    private static ObjectNode entry(String marker) {
+        ObjectNode entry = MAPPER.createObjectNode();
+        entry.put("Source", "src");
+        entry.put("DetailType", "dt");
+        entry.put("Detail", "{\"n\":\"" + marker + "\"}");
+        return entry;
+    }
+
+    private static JsonNode body(List<String> bodies, int index) {
+        return json(bodies.get(index));
+    }
+
+    private static JsonNode json(String value) {
+        try {
+            return MAPPER.readTree(value);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+    }
+}

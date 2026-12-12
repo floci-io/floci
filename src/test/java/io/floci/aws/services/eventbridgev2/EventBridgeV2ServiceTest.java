@@ -1007,12 +1007,12 @@ class EventBridgeV2ServiceTest {
     void createSubscriberStoresAPointInTimeAsEpochSeconds() {
         SubscriberV2 subscriber = service.createSubscriber(json(subscriberRequest("s", bus("orders"),
                 ",\"StartingPosition\":\"POINT_IN_TIME\",\"PointInTimeConfiguration\":{\"PointType\":\"TIMESTAMP\","
-                        + "\"StartingPoint\":1767225600.25,\"EndPoint\":1767312000}")), REGION);
+                        + "\"StartingPoint\":1793188800.05,\"EndPoint\":1793188800.1}")), REGION);
 
         JsonNode pointInTime = subscriber.getPointInTimeConfiguration();
         assertTrue(pointInTime.path("StartingPoint").isNumber());
-        assertEquals(0, new BigDecimal("1767225600.25").compareTo(pointInTime.path("StartingPoint").decimalValue()));
-        assertEquals(0, new BigDecimal("1767312000").compareTo(pointInTime.path("EndPoint").decimalValue()));
+        assertEquals(0, new BigDecimal("1793188800.05").compareTo(pointInTime.path("StartingPoint").decimalValue()));
+        assertEquals(0, new BigDecimal("1793188800.1").compareTo(pointInTime.path("EndPoint").decimalValue()));
         assertEquals("TIMESTAMP", pointInTime.path("PointType").asString());
     }
 
@@ -2059,7 +2059,8 @@ class EventBridgeV2ServiceTest {
                 AccountAwareStorageBackend.inMemory(ACCOUNT), mock(SecretsManagerService.class), regionResolver, clock,
                 "http://floci.test:4566", mock(TlsCertificateManager.class), mock(EventBridgeService.class), kms);
         return new EventBridgeV2Service(busStorage,
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+                AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
+                regionResolver, delivery, eventSources, clock, true);
     }
 
     private List<PublishedEvent> putAndCapture(String extraEntryMembers) {

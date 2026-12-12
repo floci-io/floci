@@ -81,7 +81,8 @@ class AwsServiceEventSourcesTest {
                 AccountAwareStorageBackend.inMemory(ACCOUNT), secrets, regionResolver, clock,
                 "http://floci.test:4566", certificateManager, eventBridge, mock(KmsService.class));
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, eventSources, clock, true);
+                AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
+                regionResolver, delivery, eventSources, clock, true);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
     }
 
