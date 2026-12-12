@@ -7,12 +7,15 @@ import io.restassured.specification.RequestSpecification;
 import org.awaitility.core.ConditionTimeoutException;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.DeleteStackRequest;
+import software.amazon.awssdk.services.cloudformation.model.DescribeStackEventsRequest;
 import software.amazon.awssdk.services.cloudformation.model.DescribeStacksRequest;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.restassured.RestAssured.given;
@@ -143,9 +146,12 @@ public final class CfnStackWaits {
         return await("Stack " + stackName + " to reach " + expectedStatus)
                 .atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(50))
                 .until(() -> describeStack(client, request),
-                        stack -> hasExpectedStatus(stackName, expectedStatus,
-                        new StackState(stack.stackStatusAsString(),
-                                stack.stackStatusReason() == null ? "" : stack.stackStatusReason())));
+                        stack -> hasExpectedStatus(stackName, expectedStatus, stateOf(stack)));
+    }
+
+    private static StackState stateOf(Stack stack) {
+        return new StackState(stack.stackStatusAsString(),
+                stack.stackStatusReason() == null ? "" : stack.stackStatusReason());
     }
 
     /** Creates {@code stackName} from {@code template} through the SDK and waits for {@code expectedStatus}. */
@@ -173,8 +179,45 @@ public final class CfnStackWaits {
             return;
         }
         String stackId = stack.stackId();
-        client.deleteStack(DeleteStackRequest.builder().stackName(stackId).build());
-        awaitStatus(client, stackId, "DELETE_COMPLETE");
+        String token = UUID.randomUUID().toString();
+        client.deleteStack(DeleteStackRequest.builder().stackName(stackId).clientRequestToken(token).build());
+        awaitDeletion(client, stackId, stateOf(stack), token);
+    }
+
+    private static void awaitDeletion(CloudFormationClient client, String stackId, StackState before, String token) {
+        DescribeStacksRequest request = DescribeStacksRequest.builder().stackName(stackId).build();
+        AtomicReference<StackState> last = new AtomicReference<>(before);
+        try {
+            await("Stack " + stackId + " to reach DELETE_COMPLETE")
+                    .atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(50))
+                    .until(() -> {
+                        StackState current = stateOf(describeStack(client, request));
+                        StackState previous = last.getAndSet(current);
+                        if (before.equals(previous) && before.equals(current)) {
+                            // A retry can finish before the first poll and repeat the previous failure exactly.
+                            if ("DELETE_FAILED".equals(current.status())) {
+                                checkRetryEvents(client, stackId, token);
+                            }
+                            return false;
+                        }
+                        return hasExpectedStatus(stackId, "DELETE_COMPLETE", current);
+                    });
+        } catch (ConditionTimeoutException timeout) {
+            throw new AssertionError("Stack " + stackId + " did not reach DELETE_COMPLETE, last: " + last.get(), timeout);
+        }
+    }
+
+    private static void checkRetryEvents(CloudFormationClient client, String stackId, String token) {
+        DescribeStackEventsRequest request = DescribeStackEventsRequest.builder().stackName(stackId).build();
+        for (StackEvent event : client.describeStackEventsPaginator(request).stackEvents()) {
+            if (token.equals(event.clientRequestToken()) && stackId.equals(event.physicalResourceId())
+                    && "AWS::CloudFormation::Stack".equals(event.resourceType())) {
+                // Events are newest first. Only the retry's most recent stack event can establish its outcome.
+                hasExpectedStatus(stackId, "DELETE_COMPLETE",
+                        new StackState(event.resourceStatusAsString(), event.resourceStatusReason()));
+                return;
+            }
+        }
     }
 
     private static Stack describeStack(CloudFormationClient client, DescribeStacksRequest request) {
