@@ -43,7 +43,7 @@ class AppConfigServicePersistenceTest {
     Path dir;
 
     @Test
-    void bothRetrievalApisReadAnActiveLabelWrittenByAnOlderDeployment() {
+    void anUpgradeKeepsTheNumericMeaningOfAnActiveSelectorThatAlsoNamesALabel() {
         StorageFactory storage = newFactory();
         RegionResolver regions = new RegionResolver("us-east-1", "000000000000");
         try {
@@ -54,20 +54,27 @@ class AppConfigServicePersistenceTest {
             String profile = service.createConfigurationProfile(app,
                     Map.of("Name", "settings", "LocationUri", "hosted")).getId();
             service.createHostedConfigurationVersion(app, profile, new byte[]{1}, "text/plain", null);
-            service.createHostedConfigurationVersion(app, profile, new byte[]{2}, "text/plain", null, null, "+1");
             StorageBackend<String, String> active = new RegionScopedStorage<>(storage, regions,
                     "appconfig", "appconfig-active-configs.json", new TypeReference<>() {});
             active.put(env + "::" + profile, "+1");
 
-            AppConfigDataService.LegacyConfiguration legacy = data.getConfiguration(
-                    app, env, profile, "reader", null, null);
-            assertEquals("2", legacy.configurationVersion());
-            assertArrayEquals(new byte[]{2}, legacy.content());
-            String token = data.startConfigurationSession(Map.of("ApplicationIdentifier", app,
-                    "EnvironmentIdentifier", env, "ConfigurationProfileIdentifier", profile));
-            AppConfigDataService.ConfigurationData latest = data.getLatestConfiguration(token);
-            assertEquals("+1", latest.versionLabel());
-            assertArrayEquals(new byte[]{2}, latest.content());
+            Map<String, Object> request = Map.of("ApplicationIdentifier", app,
+                    "EnvironmentIdentifier", env, "ConfigurationProfileIdentifier", profile);
+            AppConfigDataService.ConfigurationData first = data.getLatestConfiguration(data.startConfigurationSession(request));
+            assertArrayEquals(new byte[]{1}, first.content());
+            service.createHostedConfigurationVersion(app, profile, new byte[]{2}, "text/plain", null, null, "+1");
+
+            storage.shutdownAll();
+            storage = newFactory();
+            service = new AppConfigService(storage, regions);
+            data = new AppConfigDataService(storage, service, MAPPER, regions);
+            AppConfigDataService.LegacyConfiguration legacy = data.getConfiguration(app, env, profile, "reader", null, null);
+            assertEquals("+1", legacy.configurationVersion());
+            assertArrayEquals(new byte[]{1}, legacy.content());
+            AppConfigDataService.ConfigurationData fresh = data.getLatestConfiguration(data.startConfigurationSession(request));
+            assertNull(fresh.versionLabel());
+            assertArrayEquals(new byte[]{1}, fresh.content());
+            assertEquals(0, data.getLatestConfiguration(first.nextPollConfigurationToken()).content().length);
         } finally {
             storage.shutdownAll();
         }

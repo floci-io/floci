@@ -141,7 +141,7 @@ public class AppConfigDataService {
             try {
                 ConfigurationProfile profile = appConfigService.getConfigurationProfile(
                         session.getApplicationId(), session.getConfigurationProfileId());
-                HostedConfigurationVersion version = appConfigService.requireHostedVersion(profile, activeVersion);
+                HostedConfigurationVersion version = appConfigService.requireDeployedVersion(profile, activeVersion);
                 content = resolveContent(profile, version, accept);
                 versionLabel = version.getVersionLabel();
                 session.setLastConfigurationVersion(activeVersion);
@@ -188,13 +188,12 @@ public class AppConfigDataService {
         if (active == null) {
             throw new AwsException("BadRequestException", "No configuration is deployed", 400);
         }
-        HostedConfigurationVersion version = appConfigService.requireHostedVersion(profile, active);
-        String number = Integer.toString(version.getVersionNumber());
-        if (number.equals(clientVersion)) {
-            return new LegacyConfiguration(new byte[0], version.getContentType(), number);
+        HostedConfigurationVersion version = appConfigService.requireDeployedVersion(profile, active);
+        if (active.equals(clientVersion)) {
+            return new LegacyConfiguration(new byte[0], version.getContentType(), active);
         }
         ResolvedContent content = resolveContent(profile, version, accept);
-        return new LegacyConfiguration(content.bytes(), content.contentType(), number);
+        return new LegacyConfiguration(content.bytes(), content.contentType(), active);
     }
 
     private ResolvedContent resolveContent(ConfigurationProfile profile, HostedConfigurationVersion version,

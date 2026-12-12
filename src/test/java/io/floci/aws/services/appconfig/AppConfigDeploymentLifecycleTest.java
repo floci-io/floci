@@ -258,6 +258,45 @@ class AppConfigDeploymentLifecycleTest {
                 current.getDeploymentNumber()).getState());
     }
 
+    @Test
+    void upgradingWithoutAnAllocationCounterReservesADeletedDeployedNumber() {
+        StorageFactory first = factory();
+        AppConfigService service = service(first, START);
+        Scope scope = scope(service);
+        deploy(service, scope, "2", scope.fast());
+        service.deleteHostedConfigurationVersion(scope.app(), scope.profile(), 2);
+        RegionScopedStorage<Integer> counters = new RegionScopedStorage<>(first,
+                new RegionResolver("us-east-1", "000000000000"), "appconfig", "appconfig-last-version-numbers.json",
+                new TypeReference<>() {});
+        counters.clear();
+        close(first);
+
+        AppConfigService restored = service(factory(), START);
+        int replacement = restored.createHostedConfigurationVersion(scope.app(), scope.profile(), new byte[]{3},
+                "text/plain", null, 1, "replacement").getVersionNumber();
+        assertEquals(3, replacement);
+        assertEquals("2", restored.getActiveVersion(scope.env(), scope.profile()));
+    }
+
+    @Test
+    void aReusedLabelCannotIdentifyTheOriginalTargetOfALegacyRollback() {
+        StorageFactory storage = factory();
+        AppConfigService service = service(storage, START);
+        Scope scope = scope(service);
+        int original = service.createHostedConfigurationVersion(scope.app(), scope.profile(),
+                new byte[]{3}, "text/plain", null, null, "stable").getVersionNumber();
+        storeLegacyDeployment(storage, service, scope, "stable");
+        Deployment current = deploy(service, scope, "2", scope.fast());
+        service.deleteHostedConfigurationVersion(scope.app(), scope.profile(), original);
+        service.createHostedConfigurationVersion(scope.app(), scope.profile(), new byte[]{4}, "text/plain", null, null, "stable");
+
+        AwsException failure = assertThrows(AwsException.class, () -> service.stopDeployment(
+                scope.app(), scope.env(), current.getDeploymentNumber(), true));
+        assertEquals("BadRequestException", failure.getErrorCode());
+        assertEquals("2", service.getActiveVersion(scope.env(), scope.profile()));
+        assertEquals("COMPLETE", service.getDeployment(scope.app(), scope.env(), current.getDeploymentNumber()).getState());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"invalid", "2147483648", "", "0003"})
     void unavailablePreviousVersionRejectsRevertWithoutChangingActiveState(String previousVersion) {
