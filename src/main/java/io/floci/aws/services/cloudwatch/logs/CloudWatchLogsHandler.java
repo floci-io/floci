@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cloudwatch.logs.model.AccountPolicy;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
@@ -164,15 +165,35 @@ public class CloudWatchLogsHandler {
     }
 
     static int describeLimit(JsonNode request, int defaultLimit) {
-        if (!request.hasNonNull("limit")) {
+        Integer limit = explicitIntegerLimit(request);
+        if (limit == null) {
             return defaultLimit;
+        }
+        CloudWatchLogsService.validateDescribeLimit(limit);
+        return limit;
+    }
+
+    private static Integer explicitIntegerLimit(JsonNode request) {
+        if (!request.hasNonNull("limit")) {
+            return null;
         }
         JsonNode value = request.get("limit");
         if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
             throw new AwsException("InvalidParameterException", "limit must be an integer.", 400);
         }
-        int limit = JsonNodes.intValue(value);
-        CloudWatchLogsService.validateDescribeLimit(limit);
+        return JsonNodes.intValue(value);
+    }
+
+    /** Both event retrieval operations use the model's EventsLimit shape (1-10000). */
+    private static int eventLimit(JsonNode request) {
+        Integer limit = explicitIntegerLimit(request);
+        if (limit == null) {
+            return 0;
+        }
+        String violation = SmithyValidationErrors.outOfRange("limit", limit, 1, 10_000);
+        if (violation != null) {
+            throw SmithyValidationErrors.exception("InvalidParameterException", violation);
+        }
         return limit;
     }
 
@@ -473,7 +494,7 @@ public class CloudWatchLogsHandler {
         String streamName = resolveLogStreamName(JsonNodes.asText(request.path("logStreamName"), null));
         Long startTime = request.has("startTime") ? JsonNodes.asLong(request.path("startTime"), 0L) : null;
         Long endTime = request.has("endTime") ? JsonNodes.asLong(request.path("endTime"), 0L) : null;
-        int limit = JsonNodes.asInt(request.path("limit"), 0);
+        int limit = eventLimit(request);
         boolean startFromHead = JsonNodes.asBoolean(request.path("startFromHead"), false);
         String nextToken = request.has("nextToken") ? JsonNodes.asText(request.path("nextToken"), null) : null;
 
@@ -492,7 +513,7 @@ public class CloudWatchLogsHandler {
         Long startTime = request.has("startTime") ? JsonNodes.asLong(request.path("startTime"), 0L) : null;
         Long endTime = request.has("endTime") ? JsonNodes.asLong(request.path("endTime"), 0L) : null;
         String filterPattern = JsonNodes.asText(request.path("filterPattern"), null);
-        int limit = JsonNodes.asInt(request.path("limit"), 0);
+        int limit = eventLimit(request);
         String nextToken = request.has("nextToken") ? JsonNodes.asText(request.path("nextToken"), null) : null;
 
         String streamNamePrefix = JsonNodes.asText(request.path("logStreamNamePrefix"), null);
