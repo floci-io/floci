@@ -12,6 +12,8 @@ import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.util.List;
 import java.util.Map;
@@ -23,12 +25,21 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * A transit gateway peering attachment, once accepted, is associated on each side with a route table of that side's
- * gateway and is the target of static routes there, as on AWS. Deleting it takes its associations away and turns the
- * routes to it, on both sides, into blackholes.
+ * gateway and is the target of static routes there, as on AWS; each gateway's router is given it with its side's
+ * association. Deleting it takes its associations away, turns the routes to it, on both sides, into blackholes, and
+ * removes the link between the two routers once both are updated.
  */
 class Ec2TransitGatewayPeeringRoutingTest {
 
@@ -38,6 +49,7 @@ class Ec2TransitGatewayPeeringRoutingTest {
     private static final String STRANGER = "222222222222";
 
     private final InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
+    private final TransitGatewayRouters routers = mock(TransitGatewayRouters.class);
     private Ec2Service service;
     private String east;
     private String west;
@@ -47,7 +59,10 @@ class Ec2TransitGatewayPeeringRoutingTest {
 
     @BeforeEach
     void setUp() {
+        when(routers.enabled()).thenReturn(true);
+        when(routers.ensure(anyString(), any())).thenReturn(true);
         service = Ec2ServiceFixtures.mockModeService(storage);
+        service.setTransitGatewayRouters(routers);
         TransitGateway eastGateway = service.createTransitGateway(EAST, "east", null, List.of());
         east = eastGateway.getTransitGatewayId();
         eastTable = eastGateway.getOptions().getAssociationDefaultRouteTableId();
@@ -60,12 +75,13 @@ class Ec2TransitGatewayPeeringRoutingTest {
     }
 
     @Test
-    void eachSideAssociatesThePeeringAndRoutesToItStatically() {
+    void eachSideAssociatesThePeeringAndRoutesToItStatically() throws Exception {
         TransitGatewayAssociation associated = service.associateTransitGatewayRouteTable(EAST, eastTable, peering);
         service.associateTransitGatewayRouteTable(WEST, westTable, peering);
         TransitGatewayRoute toWest = service.createTransitGatewayRoute(EAST, eastTable, "10.11.0.0/16", peering,
                 false);
         service.createTransitGatewayRoute(WEST, westTable, "10.10.0.0/16", peering, false);
+        service.awaitRouterUpdates();
 
         // Its resource is the other side's gateway, from either side.
         assertEquals(List.of(eastTable, peering, west, "peering"), List.of(associated.getTransitGatewayRouteTableId(),
@@ -77,6 +93,15 @@ class Ec2TransitGatewayPeeringRoutingTest {
         assertEquals(List.of(peering, west, "peering", "active"), List.of(toWest.getTransitGatewayAttachmentId(),
                 toWest.getResourceId(), toWest.getResourceType(), toWest.getState()));
         assertEquals(List.of(List.of("10.11.0.0/16", "active", peering)), routes(EAST, eastTable));
+        // Each gateway's router is given the peering with its own side's association, and its routes to it.
+        TransitGatewayRouters.Topology eastTopology = lastTopology(east);
+        assertEquals(List.of(new TransitGatewayRouters.Peering(peering, true, eastTable)), eastTopology.peerings());
+        assertEquals(List.of(new TransitGatewayRouters.StaticRoute(eastTable, "10.11.0.0/16", peering)),
+                eastTopology.routes());
+        TransitGatewayRouters.Topology westTopology = lastTopology(west);
+        assertEquals(List.of(new TransitGatewayRouters.Peering(peering, false, westTable)), westTopology.peerings());
+        assertEquals(List.of(new TransitGatewayRouters.StaticRoute(westTable, "10.10.0.0/16", peering)),
+                westTopology.routes());
 
         TransitGatewayAssociation disassociated = service.disassociateTransitGatewayRouteTable(WEST, westTable,
                 peering);
@@ -84,7 +109,9 @@ class Ec2TransitGatewayPeeringRoutingTest {
         assertEquals(List.of(westTable, peering, east, "peering"), List.of(
                 disassociated.getTransitGatewayRouteTableId(), disassociated.getTransitGatewayAttachmentId(),
                 disassociated.getResourceId(), disassociated.getResourceType()));
+        service.awaitRouterUpdates();
         assertEquals(List.of(), service.associationsOf(WEST, westTable));
+        assertEquals(List.of(new TransitGatewayRouters.Peering(peering, false, null)), lastTopology(west).peerings());
         assertEquals("InvalidparameterValue", assertThrows(AwsException.class,
                 () -> service.disassociateTransitGatewayRouteTable(WEST, westTable, peering)).getErrorCode());
     }
@@ -112,18 +139,29 @@ class Ec2TransitGatewayPeeringRoutingTest {
     }
 
     @Test
-    void deletingThePeeringDropsItsAssociationsAndBlackholesItsRoutes() {
+    void deletingThePeeringDropsItsAssociationsAndBlackholesItsRoutes() throws Exception {
         service.associateTransitGatewayRouteTable(EAST, eastTable, peering);
         service.associateTransitGatewayRouteTable(WEST, westTable, peering);
         service.createTransitGatewayRoute(EAST, eastTable, "10.11.0.0/16", peering, false);
         service.createTransitGatewayRoute(WEST, westTable, "10.10.0.0/16", peering, false);
 
+        service.awaitRouterUpdates();
+        // So the order checked below is the delete's own, not the set-up's updates.
+        clearInvocations(routers);
         service.deleteTransitGatewayPeeringAttachment(WEST, peering);
+        service.awaitRouterUpdates();
 
         assertEquals(List.of(), service.associationsOf(EAST, eastTable));
         assertEquals(List.of(), service.associationsOf(WEST, westTable));
         assertEquals(List.of(List.of("10.11.0.0/16", "blackhole", "")), routes(EAST, eastTable));
         assertEquals(List.of(List.of("10.10.0.0/16", "blackhole", "")), routes(WEST, westTable));
+        assertEquals(List.of(), lastTopology(east).peerings());
+        assertEquals(List.of(), lastTopology(west).peerings());
+        // The link goes once both routers have left it.
+        InOrder order = inOrder(routers);
+        order.verify(routers).ensure(eq(east), any());
+        order.verify(routers).ensure(eq(west), any());
+        order.verify(routers).removeLink(peering);
         // Deleted, it is no longer a peering of either table's gateway.
         assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
                 () -> service.associateTransitGatewayRouteTable(EAST, eastTable, peering)).getErrorCode());
@@ -131,7 +169,7 @@ class Ec2TransitGatewayPeeringRoutingTest {
 
     /** Both sides in one Region: each route to it is a blackhole once, and a repeat delete changes nothing more. */
     @Test
-    void deletingAPeeringWithinOneRegionBlackholesItsRoutes() {
+    void deletingAPeeringWithinOneRegionBlackholesItsRoutes() throws Exception {
         TransitGateway other = service.createTransitGateway(EAST, "other", null, List.of());
         String otherTable = other.getOptions().getAssociationDefaultRouteTableId();
         String local = service.createTransitGatewayPeeringAttachment(EAST, east, other.getTransitGatewayId(), ACCOUNT,
@@ -141,10 +179,18 @@ class Ec2TransitGatewayPeeringRoutingTest {
         service.createTransitGatewayRoute(EAST, otherTable, "10.10.0.0/16", local, false);
 
         assertEquals("deleted", service.deleteTransitGatewayPeeringAttachment(EAST, local).getState());
+        service.awaitRouterUpdates();
+        clearInvocations(routers);
         assertEquals("deleted", service.deleteTransitGatewayPeeringAttachment(EAST, local).getState());
+        service.awaitRouterUpdates();
 
         assertEquals(List.of(List.of("10.12.0.0/16", "blackhole", "")), routes(EAST, eastTable));
         assertEquals(List.of(List.of("10.10.0.0/16", "blackhole", "")), routes(EAST, otherTable));
+        // The repeat delete updates the routers and removes the link again, after them, so a link whose removal
+        // failed the first time goes now (removing one that's gone already does nothing).
+        InOrder order = inOrder(routers);
+        order.verify(routers, atLeastOnce()).ensure(eq(east), any());
+        order.verify(routers).removeLink(local);
     }
 
     /**
@@ -265,5 +311,12 @@ class Ec2TransitGatewayPeeringRoutingTest {
                 .map(route -> List.of(route.getDestinationCidrBlock(), route.getState(),
                         route.getTransitGatewayAttachmentId() == null ? "" : route.getTransitGatewayAttachmentId()))
                 .toList();
+    }
+
+    private TransitGatewayRouters.Topology lastTopology(String gateway) {
+        ArgumentCaptor<TransitGatewayRouters.Topology> topology =
+                ArgumentCaptor.forClass(TransitGatewayRouters.Topology.class);
+        verify(routers, atLeastOnce()).ensure(eq(gateway), topology.capture());
+        return topology.getValue();
     }
 }
