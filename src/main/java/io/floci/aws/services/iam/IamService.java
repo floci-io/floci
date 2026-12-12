@@ -2797,6 +2797,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
     }
 
+    /** Captures an existing attachment for internal compensation without relaxing manual attach checks. */
+    public Runnable detachUserPolicyWithRollback(String userName, String policyArn) {
+        return detachPolicyWithRollback(users, userName, policyArn, () -> getUser(userName),
+                IamUser::getUserId, IamUser::getAttachedPolicyArns,
+                () -> detachUserPolicy(userName, policyArn));
+    }
+
     public List<IamPolicy> listAttachedUserPolicies(String userName, String pathPrefix) {
         return getUser(userName).getAttachedPolicyArns().stream()
                 .flatMap(arn -> resolvePolicy(arn).stream())
@@ -2867,6 +2874,54 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             roles.put(roleName, role);
             decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
         }
+    }
+
+    public Runnable detachRolePolicyWithRollback(String roleName, String policyArn) {
+        return detachPolicyWithRollback(roles, roleName, policyArn, () -> getRole(roleName),
+                IamRole::getRoleId, IamRole::getAttachedPolicyArns,
+                () -> detachRolePolicy(roleName, policyArn));
+    }
+
+    private <T> Runnable detachPolicyWithRollback(StorageBackend<String, T> store, String principal,
+                                                  String policyArn, Supplier<T> lookup,
+                                                  Function<T, String> identity,
+                                                  Function<T, List<String>> attachments, Runnable detach) {
+        synchronized (resourceNameLock) {
+            T original = lookup.get();
+            String principalId = identity.apply(original);
+            String account = regionResolver.getAccountId();
+            IamPolicy policy = resolvePolicy(policyArn).orElse(null);
+            String canonicalArn = policy == null ? policyArn : policy.getArn();
+            String policyId = policy == null ? null : policy.getPolicyId();
+            detach.run();
+            return () -> {
+                synchronized (resourceNameLock) {
+                    T current = store.get(principal).orElseThrow(() ->
+                            attachmentRollbackConflict(principal, canonicalArn));
+                    IamPolicy currentPolicy = resolvePolicy(canonicalArn).orElse(null);
+                    if (!account.equals(regionResolver.getAccountId())
+                            || !Objects.equals(principalId, identity.apply(current))
+                            || (policy == null) != (currentPolicy == null)
+                            || !Objects.equals(policyId, currentPolicy == null ? null : currentPolicy.getPolicyId())) {
+                        throw attachmentRollbackConflict(principal, canonicalArn);
+                    }
+                    List<String> currentAttachments = attachments.apply(current);
+                    if (!currentAttachments.contains(canonicalArn)) {
+                        currentAttachments.add(canonicalArn);
+                        store.put(principal, current);
+                        if (currentPolicy != null) {
+                            incrementCustomerManagedPolicyAttachmentCount(currentPolicy);
+                        }
+                    }
+                }
+            };
+        }
+    }
+
+    private static AwsException attachmentRollbackConflict(String principal, String policyArn) {
+        return new AwsException("ConcurrentModification",
+                "Cannot restore policy " + policyArn + " on " + principal
+                        + " because its account or resource identity changed after the detach.", 409);
     }
 
     public List<IamPolicy> listAttachedRolePolicies(String roleName, String pathPrefix) {

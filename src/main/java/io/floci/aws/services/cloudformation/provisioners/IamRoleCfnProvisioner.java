@@ -174,7 +174,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
         Set<String> originalPolicyArns = new HashSet<>(role.getAttachedPolicyArns());
         List<String> canonicalPolicyArns = new ArrayList<>();
         LinkedHashSet<String> attachedByThisAttempt = new LinkedHashSet<>();
-        LinkedHashSet<String> detachedByThisAttempt = new LinkedHashSet<>();
+        Map<String, Runnable> detachedByThisAttempt = new LinkedHashMap<>();
         LinkedHashSet<String> inlineRemovedByThisAttempt = new LinkedHashSet<>();
         // What the inline policies looked like before this attempt, so a partial write can be put
         // back. On an update that adopts an existing role these are the values to restore; for a
@@ -270,17 +270,18 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             }
             for (String stale : previousManagedArns) {
                 if (!canonicalPolicyArns.contains(stale) && originalPolicyArns.contains(stale)) {
-                    iamService.detachRolePolicy(resolvedRoleName, stale);
-                    detachedByThisAttempt.add(stale);
+                    detachedByThisAttempt.put(stale,
+                            iamService.detachRolePolicyWithRollback(resolvedRoleName, stale));
                 }
             }
         } catch (RuntimeException failure) {
             boolean cleanupSucceeded = true;
 
-            for (String policyArn : detachedByThisAttempt) {
+            for (Map.Entry<String, Runnable> detached : detachedByThisAttempt.entrySet()) {
+                String policyArn = detached.getKey();
                 if (!CfnRollback.attemptIamCleanup(failure,
                         "reattach policy " + policyArn + " to role " + resolvedRoleName,
-                        () -> iamService.attachRolePolicy(resolvedRoleName, policyArn))) {
+                        detached.getValue())) {
                     cleanupSucceeded = false;
                 }
             }

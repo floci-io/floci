@@ -16,6 +16,18 @@ public final class IamInlinePolicyMock {
     private IamInlinePolicyMock() {}
 
     public static void configure(IamService iam) {
+        lenient().when(iam.detachUserPolicyWithRollback(anyString(), anyString())).thenAnswer(call -> {
+            String principal = call.getArgument(0);
+            String arn = call.getArgument(1);
+            iam.detachUserPolicy(principal, arn);
+            return (Runnable) () -> iam.attachUserPolicy(principal, arn);
+        });
+        lenient().when(iam.detachRolePolicyWithRollback(anyString(), anyString())).thenAnswer(call -> {
+            String principal = call.getArgument(0);
+            String arn = call.getArgument(1);
+            iam.detachRolePolicy(principal, arn);
+            return (Runnable) () -> iam.attachRolePolicy(principal, arn);
+        });
         lenient().when(iam.putUserPolicyWithRollback(anyString(), anyString(), anyString())).thenAnswer(call -> {
             String principal = call.getArgument(0);
             String name = call.getArgument(1);

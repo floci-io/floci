@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.testutil.IamInlinePolicyMock;
 import io.floci.aws.testutil.IamServiceTestHelper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -60,6 +61,7 @@ class IamRoleCfnProvisionerTest {
 
     @BeforeEach
     void configureManagedPolicyLookup() {
+        IamInlinePolicyMock.configure(iam);
         when(iam.canonicalPolicyArn(anyString())).thenAnswer(returnsFirstArg());
     }
 

@@ -132,7 +132,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         LinkedHashSet<String> groupsRemovedByThisAttempt = new LinkedHashSet<>();
         List<String> canonicalPolicyArns = new ArrayList<>();
         LinkedHashSet<String> attachedByThisAttempt = new LinkedHashSet<>();
-        LinkedHashSet<String> detachedByThisAttempt = new LinkedHashSet<>();
+        Map<String, Runnable> detachedByThisAttempt = new LinkedHashMap<>();
         LinkedHashSet<String> inlineWrittenByThisAttempt = new LinkedHashSet<>();
         List<InlinePolicyUndo> inlineChanges = new ArrayList<>();
         boolean tagMutationStarted = false;
@@ -205,8 +205,8 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             }
             for (String stale : previousManagedArns) {
                 if (!canonicalPolicyArns.contains(stale) && originalPolicyArns.contains(stale)) {
-                    iamService.detachUserPolicy(resolvedUserName, stale);
-                    detachedByThisAttempt.add(stale);
+                    detachedByThisAttempt.put(stale,
+                            iamService.detachUserPolicyWithRollback(resolvedUserName, stale));
                 }
             }
             for (String stale : previousGroups) {
@@ -251,10 +251,11 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                     cleanupSucceeded = false;
                 }
             }
-            for (String policyArn : detachedByThisAttempt) {
+            for (Map.Entry<String, Runnable> detached : detachedByThisAttempt.entrySet()) {
+                String policyArn = detached.getKey();
                 if (!CfnRollback.attemptIamCleanup(failure,
                         "reattach policy " + policyArn + " to user " + resolvedUserName,
-                        () -> iamService.attachUserPolicy(resolvedUserName, policyArn))) {
+                        detached.getValue())) {
                     cleanupSucceeded = false;
                 }
             }
