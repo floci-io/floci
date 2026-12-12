@@ -148,11 +148,12 @@ PYTHON_ALPINE_IMAGE="$(test_image PYTHON_ALPINE)"
 starts ContainerCaBundleDockerIntegrationTest EcsCredentialsProxyDockerNightlyIntegrationTest SageMakerDockerNightlyIntegrationTest \
     EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
-# DNS lifecycle guests use Python, including inherited protected/shared checks. Their network helpers build
-# from alpine:3.21 locally, so prefetch the base rather than pulling the locally built helper image.
+# DNS lifecycle guests use Python, including inherited protected/shared checks, and so does the unprivileged EC2
+# instance check. Their network helpers build from alpine:3.21 locally, so prefetch the base rather than pulling the
+# locally built helper image.
 if starts EcsPrivateDnsGuestDockerNightlyIntegrationTest EcsSharedPrivateDnsGuestDockerNightlyIntegrationTest \
           EcsProtectedPrivateDnsGuestDockerNightlyIntegrationTest Ec2PrivateDnsGuestDockerNightlyIntegrationTest \
-          Ec2ProtectedPrivateDnsGuestDockerNightlyIntegrationTest; then
+          Ec2ProtectedPrivateDnsGuestDockerNightlyIntegrationTest Ec2UnprivilegedInstanceDockerNightlyIntegrationTest; then
     [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
     pull alpine:3.21
 fi

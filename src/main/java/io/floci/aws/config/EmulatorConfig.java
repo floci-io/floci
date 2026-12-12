@@ -4451,6 +4451,13 @@ public interface EmulatorConfig {
         @WithDefault("false")
         boolean enforceVcpuQuotas();
 
+        /**
+         * Run instance containers with Docker privilege when security groups are not enforced, and launch images
+         * that boot systemd or a kubelet. Off by default: privileged guest code controls the Docker host.
+         */
+        @WithDefault("false")
+        boolean allowPrivilegedInstances();
+
         /** Enforce the VPC rules-per-security-group quota on EC2 ingress and egress authorization. */
         @WithDefault("true")
         boolean enforceSecurityGroupRuleQuota();
