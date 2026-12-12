@@ -12,6 +12,7 @@ import software.amazon.awssdk.services.ecr.model.Repository;
 import software.amazon.awssdk.services.ecr.model.RepositoryNotFoundException;
 
 import java.util.List;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -22,7 +23,7 @@ class EcrCrossAccountRegistryIdIntegrationTest {
 
     private static final String OWNER = "741676060011";
     private static final String CALLER = "741676060012";
-    private static final String NAME = "cross-account-registry-id";
+    private static final String NAME = "cross-account-registry-id-" + UUID.randomUUID();
     private static final Region REGION = Region.US_EAST_1;
 
     @InjectMock
@@ -38,8 +39,6 @@ class EcrCrossAccountRegistryIdIntegrationTest {
                         .repositoryNames(NAME)).repositories();
                 assertEquals(1, found.size());
                 assertEquals(OWNER, found.get(0).registryId());
-                assertTrue(caller.describeRepositories(request -> request.registryId(OWNER)).repositories()
-                        .stream().anyMatch(repository -> NAME.equals(repository.repositoryName())));
 
                 caller.putImageTagMutability(request -> request.registryId(OWNER).repositoryName(NAME)
                         .imageTagMutability(ImageTagMutability.IMMUTABLE));
@@ -62,9 +61,17 @@ class EcrCrossAccountRegistryIdIntegrationTest {
         try (EcrClient owner = AwsTestClients.create(EcrClient.builder(), OWNER, REGION);
              EcrClient caller = AwsTestClients.create(EcrClient.builder(), CALLER, REGION)) {
             owner.createRepository(request -> request.repositoryName(name));
-            caller.deleteRepository(request -> request.registryId(OWNER).repositoryName(name));
-            assertThrows(RepositoryNotFoundException.class, () -> owner.describeRepositories(request ->
-                    request.repositoryNames(name)));
+            try {
+                caller.deleteRepository(request -> request.registryId(OWNER).repositoryName(name));
+                assertThrows(RepositoryNotFoundException.class, () -> owner.describeRepositories(request ->
+                        request.repositoryNames(name)));
+            } finally {
+                try {
+                    owner.deleteRepository(request -> request.repositoryName(name));
+                } catch (RepositoryNotFoundException expected) {
+                    // The cross-account delete already removed it, as the test expects.
+                }
+            }
         }
     }
 }

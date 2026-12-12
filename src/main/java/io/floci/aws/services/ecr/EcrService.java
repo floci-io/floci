@@ -589,7 +589,7 @@ public class EcrService implements ResourceProvider, Resettable {
         registryManager.tryEnsureStarted();
         String account = effectiveAccount(registryId);
         String key = key(region, account, repositoryName);
-        if (repositoryInAccount(account, key).isPresent()) {
+        if (repoStore.get(key).isPresent()) {
             throw new AwsException("RepositoryAlreadyExistsException",
                     "The repository with name '" + repositoryName + "' already exists in the registry with id '"
                             + account + "'", 400);
@@ -615,7 +615,7 @@ public class EcrService implements ResourceProvider, Resettable {
             repo.getTags().putAll(tags);
         }
 
-        storeRepository(repo, region);
+        repoStore.put(key, repo);
         LOG.infov("Created ECR repository {0}/{1}/{2}", region, account, repositoryName);
         return repo;
     }
@@ -631,7 +631,7 @@ public class EcrService implements ResourceProvider, Resettable {
         String prefix = region + "::" + account + "::";
 
         if (repositoryNames == null || repositoryNames.isEmpty()) {
-            return AccountAwareStorageBackend.readAllInAccount(repoStore, account, k -> k.startsWith(prefix)).stream()
+            return repoStore.scan(k -> k.startsWith(prefix)).stream()
                     .map(repo -> refreshRepositoryUri(repo, region))
                     .toList();
         }

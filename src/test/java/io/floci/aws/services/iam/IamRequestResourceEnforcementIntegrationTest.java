@@ -791,6 +791,11 @@ class IamRequestResourceEnforcementIntegrationTest {
 
         user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + ACCOUNT + ":repository/" + name));
         refusedJson(describeRepositoriesWith(user, inOther), "ecr:DescribeRepositories");
+
+        // A listing names no repository, so it is checked on "*" alone and reads none of the other registry's.
+        user.policy(allowOn("ecr:DescribeRepositories", "*"));
+        describeRepositoriesWith(user, "{\"registryId\":\"" + other + "\"}").statusCode(200)
+                .body("repositories", hasSize(0));
     }
 
     /** Sets the policy of {@code account}'s repository {@code name} to allow {@code principal} to describe it. */
