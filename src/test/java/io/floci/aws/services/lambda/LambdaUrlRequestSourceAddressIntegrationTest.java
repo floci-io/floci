@@ -3,9 +3,6 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.ProxyPeerConnections;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.services.lambda.model.InvocationType;
-import io.floci.aws.services.lambda.model.InvokeResult;
-import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -22,9 +19,6 @@ import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.when;
 
 /**
  * The address a function URL invocation was made from, as its event's {@code requestContext.http.sourceIp} carries
@@ -54,18 +48,7 @@ class LambdaUrlRequestSourceAddressIntegrationTest {
 
     @BeforeEach
     void echoInvocationEvent() {
-        LambdaFunction function = new LambdaFunction();
-        function.setFunctionName("source-address");
-        function.setFunctionArn(FUNCTION_ARN);
-        function.setAccountId("000000000000");
-        when(lambdaService.getTargetByUrlId(URL_ID)).thenReturn(function);
-        when(lambdaService.invokeArn(eq(FUNCTION_ARN), any(byte[].class), eq(InvocationType.RequestResponse)))
-                .thenAnswer(call -> {
-                    String event = new String(call.getArgument(1, byte[].class), StandardCharsets.UTF_8);
-                    byte[] payload = MAPPER.writeValueAsBytes(MAPPER.createObjectNode()
-                            .put("statusCode", 200).put("body", event));
-                    return new InvokeResult(200, null, payload, null, "source-address-request");
-                });
+        LambdaFunctionUrlFixtures.echoInvocationEvent(lambdaService, URL_ID, FUNCTION_ARN);
     }
 
     @Test
