@@ -6,12 +6,14 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.PortAllocator;
+import io.floci.aws.core.common.docker.PublishedPortAddress;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.aws.services.ec2.SecurityGroupPolicy;
 import io.floci.aws.services.ec2.model.Instance;
@@ -66,10 +68,6 @@ public class Ec2PortForwardManager {
 
     /** The network mode prefix of a container that joins another container's network namespace. */
     private static final String CONTAINER_NETWORK_MODE = "container:";
-
-    /** Host addresses a forward binds when it admits one family only (Docker's IPv4-only and IPv6-only forms). */
-    private static final String IPV4_HOST_ADDRESSES = "0.0.0.0";
-    private static final String IPV6_HOST_ADDRESSES = "::";
 
     // A forked socat owns each accepted socket. Keep those children alive after closing the listener.
     private static final List<String> DRAINABLE_ENTRYPOINT = List.of("sh", "-c", """
@@ -293,6 +291,13 @@ public class Ec2PortForwardManager {
     private boolean publishOn(Instance instance, int appPort, int hostPort, PublishedPortFamily family) {
         String instanceId = instance.getInstanceId();
         boolean ipv6 = family == PublishedPortFamily.IPV6;
+        String defaultHostIp = lifecycleManager.defaultPublishedHostIp();
+        if (!carries(family, defaultHostIp)) {
+            LOG.warnv("Not publishing EC2 instance {0} app port {1}: its rules admit {2} clients only, and container"
+                            + " ports Floci publishes bind {3}",
+                    instanceId, appPort, ipv6 ? "IPv6" : "IPv4", defaultHostIp);
+            return false;
+        }
         try {
             NetworkTarget target = resolveInstanceTarget(instance, ipv6);
             if (target == null) {
@@ -319,11 +324,7 @@ public class Ec2PortForwardManager {
                             ipv6 ? SocatTcpRelay.listenDualStack(appPort) : SocatTcpRelay.listen(appPort),
                             ipv6 ? SocatTcpRelay.connectIpv6(target.ip(), appPort)
                                     : SocatTcpRelay.connect(target.ip(), appPort)))
-                    .withPortBinding(appPort, hostPort, switch (family) {
-                        case IPV4 -> IPV4_HOST_ADDRESSES;
-                        case IPV6 -> IPV6_HOST_ADDRESSES;
-                        case ANY -> null;
-                    })
+                    .withPortBinding(appPort, hostPort, hostAddress(family, defaultHostIp))
                     .withLogRotation();
             if (drainable) {
                 specBuilder.withInit();
@@ -350,6 +351,44 @@ public class Ec2PortForwardManager {
             LOG.warnv("Failed to publish EC2 instance {0} app port {1}: {2}", instanceId, appPort, e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Whether a forward admitting {@code family} can be published within {@code defaultHostIp}, the address container
+     * ports Floci publishes bind (null for every interface). Every interface and loopback carry either family; a
+     * specific address carries its own family only.
+     */
+    static boolean carries(PublishedPortFamily family, String defaultHostIp) {
+        if (family == PublishedPortFamily.ANY || PublishedPortAddress.isEveryInterface(defaultHostIp)
+                || NetworkExposureGuard.isLoopback(defaultHostIp)) {
+            return true;
+        }
+        return (family == PublishedPortFamily.IPV6) == isIpv6(defaultHostIp);
+    }
+
+    /**
+     * The host address a forward admitting {@code family} binds, within {@code defaultHostIp}, which
+     * {@link #carries} has accepted. A forward for every client takes the default itself. One for a single family
+     * names that family's form of it: the family's wildcard under every interface, the family's loopback under
+     * loopback, and the address itself when it is of that family, so a forward is never wider than the ports Floci
+     * publishes without one.
+     */
+    static String hostAddress(PublishedPortFamily family, String defaultHostIp) {
+        if (family == PublishedPortFamily.ANY) {
+            return null;
+        }
+        boolean ipv6 = family == PublishedPortFamily.IPV6;
+        if (PublishedPortAddress.isEveryInterface(defaultHostIp)) {
+            return ipv6 ? PublishedPortAddress.IPV6_EVERY_INTERFACE : PublishedPortAddress.IPV4_EVERY_INTERFACE;
+        }
+        if (isIpv6(defaultHostIp) == ipv6) {
+            return defaultHostIp;
+        }
+        return ipv6 ? PublishedPortAddress.IPV6_LOOPBACK : PublishedPortAddress.LOOPBACK;
+    }
+
+    private static boolean isIpv6(String address) {
+        return address.indexOf(':') >= 0;
     }
 
     void unpublish(Instance instance, int appPort) {

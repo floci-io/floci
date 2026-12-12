@@ -418,6 +418,26 @@ A network mode of `host`, `none` or `container:<id>` places the spawned containe
 !!! tip
     In Docker Compose, the default network name is `<project-name>_default`. If your compose file is in a directory named `myapp`, the network is `myapp_default`.
 
+## Published Port Address
+
+Some containers Floci starts have their port published on the host by Docker: OpenSearch domains, Amazon MQ brokers, EKS API servers, MSK brokers, the web console, EC2 instance SSH and the ports their security groups open, and, when Floci runs outside a container, the database and cache backends behind its proxies. Several of them have no authentication of their own, so Docker publishes them only as widely as Floci's own API is reachable:
+
+- Floci outside a container: on `127.0.0.1` while Floci listens on loopback, which is the default, and on every interface once `QUARKUS_HTTP_HOST` names another address.
+- Floci in a container: on `127.0.0.1` when its port `4566` is published on loopback only (`"127.0.0.1:4566:4566"`) or not published at all, and on every interface otherwise, as with the usual `"4566:4566"`. Otherwise includes `4566` published on one LAN address (`"192.168.1.20:4566:4566"`) or on IPv4 only (`"0.0.0.0:4566:4566"`): the endpoints services report name `localhost`, which a port bound on one LAN address wouldn't answer, and a single binding can't tell an IPv4-only mapping from the usual one on a daemon without IPv6. Set the address below to narrow them. Floci finds its own container by the id in `/etc/hostname`; when it can't inspect it (a `hostname:` set on the service replaces that id), it publishes on every interface and logs a warning naming the setting below.
+- Floci on a Docker daemon reached over `ssh://`: on every interface of that host, because a port on its loopback would be out of Floci's reach. Floci logs a warning naming the setting below.
+
+Floci logs the address it chose, and why, when it publishes its first port. Set it yourself with `FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS` (`floci.docker.published-port-bind-address`), an IP address. An address other than loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE=true`, as for Floci's own listener, wherever Floci runs. Floci reaches a port bound on one address at that address, and MSK brokers advertise it, but the other endpoints services report still name `localhost`, so clients need that address instead. An EC2 port that a security group opens to one address family only is published on that family's form of the address, and isn't published when the address is of the other family.
+
+```yaml
+environment:
+  FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS: "0.0.0.0"
+```
+
+!!! warning
+    Before Docker Engine 28.0.0, hosts on the same local network could reach a port Docker published on a loopback address, and before 28.3.3 they could again after a firewalld reload. On an older engine, a loopback binding keeps these ports off the other interfaces but not out of a neighbour's reach: upgrade Docker, or keep the host off networks you don't trust.
+
+A setting of its own still wins for its port: `FLOCI_SERVICES_UI_BIND_ADDRESS` for the web console, `FLOCI_SERVICES_ECS_HOST_PORT_BIND_ADDRESS` for ECS. A container that an earlier Floci started and kept running keeps the binding it was created with until it is recreated; the web console is recreated when Floci adopts it.
+
 ## Running on Podman (rootless)
 
 Floci runs under rootless Podman, but Podman's network topology needs a few
@@ -492,6 +512,7 @@ caller keeps its existing failure handling after retries are exhausted.
 |---|---|---|
 | `FLOCI_DOCKER_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker daemon socket |
 | `FLOCI_DOCKER_ALLOW_SSH_HOST` | `false` | Allow an `ssh://` Docker host (off by default because each Docker connection runs an `ssh` process; refused at startup until enabled) |
+| `FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS` | _(unset)_ | Host address container ports Floci publishes bind; unset follows Floci's own listener. See [Published Port Address](#published-port-address) |
 | `FLOCI_DOCKER_DOCKER_CONFIG_PATH` | _(unset)_ | Path to directory containing Docker's `config.json` |
 | `FLOCI_DOCKER_MAX_CONNECTIONS` | `1024` | Connection pool size for Floci's short Docker calls |
 | `FLOCI_DOCKER_BREAKER_FAILURE_THRESHOLD` | `3` | Docker call attempts in a row (each retry counts) that fail before the daemon answers, after which a failed ping makes every Docker call fail at once until the daemon answers again; `0` turns this off |

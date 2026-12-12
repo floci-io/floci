@@ -5169,6 +5169,16 @@ public interface EmulatorConfig {
         Optional<String> hostOverride();
 
         /**
+         * The host address a container port Floci publishes binds when its caller names none, an IP
+         * address. Unset, the default, follows Floci's own API listener: {@code 127.0.0.1} when Floci
+         * listens on loopback or, in a container, when its own port is published on loopback only or
+         * not at all, and every interface otherwise. A non-loopback address needs
+         * {@code floci.security.allow-unsafe-network-exposure}. Env var:
+         * {@code FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS}.
+         */
+        Optional<String> publishedPortBindAddress();
+
+        /**
          * Size of the connection pool behind the shared Docker client. Every short Docker call
          * leases a connection from it; streams that stay open while a container or a command runs
          * live in the separate streaming pool. Once this pool is full, create, start, stop and

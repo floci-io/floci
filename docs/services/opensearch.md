@@ -14,7 +14,7 @@ Domain metadata is stored in-process. No Docker containers are started. Domains 
 
 ### Real mode (`mock: false`, default)
 
-Floci starts an **OpenSearch** Docker container per domain, choosing the image based on the requested `EngineVersion` (e.g. `OpenSearch_3.6` → `opensearchproject/opensearch:3.6.0`, `Elasticsearch_7.10` → `docker.elastic.co/elasticsearch/elasticsearch-oss:7.10.2`). The container is exposed on a host port from the configured range (`9400–9499`). Once `/_cluster/health` returns `green` or `yellow`, the domain transitions to `Created: true` and the `Endpoint` field is populated with the container's address.
+Floci starts an **OpenSearch** Docker container per domain, choosing the image based on the requested `EngineVersion` (e.g. `OpenSearch_3.6` → `opensearchproject/opensearch:3.6.0`, `Elasticsearch_7.10` → `docker.elastic.co/elasticsearch/elasticsearch-oss:7.10.2`). The container is exposed on a host port from the configured range (`9400–9499`), only as widely as Floci's own API is reachable: on `127.0.0.1` when Floci listens on loopback or its own port is published on loopback only (see [Ports Reference](../configuration/ports.md#which-host-interface-a-direct-binding-uses)). Once `/_cluster/health` returns `green` or `yellow`, the domain transitions to `Created: true` and the `Endpoint` field is populated with the container's address.
 
 The returned `Endpoint` contains the host and port without a scheme. Use `http://` when connecting to the local data plane.
 

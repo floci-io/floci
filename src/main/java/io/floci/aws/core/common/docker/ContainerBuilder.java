@@ -429,7 +429,8 @@ public class ContainerBuilder {
         }
 
         /**
-         * Adds a port binding from container port to a specific host port.
+         * Adds a port binding from container port to a specific host port, on the host address
+         * {@link PublishedPortAddress} chooses: the same reach as Floci's own listener.
          */
         public Builder withPortBinding(int containerPort, int hostPort) {
             this.portBindings.put(containerPort, hostPort);
@@ -442,7 +443,8 @@ public class ContainerBuilder {
          *
          * <p>Use this for a port whose reachability is an operator decision rather than a fixed
          * property of the container: the caller passes the configured address through, and a null
-         * or blank one falls back to Docker's own default of publishing on every interface.
+         * or blank one falls back to {@link PublishedPortAddress}'s address, as
+         * {@link #withPortBinding(int, int)} does.
          */
         public Builder withPortBinding(int containerPort, int hostPort, String hostIp) {
             withPortBinding(containerPort, hostPort);
@@ -466,8 +468,8 @@ public class ContainerBuilder {
         }
 
         /**
-         * Adds a port binding with dynamic host port allocation.
-         * Use this when you don't care which host port is used.
+         * Adds a port binding with dynamic host port allocation, on the host address
+         * {@link PublishedPortAddress} chooses. Use this when you don't care which host port is used.
          */
         public Builder withDynamicPort(int containerPort) {
             return withPortBinding(containerPort, 0);
