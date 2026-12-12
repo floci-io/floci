@@ -162,9 +162,12 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
             ScalableTarget existing = targets.get(key).map(ScalableTarget::new).orElse(null);
 
             if (existing == null) {
-                if (minCapacity == null || maxCapacity == null) {
-                    throw new AwsException("ValidationException",
-                            "Min and max capacity are required when registering a new scalable target.", 400);
+                // AWS names the minimum when both are missing, so the minimum is checked first.
+                if (minCapacity == null) {
+                    throw new AwsException("ValidationException", "Minimum capacity must be specified", 400);
+                }
+                if (maxCapacity == null) {
+                    throw new AwsException("ValidationException", "Maximum capacity must be specified", 400);
                 }
                 ScalableTarget target = new ScalableTarget();
                 target.setServiceNamespace(serviceNamespace);
