@@ -1842,7 +1842,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
                 // Both regions must belong to the ARN's partition; changing its prefix must
                 // not make a snapshot from another partition eligible for copying.
                 if (!regionResolver.partitionForRegion(targetRegion).equals(parsed.partition())
-                        || !regionResolver.partitionForRegion(parsed.region()).equals(parsed.partition())
+                        || !regionResolver.inRegionPartition(parsed)
                         || !"rds".equals(parsed.service())
                         || !parsed.resource().startsWith("snapshot:")) {
                     throw new IllegalArgumentException("not an RDS snapshot ARN");
@@ -3702,7 +3702,7 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return Map.of();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-        if (!regionResolver.partitionForRegion(arn.region()).equals(arn.partition())
+        if (!regionResolver.inRegionPartition(arn)
                 || arn.resource().indexOf(':') < 0) {
             return Map.of();
         }

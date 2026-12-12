@@ -126,7 +126,7 @@ public class AppSyncTargetInvoker {
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(value);
         if (!"appsync".equals(arn.service()) || !arn.accountId().matches("[0-9]{12}")
-                || !RegionResolver.isKnownRegion(arn.region()) || !regionResolver.partitionForRegion(arn.region()).equals(arn.partition())
+                || !RegionResolver.isKnownRegion(arn.region()) || !regionResolver.inRegionPartition(arn)
                 || !arn.resource().matches("endpoints/graphql-api/[A-Za-z0-9_-]+")) {
             throw new AwsException("ValidationException", "Invalid AppSync GraphQL endpoint ARN.", 400);
         }

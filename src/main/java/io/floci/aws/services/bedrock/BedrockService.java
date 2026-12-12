@@ -1168,7 +1168,7 @@ public class BedrockService implements ResourceProvider {
         String profileId = parsed.resource().substring(GUARDRAIL_PROFILE_RESOURCE_PREFIX.length());
         if (parsed.region().isEmpty() || !GUARDRAIL_PROFILE_ID_PATTERN.matcher(profileId).matches()
                 || !parsed.partition().equals(regionResolver.getPartition())
-                || !parsed.partition().equals(regionResolver.partitionForRegion(parsed.region()))
+                || !regionResolver.inRegionPartition(parsed)
                 || !parsed.accountId().equals(regionResolver.getAccountId())) {
             throw new AwsException("ResourceNotFoundException", "Resource " + resourceArn + " does not exist.", 404);
         }
