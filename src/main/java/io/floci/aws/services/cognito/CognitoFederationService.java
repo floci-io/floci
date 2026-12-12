@@ -100,7 +100,7 @@ public class CognitoFederationService {
         String subject = requiredText(claims, "sub", "subject");
         String issuer = optionalText(claims, "iss");
         CognitoUser user = cognitoService.provisionFederatedUser(transaction.userPoolId(), provider,
-                subject, issuer, mapAttributes(provider, claims));
+                subject, issuer, mapAttributes(provider, claims), transaction.clientId());
         Instant signedInAt = clock.instant();
         CognitoAuthorizationCode authorizationCode = new CognitoAuthorizationCode(
                 transaction.userPoolId(), transaction.clientId(), user.getUsername(), transaction.redirectUri(),
@@ -154,7 +154,7 @@ public class CognitoFederationService {
             }
         }
         CognitoUser user = cognitoService.provisionFederatedUser(transaction.userPoolId(), provider,
-                assertion.nameId(), assertion.issuer(), attributes);
+                assertion.nameId(), assertion.issuer(), attributes, transaction.clientId());
         Instant signedInAt = clock.instant();
         CognitoAuthorizationCode authorizationCode = new CognitoAuthorizationCode(
                 transaction.userPoolId(), transaction.clientId(), user.getUsername(), transaction.redirectUri(),

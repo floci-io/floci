@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.cognito.model.CognitoGroup;
 import io.floci.aws.services.cognito.model.CognitoUser;
+import io.floci.aws.services.cognito.model.IdentityProvider;
 import io.floci.aws.services.cognito.model.ResourceServerScope;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
@@ -45,11 +46,13 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -59,10 +62,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.services.cognito.CognitoSecretHashTestHelper.secretHash;
 import static io.floci.aws.testing.InlineMocks.inlineMock;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -79,8 +84,11 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -674,6 +682,253 @@ class CognitoLambdaTriggersTest {
                         Map.of("email", "alice@example.com"), Map.of(), Map.of()));
         assertEquals("UserLambdaValidationException", ex.getErrorCode());
         assertEquals("PreSignUp failed with error Invitations are closed.", ex.getMessage());
+    }
+
+    @Test
+    void federatedPreSignUpFiresOnceBeforeFirstUserIsStored() throws Exception {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        UserPoolClient client = createClient(pool);
+        IdentityProvider provider = new IdentityProvider();
+        provider.setUserPoolId(pool.getId());
+        provider.setProviderName("ExampleOidc");
+        provider.setProviderType("OIDC");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenAnswer(invocation -> {
+                    assertTrue(service.listUsers(pool.getId(), null).isEmpty(),
+                            "the trigger must run before the federated user is stored");
+                    return ok(Map.of("autoVerifyEmail", true));
+                });
+
+        CognitoUser first = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("email", "alice@example.test"), client.getClientId());
+        CognitoUser sameContact = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("email", "alice@example.test"), client.getClientId());
+        assertEquals("true", sameContact.getAttributes().get("email_verified"));
+        CognitoUser second = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("email", "updated@example.test"), client.getClientId());
+
+        ArgumentCaptor<byte[]> payloadCaptor = ArgumentCaptor.forClass(byte[].class);
+        verify(lambdaService, times(1)).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                payloadCaptor.capture(), eq(InvocationType.RequestResponse));
+        JsonNode event = MAPPER.readTree(payloadCaptor.getValue());
+        assertEquals("PreSignUp_ExternalProvider", event.path("triggerSource").asString());
+        assertEquals(client.getClientId(), event.path("callerContext").path("clientId").asString());
+        assertEquals(first.getUsername(), event.path("userName").asString());
+        assertEquals("alice@example.test", event.path("request").path("userAttributes").path("email").asString());
+        assertEquals(first.getUsername(), second.getUsername());
+        assertEquals("EXTERNAL_PROVIDER", second.getUserStatus());
+        assertEquals("false", second.getAttributes().get("email_verified"));
+        CognitoUser explicitlyVerified = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("email", "mapped@example.test", "email_verified", "true"),
+                client.getClientId());
+        assertEquals("true", explicitlyVerified.getAttributes().get("email_verified"));
+        verify(lambdaService, times(1)).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void changedFederatedPhoneDoesNotInheritPreviousVerification() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        IdentityProvider provider = new IdentityProvider();
+        provider.setUserPoolId(pool.getId());
+        provider.setProviderName("ExampleOidc");
+        provider.setProviderType("OIDC");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(ok(Map.of("autoVerifyPhone", true)));
+
+        CognitoUser first = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("phone_number", "+12025550101"));
+        assertEquals("true", first.getAttributes().get("phone_number_verified"));
+
+        CognitoUser sameContact = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("phone_number", "+12025550101"));
+        assertEquals("true", sameContact.getAttributes().get("phone_number_verified"));
+
+        CognitoUser changed = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("phone_number", "+12025550102"));
+        assertEquals("false", changed.getAttributes().get("phone_number_verified"));
+
+        CognitoUser explicitlyVerified = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("phone_number", "+12025550103", "phone_number_verified", "true"));
+        assertEquals("true", explicitlyVerified.getAttributes().get("phone_number_verified"));
+        verify(lambdaService, times(1)).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void federatedPreSignUpFailureLeavesNoUserAndCanBeRetried() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        IdentityProvider provider = new IdentityProvider();
+        provider.setUserPoolId(pool.getId());
+        provider.setProviderName("ExampleOidc");
+        provider.setProviderType("OIDC");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(lambdaError("Unhandled", "Invitations are closed"), ok(Map.of()));
+
+        AwsException failure = assertThrows(AwsException.class, () -> service.provisionFederatedUser(
+                pool.getId(), provider, "provider-subject", "https://issuer.example.test",
+                Map.of("email", "alice@example.test")));
+        assertEquals("UserLambdaValidationException", failure.getErrorCode());
+        assertTrue(service.listUsers(pool.getId(), null).isEmpty());
+
+        CognitoUser retried = service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                "https://issuer.example.test", Map.of("email", "alice@example.test"));
+        assertEquals("EXTERNAL_PROVIDER", retried.getUserStatus());
+        verify(lambdaService, times(2)).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @Test
+    void federatedPreSignUpCanLinkTheIdentityToAnExistingUser() {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(ok(Map.of()));
+        service.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.test"),
+                null, "SUPPRESS");
+        reset(lambdaService);
+        IdentityProvider provider = new IdentityProvider();
+        provider.setUserPoolId(pool.getId());
+        provider.setProviderName("ExampleOidc");
+        provider.setProviderType("OIDC");
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenAnswer(invocation -> {
+                    service.adminLinkProviderForUser(pool.getId(), "alice", "ExampleOidc", "provider-subject");
+                    return ok(Map.of());
+                });
+
+        CognitoUser user = assertTimeoutPreemptively(Duration.ofSeconds(5),
+                () -> service.provisionFederatedUser(pool.getId(), provider, "provider-subject",
+                        "https://issuer.example.test", Map.of("email", "updated@example.test")));
+
+        assertEquals("alice", user.getUsername());
+        assertEquals(1, service.listUsers(pool.getId(), null).size());
+        assertEquals("updated@example.test", user.getAttributes().get("email"));
+        verify(lambdaService, times(1)).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"email", "phone_number"})
+    void federatedPreSignUpCannotVerifyMissingContact(String contact) {
+        assertFederatedAutoVerificationRejects(contact, Map.of());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"email", "phone_number"})
+    void federatedPreSignUpCannotVerifyMalformedContact(String contact) {
+        assertFederatedAutoVerificationRejects(contact, Map.of(contact, "not-a-contact"));
+    }
+
+    private void assertFederatedAutoVerificationRejects(String contact, Map<String, String> attributes) {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        IdentityProvider provider = new IdentityProvider();
+        provider.setUserPoolId(pool.getId());
+        provider.setProviderName("ExampleOidc");
+        provider.setProviderType("OIDC");
+        String flag = "email".equals(contact) ? "autoVerifyEmail" : "autoVerifyPhone";
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(ok(Map.of(flag, true)));
+
+        AwsException failure = assertThrows(AwsException.class, () -> service.provisionFederatedUser(
+                pool.getId(), provider, "provider-subject", "https://issuer.example.test", attributes));
+        assertEquals(400, failure.getHttpStatus());
+        assertTrue(service.listUsers(pool.getId(), null).isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Google", "SAML"})
+    void deletedCallbackLinkDoesNotOverwriteGeneratedUsernameOwner(String providerType) {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(ok(Map.of()));
+        service.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.test"), null, "SUPPRESS");
+        String providerName = "SAML".equals(providerType) ? "ExampleSaml" : "Google";
+        String generatedUsername = providerName + "_provider-subject";
+        CognitoUser existing = service.adminCreateUser(pool.getId(), generatedUsername,
+                Map.of("email", "existing@example.test"), null, "SUPPRESS");
+        reset(lambdaService);
+        service = spy(service);
+        IdentityProvider provider = new IdentityProvider();
+        provider.setUserPoolId(pool.getId());
+        provider.setProviderName(providerName);
+        provider.setProviderType(providerType);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenAnswer(invocation -> {
+                    service.adminLinkProviderForUser(pool.getId(), "alice", providerName, "provider-subject");
+                    return ok(Map.of());
+                });
+        AtomicBoolean deleted = new AtomicBoolean();
+        doAnswer(invocation -> {
+            @SuppressWarnings("unchecked")
+            Optional<CognitoUser> found = (Optional<CognitoUser>) invocation.callRealMethod();
+            if (found.isPresent() && deleted.compareAndSet(false, true)) {
+                service.adminDeleteUser(pool.getId(), "alice");
+            }
+            return found;
+        }).when(service).findFederatedUser(pool.getId(), providerName, "provider-subject");
+
+        AwsException collision = assertThrows(AwsException.class, () -> service.provisionFederatedUser(
+                pool.getId(), provider, "provider-subject", "https://issuer.example.test",
+                Map.of("email", "new@example.test")));
+        assertEquals("UsernameExistsException", collision.getErrorCode());
+        assertTrue(deleted.get(), "the linked destination must disappear between reconciliation lookups");
+        assertEquals(existing.getAttributes().get("sub"),
+                service.adminGetUser(pool.getId(), generatedUsername).getAttributes().get("sub"));
+    }
+
+    @Test
+    void concurrentFederatedSignInsShareTheFirstCreatedUser() throws Exception {
+        UserPool pool = createPoolWithLambdaConfig(Map.of("PreSignUp", "arn:aws:lambda:::pre-signup"));
+        IdentityProvider provider = new IdentityProvider();
+        provider.setUserPoolId(pool.getId());
+        provider.setProviderName("ExampleOidc");
+        provider.setProviderType("OIDC");
+        CountDownLatch triggerEntered = new CountDownLatch(1);
+        CountDownLatch releaseTrigger = new CountDownLatch(1);
+        when(lambdaService.invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenAnswer(invocation -> {
+                    triggerEntered.countDown();
+                    assertTrue(releaseTrigger.await(10, TimeUnit.SECONDS));
+                    return ok(Map.of());
+                });
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            Callable<CognitoUser> signIn = () -> service.provisionFederatedUser(pool.getId(), provider,
+                    "provider-subject", "https://issuer.example.test", Map.of("email", "alice@example.test"));
+            Future<CognitoUser> first = executor.submit(signIn);
+            assertTrue(triggerEntered.await(5, TimeUnit.SECONDS));
+            AtomicReference<Thread> secondThread = new AtomicReference<>();
+            CountDownLatch secondStarted = new CountDownLatch(1);
+            Future<CognitoUser> second = executor.submit(() -> {
+                secondThread.set(Thread.currentThread());
+                secondStarted.countDown();
+                return signIn.call();
+            });
+            assertTrue(secondStarted.await(5, TimeUnit.SECONDS));
+            await().atMost(Duration.ofSeconds(5)).until(() -> Arrays.stream(secondThread.get().getStackTrace())
+                    .anyMatch(frame -> frame.getClassName().equals("java.util.concurrent.CompletableFuture")
+                            && frame.getMethodName().equals("join")));
+            assertFalse(first.isDone(), "the first sign-in must still be in its trigger");
+            releaseTrigger.countDown();
+
+            assertEquals(first.get(5, TimeUnit.SECONDS).getUsername(), second.get(5, TimeUnit.SECONDS).getUsername());
+            assertEquals(1, service.listUsers(pool.getId(), null).size());
+            verify(lambdaService, times(1)).invoke(anyString(), eq("arn:aws:lambda:::pre-signup"),
+                    any(byte[].class), eq(InvocationType.RequestResponse));
+        } finally {
+            releaseTrigger.countDown();
+            executor.shutdownNow();
+        }
     }
 
     @Test
