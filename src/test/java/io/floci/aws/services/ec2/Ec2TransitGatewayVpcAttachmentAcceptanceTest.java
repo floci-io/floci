@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.TransitGateway;
+import io.floci.aws.services.ec2.model.TransitGatewayAssociation;
 import io.floci.aws.services.ec2.model.TransitGatewayOptions;
 import io.floci.aws.services.ec2.model.TransitGatewayRouteTablePropagation;
 import io.floci.aws.services.ec2.model.TransitGatewayVpcAttachment;
@@ -126,7 +127,7 @@ class Ec2TransitGatewayVpcAttachmentAcceptanceTest {
         assertEquals("associated", accepted.getAssociationState());
         assertEquals(List.of(), accepted.getTags());
         assertEquals(List.of(attachmentId), service.associationsOf(REGION, table).stream()
-                .map(TransitGatewayVpcAttachment::getTransitGatewayAttachmentId).toList());
+                .map(TransitGatewayAssociation::getTransitGatewayAttachmentId).toList());
         assertEquals(List.of(attachmentId), service.propagationsOf(REGION, table).stream()
                 .map(TransitGatewayRouteTablePropagation::getTransitGatewayAttachmentId).toList());
         // Stored in the consumer's account, which sees it available too.

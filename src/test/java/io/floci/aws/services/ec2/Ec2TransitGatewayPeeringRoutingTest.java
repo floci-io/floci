@@ -1,0 +1,224 @@
+package io.floci.aws.services.ec2;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.ec2.model.TransitGateway;
+import io.floci.aws.services.ec2.model.TransitGatewayAssociation;
+import io.floci.aws.services.ec2.model.TransitGatewayRoute;
+import io.floci.aws.services.ram.RamService;
+import io.floci.aws.testing.Ec2ServiceFixtures;
+import io.floci.aws.testing.InMemoryStorageFactory;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+
+/**
+ * A transit gateway peering attachment, once accepted, is associated on each side with a route table of that side's
+ * gateway and is the target of static routes there, as on AWS. Deleting it takes its associations away and turns the
+ * routes to it, on both sides, into blackholes.
+ */
+class Ec2TransitGatewayPeeringRoutingTest {
+
+    private static final String ACCOUNT = Ec2ServiceFixtures.ACCOUNT;
+    private static final String EAST = "us-east-1";
+    private static final String WEST = "eu-west-1";
+    private static final String STRANGER = "222222222222";
+
+    private final InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT);
+    private Ec2Service service;
+    private String east;
+    private String west;
+    private String eastTable;
+    private String westTable;
+    private String peering;
+
+    @BeforeEach
+    void setUp() {
+        service = Ec2ServiceFixtures.mockModeService(storage);
+        TransitGateway eastGateway = service.createTransitGateway(EAST, "east", null, List.of());
+        east = eastGateway.getTransitGatewayId();
+        eastTable = eastGateway.getOptions().getAssociationDefaultRouteTableId();
+        TransitGateway westGateway = service.createTransitGateway(WEST, "west", null, List.of());
+        west = westGateway.getTransitGatewayId();
+        westTable = westGateway.getOptions().getAssociationDefaultRouteTableId();
+        peering = service.createTransitGatewayPeeringAttachment(EAST, east, west, ACCOUNT, WEST, null, List.of())
+                .getTransitGatewayAttachmentId();
+        service.acceptTransitGatewayPeeringAttachment(WEST, peering);
+    }
+
+    @Test
+    void eachSideAssociatesThePeeringAndRoutesToItStatically() {
+        TransitGatewayAssociation associated = service.associateTransitGatewayRouteTable(EAST, eastTable, peering);
+        service.associateTransitGatewayRouteTable(WEST, westTable, peering);
+        TransitGatewayRoute toWest = service.createTransitGatewayRoute(EAST, eastTable, "10.11.0.0/16", peering,
+                false);
+        service.createTransitGatewayRoute(WEST, westTable, "10.10.0.0/16", peering, false);
+
+        // Its resource is the other side's gateway, from either side.
+        assertEquals(List.of(eastTable, peering, west, "peering"), List.of(associated.getTransitGatewayRouteTableId(),
+                associated.getTransitGatewayAttachmentId(), associated.getResourceId(), associated.getResourceType()));
+        assertEquals(List.of(List.of(peering, west, "peering", "associated")), fields(service.associationsOf(EAST,
+                eastTable)));
+        assertEquals(List.of(List.of(peering, east, "peering", "associated")), fields(service.associationsOf(WEST,
+                westTable)));
+        assertEquals(List.of(peering, west, "peering", "active"), List.of(toWest.getTransitGatewayAttachmentId(),
+                toWest.getResourceId(), toWest.getResourceType(), toWest.getState()));
+        assertEquals(List.of(List.of("10.11.0.0/16", "active", peering)), routes(EAST, eastTable));
+
+        TransitGatewayAssociation disassociated = service.disassociateTransitGatewayRouteTable(WEST, westTable,
+                peering);
+
+        assertEquals(List.of(westTable, peering, east, "peering"), List.of(
+                disassociated.getTransitGatewayRouteTableId(), disassociated.getTransitGatewayAttachmentId(),
+                disassociated.getResourceId(), disassociated.getResourceType()));
+        assertEquals(List.of(), service.associationsOf(WEST, westTable));
+        assertEquals("InvalidparameterValue", assertThrows(AwsException.class,
+                () -> service.disassociateTransitGatewayRouteTable(WEST, westTable, peering)).getErrorCode());
+    }
+
+    @Test
+    void aPeeringAssociatesOnceAndOnlyWhileAvailable() {
+        service.associateTransitGatewayRouteTable(EAST, eastTable, peering);
+        String other = service.createTransitGatewayRouteTable(EAST, east, List.of()).getTransitGatewayRouteTableId();
+        String pending = service.createTransitGatewayPeeringAttachment(EAST, east, west, ACCOUNT, WEST, null,
+                List.of()).getTransitGatewayAttachmentId();
+
+        assertEquals("Resource.AlreadyAssociated", assertThrows(AwsException.class,
+                () -> service.associateTransitGatewayRouteTable(EAST, other, peering)).getErrorCode());
+        assertEquals("IncorrectState", assertThrows(AwsException.class,
+                () -> service.associateTransitGatewayRouteTable(EAST, other, pending)).getErrorCode());
+        assertEquals("IncorrectState", assertThrows(AwsException.class,
+                () -> service.createTransitGatewayRoute(EAST, other, "10.11.0.0/16", pending, false)).getErrorCode());
+        // A table with the peering associated stays, as with a VPC attachment.
+        service.disassociateTransitGatewayRouteTable(EAST, eastTable, peering);
+        service.associateTransitGatewayRouteTable(EAST, other, peering);
+        AwsException refused = assertThrows(AwsException.class,
+                () -> service.deleteTransitGatewayRouteTable(EAST, other));
+        assertEquals(List.of("IncorrectState", other + " has associated attachments"),
+                List.of(refused.getErrorCode(), refused.getMessage()));
+    }
+
+    @Test
+    void deletingThePeeringDropsItsAssociationsAndBlackholesItsRoutes() {
+        service.associateTransitGatewayRouteTable(EAST, eastTable, peering);
+        service.associateTransitGatewayRouteTable(WEST, westTable, peering);
+        service.createTransitGatewayRoute(EAST, eastTable, "10.11.0.0/16", peering, false);
+        service.createTransitGatewayRoute(WEST, westTable, "10.10.0.0/16", peering, false);
+
+        service.deleteTransitGatewayPeeringAttachment(WEST, peering);
+
+        assertEquals(List.of(), service.associationsOf(EAST, eastTable));
+        assertEquals(List.of(), service.associationsOf(WEST, westTable));
+        assertEquals(List.of(List.of("10.11.0.0/16", "blackhole", "")), routes(EAST, eastTable));
+        assertEquals(List.of(List.of("10.10.0.0/16", "blackhole", "")), routes(WEST, westTable));
+        // Deleted, it is no longer a peering of either table's gateway.
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
+                () -> service.associateTransitGatewayRouteTable(EAST, eastTable, peering)).getErrorCode());
+    }
+
+    /** Both sides in one Region: each route to it is a blackhole once, and a repeat delete changes nothing more. */
+    @Test
+    void deletingAPeeringWithinOneRegionBlackholesItsRoutes() {
+        TransitGateway other = service.createTransitGateway(EAST, "other", null, List.of());
+        String otherTable = other.getOptions().getAssociationDefaultRouteTableId();
+        String local = service.createTransitGatewayPeeringAttachment(EAST, east, other.getTransitGatewayId(), ACCOUNT,
+                EAST, null, List.of()).getTransitGatewayAttachmentId();
+        service.acceptTransitGatewayPeeringAttachment(EAST, local);
+        service.createTransitGatewayRoute(EAST, eastTable, "10.12.0.0/16", local, false);
+        service.createTransitGatewayRoute(EAST, otherTable, "10.10.0.0/16", local, false);
+
+        assertEquals("deleted", service.deleteTransitGatewayPeeringAttachment(EAST, local).getState());
+        assertEquals("deleted", service.deleteTransitGatewayPeeringAttachment(EAST, local).getState());
+
+        assertEquals(List.of(List.of("10.12.0.0/16", "blackhole", "")), routes(EAST, eastTable));
+        assertEquals(List.of(List.of("10.10.0.0/16", "blackhole", "")), routes(EAST, otherTable));
+    }
+
+    /**
+     * A request from another account naming the caller's gateway, but not the caller's account as the peer, is no
+     * peering of the caller's: its tables don't find it, as they find no other account's attachment.
+     */
+    @Test
+    void aRequestNamingTheCallersGatewayForAnotherAccountIsNoPeeringOfTheCallers() {
+        RequestContext context = new RequestContext();
+        context.setAccountId(ACCOUNT);
+        Ec2Service accounts = Ec2ServiceFixtures.mockModeService(context, mock(RamService.class));
+        TransitGateway own = accounts.createTransitGateway(EAST, "own", null, List.of());
+        context.setAccountId(STRANGER);
+        String strangers = accounts.createTransitGateway(EAST, "strangers", null, List.of()).getTransitGatewayId();
+        String request = accounts.createTransitGatewayPeeringAttachment(EAST, strangers, own.getTransitGatewayId(),
+                STRANGER, EAST, null, List.of()).getTransitGatewayAttachmentId();
+        context.setAccountId(ACCOUNT);
+        String ownTable = own.getOptions().getAssociationDefaultRouteTableId();
+
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
+                () -> accounts.associateTransitGatewayRouteTable(EAST, ownTable, request)).getErrorCode());
+        assertEquals("InvalidTransitGatewayAttachmentID.NotFound", assertThrows(AwsException.class,
+                () -> accounts.createTransitGatewayRoute(EAST, ownTable, "10.13.0.0/16", request, false))
+                .getErrorCode());
+    }
+
+    /** Requested from another account naming the caller's, and accepted, each account works its own side. */
+    @Test
+    void acrossAccountsEachSideAssociatesAndRoutesFromItsOwnAccount() {
+        RequestContext context = new RequestContext();
+        context.setAccountId(ACCOUNT);
+        Ec2Service accounts = Ec2ServiceFixtures.mockModeService(context, mock(RamService.class));
+        TransitGateway own = accounts.createTransitGateway(EAST, "own", null, List.of());
+        context.setAccountId(STRANGER);
+        TransitGateway strangers = accounts.createTransitGateway(EAST, "strangers", null, List.of());
+        String request = accounts.createTransitGatewayPeeringAttachment(EAST, strangers.getTransitGatewayId(),
+                own.getTransitGatewayId(), ACCOUNT, EAST, null, List.of()).getTransitGatewayAttachmentId();
+        context.setAccountId(ACCOUNT);
+        accounts.acceptTransitGatewayPeeringAttachment(EAST, request);
+        String ownTable = own.getOptions().getAssociationDefaultRouteTableId();
+        String strangersTable = strangers.getOptions().getAssociationDefaultRouteTableId();
+
+        TransitGatewayAssociation accepters = accounts.associateTransitGatewayRouteTable(EAST, ownTable, request);
+        TransitGatewayRoute toStranger = accounts.createTransitGatewayRoute(EAST, ownTable, "10.14.0.0/16", request,
+                false);
+        context.setAccountId(STRANGER);
+        TransitGatewayAssociation requesters = accounts.associateTransitGatewayRouteTable(EAST, strangersTable,
+                request);
+        TransitGatewayRoute toOwn = accounts.createTransitGatewayRoute(EAST, strangersTable, "10.15.0.0/16", request,
+                false);
+        List<List<String>> requestersListing = fields(accounts.associationsOf(EAST, strangersTable));
+        context.setAccountId(ACCOUNT);
+
+        assertEquals(List.of(strangers.getTransitGatewayId(), own.getTransitGatewayId()),
+                List.of(accepters.getResourceId(), requesters.getResourceId()));
+        assertEquals(List.of(List.of("active", strangers.getTransitGatewayId()),
+                        List.of("active", own.getTransitGatewayId())),
+                List.of(List.of(toStranger.getState(), toStranger.getResourceId()),
+                        List.of(toOwn.getState(), toOwn.getResourceId())));
+        assertEquals(List.of(List.of(request, strangers.getTransitGatewayId(), "peering", "associated")),
+                fields(accounts.associationsOf(EAST, ownTable)));
+        assertEquals(List.of(List.of(request, own.getTransitGatewayId(), "peering", "associated")),
+                requestersListing);
+    }
+
+    @Test
+    void deletingWithoutAnAttachmentIdIsAMissingParameter() {
+        assertEquals("MissingParameter", assertThrows(AwsException.class,
+                () -> service.deleteTransitGatewayPeeringAttachment(EAST, null)).getErrorCode());
+    }
+
+    private static List<List<String>> fields(List<TransitGatewayAssociation> associations) {
+        return associations.stream().map(association -> List.of(association.getTransitGatewayAttachmentId(),
+                association.getResourceId(), association.getResourceType(), association.getState())).toList();
+    }
+
+    /** Each route's destination, state and attachment, blank for none. */
+    private List<List<String>> routes(String region, String routeTableId) {
+        return service.searchTransitGatewayRoutes(region, routeTableId, Map.of()).stream()
+                .map(route -> List.of(route.getDestinationCidrBlock(), route.getState(),
+                        route.getTransitGatewayAttachmentId() == null ? "" : route.getTransitGatewayAttachmentId()))
+                .toList();
+    }
+}

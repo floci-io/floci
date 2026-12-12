@@ -86,6 +86,7 @@ import io.floci.aws.services.ec2.model.SpotPriceHistoryResult;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.TransitGateway;
+import io.floci.aws.services.ec2.model.TransitGatewayAssociation;
 import io.floci.aws.services.ec2.model.TransitGatewayOptions;
 import io.floci.aws.services.ec2.model.TransitGatewayPeeringAttachment;
 import io.floci.aws.services.ec2.model.TransitGatewayRoute;
@@ -3870,17 +3871,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     .toList()
                     .forEach(entry -> deleteInRecordAccount(transitGatewayPropagations, entry.accountId(),
                             entry.key()));
-            inRegionInEveryAccount(transitGatewayRoutes, region, TransitGatewayRoute::getRegion).stream()
-                    .filter(entry -> attachmentId.equals(entry.value().getTransitGatewayAttachmentId()))
-                    .toList()
-                    .forEach(entry -> {
-                        TransitGatewayRoute route = entry.value();
-                        route.setState("blackhole");
-                        route.setTransitGatewayAttachmentId(null);
-                        route.setResourceId(null);
-                        route.setResourceType(null);
-                        putInRecordAccount(transitGatewayRoutes, entry.accountId(), entry.key(), route);
-                    });
+            blackholeRoutesTo(region, attachmentId);
             // The record stays, as on AWS: the provider's delete waiter polls Describe for state
             // "deleted", and a vanished attachment fails it with "couldn't find resource".
             attachment.setState("deleted");
@@ -4117,27 +4108,63 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** Either side may delete. AWS reports {@code deleting} first; the settled state is returned. */
+    /**
+     * Either side may delete. AWS reports {@code deleting} first; the settled state is returned. Its associations go
+     * with it, and then each side's static routes to it become blackholes, as a deleted VPC attachment's do, under
+     * that side's Region's attachment lock alone: a route change holding it either wrote its route before, or finds
+     * the attachment deleted. No other lock is held meanwhile, as accepting takes a Region's lock before the
+     * attachment's. A repeat delete turns any route still to it into a blackhole too, so it answers only once none is.
+     */
     public TransitGatewayPeeringAttachment deleteTransitGatewayPeeringAttachment(String region, String attachmentId) {
+        requirePeeringAttachmentIdForm(attachmentId);
+        TransitGatewayPeeringAttachment attachment;
+        TransitGatewayPeeringAttachment deleteView;
         synchronized (lockFor(attachmentId)) {
             OwnedPeeringAttachment owned = getRequiredPeeringAttachment(region, attachmentId, true);
-            if ("deleted".equals(owned.attachment().getState())) {
-                // A repeat delete is a no-op, as on AWS; answer with the caller's own tags, not the stored copy.
-                return withStoredTags(owned.attachment(), region);
+            attachment = owned.attachment();
+            if ("deleted".equals(attachment.getState())) {
+                // A repeat delete leaves the attachment as it is, as on AWS; answer with the caller's own tags.
+                deleteView = withStoredTags(attachment, region);
+            } else {
+                // Kept, like a rejected one, so the provider's delete waiter can still see "deleted".
+                attachment.setState("deleted");
+                attachment.getRequesterTgwInfo().setAssociationRouteTableId(null);
+                attachment.getAccepterTgwInfo().setAssociationRouteTableId(null);
+                savePeeringAttachment(owned);
+                // Read before the tags go, so the caller's own are in the answer.
+                deleteView = withStoredTags(attachment, region);
+                // Tags are per account and per region, so each side keeps its own; both go with the attachment.
+                TransitGatewayPeeringAttachment.TgwInfo requester = attachment.getRequesterTgwInfo();
+                TransitGatewayPeeringAttachment.TgwInfo accepter = attachment.getAccepterTgwInfo();
+                removeTags(requester.getOwnerId(), requester.getRegion(), attachmentId);
+                removeTags(accepter.getOwnerId(), accepter.getRegion(), attachmentId);
             }
-            TransitGatewayPeeringAttachment attachment = owned.attachment();
-            // Kept, like a rejected one, so the provider's delete waiter can still see "deleted".
-            attachment.setState("deleted");
-            savePeeringAttachment(owned);
-            TransitGatewayPeeringAttachment deleteView = withStoredTags(attachment, region);
-            // Tags are per account and per region, so each side keeps its own; both go with the attachment.
-            TransitGatewayPeeringAttachment.TgwInfo requester = attachment.getRequesterTgwInfo();
-            TransitGatewayPeeringAttachment.TgwInfo accepter = attachment.getAccepterTgwInfo();
-            removeTags(requester.getOwnerId(), requester.getRegion(), attachmentId);
-            removeTags(accepter.getOwnerId(), accepter.getRegion(), attachmentId);
-            // Read before the tags above go, so the caller's own are in the answer.
-            return deleteView;
         }
+        for (String sideRegion : Stream.of(attachment.getRequesterTgwInfo().getRegion(),
+                attachment.getAccepterTgwInfo().getRegion()).distinct().toList()) {
+            synchronized (attachmentTopologyLock(sideRegion)) {
+                blackholeRoutesTo(sideRegion, attachmentId);
+            }
+        }
+        return deleteView;
+    }
+
+    /**
+     * Turns every static route to the attachment {@code attachmentId} in {@code region}, in any account's route
+     * table, into a blackhole, as AWS shows a route to a deleted attachment.
+     */
+    private void blackholeRoutesTo(String region, String attachmentId) {
+        inRegionInEveryAccount(transitGatewayRoutes, region, TransitGatewayRoute::getRegion).stream()
+                .filter(entry -> attachmentId.equals(entry.value().getTransitGatewayAttachmentId()))
+                .toList()
+                .forEach(entry -> {
+                    TransitGatewayRoute route = entry.value();
+                    route.setState("blackhole");
+                    route.setTransitGatewayAttachmentId(null);
+                    route.setResourceId(null);
+                    route.setResourceType(null);
+                    putInRecordAccount(transitGatewayRoutes, entry.accountId(), entry.key(), route);
+                });
     }
 
     /** A peering attachment together with the account partition its storage entry lives under. */
@@ -4401,23 +4428,28 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    /** An attachment associates with exactly one route table, so a second attempt is refused. */
-    public TransitGatewayVpcAttachment associateTransitGatewayRouteTable(
+    /**
+     * An attachment associates with exactly one route table, so a second attempt is refused. A peering attachment
+     * associates on each side with a table of that side's gateway, which routes what arrives over the peering.
+     */
+    public TransitGatewayAssociation associateTransitGatewayRouteTable(
             String region, String routeTableId, String attachmentId) {
         return associateTransitGatewayRouteTable(region, routeTableId, attachmentId, false);
     }
 
     /** As above; with {@code dryRun} the checks are made and nothing is associated. */
-    public TransitGatewayVpcAttachment associateTransitGatewayRouteTable(
+    public TransitGatewayAssociation associateTransitGatewayRouteTable(
             String region, String routeTableId, String attachmentId, boolean dryRun) {
         synchronized (attachmentTopologyLock(region)) {
             TransitGatewayRouteTable routeTable = getRequiredTransitGatewayRouteTable(region, routeTableId);
+            if (peeringEndOf(region, routeTable, attachmentId).isPresent()) {
+                return changePeeringAssociation(region, routeTable, attachmentId, true, dryRun);
+            }
             AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry =
                     requireAvailableAttachmentEntryOfSameGateway(region, routeTable, attachmentId);
             TransitGatewayVpcAttachment attachment = entry.value();
             if (attachment.getAssociationRouteTableId() != null) {
-                throw new AwsException("Resource.AlreadyAssociated", "Transit Gateway Attachment "
-                        + attachmentId + " is already associated to a route table.", 400);
+                throw alreadyAssociated(attachmentId);
             }
             if (dryRun) {
                 throw dryRunOperation();
@@ -4426,27 +4458,120 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             attachment.setAssociationState("associated");
             putAttachment(entry);
             updateTransitGatewayRouter(region, attachment.getTransitGatewayId());
-            return attachment;
+            return association(attachment);
         }
     }
 
-    public TransitGatewayVpcAttachment disassociateTransitGatewayRouteTable(
+    public TransitGatewayAssociation disassociateTransitGatewayRouteTable(
             String region, String routeTableId, String attachmentId) {
         synchronized (attachmentTopologyLock(region)) {
             TransitGatewayRouteTable routeTable = getRequiredTransitGatewayRouteTable(region, routeTableId);
+            if (peeringEndOf(region, routeTable, attachmentId).isPresent()) {
+                return changePeeringAssociation(region, routeTable, attachmentId, false, false);
+            }
             AccountAwareStorageBackend.AccountEntry<TransitGatewayVpcAttachment> entry =
                     requireAttachmentEntryOfSameGateway(region, routeTable, attachmentId);
             TransitGatewayVpcAttachment attachment = entry.value();
             if (!routeTableId.equals(attachment.getAssociationRouteTableId())) {
-                throw new AwsException("InvalidparameterValue", "Transit Gateway Attachment "
-                        + attachmentId + " is not associated with route table " + routeTableId + ".", 400);
+                throw notAssociated(attachmentId, routeTableId);
             }
+            TransitGatewayAssociation association = association(attachment);
             attachment.setAssociationRouteTableId(null);
             attachment.setAssociationState(null);
             putAttachment(entry);
             updateTransitGatewayRouter(region, attachment.getTransitGatewayId());
-            return attachment;
+            return association;
         }
+    }
+
+    /**
+     * Associates the peering attachment {@code attachmentId} with {@code routeTable} on the side of the table's
+     * gateway, or takes that association away, as for a VPC attachment: only an available one is associated, and only
+     * with one table. Under the attachment's lock, as the other side's association changes the same record.
+     */
+    private TransitGatewayAssociation changePeeringAssociation(String region, TransitGatewayRouteTable routeTable,
+                                                               String attachmentId, boolean associate,
+                                                               boolean dryRun) {
+        String routeTableId = routeTable.getTransitGatewayRouteTableId();
+        synchronized (lockFor(attachmentId)) {
+            PeeringEnd end = peeringEndOf(region, routeTable, attachmentId).orElseThrow(() ->
+                    peeringAttachmentNotFound(attachmentId));
+            String associated = end.local().getAssociationRouteTableId();
+            if (associate) {
+                if (!"available".equals(end.owned().attachment().getState())) {
+                    throw attachmentInInvalidState(attachmentId, end.owned().attachment().getState());
+                }
+                if (associated != null) {
+                    throw alreadyAssociated(attachmentId);
+                }
+            } else if (!routeTableId.equals(associated)) {
+                throw notAssociated(attachmentId, routeTableId);
+            }
+            if (dryRun) {
+                throw dryRunOperation();
+            }
+            end.local().setAssociationRouteTableId(associate ? routeTableId : null);
+            savePeeringAttachment(end.owned());
+            return peeringAssociation(routeTableId, attachmentId, end.remote());
+        }
+    }
+
+    private static AwsException alreadyAssociated(String attachmentId) {
+        return new AwsException("Resource.AlreadyAssociated", "Transit Gateway Attachment "
+                + attachmentId + " is already associated to a route table.", 400);
+    }
+
+    private static AwsException notAssociated(String attachmentId, String routeTableId) {
+        return new AwsException("InvalidparameterValue", "Transit Gateway Attachment "
+                + attachmentId + " is not associated with route table " + routeTableId + ".", 400);
+    }
+
+    private static TransitGatewayAssociation association(TransitGatewayVpcAttachment attachment) {
+        return new TransitGatewayAssociation(attachment.getAssociationRouteTableId(),
+                attachment.getTransitGatewayAttachmentId(), attachment.getVpcId(), "vpc",
+                attachment.getAssociationState());
+    }
+
+    /** One side's association of a peering attachment: its resource is the other side's gateway. */
+    private static TransitGatewayAssociation peeringAssociation(String routeTableId, String attachmentId,
+                                                                TransitGatewayPeeringAttachment.TgwInfo remote) {
+        return new TransitGatewayAssociation(routeTableId, attachmentId, remote.getTransitGatewayId(), "peering",
+                "associated");
+    }
+
+    /** A peering attachment, the account storing it, and its side of the gateway in question and the other side. */
+    private record PeeringEnd(OwnedPeeringAttachment owned, TransitGatewayPeeringAttachment.TgwInfo local,
+                              TransitGatewayPeeringAttachment.TgwInfo remote) {}
+
+    /**
+     * The peering attachment {@code attachmentId}, not deleted, one of whose sides is the gateway of
+     * {@code routeTable}, the caller's, in {@code region}, and names the caller's account as the owner of that side
+     * (a request naming the caller's gateway under another peer account is no peering of the caller's); empty for any
+     * other attachment, which the VPC attachment lookups then answer for.
+     */
+    private Optional<PeeringEnd> peeringEndOf(String region, TransitGatewayRouteTable routeTable,
+                                              String attachmentId) {
+        if (attachmentId == null || !TRANSIT_GATEWAY_ATTACHMENT_ID_PATTERN.matcher(attachmentId).matches()) {
+            return Optional.empty();
+        }
+        String account = callerAccountId();
+        String gatewayId = routeTable.getTransitGatewayId();
+        return findPeeringAttachment(attachmentId)
+                .filter(owned -> !"deleted".equals(owned.attachment().getState()))
+                .flatMap(owned -> {
+                    TransitGatewayPeeringAttachment attachment = owned.attachment();
+                    if (isGateway(attachment.getRequesterTgwInfo(), region, gatewayId)
+                            && account.equals(attachment.getRequesterTgwInfo().getOwnerId())) {
+                        return Optional.of(new PeeringEnd(owned, attachment.getRequesterTgwInfo(),
+                                attachment.getAccepterTgwInfo()));
+                    }
+                    if (isGateway(attachment.getAccepterTgwInfo(), region, gatewayId)
+                            && account.equals(attachment.getAccepterTgwInfo().getOwnerId())) {
+                        return Optional.of(new PeeringEnd(owned, attachment.getAccepterTgwInfo(),
+                                attachment.getRequesterTgwInfo()));
+                    }
+                    return Optional.empty();
+                });
     }
 
     /** Writes an attachment back into the account it was read from: another's, for a shared gateway. */
@@ -4471,27 +4596,40 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 callerAccountId(), key(region, routeTableId)).isPresent();
     }
 
-    public List<TransitGatewayVpcAttachment> associationsOf(String region, String routeTableId) {
+    public List<TransitGatewayAssociation> associationsOf(String region, String routeTableId) {
         return associationsOf(region, routeTableId, Map.of());
     }
 
     /** The attachments associated with a route table, which is where an association is recorded. */
-    public List<TransitGatewayVpcAttachment> associationsOf(
+    public List<TransitGatewayAssociation> associationsOf(
             String region, String routeTableId, Map<String, List<String>> filters) {
         return associationsOf(region, routeTableId, filterList(filters));
     }
 
-    List<TransitGatewayVpcAttachment> associationsOf(
+    List<TransitGatewayAssociation> associationsOf(
             String region, String routeTableId, List<Map.Entry<String, List<String>>> filters) {
         List<Map.Entry<String, List<String>>> modeledFilters = membershipFilters(filters);
         // A deleted attachment has had its association cleared, so it never matches here. Another account's VPC,
         // attached to the caller's gateway shared through RAM, is associated with the caller's table too.
         List<TransitGatewayVpcAttachment> attachments = ownsRouteTable(region, routeTableId)
                 ? allTransitGatewayVpcAttachments() : transitGatewayVpcAttachments.scan(k -> true);
-        return attachments.stream()
+        Stream<TransitGatewayAssociation> vpcAssociations = attachments.stream()
                 .filter(attachment -> region.equals(attachment.getRegion()))
                 .filter(attachment -> routeTableId.equals(attachment.getAssociationRouteTableId()))
-                .filter(attachment -> matchesFilters(attachment, modeledFilters, region))
+                .map(Ec2Service::association);
+        // A peering attachment's side of the caller's gateway, which the table's owner associated.
+        String account = callerAccountId();
+        Stream<TransitGatewayAssociation> peeringAssociations = allPeeringAttachments().stream()
+                .filter(attachment -> !"deleted".equals(attachment.getState()))
+                .flatMap(attachment -> Stream.of(
+                        Map.entry(attachment.getRequesterTgwInfo(), attachment.getAccepterTgwInfo()),
+                        Map.entry(attachment.getAccepterTgwInfo(), attachment.getRequesterTgwInfo()))
+                        .filter(sides -> isGatewayOf(sides.getKey(), account, region)
+                                && routeTableId.equals(sides.getKey().getAssociationRouteTableId()))
+                        .map(sides -> peeringAssociation(routeTableId, attachment.getTransitGatewayAttachmentId(),
+                                sides.getValue())));
+        return Stream.concat(vpcAssociations, peeringAssociations)
+                .filter(association -> matchesFilters(association, modeledFilters, region))
                 .collect(Collectors.toList());
     }
 
@@ -4631,11 +4769,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             route.setState(blackhole ? "blackhole" : "active");
             route.setRegion(region);
             if (!blackhole) {
-                TransitGatewayVpcAttachment attachment = requireAvailableAttachmentEntryOfSameGateway(region,
-                        getRequiredTransitGatewayRouteTable(region, routeTableId), attachmentId).value();
-                route.setTransitGatewayAttachmentId(attachmentId);
-                route.setResourceId(attachment.getVpcId());
-                route.setResourceType("vpc");
+                target(route, region, getRequiredTransitGatewayRouteTable(region, routeTableId), attachmentId);
             }
             if (dryRun) {
                 throw dryRunOperation();
@@ -4675,17 +4809,38 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 route.setResourceId(null);
                 route.setResourceType(null);
             } else {
-                TransitGatewayVpcAttachment attachment =
-                        requireAvailableAttachmentEntryOfSameGateway(region, routeTable, attachmentId).value();
+                target(route, region, routeTable, attachmentId);
                 route.setState("active");
-                route.setTransitGatewayAttachmentId(attachmentId);
-                route.setResourceId(attachment.getVpcId());
-                route.setResourceType("vpc");
             }
             transitGatewayRoutes.put(routeKey(region, routeTableId, destinationCidrBlock), route);
             updateTransitGatewayRouter(region, routeTable.getTransitGatewayId());
             return route;
         }
+    }
+
+    /**
+     * Points {@code route} at the available attachment {@code attachmentId} of the gateway of {@code routeTable}: a VPC
+     * attachment, or a peering attachment one of whose sides the gateway is, whose resource is the other side's
+     * gateway. A static route is the only way into a peering, which propagates nothing.
+     */
+    private void target(TransitGatewayRoute route, String region, TransitGatewayRouteTable routeTable,
+                        String attachmentId) {
+        Optional<PeeringEnd> peering = peeringEndOf(region, routeTable, attachmentId);
+        if (peering.isPresent()) {
+            String state = peering.get().owned().attachment().getState();
+            if (!"available".equals(state)) {
+                throw attachmentInInvalidState(attachmentId, state);
+            }
+            route.setTransitGatewayAttachmentId(attachmentId);
+            route.setResourceId(peering.get().remote().getTransitGatewayId());
+            route.setResourceType("peering");
+            return;
+        }
+        TransitGatewayVpcAttachment attachment =
+                requireAvailableAttachmentEntryOfSameGateway(region, routeTable, attachmentId).value();
+        route.setTransitGatewayAttachmentId(attachmentId);
+        route.setResourceId(attachment.getVpcId());
+        route.setResourceType("vpc");
     }
 
     public TransitGatewayRoute deleteTransitGatewayRoute(String region, String routeTableId,
@@ -17875,6 +18030,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 case "transit-gateway-attachment-id" -> matchesValue(values, propagation.getTransitGatewayAttachmentId());
                 case "resource-id" -> matchesValue(values, propagation.getResourceId());
                 case "resource-type" -> matchesValue(values, propagation.getResourceType());
+                default -> true;
+            };
+        }
+        if (resource instanceof TransitGatewayAssociation association) {
+            return switch (filterName) {
+                case "transit-gateway-attachment-id" ->
+                        matchesValue(values, association.getTransitGatewayAttachmentId());
+                case "resource-id" -> matchesValue(values, association.getResourceId());
+                case "resource-type" -> matchesValue(values, association.getResourceType());
                 default -> true;
             };
         }
