@@ -2,6 +2,7 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutes;
@@ -214,9 +215,10 @@ public class TransitGatewayRouters extends VpcRouters {
 
     @Inject
     public TransitGatewayRouters(EmulatorConfig config, DockerClient dockerClient,
-                                 SecurityGroupFirewallManager firewall, VpcNetworkManager networks) {
+                                 SecurityGroupFirewallManager firewall, VpcNetworkManager networks,
+                                 ContainerLifecycleManager lifecycleManager) {
         super(config, dockerClient, firewall, networks, COMPONENT, GATEWAY_LABEL, "transit gateway", "floci_tgw");
-        links = new TransitGatewayPeeringLinks(config, dockerClient);
+        links = new TransitGatewayPeeringLinks(config, dockerClient, lifecycleManager);
     }
 
     /**

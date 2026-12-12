@@ -3,14 +3,12 @@ package io.floci.aws.services.ec2;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.CreateNetworkCmd;
-import com.github.dockerjava.api.command.DisconnectFromNetworkCmd;
-import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectNetworkCmd;
-import com.github.dockerjava.api.command.RemoveNetworkCmd;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.net.Cidr4;
 import org.junit.jupiter.api.BeforeEach;
@@ -44,13 +42,14 @@ class TransitGatewayPeeringLinksTest {
     private final DockerClient docker = mock(DockerClient.class, RETURNS_DEEP_STUBS);
     private final CreateNetworkCmd create = mock(CreateNetworkCmd.class, RETURNS_SELF);
     private final ConnectToNetworkCmd connect = mock(ConnectToNetworkCmd.class, RETURNS_SELF);
+    private final ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
     private TransitGatewayPeeringLinks links;
 
     @BeforeEach
     void setUp() {
         when(docker.createNetworkCmd()).thenReturn(create);
         when(docker.connectToNetworkCmd()).thenReturn(connect);
-        links = new TransitGatewayPeeringLinks(config, docker);
+        links = new TransitGatewayPeeringLinks(config, docker, lifecycle);
     }
 
     /** From where the id points, the first /29 no network of the daemon overlaps. */
@@ -91,10 +90,8 @@ class TransitGatewayPeeringLinksTest {
         when(taken.getIpam()).thenReturn(new Network.Ipam().withConfig(
                 new Network.Ipam.Config().withSubnet(first.toString())));
         when(docker.listNetworksCmd().exec()).thenReturn(List.of(taken));
-        InspectContainerResponse router = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
-        when(router.getNetworkSettings().getNetworks()).thenReturn(Map.of("net-a", new ContainerNetwork(),
+        when(lifecycle.networksOf("router")).thenReturn(Map.of("net-a", new ContainerNetwork(),
                 stale, new ContainerNetwork()));
-        when(docker.inspectContainerCmd("router").exec()).thenReturn(router);
         Cidr4 block = TransitGatewayPeeringLinks.freeBlock(ATTACHMENT, List.of(first)).orElseThrow();
         TransitGatewayPeeringLinks.Ends ends = TransitGatewayPeeringLinks.ends(block);
 
@@ -119,8 +116,8 @@ class TransitGatewayPeeringLinksTest {
         verify(connect).withNetworkId(name);
         verify(connect).withContainerNetwork(endpoint.capture());
         assertEquals(ends.accepter(), endpoint.getValue().getIpamConfig().getIpv4Address());
-        verify(docker.disconnectFromNetworkCmd()).withNetworkId(stale);
-        verify(docker.disconnectFromNetworkCmd(), never()).withNetworkId("net-a");
+        verify(lifecycle).disconnectFromNetwork("router", stale);
+        verify(lifecycle, never()).disconnectFromNetwork("router", "net-a");
     }
 
     /**
@@ -135,18 +132,12 @@ class TransitGatewayPeeringLinksTest {
         when(link.getLabels()).thenReturn(labels);
         when(link.getContainers()).thenReturn(Map.of("router", new Network.ContainerNetworkConfig()));
         when(docker.inspectNetworkCmd().withNetworkId(name).exec()).thenReturn(link);
-        DisconnectFromNetworkCmd disconnect = mock(DisconnectFromNetworkCmd.class, RETURNS_SELF);
-        when(docker.disconnectFromNetworkCmd()).thenReturn(disconnect);
-        RemoveNetworkCmd remove = mock(RemoveNetworkCmd.class);
-        when(docker.removeNetworkCmd(name)).thenReturn(remove);
 
         links.remove(ATTACHMENT);
 
-        InOrder order = inOrder(disconnect, remove);
-        order.verify(disconnect).withNetworkId(name);
-        order.verify(disconnect).withContainerId("router");
-        order.verify(disconnect).exec();
-        order.verify(remove).exec();
+        InOrder order = inOrder(lifecycle);
+        order.verify(lifecycle).disconnectFromNetwork("router", name);
+        order.verify(lifecycle).removeNetwork(name);
     }
 
     /**
@@ -159,13 +150,11 @@ class TransitGatewayPeeringLinksTest {
         Network foreign = mock(Network.class);
         when(foreign.getLabels()).thenReturn(Map.of());
         when(docker.inspectNetworkCmd().withNetworkId(lookalike).exec()).thenReturn(foreign);
-        InspectContainerResponse router = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
-        when(router.getNetworkSettings().getNetworks()).thenReturn(Map.of(lookalike, new ContainerNetwork()));
-        when(docker.inspectContainerCmd("router").exec()).thenReturn(router);
+        when(lifecycle.networksOf("router")).thenReturn(Map.of(lookalike, new ContainerNetwork()));
 
         assertEquals(Map.of(), links.join("router", Map.of()));
 
-        verify(docker, never()).disconnectFromNetworkCmd();
+        verify(lifecycle, never()).disconnectFromNetwork(anyString(), anyString());
     }
 
     /** A network by the link's name that isn't this deployment's link is left as it is. */
@@ -178,8 +167,8 @@ class TransitGatewayPeeringLinksTest {
 
         links.remove(ATTACHMENT);
 
-        verify(docker, never()).disconnectFromNetworkCmd();
-        verify(docker, never()).removeNetworkCmd(anyString());
+        verify(lifecycle, never()).disconnectFromNetwork(anyString(), anyString());
+        verify(lifecycle, never()).removeNetwork(anyString());
     }
 
     private Map<String, String> ownLabels() {

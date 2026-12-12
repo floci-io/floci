@@ -1,11 +1,11 @@
 package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.DockerClient;
-import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.net.Cidr4;
 import org.jboss.logging.Logger;
@@ -54,10 +54,13 @@ final class TransitGatewayPeeringLinks {
 
     private final EmulatorConfig config;
     private final DockerClient dockerClient;
+    private final ContainerLifecycleManager lifecycleManager;
 
-    TransitGatewayPeeringLinks(EmulatorConfig config, DockerClient dockerClient) {
+    TransitGatewayPeeringLinks(EmulatorConfig config, DockerClient dockerClient,
+                               ContainerLifecycleManager lifecycleManager) {
         this.config = config;
         this.dockerClient = dockerClient;
+        this.lifecycleManager = lifecycleManager;
     }
 
     /**
@@ -72,7 +75,7 @@ final class TransitGatewayPeeringLinks {
     Map<String, Ends> join(String containerId, Map<String, Boolean> peerings) {
         Map<String, ContainerNetwork> joined;
         try {
-            joined = networksOf(containerId);
+            joined = lifecycleManager.networksOf(containerId);
         } catch (RuntimeException e) {
             LOG.warnv("Transit gateway peering attachments {0} carry no traffic: the networks of router {1} could not "
                     + "be read: {2}", peerings.keySet(), containerId, e.getMessage());
@@ -82,7 +85,7 @@ final class TransitGatewayPeeringLinks {
         for (String network : List.copyOf(joined.keySet())) {
             if (network.startsWith(prefix) && !peerings.containsKey(network.substring(prefix.length()))
                     && isOurLink(network)) {
-                disconnect(network, containerId);
+                lifecycleManager.disconnectFromNetwork(containerId, network);
             }
         }
         Map<String, Ends> links = new LinkedHashMap<>();
@@ -96,7 +99,7 @@ final class TransitGatewayPeeringLinks {
             ContainerNetwork current = joined.get(network);
             try {
                 if (current != null && !own.equals(current.getIpAddress())) {
-                    disconnect(network, containerId);
+                    lifecycleManager.disconnectFromNetwork(containerId, network);
                     current = null;
                 }
                 if (current == null) {
@@ -244,12 +247,6 @@ final class TransitGatewayPeeringLinks {
                 + Objects.requireNonNull(attachmentId));
     }
 
-    private Map<String, ContainerNetwork> networksOf(String containerId) {
-        InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
-        return inspect.getNetworkSettings() == null || inspect.getNetworkSettings().getNetworks() == null
-                ? Map.of() : inspect.getNetworkSettings().getNetworks();
-    }
-
     private static List<Cidr4> subnets(Network network) {
         if (network.getIpam() == null || network.getIpam().getConfig() == null) {
             return List.of();
@@ -260,18 +257,6 @@ final class TransitGatewayPeeringLinks {
                 .map(Cidr4::parse)
                 .flatMap(Optional::stream)
                 .toList();
-    }
-
-    private void disconnect(String network, String containerId) {
-        try {
-            dockerClient.disconnectFromNetworkCmd().withNetworkId(network).withContainerId(containerId)
-                    .withForce(true).exec();
-        } catch (NotFoundException expected) {
-            // Off it already, or the network is gone.
-        } catch (RuntimeException e) {
-            LOG.warnv("Could not take router {0} off transit gateway peering link {1}: {2}", containerId, network,
-                    e.getMessage());
-        }
     }
 
     /**
@@ -301,19 +286,11 @@ final class TransitGatewayPeeringLinks {
     private void removeNetwork(Network network) {
         Map<String, Network.ContainerNetworkConfig> endpoints = network.getContainers();
         if (endpoints != null) {
-            endpoints.keySet().forEach(containerId -> disconnect(network.getName(), containerId));
+            endpoints.keySet().forEach(containerId -> lifecycleManager.disconnectFromNetwork(containerId,
+                    network.getName()));
         }
-        removeNetwork(network.getName());
-    }
-
-    private void removeNetwork(String name) {
-        try {
-            dockerClient.removeNetworkCmd(name).exec();
-            LOG.infov("Removed transit gateway peering link {0}", name);
-        } catch (NotFoundException expected) {
-            // Removed already.
-        } catch (RuntimeException e) {
-            LOG.warnv("Could not remove transit gateway peering link {0}: {1}", name, e.getMessage());
+        if (lifecycleManager.removeNetwork(network.getName())) {
+            LOG.infov("Removed transit gateway peering link {0}", network.getName());
         }
     }
 }

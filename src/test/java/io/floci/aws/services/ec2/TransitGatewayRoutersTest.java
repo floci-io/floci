@@ -11,6 +11,7 @@ import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Frame;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.net.Cidr4;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
@@ -72,7 +73,8 @@ class TransitGatewayRoutersTest {
         when(networks.enabled()).thenReturn(true);
         when(networks.detach(anyString(), anyString(), anyString(), anyString())).thenReturn(true);
         when(docker.inspectContainerCmd(anyString()).exec()).thenThrow(new NotFoundException("no such container"));
-        routers = new TransitGatewayRouters(config, docker, mock(SecurityGroupFirewallManager.class), networks);
+        routers = new TransitGatewayRouters(config, docker, mock(SecurityGroupFirewallManager.class), networks,
+                mock(ContainerLifecycleManager.class));
     }
 
     /**
