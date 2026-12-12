@@ -104,14 +104,26 @@ def test_deployment_rollback_restores_both_retrieval_apis(
         stopped = client.stop_deployment(**target, AllowRevert=True)
         assert stopped["ResponseMetadata"]["HTTPStatusCode"] == 202
         assert stopped["State"] == "ROLLED_BACK"
-        assert isinstance(stopped["CompletedAt"], datetime)
-        assert client.get_deployment(**target)["State"] == "ROLLED_BACK"
+        assert "CompletedAt" not in stopped
+        fetched = client.get_deployment(**target)
+        assert fetched["State"] == "ROLLED_BACK"
+        assert "CompletedAt" not in fetched
         listed = {
             row["DeploymentNumber"]: row for row in client.list_deployments(**scope)["Items"]}
         assert listed[second["DeploymentNumber"]]["State"] == "ROLLED_BACK"
-        assert listed[second["DeploymentNumber"]]["CompletedAt"] == stopped["CompletedAt"]
+        assert "CompletedAt" not in listed[second["DeploymentNumber"]]
         assert_content(previous_version, b'{"version":1}')
         with pytest.raises(ClientError) as error:
             client.stop_deployment(**target, AllowRevert=True)
         assert error.value.response["Error"]["Code"] == "BadRequestException"
         assert_content(previous_version, b'{"version":1}')
+
+        completed = deploy(versions[1], strategies[0])
+        assert completed["State"] == "COMPLETE"
+        target = {**scope, "DeploymentNumber": completed["DeploymentNumber"]}
+        reverted = client.stop_deployment(**target, AllowRevert=True)
+        assert reverted["State"] == "REVERTED"
+        assert reverted["CompletedAt"] == completed["CompletedAt"]
+        assert client.get_deployment(**target)["CompletedAt"] == completed["CompletedAt"]
+        listed = {row["DeploymentNumber"]: row for row in client.list_deployments(**scope)["Items"]}
+        assert listed[completed["DeploymentNumber"]]["CompletedAt"] == completed["CompletedAt"]

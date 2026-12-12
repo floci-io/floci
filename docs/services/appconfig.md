@@ -91,8 +91,11 @@ format and survive restart. Gradual per-client rollout and alarm evaluation are 
 
 `StopDeployment` with `AllowRevert=true` returns an in-progress deployment as `ROLLED_BACK`
 or a completed deployment as `REVERTED`, restoring the previous available configuration
-for that environment and profile. It rejects older deployments while a newer one is
-active, and rejects completed deployments outside their 72-hour revert window.
+for that environment and profile. Reverting a completed deployment preserves its original
+`CompletedAt` timestamp. Rolling back an in-progress deployment leaves `CompletedAt`
+unset. Both behaviors are visible in the stop, get and list responses.
+The operation rejects older deployments while a newer one is active, and rejects
+completed deployments outside their 72-hour revert window.
 If the previous hosted configuration version has been deleted, the stop is rejected
 with `BadRequestException` before changing the active version or stopping the deployment.
 Older persisted deployments without completion timestamps cannot be reverted because
