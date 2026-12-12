@@ -1923,8 +1923,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     /**
      * The ARNs of the AWS managed policies a principal's service-linked role starts with: each one
-     * the recorded create found attached, as this partition's catalog serves it. A recorded policy
-     * the catalog does not hold is left off rather than attached under an ARN nothing resolves.
+     * the role table names, as this partition's catalog serves it. A policy the catalog does not
+     * hold is left off rather than attached under an ARN nothing resolves.
      */
     private List<String> serviceLinkedRolePolicyArns(String awsServiceName) {
         String partition = regionResolver.getPartition();

@@ -167,7 +167,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 target.setScalableDimension(scalableDimension);
                 target.setMinCapacity(minCapacity);
                 target.setMaxCapacity(maxCapacity);
-                target.setRoleArn(roleArn != null ? roleArn : serviceLinkedRoleArn(serviceNamespace));
+                target.setRoleArn(targetRoleArn(serviceNamespace, roleArn));
                 target.setScalableTargetArn(buildScalableTargetArn(region));
                 target.setCreationTime(nowEpochSeconds());
                 target.setSuspendedState(suspendedState != null ? suspendedState : new SuspendedState());
@@ -193,7 +193,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                 existing.setMaxCapacity(maxCapacity);
             }
             if (roleArn != null) {
-                existing.setRoleArn(roleArn);
+                existing.setRoleArn(targetRoleArn(serviceNamespace, roleArn));
             }
             if (suspendedState != null) {
                 existing.setSuspendedState(suspendedState);
@@ -1018,32 +1018,26 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
     }
 
     /**
-     * AWS creates and returns a service-linked role when the caller supplies none, so the
-     * emulator synthesizes one in the same shape to keep the Computed attribute stable.
+     * The role a scalable target reports. A namespace whose service has a service-linked role is
+     * scaled through that role whatever the request names: AWS reports it for a target registered
+     * with a customer role, and for one registered with a role that does not exist. Its name comes
+     * from the service-linked role table, which reads it off Application Auto Scaling's ARN
+     * reference, and its principal is the namespace in front of Application Auto Scaling's own, as
+     * "the service name and the service principal share the same prefix". A namespace the table
+     * has no role for, Amazon EMR's, takes the request's, which the API Reference says "is required
+     * for services that do not support service-linked roles (such as Amazon EMR)".
      */
-    private String serviceLinkedRoleArn(String serviceNamespace) {
+    private String targetRoleArn(String serviceNamespace, String requested) {
         String principal = ServicePrincipals.of(serviceNamespace + ".application-autoscaling");
-        // Application Auto Scaling has one role per scalable dimension, and AWS names five of
-        // them in evidence the table carries. The switch below is only for the namespaces nothing
-        // records, where its shape is right even when the dimension is a guess, so it carries no
-        // arm for a namespace the table covers: that would be a second copy of the same fact,
-        // unreachable and free to drift from it.
-        Optional<ServiceLinkedRoles.Entry> recorded = ServiceLinkedRoles.find(principal);
-        if (recorded.isPresent()) {
+        Optional<ServiceLinkedRoles.Entry> linked = ServiceLinkedRoles.find(principal);
+        if (linked.isPresent()) {
             return regionResolver.buildGlobalArn("iam",
-                    "role/aws-service-role/" + principal + "/" + recorded.get().roleName());
+                    "role" + ServiceLinkedRoles.PATH + principal + "/" + linked.get().roleName());
         }
-        String suffix = switch (serviceNamespace) {
-            case "ecs" -> "ECSService";
-            case "kafka" -> "KafkaCluster";
-            case "lambda" -> "LambdaConcurrency";
-            case "rds" -> "RDSCluster";
-            case "elasticache" -> "ElastiCacheRG";
-            default -> "CustomResource";
-        };
-        return regionResolver.buildGlobalArn("iam",
-                "role/aws-service-role/" + ServicePrincipals.of(serviceNamespace + ".application-autoscaling") + "/"
-                + "AWSServiceRoleForApplicationAutoScaling_" + suffix);
+        if (requested == null || requested.isBlank()) {
+            throw new AwsException("ValidationException", "Role ARN must be specified", 400);
+        }
+        return requested;
     }
 
     private static double nowEpochSeconds() {
