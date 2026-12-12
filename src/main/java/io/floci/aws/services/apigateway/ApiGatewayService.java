@@ -3412,11 +3412,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             }
         }
 
-        if (patchOperations != null && !patchOperations.isEmpty()) {
+        // AWS checks the target of every patch, so one that sets the stage or API a WebSocket mapping already
+        // has is refused too (measured).
+        requireNotAV2Api(region, newRestApiId);
+        if (!Objects.equals(newRestApiId, mapping.getRestApiId()) || !Objects.equals(newStage, mapping.getStage())) {
             // A mapping the v2 API made to an HTTP or WebSocket API can be retargeted here, and only to a REST
-            // API, after which the custom-domain routes have to serve it as one. AWS checks the target of every
-            // patch, so one that sets the stage or API a WebSocket mapping already has is refused too (measured).
-            requireNotAV2Api(region, newRestApiId);
+            // API, after which the custom-domain routes have to serve it as one.
             requireProtocolTypesCompatible(region, domainName, REST_API_TYPE, normalizedPath);
             mapping.setApiType(REST_API_TYPE);
         }

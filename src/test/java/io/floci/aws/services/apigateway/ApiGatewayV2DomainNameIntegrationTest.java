@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
-import static io.floci.aws.services.apigateway.ApiGatewayRestApiFixtures.createRestApi;
+import static io.floci.aws.testing.ApiGatewayRequests.createRestApi;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;

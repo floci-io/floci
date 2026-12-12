@@ -4,7 +4,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.Test;
 
-import static io.floci.aws.services.apigateway.ApiGatewayRestApiFixtures.createRestApi;
+import static io.floci.aws.testing.ApiGatewayRequests.createRestApi;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
