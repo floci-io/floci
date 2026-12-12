@@ -219,19 +219,8 @@ public class SsmJsonHandler {
     }
 
     private Response handleGetParameters(JsonNode request, String region, String authorization) {
-        JsonNode nameNodes = request.path("Names");
-        if (nameNodes.isMissingNode() || nameNodes.isNull()) {
-            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("names"));
-        }
-        if (!nameNodes.isArray()) {
-            throw serializationException(nameNodes, "a List");
-        }
-        String sizeViolation = SmithyValidationErrors.sizeOutOfRange("names", nameNodes.size(), 1, 10);
-        if (sizeViolation != null) {
-            throw SmithyValidationErrors.validationException(sizeViolation);
-        }
-        List<String> names = new ArrayList<>();
-        nameNodes.forEach(n -> names.add(normalizeParameterName(JsonNodes.asText(n), region)));
+        List<String> names = parameterNames(request).stream()
+                .map(name -> normalizeParameterName(name, region)).toList();
         boolean withDecryption = JsonNodes.asBoolean(request.path("WithDecryption"), false);
         authorizeSecretReads(names, withDecryption, region, authorization);
 
@@ -249,6 +238,24 @@ public class SsmJsonHandler {
                 params.stream().map(p -> p.getName() + (p.getSelector() == null ? "" : p.getSelector())).toList(),
                 name -> ssmService.parameterReadName(name, region)));
         return Response.ok(response).build();
+    }
+
+    private static List<String> parameterNames(JsonNode request) {
+        JsonNode nameNodes = request.path("Names");
+        if (nameNodes.isMissingNode() || nameNodes.isNull()) {
+            throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("names"));
+        }
+        if (!nameNodes.isArray()) {
+            throw serializationException(nameNodes, "a List");
+        }
+        List<String> names = new ArrayList<>();
+        nameNodes.forEach(n -> names.add(JsonNodes.asText(n)));
+        String sizeViolation = SmithyValidationErrors.Violations.QUOTED.sizeOutOfRange(
+                "names", names.toString(), names.size(), 1, 10);
+        if (sizeViolation != null) {
+            throw SmithyValidationErrors.validationException(sizeViolation);
+        }
+        return names;
     }
 
     /**
@@ -328,9 +335,7 @@ public class SsmJsonHandler {
     }
 
     private Response handleDeleteParameters(JsonNode request, String region) {
-        List<String> names = new ArrayList<>();
-        request.path("Names").forEach(n -> names.add(JsonNodes.asText(n)));
-
+        List<String> names = parameterNames(request);
         List<String> deleted = ssmService.deleteParameters(names, region);
 
         ObjectNode response = objectMapper.createObjectNode();
