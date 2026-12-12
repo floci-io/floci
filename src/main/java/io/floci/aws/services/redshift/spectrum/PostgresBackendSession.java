@@ -15,9 +15,20 @@ import java.util.Optional;
 public final class PostgresBackendSession implements BackendSql {
     private static final String SQLSTATE_IO = "58030";
     private final Socket backend;
+    private final boolean permitsCachePublication;
 
     public PostgresBackendSession(Socket backend) {
+        this(backend, true);
+    }
+
+    public PostgresBackendSession(Socket backend, boolean permitsCachePublication) {
         this.backend = backend;
+        this.permitsCachePublication = permitsCachePublication;
+    }
+
+    @Override
+    public boolean permitsCachePublication() {
+        return permitsCachePublication;
     }
 
     @Override
@@ -115,7 +126,7 @@ public final class PostgresBackendSession implements BackendSql {
             }
             chunk[0] = (byte) nextByte;
             return 1;
-        } catch (IOException exception) {
+        } catch (IOException | RuntimeException exception) {
             writeCopyFail(output, exception.getMessage());
             try {
                 awaitReady(decoder);

@@ -99,7 +99,7 @@ class RedshiftFederatedSchemaIntegrationTest {
 
             statement.execute("CREATE TABLE public.local_orders (id int)");
             SQLException read = assertThrows(SQLException.class, () -> statement.execute(
-                    "SELECT * FROM apg.orders o JOIN public.local_orders l ON l.id = o.id"));
+                    "SELECT * FROM ams.customers c JOIN public.local_orders l ON l.id = c.id"));
             assertEquals("0A000", read.getSQLState());
             SQLException write = assertThrows(SQLException.class,
                     () -> statement.execute("INSERT INTO apg.orders VALUES (1)"));

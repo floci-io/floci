@@ -264,6 +264,49 @@ class ExternalReferenceScannerTest {
         assertThat(ExternalReferenceScanner.unqualifiedTables("UPDATE orders SET id = 1"), contains("orders"));
         assertThat(ExternalReferenceScanner.unqualifiedTables("DELETE FROM orders USING lines WHERE true"),
                 contains("orders", "lines"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("TRUNCATE orders, public.audit, ONLY lines"),
+                contains("orders", "lines"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("DROP TABLE IF EXISTS orders, public.audit"),
+                contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("ALTER TABLE ONLY orders ADD COLUMN c int"),
+                contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("COPY orders FROM STDIN"),
+                contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("COPY (SELECT * FROM orders) TO STDOUT"),
+                contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables(
+                "COPY (SELECT EXTRACT(YEAR FROM created_at) FROM orders) TO STDOUT"),
+                contains("orders"));
+    }
+
+    @Test
+    void detectsTransactionControlInStatements() {
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT * FROM apg.orders;"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT * FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SET timezone = 'UTC'; SELECT * FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT CASE WHEN true THEN 1 END FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "BEGIN; SELECT * FROM apg.orders; COMMIT;"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "START TRANSACTION"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "END;"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl("  "), equalTo(false));
+    }
+
+    @Test
+    void detectsCreateViewStatements() {
+        for (String sql : List.of("CREATE VIEW v AS SELECT 1", "CREATE OR REPLACE VIEW public.v AS SELECT 1",
+                "CREATE MATERIALIZED VIEW mv AS SELECT 1", "CREATE TEMP VIEW tv AS SELECT 1")) {
+            assertThat(sql, ExternalReferenceScanner.createsView(sql), equalTo(true));
+        }
+        for (String sql : List.of("CREATE TABLE t (id int)", "SELECT * FROM v", "DROP VIEW v")) {
+            assertThat(sql, ExternalReferenceScanner.createsView(sql), equalTo(false));
+        }
     }
 
     @Test

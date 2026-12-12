@@ -298,6 +298,8 @@ public class RedshiftInterceptingBridge {
         if (spectrumInterceptor != null) {
             boolean usesUdf = spectrumInterceptor.preparation() != null
                     && spectrumInterceptor.preparation().referencesExternalFunction(sql, spectrumSession());
+            boolean usesFederatedPostgres = spectrumInterceptor.preparation() != null
+                    && spectrumInterceptor.preparation().referencesFederatedPostgres(sql, spectrumSession());
             if (udfStateDirty && !usesUdf && spectrumInterceptor.preparation() != null
                     && coordinator.lastReadyStatus() != 'E') {
                 try {
@@ -312,10 +314,14 @@ public class RedshiftInterceptingBridge {
                     LOG.debugv(exception, "Could not reset external function state before Simple Query");
                 }
             }
-            if (usesUdf && coordinator.lastReadyStatus() == 'I' && parseS3Statement(sql) == null
-                    && runExternalFunctionStatementInOneTransaction(sql)) {
-                udfStateDirty = true;
-                return;
+            if (coordinator.lastReadyStatus() == 'I' && parseS3Statement(sql) == null) {
+                if (usesUdf && runExternalFunctionStatementInOneTransaction(sql, usesFederatedPostgres)) {
+                    udfStateDirty = true;
+                    return;
+                }
+                if (usesFederatedPostgres && runFederatedStatementInOneTransaction(sql)) {
+                    return;
+                }
             }
             SpectrumInterceptor.Decision[] decision = new SpectrumInterceptor.Decision[1];
             boolean intercepted;
@@ -963,17 +969,31 @@ public class RedshiftInterceptingBridge {
      * @return {@code false} when the statement is not a plain forwarded one or the backend could not be owned, so
      *         the caller handles it the usual way
      */
-    private boolean runExternalFunctionStatementInOneTransaction(String sql) throws IOException {
+    private boolean runExternalFunctionStatementInOneTransaction(String sql, boolean usesFederatedPostgres)
+            throws IOException {
         return runWithBackendOwned(() -> {
             PostgresBackendSession backendSql = new PostgresBackendSession(backend);
+            BackendSql preparedBackend = backendSql;
             SpectrumSession autocommit = spectrumSession();
+            boolean transactionStarted = false;
             try {
                 if (!(spectrumInterceptor.plan(sql, autocommit, backendSql) instanceof SpectrumInterceptor.Plan.Forward)) {
                     return false;
                 }
-                spectrumInterceptor.preparation().prepareTables(sql, autocommit, backendSql, List.of());
-                backendSql.execute("BEGIN");
+                if (usesFederatedPostgres) {
+                    backendSql.execute("BEGIN");
+                    transactionStarted = true;
+                    preparedBackend = new PostgresBackendSession(backend, false);
+                    spectrumInterceptor.preparation().prepareTables(sql, autocommit, preparedBackend, List.of());
+                } else {
+                    spectrumInterceptor.preparation().prepareTables(sql, autocommit, backendSql, List.of());
+                    backendSql.execute("BEGIN");
+                    transactionStarted = true;
+                }
             } catch (RuntimeException exception) {
+                if (transactionStarted) {
+                    endOwnedTransaction(backendSql, preparedBackend, true);
+                }
                 writeSimpleSpectrumError(exception);
                 return true;
             }
@@ -981,29 +1001,63 @@ public class RedshiftInterceptingBridge {
                 spectrumInterceptor.preparation().prepareExternalFunctions(sql, new SpectrumSession(clusterAccountId,
                         clusterKey, databaseName, iamRoleArns, true), backendSql, List.of(), null);
             } catch (RuntimeException exception) {
-                endOwnedTransaction(backendSql, true);
+                endOwnedTransaction(backendSql, preparedBackend, true);
                 writeSimpleSpectrumError(exception);
                 return true;
             }
-            String statement = sql;
-            try {
-                statement = rewriteSql(sql);
-            } catch (RuntimeException e) {
-                LOG.warnv("RedshiftSqlInterceptor failed, forwarding original query: {0}", e.getMessage());
-            }
-            write(backend.getOutputStream(), PostgresWireDecoder.encodeQuery(statement));
-            boolean failed = relayUntilReady(auditResponses(sql));
-            RuntimeException commitFailure = endOwnedTransaction(backendSql, failed);
-            if (commitFailure != null) {
-                write(client.getOutputStream(),
-                        errorResponse(spectrumSqlState(commitFailure), commitFailure.getMessage()));
-            }
-            byte[] idle = new byte[]{'I'};
-            write(client.getOutputStream(), readyForQuery('I'));
-            coordinator.onBackendFrame('Z', idle);
-            completeUserChanges(idle);
-            return true;
+            return executeOwnedTransactionStatement(sql, backendSql, preparedBackend);
         });
+    }
+
+    /**
+     * Wraps a standalone federated PostgreSQL Simple Query in one backend transaction so all tables it reads are
+     * locked and materialized under a single consistent snapshot through execution.
+     */
+    private boolean runFederatedStatementInOneTransaction(String sql) throws IOException {
+        return runWithBackendOwned(() -> {
+            PostgresBackendSession backendSql = new PostgresBackendSession(backend);
+            BackendSql preparedBackend = new PostgresBackendSession(backend, false);
+            SpectrumSession autocommit = spectrumSession();
+            boolean transactionStarted = false;
+            try {
+                if (!(spectrumInterceptor.plan(sql, autocommit, backendSql) instanceof SpectrumInterceptor.Plan.Forward)) {
+                    return false;
+                }
+                backendSql.execute("BEGIN");
+                transactionStarted = true;
+                spectrumInterceptor.preparation().prepare(sql, autocommit, preparedBackend);
+            } catch (RuntimeException exception) {
+                if (transactionStarted) {
+                    endOwnedTransaction(backendSql, preparedBackend, true);
+                }
+                writeSimpleSpectrumError(exception);
+                return true;
+            }
+            return executeOwnedTransactionStatement(sql, backendSql, preparedBackend);
+        });
+    }
+
+    private boolean executeOwnedTransactionStatement(String sql, PostgresBackendSession backendSql,
+                                                   BackendSql preparedBackend)
+            throws IOException {
+        String statement = sql;
+        try {
+            statement = rewriteSql(sql);
+        } catch (RuntimeException e) {
+            LOG.warnv("RedshiftSqlInterceptor failed, forwarding original query: {0}", e.getMessage());
+        }
+        write(backend.getOutputStream(), PostgresWireDecoder.encodeQuery(statement));
+        boolean failed = relayUntilReady(auditResponses(sql));
+        RuntimeException commitFailure = endOwnedTransaction(backendSql, preparedBackend, failed);
+        if (commitFailure != null) {
+            write(client.getOutputStream(),
+                    errorResponse(spectrumSqlState(commitFailure), commitFailure.getMessage()));
+        }
+        byte[] idle = new byte[]{'I'};
+        write(client.getOutputStream(), readyForQuery('I'));
+        coordinator.onBackendFrame('Z', idle);
+        completeUserChanges(idle);
+        return true;
     }
 
     /**
@@ -1038,7 +1092,8 @@ public class RedshiftInterceptingBridge {
      *
      * @return the failure of a COMMIT, which the client has not been told about yet; null otherwise
      */
-    private RuntimeException endOwnedTransaction(PostgresBackendSession backendSql, boolean failed) {
+    private RuntimeException endOwnedTransaction(PostgresBackendSession backendSql, BackendSql preparedBackend,
+                                                 boolean failed) {
         RuntimeException commitFailure = null;
         try {
             backendSql.execute(failed ? "ROLLBACK" : "COMMIT");
@@ -1050,9 +1105,15 @@ public class RedshiftInterceptingBridge {
             }
         }
         if (failed || commitFailure != null) {
-            spectrumInterceptor.preparation().finishCycle(relationalBackend);
+            spectrumInterceptor.preparation().finishCycle(preparedBackend);
+            if (preparedBackend != relationalBackend) {
+                spectrumInterceptor.preparation().finishCycle(relationalBackend);
+            }
         } else {
-            spectrumInterceptor.preparation().finishCycle(relationalBackend, true);
+            spectrumInterceptor.preparation().finishCycle(preparedBackend, true);
+            if (preparedBackend != relationalBackend) {
+                spectrumInterceptor.preparation().finishCycle(relationalBackend, true);
+            }
         }
         return commitFailure;
     }

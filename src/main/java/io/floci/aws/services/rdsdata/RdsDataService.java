@@ -6,7 +6,7 @@ import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SqlParameterParser.ParsedSql;
-import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.services.rds.container.RdsBackendConnector;
 import io.floci.aws.services.rds.container.RdsBackendEndpointResolver;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.model.DatabaseEngine;
@@ -72,13 +72,11 @@ public class RdsDataService implements Resettable {
     private final RdsDataResourceResolver resourceResolver;
     private final SecretsManagerService secretsManagerService;
     private final ObjectMapper objectMapper;
-    private final RdsDataConnectionFactory connectionFactory;
     private final Duration transactionTtl;
     private final Clock clock;
     private final ConcurrentMap<String, TransactionContext> transactions = new ConcurrentHashMap<>();
     private final ScheduledExecutorService transactionCleanupExecutor;
-    private final RdsBackendGate backendGate;
-    private final RdsBackendEndpointResolver backendEndpointResolver;
+    private final RdsBackendConnector backendConnector;
     private final boolean databaseResumingExceptionEnabled;
 
     @Inject
@@ -139,11 +137,9 @@ public class RdsDataService implements Resettable {
         this.resourceResolver = resourceResolver;
         this.secretsManagerService = secretsManagerService;
         this.objectMapper = objectMapper;
-        this.connectionFactory = connectionFactory;
         this.transactionTtl = transactionTtl;
         this.clock = clock;
-        this.backendGate = backendGate;
-        this.backendEndpointResolver = backendEndpointResolver;
+        this.backendConnector = new RdsBackendConnector(backendGate, backendEndpointResolver, connectionFactory);
         this.databaseResumingExceptionEnabled = databaseResumingExceptionEnabled;
         this.transactionCleanupExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "rds-data-transaction-cleanup");
@@ -230,32 +226,27 @@ public class RdsDataService implements Resettable {
         String database = databaseName(request, target);
 
         // The transaction's connection keeps the cluster awake until it commits, rolls back or expires.
-        RdsBackendGate.Lease lease = enterBackend(target);
+        RdsBackendConnector.BackendConnection backend = null;
         boolean leaseHandedOver = false;
-        Connection connection = null;
         try {
-            EndpointInfo endpoint = resolveBackendEndpoint(target);
-            connection = connectionFactory.open(
-                    target, endpoint, credentials.username(), credentials.password(), database);
-            connection.setAutoCommit(false);
+            backend = connectBackend(target, credentials, database);
+            backend.connection().setAutoCommit(false);
             String transactionId = UUID.randomUUID().toString();
             transactions.put(transactionId, new TransactionContext(
-                    transactionId, connection, target.engine(), target.arn(), database, region,
+                    transactionId, backend.connection(), target.engine(), target.arn(), database, region,
                     clock.instant().plus(transactionTtl),
-                    lease));
+                    backend.lease()));
             leaseHandedOver = true;
 
             ObjectNode response = objectMapper.createObjectNode();
             response.put("transactionId", transactionId);
             return response;
         } catch (SQLException e) {
-            if (connection != null) {
-                closeQuietly(connection);
-            }
             throw databaseError(e);
         } finally {
-            if (!leaseHandedOver) {
-                lease.close();
+            if (!leaseHandedOver && backend != null) {
+                closeQuietly(backend.connection());
+                backend.lease().close();
             }
         }
     }
@@ -340,32 +331,25 @@ public class RdsDataService implements Resettable {
                 resourceResolver.resolve(resourceArn, region);
         DatabaseSecretCredentials credentials = credentials(request, target, region);
         String database = databaseName(request, target);
-        try (RdsBackendGate.Lease _ = enterBackend(target)) {
-            EndpointInfo endpoint = resolveBackendEndpoint(target);
-            try (Connection connection = connectionFactory.open(
-                    target, endpoint, credentials.username(), credentials.password(), database)) {
-                return work.execute(connection, target.engine());
-            }
-        }
-    }
-
-    private EndpointInfo resolveBackendEndpoint(RdsDataResourceResolver.DatabaseTarget target) {
-        try {
-            return backendEndpointResolver.resolveBackendEndpoint(target.runtimeId(), target.engine());
-        } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not resolve backend endpoint for RDS runtime {0}", target.runtimeId());
-            throw new AwsException("InternalServerErrorException",
-                    "Could not resolve backend endpoint for RDS runtime " + target.runtimeId(), 500);
+        try (RdsBackendConnector.BackendConnection backend = connectBackend(target, credentials, database)) {
+            return work.execute(backend.connection(), target.engine());
         }
     }
 
     /**
-     * Keeps a ready backend awake. By default resume is awaited; the opt-in AWS error mode
-     * initiates resume and asks the caller to retry instead, without opening a connection.
+     * Opens a connection that keeps a ready backend awake while it is open. By default resume is
+     * awaited; the opt-in AWS error mode initiates resume and asks the caller to retry instead,
+     * without opening a connection.
      */
-    private RdsBackendGate.Lease enterBackend(RdsDataResourceResolver.DatabaseTarget target) {
+    private RdsBackendConnector.BackendConnection connectBackend(RdsDataResourceResolver.DatabaseTarget target,
+                                                                 DatabaseSecretCredentials credentials,
+                                                                 String database) throws SQLException {
         try {
-            return backendGate.enterRuntime(target.runtimeId(), !databaseResumingExceptionEnabled);
+            return backendConnector.connect(target.runtimeId(), target.engine(), database,
+                    credentials.username(), credentials.password(), !databaseResumingExceptionEnabled);
+        } catch (RdsBackendConnector.EndpointUnavailableException e) {
+            LOG.warnv(e.getCause(), "Could not resolve backend endpoint for RDS runtime {0}", target.runtimeId());
+            throw new AwsException("InternalServerErrorException", e.getMessage(), 500);
         } catch (RdsBackendGate.ResumingException e) {
             throw new AwsException("DatabaseResumingException",
                     "The Aurora Serverless v2 DB instance is resuming. Wait a few seconds and try again.", 400);
@@ -727,7 +711,7 @@ public class RdsDataService implements Resettable {
     /**
      * Refuses a request's {@code database} longer than the model's {@code DbName} allows. Runs first, as
      * AWS checks the request's shape before it looks up the resource. Any other name is the engine's to
-     * judge: {@link RdsDataConnectionFactory#buildUrl} encodes it so it cannot change the connection.
+     * judge: {@link RdsBackendConnector#jdbcUrl} encodes it so it cannot change the connection.
      */
     private static void validateRequestDatabase(JsonNode request) {
         String database = textOrNull(request, "database");
