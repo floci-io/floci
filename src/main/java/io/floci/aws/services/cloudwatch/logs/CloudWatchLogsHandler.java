@@ -163,7 +163,7 @@ public class CloudWatchLogsHandler {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
-    private static int describeLimit(JsonNode request, int defaultLimit) {
+    static int describeLimit(JsonNode request, int defaultLimit) {
         if (!request.hasNonNull("limit")) {
             return defaultLimit;
         }

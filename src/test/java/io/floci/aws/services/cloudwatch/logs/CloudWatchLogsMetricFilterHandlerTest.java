@@ -123,6 +123,30 @@ class CloudWatchLogsMetricFilterHandlerTest {
     }
 
     @Test
+    void describeLimitUsesTheSharedSmithyRangeError() {
+        for (int limit : new int[] {0, 51}) {
+            String constraint = limit == 0 ? "greater than or equal to 1" : "less than or equal to 50";
+            String expected = "1 validation error detected: Value '" + limit
+                    + "' at 'limit' failed to satisfy constraint: Member must have value " + constraint;
+            AwsException error = assertThrows(AwsException.class,
+                    () -> call("DescribeMetricFilters", "{\"logGroupName\":\"/app/api\",\"limit\":" + limit + "}"));
+            assertEquals("InvalidParameterException", error.getErrorCode());
+            assertEquals(expected, error.getMessage());
+        }
+    }
+
+    @Test
+    void describeNullLimitUsesTheDefaultPageSize() {
+        for (int i = 0; i < 51; i++) {
+            call("PutMetricFilter", PUT.replace("\"errors\"", "\"f" + i + "\""));
+        }
+        JsonNode omitted = call("DescribeMetricFilters", "{\"logGroupName\":\"/app/api\"}");
+        JsonNode explicitNull = call("DescribeMetricFilters", "{\"logGroupName\":\"/app/api\",\"limit\":null}");
+        assertEquals(50, explicitNull.path("metricFilters").size());
+        assertEquals(omitted, explicitNull);
+    }
+
+    @Test
     void describeRequiresMetricNameAndNamespaceTogether() {
         String message = "Describe Metric Filters request must contain both MetricName and MetricNamespace";
 
