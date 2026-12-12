@@ -343,6 +343,11 @@ rule needs its `ScalingAdjustment`, `ComparisonOperator`, `MetricName`, `Period`
 values, periods of a second or more, a `CoolDown` of none or more, and "The Rule name, which must be unique within the
 policy", of at most 205 characters so its alarm's name stays within CloudWatch's 255, or the call fails with
 `InvalidRequestException`. A policy that cannot be attached whole leaves nothing attached.
+A cluster created without an `AutoScalingRole` takes no policy, as the guide says such a cluster "must" name one:
+`PutAutoScalingPolicy` answers `ValidationException` "Auto Scaling Role should be specified for the cluster", AWS's
+answer on every instance group, the primary one included, before the policy itself is checked. `RunJobFlow` and
+`AddInstanceGroups` with a policy answer the same, in the same order, which is Floci's reading, as no source gives
+theirs. A role of only blanks is no role.
 A rule's `CoolDown` is "the amount of time that must elapse between a scaling activity started by a rule and the start
 of the next scaling activity, regardless of the rule that triggers it", which the API Reference counts "after a scaling
 activity completes": once a rule has resized a group, none of the group's rules resizes it again while that resize is
