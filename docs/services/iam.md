@@ -5390,13 +5390,23 @@ the emulator cannot reason about:
 service-linked. As on AWS, a role carrying that mark is protected: `AttachRolePolicy`,
 `DetachRolePolicy`, `PutRolePolicy`, `DeleteRolePolicy`, `PutRolePermissionsBoundary`,
 `DeleteRolePermissionsBoundary`, `UpdateAssumeRolePolicy`, `AddRoleToInstanceProfile`,
-`RemoveRoleFromInstanceProfile` and `DeleteRole` all answer `UnmodifiableEntity` and name the
-linked service to go through instead. The description is the one field AWS leaves editable, "from
+`RemoveRoleFromInstanceProfile` and `DeleteRole` all answer `UnmodifiableEntity`, worded as
+[Service-linked role refusals](#service-linked-role-refusals) sets out. The description is the one field AWS leaves editable, "from
 the IAM console, API, or CLI", so `UpdateRoleDescription` goes through on a service-linked role and
 so does an `UpdateRole` carrying only a `Description`; `UpdateRole` answers `UnmodifiableEntity`
 once it carries `MaxSessionDuration`, and then writes neither field. `TagRole` and `UntagRole` are
 allowed, as on AWS. Within the IAM API `DeleteServiceLinkedRole` is the only way to remove such a
 role — the emulator's own `/_floci/state/reset` still clears it along with everything else.
+
+`CreateRole` refuses what AWS reserves for these roles, so an ordinary role cannot pass for one: a
+`Path` beginning with `/aws-service-role` is `InvalidInput` "Paths beginning with
+'/aws-service-role' are reserved for AWS Service Linked Roles", and a `RoleName` beginning with
+`AWSServiceRoleFor` is `InvalidInput` "Role name prefix AWSServiceRoleFor can only be used for AWS
+Service Linked Roles". Both are AWS's own answers, read with the prefix each is about from AWS's
+emulator evaluation suite, whose checks assert them against real AWS, into
+`src/main/resources/iam/service-linked-role-refusals.json` by
+`tools/aws/fetch_iam_slr_refusals.py`. A role a service creates is made under both and is not
+refused.
 
 The new role starts with the AWS managed policy its service attaches, so
 `ListAttachedRolePolicies` on the `ecs.amazonaws.com` role returns
@@ -5411,7 +5421,7 @@ Scaling's on every `RegisterScalableTarget` of a namespace that has one, and Ama
 `CreateInstance`, one for each instance, which `DeleteInstance` deletes. A role the account already
 has is the one used, and one it deleted is made again on the next use.
 
-Five deviations to be aware of:
+Four deviations to be aware of:
 
 - **The role name comes from a table of AWS evidence, and is derived only where that table does
   not reach.** The name is not computable from the service principal: `acm.amazonaws.com` is
@@ -5442,10 +5452,6 @@ Five deviations to be aware of:
   task id it hands back is already finished and `GetServiceLinkedRoleDeletionStatus` always
   reports `SUCCEEDED`. The `IN_PROGRESS`, `NOT_STARTED` and `FAILED` states never occur, and no
   failure `Reason` is ever returned — a poll loop works, but its failure branch is never taken.
-- **`CreateRole` accepts the `/aws-service-role/` path, which AWS reserves.** AWS rejects that
-  prefix on `CreateRole`; Floci allows it and treats the result as an ordinary role, since the
-  service-linked mark comes from the action that minted the role rather than from its path. Such
-  a role stays fully modifiable, and `DeleteServiceLinkedRole` answers `NoSuchEntity` for it.
 - **Only a service with a recorded create or a documented policy starts with its policy.**
   Nothing in the API Reference or the Service Authorization Reference pairs a service with the
   policy its role carries, so the same table takes it from the `ListAttachedRolePolicies` AWS
@@ -5459,19 +5465,24 @@ Five deviations to be aware of:
 
 ## Service-linked role refusals
 
-A service-linked role is immutable, and this package refuses eleven actions on one. Only one of
-those refusals is recorded, and it is worded differently from the rest: `UpdateRole` changing
-`MaxSessionDuration` answers `UnmodifiableEntity` 400 with `<roleName> is an AWS service linked
-role, max session duration cannot be changed.`, recorded 2026-10-29, where the clause names the
-change refused rather than the service the role is linked to.
+A service-linked role is immutable, and this package refuses eleven actions on one. Six of those
+refusals are recorded. `UpdateRole` changing `MaxSessionDuration` answers `UnmodifiableEntity` 400
+with `<roleName> is an AWS service linked role, max session duration cannot be changed.`, recorded
+2026-10-29, where the clause names the change refused. `DeleteRole`, `AttachRolePolicy`,
+`PutRolePolicy`, `UpdateAssumeRolePolicy` and `DeleteRolePermissionsBoundary` answer
+`UnmodifiableEntity` 400 with `Cannot perform the operation on the protected role '<roleName>' -
+this role is only modifiable by AWS`, as AWS's emulator evaluation suite asserts against real AWS,
+vendored in `src/main/resources/iam/service-linked-role-refusals.json` by
+`tools/aws/fetch_iam_slr_refusals.py`.
 
-The other ten keep this package's own sentence, `Role <name> is a service-linked role for
-<principal>; request the change through that service.` Nothing records them, the clause AWS would
-write for each cannot be inferred from the one that is recorded, and AWS may not refuse all of them
-this way at all, so inventing ten clauses would put words in AWS's mouth. A recording for any of
-them moves that action alone. The same guard stands on one path no IAM action reaches, the policy
-replacement an IAM Identity Center permission set provisions a role through, which is why ten
-actions carry the sentence where eleven call sites test the mark.
+The other five, `DetachRolePolicy`, `DeleteRolePolicy`, `PutRolePermissionsBoundary`,
+`AddRoleToInstanceProfile` and `RemoveRoleFromInstanceProfile`, keep this package's own sentence,
+`Role <name> is a service-linked role for <principal>; request the change through that service.`
+Nothing records them, and AWS may not refuse all of them this way at all, so giving them a recorded
+sentence would put words in AWS's mouth. A recording for any of them moves that action alone, once
+the fetcher reads the check that holds it. The same guard stands on one path no IAM action reaches, the policy
+replacement an IAM Identity Center permission set provisions a role through, which is no IAM action,
+so the guard the ten share stands at eleven call sites.
 
 The description is not one of the eleven: AWS documents it as editable on any role, and both
 `UpdateRole` carrying only a description and `UpdateRoleDescription` are taken here, with the guard

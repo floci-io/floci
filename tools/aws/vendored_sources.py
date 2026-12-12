@@ -25,10 +25,10 @@ def stale(vendored: dict, built: dict, fields: tuple[str, ...]) -> bool:
 
 def run(argv: list[str] | None, doc: str, script: str, output: Path, sources: tuple[str, ...],
         fields: tuple[str, ...], fetch: Callable[[str], str], build: Callable[[Callable[[str], str]], dict],
-        origin: str, sync: str, counted: Callable[[dict], str]) -> int:
+        origin: str, sync: str | None, counted: Callable[[dict], str]) -> int:
     """Read every one of `sources` with `fetch`, then write the file `build` makes of them to `output`, saying what it
     holds (`counted`), or, with --verify, compare its `fields` with the vendored file's. `origin` names the sources in
-    what is printed, and `sync` the make target that regenerates what reads the file."""
+    what is printed, and `sync` the make target that regenerates what reads the file, None when the code reads it."""
     parser = argparse.ArgumentParser(description=doc.splitlines()[0])
     parser.add_argument("--verify", action="store_true", help=f"online: the vendored file matches {origin}")
     args = parser.parse_args(argv)
@@ -41,8 +41,9 @@ def run(argv: list[str] | None, doc: str, script: str, output: Path, sources: tu
     relative = output.relative_to(REPO_ROOT)
     if args.verify:
         if stale(json.loads(output.read_text(encoding="utf-8")), built, fields):
-            print(f"error: {relative} no longer matches {origin}: run tools/aws/{Path(script).name} and then make "
-                  f"{sync}", file=sys.stderr)
+            then = f" and then make {sync}" if sync else ""
+            print(f"error: {relative} no longer matches {origin}: run tools/aws/{Path(script).name}{then}",
+                  file=sys.stderr)
             return 1
         print(f"{relative} matches {origin}")
         return 0
