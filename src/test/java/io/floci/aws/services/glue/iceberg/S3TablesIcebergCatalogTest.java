@@ -14,10 +14,14 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import static io.floci.aws.services.glue.iceberg.S3TablesIcebergCatalog.arnPrefix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -106,9 +110,12 @@ class S3TablesIcebergCatalogTest {
         ObjectNode config = catalog.config(BUCKET);
 
         assertEquals(arnPrefix(BUCKET), JsonNodes.asText(config.path("overrides").path("prefix")));
-        assertEquals("GET /v1/{prefix}/namespaces", JsonNodes.asText(config.path("endpoints").get(0)));
-        config.path("endpoints").forEach(endpoint -> assertFalse(JsonNodes.asText(endpoint).contains("rename"),
-                JsonNodes.asText(endpoint)));
+        List<String> endpoints = new ArrayList<>();
+        config.path("endpoints").forEach(endpoint -> endpoints.add(JsonNodes.asText(endpoint)));
+        assertEquals("GET /v1/{prefix}/namespaces", endpoints.get(0));
+        assertTrue(endpoints.contains("HEAD /v1/{prefix}/namespaces/{namespace}"), endpoints.toString());
+        assertTrue(endpoints.contains("POST /v1/{prefix}/tables/rename"), endpoints.toString());
+        assertFalse(endpoints.contains("POST /v1/{prefix}/namespaces/{namespace}/properties"), endpoints.toString());
         IcebergRestException none = assertThrows(IcebergRestException.class, () -> catalog.config(null));
         assertEquals(400, none.code());
     }
@@ -234,6 +241,118 @@ class S3TablesIcebergCatalogTest {
     }
 
     @Test
+    void aNamespaceIsCheckedInTheBucketsStore() {
+        catalog.namespaceExists(arnPrefix(BUCKET), "sales");
+
+        verify(glueCatalog).namespaceExists(any(S3TablesIcebergStore.class),
+                eq(S3TablesIcebergCatalog.SINGLE_LEVEL_NAMESPACES), eq("sales"));
+    }
+
+    @Test
+    void aRenameMovesTheSourceTableToTheDestinationWithoutAVersionToken() {
+        when(s3Tables.getTable(BUCKET, "archive", "orders_2024", "us-west-2"))
+                .thenThrow(new AwsException("NotFoundException", "The table does not exist.", 404));
+
+        catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(rename("[\"sales\"]", "orders", "archive",
+                "orders_2024")));
+
+        verify(s3Tables).getNamespace(BUCKET, "archive", "us-west-2");
+        verify(s3Tables).renameTable(BUCKET, "sales", "orders", "archive", "orders_2024", null, "us-west-2");
+    }
+
+    @Test
+    void aRenameToItsOwnNameFindsNoConflict() {
+        catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(rename("[\"sales\"]", "orders", "sales", "orders")));
+
+        verify(s3Tables).renameTable(BUCKET, "sales", "orders", "sales", "orders", null, "us-west-2");
+    }
+
+    @Test
+    void aRenameNamingNoTableIdentifierIsABadRequest() {
+        for (String request : new String[] {"{}", "{\"source\":{\"namespace\":[\"sales\"],\"name\":\"orders\"}}",
+                rename("[]", "orders", "archive", "orders"), rename("\"sales\"", "orders", "archive", "orders"),
+                rename("[\"sales\"]", "", "archive", "orders"), rename("[\"sales\"]", "orders", "archive", " "),
+                rename("[\"sales\",\"eu\"]", "orders", "archive", "orders"),
+                rename("[1]", "orders", "archive", "orders"),
+                rename("{\"level\":\"sales\"}", "orders", "archive", "orders"),
+                rename("[\"sales\\u001Feu\"]", "orders", "archive", "orders"),
+                rename("[\"sales\"]", "orders", "archive\\u001Feu", "orders"),
+                rename("[\"\"]", "orders", "archive", "orders"), rename("[\"sales\"]", "orders", " ", "orders")}) {
+            IcebergRestException refused = assertThrows(IcebergRestException.class,
+                    () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(request)), request);
+
+            assertEquals(400, refused.code(), request);
+            assertEquals("BadRequestException", refused.type(), request);
+        }
+        IcebergRestException empty = assertThrows(IcebergRestException.class,
+                () -> catalog.renameTable(arnPrefix(BUCKET), null));
+        assertEquals("A request body is required", empty.getMessage());
+        verify(s3Tables, never()).renameTable(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aRenameOfAMissingTableIsS3TablesNoSuchTable() {
+        when(s3Tables.getTable(BUCKET, "sales", "orders", "us-west-2"))
+                .thenThrow(new AwsException("NotFoundException", "The namespace does not exist.", 404));
+
+        IcebergRestException missing = assertThrows(IcebergRestException.class,
+                () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(rename("[\"sales\"]", "orders",
+                        "archive", "orders"))));
+
+        assertEquals(404, missing.code());
+        assertEquals("no_such_table", missing.type());
+        assertEquals("The specified table does not exist.", missing.getMessage());
+        verify(s3Tables, never()).renameTable(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aRenameIntoAMissingNamespaceIsNoSuchNamespace() {
+        when(s3Tables.getNamespace(BUCKET, "archive", "us-west-2"))
+                .thenThrow(new AwsException("NotFoundException", "The namespace does not exist.", 404));
+
+        IcebergRestException missing = assertThrows(IcebergRestException.class,
+                () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(rename("[\"sales\"]", "orders",
+                        "archive", "orders"))));
+
+        assertEquals(404, missing.code());
+        assertEquals("NoSuchNamespaceException", missing.type());
+        verify(s3Tables, never()).renameTable(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aDestinationNamespaceDeletedDuringARenameIsNoSuchNamespace() {
+        when(s3Tables.getTable(BUCKET, "archive", "orders", "us-west-2"))
+                .thenThrow(new AwsException("NotFoundException", "The table does not exist.", 404));
+        when(s3Tables.getNamespace(BUCKET, "archive", "us-west-2"))
+                .thenReturn(null)
+                .thenThrow(new AwsException("NotFoundException", "The namespace does not exist.", 404));
+        when(s3Tables.renameTable(BUCKET, "sales", "orders", "archive", "orders", null, "us-west-2"))
+                .thenThrow(new AwsException("NotFoundException", "The namespace does not exist.", 404));
+
+        IcebergRestException missing = assertThrows(IcebergRestException.class,
+                () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(rename("[\"sales\"]", "orders",
+                        "archive", "orders"))));
+
+        assertEquals(404, missing.code());
+        assertEquals("NoSuchNamespaceException", missing.type());
+    }
+
+    @Test
+    void aRenameOntoATableThatExistsIsAlreadyExists() {
+        S3Table existing = Mockito.mock(S3Table.class);
+        when(existing.getWarehouseLocation()).thenReturn("s3://existing--table-s3");
+        when(s3Tables.getTable(BUCKET, "archive", "orders", "us-west-2")).thenReturn(existing);
+
+        IcebergRestException conflict = assertThrows(IcebergRestException.class,
+                () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(rename("[\"sales\"]", "orders",
+                        "archive", "orders"))));
+
+        assertEquals(409, conflict.code());
+        assertEquals("AlreadyExistsException", conflict.type());
+        verify(s3Tables, never()).renameTable(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     void onlyAPurgeDropsATable() {
         for (String purge : new String[] {null, "false"}) {
             IcebergRestException refused = assertThrows(IcebergRestException.class,
@@ -246,5 +365,10 @@ class S3TablesIcebergCatalogTest {
 
         verify(glueCatalog).dropTable(any(S3TablesIcebergStore.class),
                 eq(S3TablesIcebergCatalog.SINGLE_LEVEL_NAMESPACES), eq("sales"), eq("orders"));
+    }
+
+    private static String rename(String namespace, String name, String newNamespace, String newName) {
+        return "{\"source\":{\"namespace\":" + namespace + ",\"name\":\"" + name + "\"},"
+                + "\"destination\":{\"namespace\":[\"" + newNamespace + "\"],\"name\":\"" + newName + "\"}}";
     }
 }
