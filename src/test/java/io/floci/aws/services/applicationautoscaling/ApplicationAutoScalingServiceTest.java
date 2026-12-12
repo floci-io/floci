@@ -88,6 +88,29 @@ class ApplicationAutoScalingServiceTest {
     }
 
     /**
+     * A new target needs both bounds: with neither it is refused naming the minimum, with only the minimum naming
+     * the maximum, and a refused registration stores nothing.
+     */
+    @Test
+    void aNewTargetWithoutItsBoundsIsRefusedNamingTheMissingOne() {
+        AwsException neither = assertThrows(AwsException.class, () -> service.registerScalableTarget(
+                NAMESPACE, RESOURCE_ID, DIMENSION, null, null, null, null, null, REGION));
+        assertEquals("ValidationException", neither.getErrorCode());
+        assertEquals("Minimum capacity must be specified", neither.getMessage());
+
+        AwsException minOnly = assertThrows(AwsException.class, () -> service.registerScalableTarget(
+                NAMESPACE, RESOURCE_ID, DIMENSION, 1, null, null, null, null, REGION));
+        assertEquals("ValidationException", minOnly.getErrorCode());
+        assertEquals("Maximum capacity must be specified", minOnly.getMessage());
+        assertTrue(service.describeScalableTargets(NAMESPACE, null, null, REGION).isEmpty());
+
+        service.registerScalableTarget(NAMESPACE, RESOURCE_ID, DIMENSION, 1, 6, null, null, null, REGION);
+        ScalableTarget stored = service.describeScalableTargets(NAMESPACE, null, null, REGION).get(0);
+        assertEquals(1, stored.getMinCapacity());
+        assertEquals(6, stored.getMaxCapacity());
+    }
+
+    /**
      * IAM's tag lookup reads the tags held on the scalable target whose ARN it is given, in that ARN's Region, as
      * tagging and an update's tags leave them; nothing for another Region's ARN or an unknown target's.
      */
