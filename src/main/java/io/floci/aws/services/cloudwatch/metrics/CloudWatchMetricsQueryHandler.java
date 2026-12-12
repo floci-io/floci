@@ -379,11 +379,12 @@ public class CloudWatchMetricsQueryHandler {
     }
 
     private Response handleDescribeAlarmsForMetric(MultivaluedMap<String, String> params, String region) {
-        String period = params.getFirst("Period");
+        // A Period that is not a number is not a filter, as the JSON handler reads it.
+        int period = parseIntParam(params, "Period", -1);
         List<MetricAlarm> alarms = metricsService.describeAlarmsForMetric(
                 new CloudWatchMetricsService.MetricAlarmFilter(params.getFirst("Namespace"),
                         params.getFirst("MetricName"), parseDimensionFilters(params), params.getFirst("Statistic"),
-                        params.getFirst("ExtendedStatistic"), period == null ? null : Integer.valueOf(period),
+                        params.getFirst("ExtendedStatistic"), period < 0 ? null : Integer.valueOf(period),
                         params.getFirst("Unit")), region);
         XmlBuilder xml = new XmlBuilder().start("MetricAlarms");
         for (MetricAlarm alarm : alarms) {

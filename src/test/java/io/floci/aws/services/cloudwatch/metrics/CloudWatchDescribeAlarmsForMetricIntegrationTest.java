@@ -128,6 +128,17 @@ class CloudWatchDescribeAlarmsForMetricIntegrationTest {
     }
 
     @Test
+    void aPeriodThatIsNotANumberIsNotAFilterOverEitherProtocol() {
+        assertEquals(List.of(average, percentile), names(query()
+                .formParam("Dimensions.member.1.Name", "Host").formParam("Dimensions.member.1.Value", "a")
+                .formParam("Period", "abc").post("/")));
+        json("DescribeAlarmsForMetric", """
+                {"Namespace":"%s","MetricName":"Latency","Dimensions":[{"Name":"Host","Value":"a"}],"Period":"abc"}
+                """.formatted(namespace)).then().statusCode(200)
+                .body("MetricAlarms.AlarmName", contains(average, percentile));
+    }
+
+    @Test
     void theDimensionsArePartOfTheMetric() {
         assertEquals(List.of(otherHost), names(query()
                 .formParam("Dimensions.member.1.Name", "Host").formParam("Dimensions.member.1.Value", "b")
