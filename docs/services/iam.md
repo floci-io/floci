@@ -5022,6 +5022,18 @@ floci populates:
   `DisassociateAccessPolicy` carries its `policyArn` in its path, and `eks:policyArn` is read from that label: the
   generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`, EKS and S3
   Tables).
+- `kms:KeySpec`, `kms:KeyUsage`, `kms:KeyOrigin`, `kms:MultiRegion` and `kms:MultiRegionKeyType` on every action
+  acting on a key: the key's `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion` and its `MultiRegionConfiguration`'s
+  `MultiRegionKeyType`, read from the key KMS holds, as `DescribeKey` gives them. The Service Reference lists the keys
+  on the `key` resource type, and the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html)
+  row of each names the property it holds "of the AWS KMS key created by or used in the operation", on "any operation
+  that is authorized for a KMS key resource". `tools/aws/fetch_kms_conditions.py` vendors each row's property into
+  `tools/aws/sources/kms-condition-keys.json`, and `tools/aws/regen_iam_request_resources.py` finds it in botocore's
+  record of a key, the one structure an output reaches holding every such property (`KeyMetadata`), giving
+  `resourceKeys` in `iam-request-resources.json` the member each key is read from, a nested one as
+  `MultiRegionConfiguration.MultiRegionKeyType`. A key in one Region has no multi-Region key type, so a `Null` check
+  on `kms:MultiRegionKeyType` matches it.
 - `kms:CallerAccount` and `kms:EncryptionContextKeys`: the caller's account, on every action the Service Reference
   gives the key, and the key of each pair of the encryption context a request carries, read where
   `kms:EncryptionContext:<context-key>` is read, with each pair's key in place of its value. No member is named as

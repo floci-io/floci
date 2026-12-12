@@ -4301,6 +4301,31 @@ class KmsServiceTest {
     }
 
     /**
+     * The record of a key holds its {@code KeyMetadata}'s properties as DescribeKey gives them, the multi-Region key
+     * type in its {@code MultiRegionConfiguration}, which a key in one Region has none of.
+     */
+    @Test
+    void aKeysRecordHoldsThePropertiesItsMetadataGives() {
+        KmsKey single = kmsService.createKey("single", "SIGN_VERIFY", "ECC_NIST_P256", null, Map.of(), null, false,
+                REGION);
+        Map<String, String> record = kmsService.keyRecord(single.getArn());
+        assertEquals("ECC_NIST_P256", record.get("KeySpec"));
+        assertEquals("SIGN_VERIFY", record.get("KeyUsage"));
+        assertEquals("AWS_KMS", record.get("Origin"));
+        assertEquals("false", record.get("MultiRegion"));
+        assertFalse(record.containsKey("MultiRegionConfiguration.MultiRegionKeyType"));
+
+        KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT", null, Map.of(), null,
+                true, REGION);
+        KmsKey replica = kmsService.replicateKey(primary.getKeyId(), "replica", null, Map.of(), "us-west-2", REGION);
+        assertEquals("true", kmsService.keyRecord(primary.getArn()).get("MultiRegion"));
+        assertEquals("PRIMARY",
+                kmsService.keyRecord(primary.getArn()).get("MultiRegionConfiguration.MultiRegionKeyType"));
+        assertEquals("REPLICA",
+                kmsService.keyRecord(replica.getArn()).get("MultiRegionConfiguration.MultiRegionKeyType"));
+    }
+
+    /**
      * A key stored before its use was recorded has no tracking start: the first read of its record gives it one, which
      * is stored with the key, so a later read, by this service or one started again on the same store, gives the same.
      */

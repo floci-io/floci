@@ -16,7 +16,7 @@ import java.util.Optional;
  * Finds what KMS holds for the request-resources table: the key a key id, alias or ARN names, whatever its state, in
  * the caller's account or in the one an ARN names, which a request naming it acts on; the key an alias points at, the
  * key a grant is on and the key a ciphertext was encrypted under, which a request naming the alias, the grant or the
- * ciphertext reaches; the tags of a key; and the record of its use GetKeyLastUsage gives.
+ * ciphertext reaches; the tags of a key; and the records of a key DescribeKey and GetKeyLastUsage give.
  */
 @ApplicationScoped
 public class KmsStoredResourceArns implements StoredResourceArns {
@@ -81,8 +81,9 @@ public class KmsStoredResourceArns implements StoredResourceArns {
     }
 
     /**
-     * What the record of the use of the key {@code arn} names holds in {@code member}, as GetKeyLastUsage names its
-     * members ({@code KeyLastUsage.Timestamp}), its dates as ISO-8601 instants ({@link KmsService#keyRecord}).
+     * What the records of the key {@code arn} names hold in {@code member}, as DescribeKey's {@code KeyMetadata} and
+     * GetKeyLastUsage name their members ({@code KeySpec}, {@code KeyLastUsage.Timestamp}), its dates as ISO-8601
+     * instants ({@link KmsService#keyRecord}).
      */
     @Override
     public Optional<String> recorded(String arn, String member) {

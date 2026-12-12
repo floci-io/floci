@@ -22,7 +22,13 @@ ROWS = (row("kms:CallerAccount", "Filters access to specified AWS KMS operations
         + row("kms:EncryptionContextKeys", "Filters access to a symmetric AWS KMS key based on the encryption context "
                                            "in a cryptographic operation. This condition key evaluates only the key in "
                                            "each key-value encryption context pair", "ArrayOfString")
-        + row("kms:KeySpec", "Filters access to an API operation based on the KeySpec property of the AWS KMS key"))
+        + row("kms:KeySpec", "Filters access to an API operation based on the KeySpec property of the AWS KMS key that "
+                             "is created by or used in the operation. Use it to qualify authorization of the CreateKey "
+                             "operation or any operation that is authorized for a KMS key resource")
+        + row("kms:MultiRegionKeyType", "Filters access to an API operation based on the MultiRegionKeyType property "
+                                        "of the AWS KMS key created by or used in the operation. Use it to qualify "
+                                        "authorization of the CreateKey operation or any operation that is authorized "
+                                        "for a KMS key resource"))
 
 
 def page(rows: str = ROWS) -> str:
@@ -148,7 +154,7 @@ def test_each_key_the_rows_give_the_caller_s_account_or_the_key_of_each_pair_is_
                                                                    "context pair")
     # Every row of the table of condition keys is copied, and none of the actions table.
     assert [entry["key"] for entry in built["rows"]] == sorted(
-        ["kms:CallerAccount", CONTEXT, "kms:EncryptionContextKeys", "kms:KeySpec"])
+        ["kms:CallerAccount", CONTEXT, "kms:EncryptionContextKeys", "kms:KeySpec", "kms:MultiRegionKeyType"])
 
 
 def test_each_key_whose_section_of_the_guide_names_its_parameter_is_read_from_it():
@@ -216,6 +222,26 @@ def test_a_key_of_the_time_since_a_recorded_date_is_read_from_each_formula():
     assert list(entry["tracked"]["twoKeys"]) == ["ReEncrypt"]
     assert entry["tracked"]["twoKeys"]["ReEncrypt"].endswith("Last usage information is recorded for both keys "
                                                              "independently.")
+
+
+def test_a_key_of_a_property_of_the_kms_key_an_operation_uses_is_read_from_its_row():
+    built = f.build(pages())
+    assert [{name: value for name, value in entry.items() if name != "row"} for entry in built["properties"]] == [
+        {"key": "kms:KeySpec", "property": "KeySpec"},
+        {"key": "kms:MultiRegionKeyType", "property": "MultiRegionKeyType"}]
+    assert built["properties"][0]["row"].endswith("any operation that is authorized for a KMS key resource")
+
+
+def test_a_row_of_a_property_whose_wording_changed_is_refused():
+    with pytest.raises(ValueError, match="without the operations it holds it on"):
+        f.build(pages(ROWS.replace(" Use it to qualify authorization of the CreateKey operation or any operation that "
+                                   "is authorized for a KMS key resource", "", 1)))
+    with pytest.raises(ValueError, match="gives no key a property of the KMS key"):
+        f.build(pages(ROWS.replace("property of the AWS KMS key", "value of the AWS KMS key")))
+    # One row reworded while still naming a property of the key is refused, not dropped beside the others.
+    with pytest.raises(ValueError, match="kms:MultiRegionKeyType a property of the AWS KMS key in words it does not"):
+        f.build(pages(ROWS.replace("MultiRegionKeyType property of the AWS KMS key created by or used in",
+                                   "MultiRegionKeyType property of the AWS KMS key that an operation uses in")))
 
 
 def test_a_usage_page_whose_layout_or_wording_changed_is_refused():

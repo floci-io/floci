@@ -144,7 +144,8 @@ key as one. In a namespace `STRUCTURE_KEYS` opts in, an ARN key named as another
 structure of the type's shape that begins with the key's name, whose members fill that type's ARN (`ec2:AccepterVpc`
 a peering connection's `AccepterVpcInfo`, its `VpcId`, `Region` and owning account). A namespace `RECORD_KEY_SOURCES`
 grants gives its types' keys at the member its vendored key source names (an EKS access entry's `eks:username`, its
-`username`), the record's value as it stands, each of a list. `madeResourceKeys` gives a create
+`username`; a KMS key's `kms:MultiRegionKeyType`, its `KeyMetadata`'s `MultiRegionConfiguration.MultiRegionKeyType`),
+the record's value as it stands, each of a list. `madeResourceKeys` gives a create
 the keys the reference lists on the resource it makes, read from its request: the request parameter that AWS's own
 sample of the operation (`SAMPLE_SOURCES`) answers with in that structure's member, and the parameter named as another
 member of it with the same word before it (`PeerRegion` beside `PeerVpcId` and `PeerOwnerId`).
@@ -402,6 +403,7 @@ import fetch_ec2_id_examples
 import fetch_ec2_request_samples
 import fetch_iam_identifiers
 import fetch_kms_api_permissions
+import fetch_kms_conditions
 import fetch_lambda_layer_permissions
 import fetch_rds_cluster_group_permissions
 import fetch_required_resource_types
@@ -760,13 +762,21 @@ STRUCTURE_KEYS = ("ec2",)
 # ---------------------------------------------------------------------------------------------------------------------
 # RECORD_KEY_SOURCES: namespaces outside `ID_TARGETS` whose resource types' condition keys are read from the record
 # their service holds for the resource (`resource_keys`), each at the member the namespace's vendored key source names
-# for it, which must be a member of the type's botocore shape holding a scalar or a list of scalars, the record's value
-# taken as it stands. Granted for EKS alone, whose access entry the Service Reference gives `eks:accessEntryType`,
-# `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username`, and whose Service Authorization
-# Reference rows name their members (tools/aws/fetch_eks_conditions.py: "the access entry type" is its `type`). Every
-# other namespace's rows are unchanged.
+# for it (the file, its list of entries, and the field of an entry naming the member), which must be a member of the
+# type's botocore record, or of a structure the record holds, holding a scalar or a list of scalars, the record's value
+# taken as it stands. The record is the structure named after the type, or where botocore names none so, the one
+# structure an operation's output reaches holding every member the source names for the type's keys (`record_of`).
+# Granted for EKS, whose access entry the Service Reference gives `eks:accessEntryType`, `eks:clusterName`,
+# `eks:kubernetesGroups`, `eks:principalArn` and `eks:username`, and whose Service Authorization Reference rows name
+# their members (tools/aws/fetch_eks_conditions.py: "the access entry type" is its `type`); and for KMS, whose key the
+# Service Reference gives `kms:KeyOrigin`, `kms:KeySpec`, `kms:KeyUsage`, `kms:MultiRegion` and
+# `kms:MultiRegionKeyType`, each of whose rows names the property of the key it holds "on any operation that is
+# authorized for a KMS key" (tools/aws/fetch_kms_conditions.py: "the KeySpec property of the AWS KMS key"), all held
+# by botocore's `KeyMetadata`.
+# Every other namespace's rows are unchanged.
 # ---------------------------------------------------------------------------------------------------------------------
-RECORD_KEY_SOURCES = {"eks": fetch_eks_conditions.OUTPUT}
+RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
+                      "kms": (fetch_kms_conditions.OUTPUT, "properties", "property")}
 # A member documented as an account's id: "The ID of the Amazon Web Services account that owns the VPC."
 ACCOUNT_ID_DOC_RE = re.compile(r"^the id of the (?:amazon web services |aws )?account\b")
 
@@ -1168,22 +1178,24 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
             continue
         key_types = {key["Name"]: key.get("Types", []) for key in document.get("ConditionKeys", [])}
         shapes = {}
+        outputs: set[str] = set()
         for key, model in load_models(data, set(namespaces[namespace])).items():
             # A resource's keys are what its service holds for it now, which its client's latest API version gives.
             if key == client_of(key):
                 shapes.update(model["shapes"])
+                outputs |= output_structures(model)
         formats = {resource["Name"]: resource["ARNFormats"][0] for resource in document.get("Resources", [])
                    if resource.get("ARNFormats")}
         by_shape_name = {_shape_name(kind).lower(): kind for kind in formats}
         found = {}
         for resource in document.get("Resources", []):
-            shape = shapes.get(_shape_name(resource["Name"]))
-            if not shape or shape.get("type") != "structure":
-                continue
             if namespace in RECORD_KEY_SOURCES:
-                keys = recorded_keys(namespace, resource.get("ConditionKeys", []), shape, shapes)
+                keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs)
                 if keys:
                     found[resource["Name"]] = keys
+                continue
+            shape = shapes.get(_shape_name(resource["Name"]))
+            if not shape or shape.get("type") != "structure":
                 continue
             members = {name.lower(): (name, spec["shape"]) for name, spec in shape.get("members", {}).items()}
             keys = {}
@@ -1212,23 +1224,84 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
     return dict(sorted(result.items()))
 
 
-def recorded_keys(namespace: str, condition_keys: list[str], shape: dict, shapes: dict) -> dict[str, dict]:
+def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: dict,
+                  outputs: set[str]) -> dict[str, dict]:
     """The keys of a resource type of a `RECORD_KEY_SOURCES` namespace its vendored key source names a member for,
-    where the type's botocore shape has that member holding a scalar or a list of scalars, each `{"member": <member>}`
-    by key; the record's value of that member is the key's, as it stands."""
-    named = {entry["key"]: entry["member"]
-             for entry in json.loads(RECORD_KEY_SOURCES[namespace].read_text(encoding="utf-8"))["keys"]}
+    where the type's botocore record (`record_of`) holds that member, or a structure it holds does, holding a scalar
+    or a list of scalars, each `{"member": <member>}` by key, a structure's member as `<structure>.<member>`; the
+    record's value of that member is the key's, as it stands. A type its source names keys for with no such record is
+    refused, so a botocore model that drops a member, or gives a second record holding them all, loses none of its
+    keys unseen."""
+    path, entries, field = RECORD_KEY_SOURCES[namespace]
+    named = {entry["key"]: entry[field] for entry in json.loads(path.read_text(encoding="utf-8"))[entries]}
+    wanted = [key for key in condition_keys if key in named]
+    record = record_of(kind, [named[key] for key in wanted], shapes, outputs)
+    if record is None:
+        if wanted:
+            raise ValueError(f"botocore holds no one record of {namespace}'s {kind} holding "
+                             f"{', '.join(named[key] for key in wanted)}, which "
+                             f"{RECORD_KEY_SOURCES[namespace][0].name} names for {', '.join(wanted)}")
+        return {}
     keys = {}
-    for key in condition_keys:
-        member = shape.get("members", {}).get(named.get(key, ""))
+    for key in wanted:
+        member = member_path(record, named[key], shapes)
         if member is None:
             continue
-        held = shapes.get(member["shape"], {})
+        held = shapes[member[1]]
         if held.get("type") == "list":
             held = shapes.get(held["member"]["shape"], {})
         if held.get("type") in SCALAR_SHAPES:
-            keys[key] = {"member": named[key]}
+            keys[key] = {"member": member[0]}
     return dict(sorted(keys.items()))
+
+
+def record_of(kind: str, members: list[str], shapes: dict, outputs: set[str]) -> dict | None:
+    """Botocore's record of a resource type: the structure named after the type (EKS' `AccessEntry`), or where botocore
+    names none so, the one structure an operation's output reaches holding each of `members`, itself or in a
+    structure it holds (KMS' `KeyMetadata`, its `KeySpec` and its `MultiRegionConfiguration`'s `MultiRegionKeyType`).
+    None when there is no such structure, or when more than one holds them all."""
+    named = shapes.get(_shape_name(kind))
+    if named is not None and named.get("type") == "structure":
+        return named
+    if not members:
+        return None
+    holding = [name for name in sorted(outputs)
+               if all(member_path(shapes[name], member, shapes) is not None for member in members)]
+    return shapes[holding[0]] if len(holding) == 1 else None
+
+
+def member_path(record: dict, member: str, shapes: dict) -> tuple[str, str] | None:
+    """Where the structure `record` holds `member`: its own member of that name, or else the one structure it holds
+    with a member of that name, as `<structure>.<member>`, with the shape of the member; None where it holds none, or
+    more than one structure does."""
+    own = record.get("members", {}).get(member)
+    if own is not None:
+        return member, own["shape"]
+    nested = [(f"{name}.{member}", shapes[spec["shape"]]["members"][member]["shape"])
+              for name, spec in record.get("members", {}).items()
+              if shapes.get(spec["shape"], {}).get("type") == "structure"
+              and member in shapes[spec["shape"]].get("members", {})]
+    return nested[0] if len(nested) == 1 else None
+
+
+def output_structures(model: dict) -> set[str]:
+    """Each structure an operation's output reaches in the model, through its members, lists and maps."""
+    shapes, reached = model["shapes"], set()
+    pending = [operation["output"]["shape"] for operation in model.get("operations", {}).values()
+               if "output" in operation]
+    while pending:
+        name = pending.pop()
+        shape = shapes.get(name, {})
+        if shape.get("type") == "structure":
+            if name in reached:
+                continue
+            reached.add(name)
+            pending.extend(spec["shape"] for spec in shape.get("members", {}).values())
+        elif shape.get("type") == "list":
+            pending.append(shape["member"]["shape"])
+        elif shape.get("type") == "map":
+            pending.append(shape["value"]["shape"])
+    return reached
 
 
 def _valid_made_keys(made_keys: object, operations: dict, resource_keys_document: dict) -> bool:

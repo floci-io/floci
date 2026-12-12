@@ -7,7 +7,7 @@
     ],
     "fetcher": "tools/aws/fetch_kms_conditions.py",
     "retrieved": "2026-12-12",
-    "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row says it holds the caller's account, or the key of each pair another key's row says it holds the key and value of, with that key, and each key whose section of the guide names the parameter it reads, the resources it compares, or the dates it counts the time since, with the operations the page on a key's last usage tracks, and the sentences it is read from."
+    "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row says it holds the caller's account, or the key of each pair another key's row says it holds the key and value of, with that key, and each key whose section of the guide names the parameter it reads, the resources it compares, or the dates it counts the time since, with the operations the page on a key's last usage tracks, and the sentences it is read from; and each key whose row says it holds a property of the KMS key an operation uses, with the property."
   },
   "keys": [
     {
@@ -725,6 +725,33 @@
     {
       "key": "kms:WrappingKeySpec",
       "row": "Filters access to the GetParametersForImport operation based on the value of the WrappingKeySpec parameter in the request"
+    }
+  ],
+  "properties": [
+    {
+      "key": "kms:KeyOrigin",
+      "property": "Origin",
+      "row": "Filters access to an API operation based on the Origin property of the AWS KMS key created by or used in the operation. Use it to qualify authorization of the CreateKey operation or any operation that is authorized for a KMS key"
+    },
+    {
+      "key": "kms:KeySpec",
+      "property": "KeySpec",
+      "row": "Filters access to an API operation based on the KeySpec property of the AWS KMS key that is created by or used in the operation. Use it to qualify authorization of the CreateKey operation or any operation that is authorized for a KMS key resource"
+    },
+    {
+      "key": "kms:KeyUsage",
+      "property": "KeyUsage",
+      "row": "Filters access to an API operation based on the KeyUsage property of the AWS KMS key created by or used in the operation. Use it to qualify authorization of the CreateKey operation or any operation that is authorized for a KMS key resource"
+    },
+    {
+      "key": "kms:MultiRegion",
+      "property": "MultiRegion",
+      "row": "Filters access to an API operation based on the MultiRegion property of the AWS KMS key created by or used in the operation. Use it to qualify authorization of the CreateKey operation or any operation that is authorized for a KMS key resource"
+    },
+    {
+      "key": "kms:MultiRegionKeyType",
+      "property": "MultiRegionKeyType",
+      "row": "Filters access to an API operation based on the MultiRegionKeyType property of the AWS KMS key created by or used in the operation. Use it to qualify authorization of the CreateKey operation or any operation that is authorized for a KMS key resource"
     }
   ]
 }

@@ -17,6 +17,10 @@ defines says it in words:
     kms:EncryptionContextKeys  Filters access to a symmetric AWS KMS key based on the encryption context in a
     cryptographic operation. This condition key evaluates only the key in each key-value encryption context pair
 
+    kms:KeySpec  Filters access to an API operation based on the KeySpec property of the AWS KMS key that is created
+    by or used in the operation. Use it to qualify authorization of the CreateKey operation or any operation that is
+    authorized for a KMS key resource
+
     https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html
 
 The developer guide's page of KMS condition keys gives each key a section, with a table of the operations it applies to,
@@ -110,12 +114,18 @@ PAGES = (PAGE, GUIDE, USAGE)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("keys", "rows")
+FIELDS = ("keys", "rows", "properties")
 
 KEY_RE = re.compile(r"^kms:\S+$")
 # The section of the page holding its table of condition keys, after the tables of its actions and resource types.
 KEYS_SECTION_RE = re.compile(r'<h2 id="[^"]*-policy-keys">')
 CALLER_RE = re.compile(r"\bbased on the AWS account ID of the caller\b")
+# A row giving its key a property of the key an operation creates or uses, on any operation authorized for a key.
+PROPERTY_RE = re.compile(r"\bbased on the (?P<property>[A-Z]\w+) property of the AWS KMS key (?:that is )?"
+                         r"created by or used in the operation\b")
+ANY_KEY_RE = re.compile(r"\bany operation that is authorized for a KMS key\b")
+# A row naming a property of the key at all, which PROPERTY_RE must then read whole.
+PROPERTY_MENTION_RE = re.compile(r"\bproperty of the AWS KMS key\b")
 KEYS_ONLY_RE = re.compile(r"\bevaluates only the key in each key-value (?P<pair>[a-z]+(?: [a-z]+)*) pair\b")
 KEY_AND_VALUE = r"\bevaluates the key and value in each key-value {pair} pair\b"
 
@@ -337,6 +347,7 @@ def build(fetch) -> dict:
         raise ValueError(f"{PAGE} gives no key the caller's account: its wording changed")
     if not any("keysOf" in entry for entry in keys):
         raise ValueError(f"{PAGE} gives no key the key of each pair another key holds: its wording changed")
+    properties = key_properties(rows)
     given = {entry["key"] for entry in keys}
     for key, operations, said in guide_sections(fetch(GUIDE)):
         entry = guide_entry(key, operations, said)
@@ -357,11 +368,35 @@ def build(fetch) -> dict:
                     "says it holds the caller's account, or the key of each pair another key's row says it holds "
                     "the key and value of, with that key, and each key whose section of the guide names the "
                     "parameter it reads, the resources it compares, or the dates it counts the time since, with "
-                    "the operations the page on a key's last usage tracks, and the sentences it is read from.",
+                    "the operations the page on a key's last usage tracks, and the sentences it is read from; and "
+                    "each key whose row says it holds a property of the KMS key an operation uses, with the "
+                    "property.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
         "rows": [{"key": key, "row": row} for key, row in sorted(rows)],
+        "properties": properties,
     }
+
+
+def key_properties(rows: list[tuple[str, str]]) -> list[dict]:
+    """Each key whose row says it holds a property of the KMS key an operation creates or uses, on any operation
+    authorized for a key, with the property its row names and the row. A row naming a property of the key in other
+    words is refused, so a page reworded in one row loses no key unseen."""
+    properties = []
+    for key, row in rows:
+        found = PROPERTY_RE.search(row)
+        if found is None:
+            if PROPERTY_MENTION_RE.search(row):
+                raise ValueError(f"{PAGE} gives {key} a property of the AWS KMS key in words it does not read: its "
+                                 f"wording changed")
+            continue
+        if ANY_KEY_RE.search(row) is None:
+            raise ValueError(f"{PAGE} gives {key} a property of the KMS key without the operations it holds it on: its "
+                             f"wording changed")
+        properties.append({"key": key, "property": found.group("property"), "row": row})
+    if not properties:
+        raise ValueError(f"{PAGE} gives no key a property of the KMS key an operation uses: its wording changed")
+    return sorted(properties, key=lambda entry: entry["key"])
 
 
 def stale(vendored: dict, page: str, guide: str, usage: str) -> bool:
