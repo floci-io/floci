@@ -106,6 +106,32 @@ class CloudWatchMetricsGetMetricDataTest {
     }
 
     @Test
+    void aWeightTooSmallToMoveADoubleSumStillCountsTowardsTheRank() {
+        long ts = (Instant.now().getEpochSecond() / 60) * 60;
+        service.putMetricData(NAMESPACE, List.of(
+                weightedAt("Latency", 1, 1, ts), weightedAt("Latency", 2, 1e-17, ts + 1),
+                weightedAt("Latency", 3, 1, ts + 2)), REGION);
+
+        List<CloudWatchMetricsService.MetricDataResult> results = service.getMetricData(List.of(
+                metricStatQuery("p50", NAMESPACE, "Latency", List.of(), 60, "p50")),
+                Instant.ofEpochSecond(ts), Instant.ofEpochSecond(ts + 60), REGION);
+
+        assertEquals(List.of(2.0), results.getFirst().values(),
+                "half of a total weight just over 2 is just over 1, which the first sample does not reach");
+    }
+
+    private MetricDatum weightedAt(String name, double value, double weight, long epochSecond) {
+        MetricDatum d = new MetricDatum();
+        d.setMetricName(name);
+        d.setTimestamp(epochSecond);
+        d.setSampleCount(weight);
+        d.setSum(value * weight);
+        d.setMinimum(value);
+        d.setMaximum(value);
+        return d;
+    }
+
+    @Test
     void getMetricDataHasNoPercentileForAPeriodWhoseSamplesCannotBeRecovered() {
         long ts = (Instant.now().getEpochSecond() / 60) * 60;
         MetricDatum set = new MetricDatum();
