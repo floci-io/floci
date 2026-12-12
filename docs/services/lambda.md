@@ -571,6 +571,14 @@ disabled fails with Lambda's error as the resource status reason.
 
 Function URLs are also reachable directly on `/{proxy:.*}` under the Lambda URL controller, which routes the request into the normal `Invoke` path.
 
+The event's `requestContext.http.sourceIp` is the address of the connection the request arrived on, as Lambda's
+[request payload](https://docs.aws.amazon.com/lambda/latest/dg/urls-invocation.html) defines it ("the source IP
+address of the immediate TCP connection making the request"). With [TLS](../configuration/tls.md) on, it is the client Floci's
+TLS proxy accepted, not the proxy's own loopback connection. The controller reads no forwarding header itself, so a
+client's `X-Forwarded-For` doesn't change it (the header still reaches the event's `headers`); only behind a proxy
+that Quarkus's own proxy settings trust (Floci configures none) does Quarkus give the request the address that proxy
+forwards, and the client Floci's TLS proxy accepted still comes first.
+
 `ListFunctionUrlConfigs` lists the unpublished function's URL and its alias URLs.
 It accepts `MaxItems` from 1 through 50, defaulting to 50, and resumes with `Marker`.
 Pagination uses Lambda's shared validation: out-of-range integers return
