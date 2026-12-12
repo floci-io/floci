@@ -61,6 +61,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -456,6 +457,41 @@ public class CloudWatchMetricsService implements Resettable {
         return result;
     }
 
+    /** A percentile statistic, p0 to p100 with up to ten decimal places. */
+    private static final Pattern PERCENTILE = Pattern.compile("p(\\d{1,2}(\\.\\d{1,10})?|100(\\.0{1,10})?)");
+
+    /** The percentile a {@code pNN} statistic names, or null when the statistic is not a percentile. */
+    public static BigDecimal percentileOf(String statistic) {
+        if (statistic == null || !PERCENTILE.matcher(statistic).matches()) {
+            return null;
+        }
+        return new BigDecimal(statistic.substring(1));
+    }
+
+    /**
+     * Each period's value for the {@code pNN} statistics among those given, by period start and then by statistic
+     * as the request spelled it. A period that has no percentile (see {@link #getMetricPercentiles}) has no entry.
+     */
+    public Map<Instant, Map<String, Double>> getMetricExtendedStatistics(String namespace, String metricName,
+                                                                         List<Dimension> dimensions,
+                                                                         Instant startTime, Instant endTime,
+                                                                         int periodSeconds,
+                                                                         List<String> extendedStatistics,
+                                                                         String unit, String region) {
+        Map<Instant, Map<String, Double>> result = new TreeMap<>();
+        for (String statistic : extendedStatistics) {
+            BigDecimal percentile = percentileOf(statistic);
+            if (percentile == null) {
+                continue;
+            }
+            for (PercentileDatapoint dp : getMetricPercentiles(namespace, metricName, dimensions,
+                    startTime, endTime, periodSeconds, percentile, unit, region)) {
+                result.computeIfAbsent(dp.timestamp(), k -> new LinkedHashMap<>()).put(statistic, dp.value());
+            }
+        }
+        return result;
+    }
+
     /** One period's percentile and the number of samples it was taken over. */
     public record PercentileDatapoint(Instant timestamp, double value, double sampleCount) {}
 
@@ -584,16 +620,24 @@ public class CloudWatchMetricsService implements Resettable {
                 MetricStat stat = query.metricStat();
                 int period = stat.period() > 0 ? stat.period() : 60;
 
-                List<Datapoint> datapoints = getMetricStatistics(
-                        stat.namespace(), stat.metricName(), stat.dimensions(),
-                        startTime, endTime, period,
-                        List.of(stat.stat()), stat.unit(), region);
-
                 List<Instant> timestamps = new ArrayList<>();
                 List<Double> values = new ArrayList<>();
-                for (Datapoint dp : datapoints) {
-                    timestamps.add(dp.timestamp());
-                    values.add(resolveStatValue(dp, stat.stat()));
+                BigDecimal percentile = percentileOf(stat.stat());
+                if (percentile != null) {
+                    for (PercentileDatapoint dp : getMetricPercentiles(
+                            stat.namespace(), stat.metricName(), stat.dimensions(),
+                            startTime, endTime, period, percentile, stat.unit(), region)) {
+                        timestamps.add(dp.timestamp());
+                        values.add(dp.value());
+                    }
+                } else {
+                    for (Datapoint dp : getMetricStatistics(
+                            stat.namespace(), stat.metricName(), stat.dimensions(),
+                            startTime, endTime, period,
+                            List.of(stat.stat()), stat.unit(), region)) {
+                        timestamps.add(dp.timestamp());
+                        values.add(resolveStatValue(dp, stat.stat()));
+                    }
                 }
 
                 String label = query.label() != null ? query.label() : stat.metricName();
@@ -613,10 +657,7 @@ public class CloudWatchMetricsService implements Resettable {
             case "Minimum" -> dp.minimum();
             case "Maximum" -> dp.maximum();
             case "SampleCount" -> dp.sampleCount();
-            default -> {
-                if (stat.startsWith("p")) yield dp.maximum();
-                else yield dp.average();
-            }
+            default -> dp.average();
         };
     }
 
