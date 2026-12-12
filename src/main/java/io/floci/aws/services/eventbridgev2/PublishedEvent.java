@@ -15,9 +15,10 @@ import java.util.List;
  * body as it was sent, which a {@code RAW} delivery passes on. A {@code PutRawEvents} event keeps the data as sent
  * the same way, and one of the content type {@code application/octet-stream} holds the Base64 text of its bytes.
  * {@code forwardedFrom} holds the ARNs of the buses an event was published to before the bus it is on.
+ * {@code awsService} marks an event an AWS service sent, also after {@code RAW} subscribers forwarded it.
  */
 record PublishedEvent(JsonNode data, ObjectNode metadata, ObjectNode systemMetadata, String rawData,
-                      List<String> forwardedFrom) {
+                      List<String> forwardedFrom, boolean awsService) {
 
     static final String OCTET_STREAM = "application/octet-stream";
 
@@ -26,7 +27,7 @@ record PublishedEvent(JsonNode data, ObjectNode metadata, ObjectNode systemMetad
     }
 
     PublishedEvent(JsonNode data, ObjectNode metadata, ObjectNode systemMetadata, String rawData) {
-        this(data, metadata, systemMetadata, rawData, List.of());
+        this(data, metadata, systemMetadata, rawData, List.of(), false);
     }
 
     /** Whether the data is bytes no filter reads. */

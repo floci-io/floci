@@ -34,6 +34,7 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -66,6 +67,7 @@ class EventBridgeV2BusDeliveryTest {
     private final EventBridgeV2DeliveryRole role = EventBridgeV2DeliveryFixture.allowingRole();
 
     private EventBridgeV2Service service;
+    private EventBridgeV2Delivery delivery;
     private String busA;
     private String busB;
     private String busC;
@@ -75,7 +77,7 @@ class EventBridgeV2BusDeliveryTest {
         SqsService sqsService = mock(SqsService.class);
         EmulatorConfig config = EventBridgeV2DeliveryFixture.config();
         ManualClock clock = new ManualClock(Instant.parse("2026-12-11T10:00:00.000Z"));
-        EventBridgeV2Delivery delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class),
+        delivery = new EventBridgeV2Delivery(sqsService, mock(SnsService.class),
                 mock(LambdaService.class), config, clock, new JsonataEvaluator(MAPPER), role, (duration, scope) -> {
                     clock.advance(duration);
                     return false;
@@ -591,6 +593,64 @@ class EventBridgeV2BusDeliveryTest {
         assertEquals(2, forwardCalls(510_000));
     }
 
+    @Test
+    void serviceEventRawForward_needsPutEventsAndNotPutRawEvents() {
+        refuse("events:PutRawEvents", busB);
+        SubscriberV2 subscriber = forward(busA, busB, null, null);
+        down(busB, REGION);
+
+        assertNull(attempt(subscriber, serviceEvent()));
+
+        awaitDownstream(1);
+        assertEquals("aws.ssm", downstream(0).at("/SystemMetadata/aws:Source").asString());
+    }
+
+    @Test
+    void serviceEventRawForward_refusedPutEvents_isAccessDenied() {
+        refuse("events:PutEvents", busB);
+        SubscriberV2 subscriber = forward(busA, busB, null, null);
+
+        assertEquals("ACCESS_DENIED", attempt(subscriber, serviceEvent()).errorCode());
+    }
+
+    @Test
+    void serviceEventJsonataForward_needsPutRawEvents() {
+        refuse("events:PutRawEvents", busB);
+        SubscriberV2 subscriber = forward(busA, busB, jsonata("{% $events.Data %}"), null);
+
+        assertEquals("ACCESS_DENIED", attempt(subscriber, serviceEvent()).errorCode());
+    }
+
+    @Test
+    void serviceEventRawForward_staysAServiceEventOnTheNextBus() {
+        refuse("events:PutRawEvents", busC);
+        SubscriberV2 subscriber = forward(busA, busB, null, null);
+        forward(busB, busC, null, null);
+        down(busC, REGION);
+
+        assertNull(attempt(subscriber, serviceEvent()));
+
+        awaitDownstream(1);
+        settle();
+        assertEquals(0, deadLetters.size());
+    }
+
+    private EventBridgeV2Delivery.Failure attempt(SubscriberV2 subscriber, PublishedEvent event) {
+        return delivery.attempt(delivery.split(subscriber, List.of(event)).getFirst());
+    }
+
+    private static PublishedEvent serviceEvent() {
+        ObjectNode data = MAPPER.createObjectNode().put("version", "0").put("id", UUID.randomUUID().toString())
+                .put("detail-type", "Parameter Store Change").put("source", "aws.ssm");
+        data.putObject("detail").put("name", "/p");
+        ObjectNode system = MAPPER.createObjectNode();
+        system.put("ContentType", "application/eventbridge+json");
+        system.put("aws:Source", "aws.ssm");
+        system.put("aws:DetailType", "Parameter Store Change");
+        system.put("aws:SequenceNumber", "10000000000000003000");
+        return new PublishedEvent(data, MAPPER.createObjectNode(), system, null, List.of(), true);
+    }
+
     /** How many calls a RAW subscriber makes to forward two octet-stream events of {@code bytes} each. */
     private int forwardCalls(int bytes) {
         forward(busA, busB, null, null);
@@ -606,8 +666,12 @@ class EventBridgeV2BusDeliveryTest {
     }
 
     private void refuse(String targetArn) {
-        when(role.mayCall(any(), eq("events:PutRawEvents"),
-                eq(MAPPER.createObjectNode().put("EventBusArn", targetArn)), any())).thenReturn(false);
+        refuse("events:PutRawEvents", targetArn);
+    }
+
+    private void refuse(String action, String targetArn) {
+        when(role.mayCall(any(), eq(action), eq(MAPPER.createObjectNode().put("EventBusArn", targetArn)), any()))
+                .thenReturn(false);
     }
 
     private static void assertNotFound(JsonNode record, String message) {

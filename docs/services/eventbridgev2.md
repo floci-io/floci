@@ -279,10 +279,13 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   metadata value or a key with `/`, with a `targetRequestId`. So does a batch whose data and metadata come to over
   1048576 bytes, as `PutRawEvents` counts them. Data that is not JSON fails with `PARTIAL_BATCH_FAILURE`, and the
   other events of the batch are delivered. A bus that does not exist is `RESOURCE_NOT_FOUND`.
-- With IAM enforcement on, the role needs `events:PutRawEvents` on the target bus, for `PutEvents` events too.
-  The [AWS documentation](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-bus.html#eb-custom-bus-target-bus-role)
-  says `events:PutEvents` for those, but AWS refused a role allowed only that. The `aws:RequestedRegion` of the
-  check is the target bus's Region.
+- With IAM enforcement on, the role needs `events:PutEvents` on the target bus for an AWS service event that a
+  `RAW` subscriber forwards, also from a bus that got it the same way. Every other event needs
+  `events:PutRawEvents`, `PutEvents` events too. The
+  [AWS documentation](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-target-bus.html#eb-custom-bus-target-bus-role)
+  says `events:PutEvents` for every event with a `PutEvents` envelope, but AWS refused a role allowed only that for
+  a `PutEvents` event, and for a service event that a `JSONATA` or `WITH_METADATA` subscriber forwards. The
+  `aws:RequestedRegion` of the check is the target bus's Region.
 - An event that already passed through the target bus, or whose original did, is dropped without a dead-letter
   record. This stops loops such as a bus forwarding back to the bus it got the event from.
 

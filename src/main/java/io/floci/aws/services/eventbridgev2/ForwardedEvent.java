@@ -5,5 +5,6 @@ import java.util.Map;
 
 /** An event a subscriber forwards to another EventBridge V2 bus, before that bus reads and publishes it. */
 record ForwardedEvent(byte[] data, String contentType, Map<String, String> metadata, String groupId,
-                      String deduplicationId, String source, String detailType, List<String> forwardedFrom) {
+                      String deduplicationId, String source, String detailType, List<String> forwardedFrom,
+                      boolean awsService) {
 }

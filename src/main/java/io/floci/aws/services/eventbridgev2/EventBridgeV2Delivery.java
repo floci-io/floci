@@ -819,7 +819,8 @@ public class EventBridgeV2Delivery {
             forwarded.add(new ForwardedEvent(data, JsonNodes.asText(event.systemMetadata().path("ContentType")),
                     parameters.metadata(), parameters.groupId(), parameters.deduplicationId(),
                     raw ? JsonNodes.asText(event.systemMetadata().path("aws:Source"), null) : null,
-                    raw ? JsonNodes.asText(event.systemMetadata().path("aws:DetailType"), null) : null, path));
+                    raw ? JsonNodes.asText(event.systemMetadata().path("aws:DetailType"), null) : null, path,
+                    raw && event.awsService()));
         }
         boolean contentBased = subscriber.getInvokeConfiguration().path(TargetType.BUS.parametersBlock())
                 .hasNonNull("DeduplicationConfiguration");
@@ -828,10 +829,12 @@ public class EventBridgeV2Delivery {
         } catch (AwsException e) {
             return busFailure("CUSTOMER_VALIDATION", e);
         }
-        if (!role.mayCall(subscriber, TargetType.BUS.operation(),
-                JsonNodeFactory.instance.objectNode().put("EventBusArn", busArn),
-                AwsArnUtils.parse(busArn).region())) {
-            return accessDenied(busArn);
+        ObjectNode request = JsonNodeFactory.instance.objectNode().put("EventBusArn", busArn);
+        String region = AwsArnUtils.parse(busArn).region();
+        for (String action : busActions(forwarded)) {
+            if (!role.mayCall(subscriber, action, request, region)) {
+                return accessDenied(busArn);
+            }
         }
         List<EventBridgeV2Service.PutEventsResult> results;
         try {
@@ -850,6 +853,14 @@ public class EventBridgeV2Delivery {
             }
         }
         return partialBatchFailure(refused);
+    }
+
+    private static Set<String> busActions(List<ForwardedEvent> forwarded) {
+        Set<String> actions = new LinkedHashSet<>();
+        for (ForwardedEvent event : forwarded) {
+            actions.add(event.awsService() ? "events:PutEvents" : TargetType.BUS.operation());
+        }
+        return actions;
     }
 
     private static long batchSize(SubscriberV2 subscriber, Entry entry) {

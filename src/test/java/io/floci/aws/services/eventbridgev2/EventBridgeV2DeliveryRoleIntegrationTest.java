@@ -12,11 +12,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
+import software.amazon.awssdk.services.eventbridgev2.model.EventSourceConfiguration;
+import software.amazon.awssdk.services.eventbridgev2.model.Transformer;
 import software.amazon.awssdk.services.eventbridgev2.model.TransformerType;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.model.ParameterType;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
@@ -38,6 +42,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
     private static EventBridgeV2Client events;
     private static SqsClient remoteSqs;
     private static EventBridgeV2Client remoteEvents;
+    private static SsmClient ssm;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -52,6 +57,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         events = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT, Region.US_EAST_1);
         remoteSqs = AwsTestClients.create(SqsClient.builder(), ACCOUNT, Region.AP_NORTHEAST_1);
         remoteEvents = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT, Region.AP_NORTHEAST_1);
+        ssm = AwsTestClients.create(SsmClient.builder(), ACCOUNT, Region.US_EAST_1);
     }
 
     @AfterAll
@@ -61,6 +67,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         events.close();
         remoteSqs.close();
         remoteEvents.close();
+        ssm.close();
     }
 
     private record Scenario(String targetUrl, String targetArn, String deadUrl, String roleName, String roleArn,
@@ -182,13 +189,39 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
                 record.path("errorMessage").asString());
     }
 
+    @Test
+    void serviceEventForwardedRaw_roleThatMayOnlyPutEvents_deliversTheEvent() {
+        Scenario scenario = startBusForward("events:PutEvents");
+
+        String parameter = putServiceEvent(scenario);
+
+        assertEquals(parameter, body(receive(scenario.targetUrl()).getFirst()).at("/Data/detail/name").asString());
+    }
+
+    @Test
+    void serviceEventForwardedWithJsonata_roleThatMayOnlyPutEvents_leavesAnAccessDeniedRecord() {
+        Scenario scenario = startBusForward("events:PutEvents", sqs, events, "", Transformer.builder()
+                .type(TransformerType.JSONATA).jsonataConfiguration(c -> c.expression("{% $events.Data %}")).build());
+
+        putServiceEvent(scenario);
+
+        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
+        assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
+    }
+
     private Scenario startBusForward(String action) {
         return startBusForward(action, sqs, events, "");
     }
 
-    /** {@code condition} goes in the statement that allows {@code action} on the target bus. */
     private Scenario startBusForward(String action, SqsClient targetSqs, EventBridgeV2Client targetEvents,
                                      String condition) {
+        return startBusForward(action, targetSqs, targetEvents, condition, null);
+    }
+
+    /** {@code condition} goes in the statement that allows {@code action} on the target bus. */
+    private Scenario startBusForward(String action, SqsClient targetSqs, EventBridgeV2Client targetEvents,
+                                     String condition, Transformer forwardTransformer) {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String targetUrl = queue(targetSqs, "v2-role-target-" + suffix);
         String deadUrl = queue(sqs, "v2-role-dead-" + suffix);
@@ -205,6 +238,7 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         cleanup.register(() -> iam.deleteRolePolicy(r -> r.roleName(roleName).policyName("forward")));
         String forwarder = events.createSubscriber(r -> r.name("forward-" + suffix).eventBusArn(sourceBus)
                 .invokeConfiguration(invoke -> invoke.targetArn(targetBus).roleArn(roleArn))
+                .transformer(forwardTransformer)
                 .retryPolicy(policy -> policy.maxRetryAttempts(0))
                 .onFailureConfiguration(failure -> failure.arn(deadArn))).subscriberArn();
         cleanup.register(() -> events.deleteSubscriber(r -> r.subscriberArn(forwarder)));
@@ -287,6 +321,19 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
     private static void put(Scenario scenario) {
         events.putEvents(r -> r.eventBusArn(scenario.bus()).entries(entry -> entry.source("com.shop")
                 .detailType("Order Placed").detail("{\"id\":\"o-1\"}")));
+    }
+
+    /** Has SSM send the source bus of the scenario a Parameter Store Change event, and returns the parameter name. */
+    private String putServiceEvent(Scenario scenario) {
+        String name = scenario.roleName();
+        String sourceArn = events.createEventSource(r -> r.name(name).eventBusArn(scenario.bus())
+                .configuration(EventSourceConfiguration.fromAwsServiceEventsConfiguration(
+                        service -> service.awsService("aws.ssm").pattern("{\"detail\":{\"name\":[\"/" + name
+                                + "\"]}}")))).eventSourceArn();
+        cleanup.register(() -> events.deleteEventSource(r -> r.eventSourceArn(sourceArn)));
+        ssm.putParameter(r -> r.name("/" + name).value("v").type(ParameterType.STRING));
+        cleanup.register(() -> ssm.deleteParameter(r -> r.name("/" + name)));
+        return "/" + name;
     }
 
     private static List<Message> receive(String queueUrl) {
