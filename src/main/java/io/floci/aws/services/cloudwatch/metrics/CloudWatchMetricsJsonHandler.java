@@ -333,16 +333,29 @@ public class CloudWatchMetricsJsonHandler {
             statsNode.forEach(s -> statistics.add(JsonNodes.asText(s)));
         }
 
+        List<String> extendedStatistics = new ArrayList<>();
+        JsonNode extendedNode = request.path("ExtendedStatistics");
+        if (extendedNode.isArray()) {
+            extendedNode.forEach(s -> extendedStatistics.add(JsonNodes.asText(s)));
+        }
+
         String unit = request.hasNonNull("Unit") ? JsonNodes.asText(request.path("Unit")) : null;
 
         List<CloudWatchMetricsService.Datapoint> datapoints =
                 metricsService.getMetricStatistics(namespace, metricName, dimensions,
                         startTime, endTime, period, statistics, unit, region);
+        Map<Instant, Map<String, Double>> extended = metricsService.getMetricExtendedStatistics(namespace,
+                metricName, dimensions, startTime, endTime, period, extendedStatistics, unit, region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("Label", metricName);
         ArrayNode dps = response.putArray("Datapoints");
         for (CloudWatchMetricsService.Datapoint dp : datapoints) {
+            Map<String, Double> percentiles = extended.get(dp.timestamp());
+            // A period with none of the requested statistics has no datapoint.
+            if (statistics.isEmpty() && percentiles == null) {
+                continue;
+            }
             ObjectNode dpNode = dps.addObject();
             dpNode.put("Timestamp", dp.timestamp().getEpochSecond());
             if (statistics.contains("Average")) dpNode.put("Average", dp.average());
@@ -351,6 +364,10 @@ public class CloudWatchMetricsJsonHandler {
             if (statistics.contains("Maximum")) dpNode.put("Maximum", dp.maximum());
             if (statistics.contains("SampleCount")) dpNode.put("SampleCount", dp.sampleCount());
             dpNode.put("Unit", dp.unit());
+            if (percentiles != null) {
+                ObjectNode extendedNodeOut = dpNode.putObject("ExtendedStatistics");
+                percentiles.forEach(extendedNodeOut::put);
+            }
         }
         return Response.ok(response).build();
     }
