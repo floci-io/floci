@@ -458,6 +458,44 @@ class SqsCfnProvisionerTest {
     }
 
     @Test
+    void rollingBackAQueuePolicyUpdateRestoresThePoliciesAndTheQueueList() {
+        String queueA = "http://localhost:4566/000000000000/queue-a";
+        String queueB = "http://localhost:4566/000000000000/queue-b";
+        String oldPolicy = "{\"Version\":\"2008-10-17\"}";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        provisioner.provision(r, queuePolicyProps(List.of(queueA), "2008-10-17"), ctx());
+        String priorQueues = r.getAttributes().get("__FlociQueuePolicyQueues");
+        when(sqs.getQueueAttributes(queueA, List.of("Policy"), "us-east-1")).thenReturn(Map.of("Policy", oldPolicy));
+        when(sqs.getQueueAttributes(queueB, List.of("Policy"), "us-east-1")).thenReturn(Map.of());
+        provisioner.provision(r, queuePolicyProps(List.of(queueB), "2012-10-17"), updateCtx(r.getPhysicalId()));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(sqs, times(2)).setQueueAttributes(queueA, Map.of("Policy", oldPolicy), "us-east-1");
+        verify(sqs).setQueueAttributes(queueB, Map.of("Policy", ""), "us-east-1");
+        assertEquals(priorQueues, r.getAttributes().get("__FlociQueuePolicyQueues"));
+        assertFalse(provisioner.rollbackUpdate(r));
+    }
+
+    @Test
+    void aQueuePolicyUpdateSnapshotLeavesOutAQueueThatIsGone() {
+        String goneQueue = "http://localhost:4566/000000000000/gone";
+        String liveQueue = "http://localhost:4566/000000000000/live";
+        StackResource r = resource("AWS::SQS::QueuePolicy", "MyPolicy");
+        provisioner.provision(r, queuePolicyProps(List.of(goneQueue), "2008-10-17"), ctx());
+        when(sqs.getQueueAttributes(goneQueue, List.of("Policy"), "us-east-1"))
+                .thenThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue", "gone", 400));
+        doThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue", "gone", 400))
+                .when(sqs).setQueueAttributes(goneQueue, Map.of("Policy", ""), "us-east-1");
+        provisioner.provision(r, queuePolicyProps(List.of(liveQueue), "2012-10-17"), updateCtx(r.getPhysicalId()));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        verify(sqs).setQueueAttributes(liveQueue, Map.of("Policy", ""), "us-east-1");
+        verify(sqs, times(1)).setQueueAttributes(goneQueue, Map.of("Policy", "{\"Version\":\"2008-10-17\"}"), "us-east-1");
+    }
+
+    @Test
     void queuePolicySetsPolicyOnEveryListedQueueAndGetsAPhysicalId() {
         String queueA = "http://localhost:4566/000000000000/queue-a";
         String queueB = "http://localhost:4566/000000000000/queue-b";
