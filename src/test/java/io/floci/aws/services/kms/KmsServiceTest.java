@@ -103,7 +103,7 @@ class KmsServiceTest {
         kmsService = new KmsService(
                 keyStore,
                 aliasStore,
-                new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000")
         );
     }
@@ -4271,5 +4271,54 @@ class KmsServiceTest {
         // Another service's ARN naming the same alias is not a KMS alias ARN.
         assertThrows(AwsException.class, () -> kmsService.describeKey(
                 "arn:aws:sns:" + REGION + ":000000000000:alias/team:payments", REGION));
+    }
+
+    /**
+     * Another service's use of a key on its caller's behalf (SSM's, Glue's, a crawler's, Cognito's) is recorded as the
+     * key's last one, as KMS records each successful cryptographic operation; the handler's own entry points record
+     * nothing themselves, the handler recording the use unless the request is a dry run.
+     */
+    @Test
+    void anotherServicesUseOfAKeyIsRecordedAsItsLastOne() {
+        KmsKey key = kmsService.createKey("used by other services", REGION);
+        assertNull(kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Operation"));
+        assertEquals(Instant.ofEpochSecond(key.getCreationDate()).toString(),
+                kmsService.keyRecord(key.getArn()).get("TrackingStartDate"));
+
+        kmsService.encrypt(key.getKeyId(), "a".getBytes(StandardCharsets.UTF_8), Map.of(), null, REGION);
+        assertNull(kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Operation"));
+
+        byte[] ciphertext = kmsService.encrypt(key.getKeyId(), "a".getBytes(StandardCharsets.UTF_8), REGION);
+        assertEquals("Encrypt", kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Operation"));
+        kmsService.decrypt(ciphertext, REGION);
+        assertEquals("Decrypt", kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Operation"));
+        kmsService.generateDataKey(key.getKeyId(), "AES_256", null, REGION);
+        assertEquals("GenerateDataKey", kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Operation"));
+        assertNotNull(kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Timestamp"));
+        // An operation whose use no record holds leaves the last one as it was.
+        kmsService.recordUse("DescribeKey", key.getArn());
+        assertEquals("GenerateDataKey", kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Operation"));
+    }
+
+    /**
+     * A key stored before its use was recorded has no tracking start: the first read of its record gives it one, which
+     * is stored with the key, so a later read, by this service or one started again on the same store, gives the same.
+     */
+    @Test
+    void aKeyStoredBeforeItsUseWasRecordedKeepsTheTrackingStartItIsFirstGiven() {
+        KmsKey created = kmsService.createKey("stored before", REGION);
+        KmsKey stored = new KmsKey(created);
+        stored.setCreationDate(Instant.parse("2020-01-01T00:00:00Z").getEpochSecond());
+        stored.setTrackingStartDate(0);
+        keyStore.put(REGION + "::" + created.getKeyId(), stored);
+
+        String trackingStart = kmsService.keyRecord(created.getArn()).get("TrackingStartDate");
+
+        assertNotEquals("2020-01-01T00:00:00Z", trackingStart);
+        assertEquals(trackingStart, Instant.ofEpochSecond(
+                keyStore.get(REGION + "::" + created.getKeyId()).orElseThrow().getTrackingStartDate()).toString());
+        KmsService restarted = new KmsService(keyStore, aliasStore, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"));
+        assertEquals(trackingStart, restarted.keyRecord(created.getArn()).get("TrackingStartDate"));
     }
 }

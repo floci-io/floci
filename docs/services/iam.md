@@ -5060,7 +5060,22 @@ floci populates:
   `kms:EncryptionContext:${EncryptionContextKey}`, whose `EncryptionContext` ReEncrypt's request does not have, is
   read on `kms:ReEncryptFrom` from `SourceEncryptionContext`, "the encryption context to use to decrypt the
   ciphertext", and on `kms:ReEncryptTo` from `DestinationEncryptionContext`, and `kms:EncryptionContextKeys` with
-  it.
+  it. The guide gives `kms:TrailingDaysWithoutKeyUsage`, on `DisableKey` and `ScheduleKeyDeletion`, as "the number
+  of trailing days without cryptographic operations on a KMS key", "always rounded down", by three formulas, each
+  naming the member of the key's record it counts from: "Timestamp of KeyLastUsage" for a key used since tracking
+  started, `KeyCreationDate` for one not used and created on or after the `TrackingStartDate`, and
+  `TrackingStartDate` for one created before it. The fetcher vendors the formulas, and the table carries them as the
+  guide gives them (`elapsedKeys`), with the record botocore gives them in: the output of `GetKeyLastUsage`, the one
+  operation holding each of those members as a timestamp, whose `KeyLastUsage.Timestamp` botocore documents as
+  absent "if the key has not been used since KMS began tracking" and whose `KeyCreationDate` as when the key "was
+  created". The guide's page on a key's last usage
+  ([monitoring-keys-determining-usage](https://docs.aws.amazon.com/kms/latest/developerguide/monitoring-keys-determining-usage.html))
+  lists the operations whose use the record holds ("Only the following successful cryptographic operations are
+  tracked"), which the fetcher vendors whole and the generator checks against the enumeration botocore gives the
+  record's last operation, and says `ReEncrypt` "uses two keys" whose use "is recorded for both keys": the table
+  gives each operation the members of its result naming the keys it records its use on (`recordedBy`), each
+  operation's `KeyId` and `ReEncrypt`'s `SourceKeyId` too. The value is read from the record of the key the action
+  is checked on, at the present time.
 - `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
   access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
   on every operation acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,

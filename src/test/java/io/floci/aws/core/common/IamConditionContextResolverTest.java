@@ -1028,13 +1028,54 @@ class IamConditionContextResolverTest {
 
     /** A resolver whose only finder of stored resources is {@code stored}. */
     private IamConditionContextResolver resolverReading(StoredResourceArns stored) {
+        return resolverReading(stored, Clock.systemUTC());
+    }
+
+    /** A resolver whose only finder of stored resources is {@code stored}, its present time {@code clock}'s. */
+    private IamConditionContextResolver resolverReading(StoredResourceArns stored, Clock clock) {
         @SuppressWarnings("unchecked")
         Instance<StoredResourceArns> instance = mock(Instance.class);
         when(instance.iterator()).thenAnswer(invocation -> List.of(stored).iterator());
         return new IamConditionContextResolver(mock(Instance.class), mock(Instance.class), mock(Instance.class),
                 mock(Instance.class), mock(Instance.class),
                 spellings(), instance, requestContext, new RegionResolver("us-east-1", "123456789012"), config,
-                null, serviceCatalog, Clock.systemUTC());
+                null, serviceCatalog, clock);
+    }
+
+    /**
+     * {@code kms:TrailingDaysWithoutKeyUsage} is read from the record of the key DisableKey and ScheduleKeyDeletion
+     * act on, the whole days since its last use, rounded down; an action taking no such key reads none, and a key KMS
+     * holds no record of gives none.
+     */
+    @Test
+    void aKmsKeysTrailingDaysWithoutUsageAreReadFromItsRecord() {
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        Instant now = Instant.parse("2026-04-30T12:00:00Z");
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "kms";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> recorded(String arn, String member) {
+                return Optional.ofNullable(key.equals(arn) ? Map.of("KeyCreationDate", "2025-01-01T00:00:00Z",
+                        "TrackingStartDate", "2025-06-01T00:00:00Z",
+                        "KeyLastUsage.Timestamp", "2026-01-30T18:00:00Z").get(member) : null);
+            }
+        }, Clock.fixed(now, ZoneOffset.UTC));
+
+        assertEquals(List.of("89"), reading.resourceKeys("kms:DisableKey", key)
+                .get("kms:TrailingDaysWithoutKeyUsage"));
+        assertEquals(List.of("89"), reading.resourceKeys("kms:ScheduleKeyDeletion", key)
+                .get("kms:TrailingDaysWithoutKeyUsage"));
+        assertNull(reading.resourceKeys("kms:EnableKey", key));
+        assertNull(reading.resourceKeys("kms:DisableKey", key.replace("1234abcd", "99999999")));
     }
 
     @Test

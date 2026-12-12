@@ -2,11 +2,12 @@
   "_source": {
     "pages": [
       "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html",
-      "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html"
+      "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html",
+      "https://docs.aws.amazon.com/kms/latest/developerguide/monitoring-keys-determining-usage.html"
     ],
     "fetcher": "tools/aws/fetch_kms_conditions.py",
     "retrieved": "2026-12-12",
-    "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row says it holds the caller's account, or the key of each pair another key's row says it holds the key and value of, with that key, and each key whose section of the guide names the parameter it reads, or the resources it compares, with the sentences it is read from."
+    "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row says it holds the caller's account, or the key of each pair another key's row says it holds the key and value of, with that key, and each key whose section of the guide names the parameter it reads, the resources it compares, or the dates it counts the time since, with the operations the page on a key's last usage tracks, and the sentences it is read from."
   },
   "keys": [
     {
@@ -251,6 +252,61 @@
         "Verify"
       ],
       "sentence": "You can use the kms:SigningAlgorithm condition key to control access to the Sign and Verify operations based on the value of the SigningAlgorithm parameter in the request."
+    },
+    {
+      "key": "kms:TrailingDaysWithoutKeyUsage",
+      "since": [
+        {
+          "member": "KeyCreationDate",
+          "used": false,
+          "created": "on or after",
+          "than": "TrackingStartDate",
+          "sentence": "The kms:TrailingDaysWithoutKeyUsage is calculated as follows: For keys created on or after the TrackingStartDate that have not been used since tracking started: Formula: Present Date - KeyCreationDate For example, if the Present Date is April 30, 2026 and the key was created on April 20, 2026, the value is 10."
+        },
+        {
+          "member": "TrackingStartDate",
+          "used": false,
+          "created": "before",
+          "than": "TrackingStartDate",
+          "sentence": "For keys created before the TrackingStartDate that have not been used since tracking started: Formula: Present Date - TrackingStartDate For example, if the Present Date is April 30, 2026 and the TrackingStartDate is April 15, 2026, the value is 15, regardless of when the key was created."
+        },
+        {
+          "member": "KeyLastUsage.Timestamp",
+          "used": true,
+          "sentence": "For keys that have been used since tracking started, irrespective of when the key was created: Formula: Present Date - Timestamp of KeyLastUsage The following example key policy statement denies the ScheduleKeyDeletion and DisableKey operations when the key has been used within the last 90 days, or when the key has no recorded usage and was either created 90 or fewer days ago or tracking started 90 or fewer days ago."
+        }
+      ],
+      "unit": "day",
+      "rounding": "down",
+      "operations": [
+        "DisableKey",
+        "ScheduleKeyDeletion"
+      ],
+      "sentence": "The kms:TrailingDaysWithoutKeyUsage condition key represents the number of trailing days without cryptographic operations on a KMS key, calculated from the last successful cryptographic operation, or from the KMS key's creation date or TrackingStartDate if the key has never been used.",
+      "roundingSentence": "The trailing days value is always rounded down.",
+      "operationsSentence": "You can use this condition key in key policies and IAM policies to control access to the ScheduleKeyDeletion and DisableKey operations.",
+      "tracked": {
+        "operations": [
+          "Decapsulate",
+          "Decrypt",
+          "DeriveSharedSecret",
+          "Encapsulate",
+          "Encrypt",
+          "GenerateDataKey",
+          "GenerateDataKeyPair",
+          "GenerateDataKeyPairWithoutPlaintext",
+          "GenerateDataKeyWithoutPlaintext",
+          "GenerateMac",
+          "ReEncrypt",
+          "Sign",
+          "Verify",
+          "VerifyMac"
+        ],
+        "sentence": "Only the following successful cryptographic operations are tracked and recorded for reporting the last usage information.",
+        "twoKeys": {
+          "ReEncrypt": "ReEncrypt operations \u2014 The ReEncrypt operation uses two keys: a source key for decryption and a destination key for encryption. Last usage information is recorded for both keys independently, each with the CloudTrail event ID from the respective key owner's account."
+        }
+      }
     },
     {
       "key": "kms:ValidTo",

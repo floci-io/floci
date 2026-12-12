@@ -3,6 +3,7 @@ package io.floci.aws.services.kms;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -60,7 +61,7 @@ public class KmsJsonHandler {
     /**
      * The operations whose request takes {@code DryRun}. A dry run of one is checked as the call itself
      * is, and is then answered with DryRunOperationException: the grant calls answer before they change
-     * anything, and the others, which change nothing, in place of their result.
+     * anything, and the others in place of their result, recording no use of a key ({@link #used}).
      */
     private static final Set<String> DRY_RUN_OPERATIONS = Set.of(
             "CreateGrant", "RetireGrant", "RevokeGrant", "Encrypt", "Decrypt", "ReEncrypt", "GenerateDataKey",
@@ -92,19 +93,19 @@ public class KmsJsonHandler {
             case "ListRetirableGrants" -> handleListRetirableGrants(request, region);
             case "RevokeGrant" -> handleRevokeGrant(request, region, dryRun);
             case "RetireGrant" -> handleRetireGrant(request, region, dryRun);
-            case "Encrypt" -> resultUnlessDryRun(dryRun, handleEncrypt(request, region));
-            case "Decrypt" -> resultUnlessDryRun(dryRun, handleDecrypt(request, region));
-            case "ReEncrypt" -> resultUnlessDryRun(dryRun, handleReEncrypt(request, region));
-            case "GenerateDataKey" -> resultUnlessDryRun(dryRun, handleGenerateDataKey(request, region));
+            case "Encrypt" -> used(action, dryRun, handleEncrypt(request, region));
+            case "Decrypt" -> used(action, dryRun, handleDecrypt(request, region));
+            case "ReEncrypt" -> used(action, dryRun, handleReEncrypt(request, region));
+            case "GenerateDataKey" -> used(action, dryRun, handleGenerateDataKey(request, region));
             case "GenerateDataKeyWithoutPlaintext" ->
-                    resultUnlessDryRun(dryRun, handleGenerateDataKeyWithoutPlaintext(request, region));
-            case "GenerateDataKeyPair" -> resultUnlessDryRun(dryRun, handleGenerateDataKeyPair(request, region));
+                    used(action, dryRun, handleGenerateDataKeyWithoutPlaintext(request, region));
+            case "GenerateDataKeyPair" -> used(action, dryRun, handleGenerateDataKeyPair(request, region));
             case "GenerateDataKeyPairWithoutPlaintext" ->
-                    resultUnlessDryRun(dryRun, handleGenerateDataKeyPairWithoutPlaintext(request, region));
-            case "Sign" -> resultUnlessDryRun(dryRun, handleSign(request, region));
-            case "Verify" -> resultUnlessDryRun(dryRun, handleVerify(request, region));
-            case "GenerateMac" -> resultUnlessDryRun(dryRun, handleGenerateMac(request, region));
-            case "VerifyMac" -> resultUnlessDryRun(dryRun, handleVerifyMac(request, region));
+                    used(action, dryRun, handleGenerateDataKeyPairWithoutPlaintext(request, region));
+            case "Sign" -> used(action, dryRun, handleSign(request, region));
+            case "Verify" -> used(action, dryRun, handleVerify(request, region));
+            case "GenerateMac" -> used(action, dryRun, handleGenerateMac(request, region));
+            case "VerifyMac" -> used(action, dryRun, handleVerifyMac(request, region));
             case "CreateAlias" -> handleCreateAlias(request, region);
             case "UpdateAlias" -> handleUpdateAlias(request, region);
             case "DeleteAlias" -> handleDeleteAlias(request, region);
@@ -394,10 +395,20 @@ public class KmsJsonHandler {
         return JsonBooleanCoercion.fromJson(request.path(member), "DECIMAL_VALUE cannot be converted to Boolean");
     }
 
-    /** The result of a call that changes nothing, or DryRunOperationException in its place for a dry run. */
-    private static Response resultUnlessDryRun(boolean dryRun, Response result) {
+    /**
+     * The result of the cryptographic operation {@code action} performed, or DryRunOperationException for a dry run.
+     * A use the request condition key table gives a key's record as holding is recorded on each key the result names in
+     * the members the table gives ({@link ElapsedConditionKeys#recordedResources}), ReEncrypt's two; a dry run uses
+     * none.
+     */
+    private Response used(String action, boolean dryRun, Response result) {
         if (dryRun) {
             throw KmsService.dryRunOperation();
+        }
+        if (result.getEntity() instanceof JsonNode body) {
+            for (String member : ElapsedConditionKeys.recordedResources("kms:" + action)) {
+                service.recordUse(action, JsonNodes.asText(body.path(member), null));
+            }
         }
         return result;
     }
@@ -451,7 +462,8 @@ public class KmsJsonHandler {
         Integer numberOfBytes = readNumberOfBytes(request);
         Map<String, String> context = readEncryptionContext(request.path("EncryptionContext"));
 
-        Map<String, Object> result = service.generateDataKey(keyId, spec, numberOfBytes, context, region);
+        Map<String, Object> result = service.generateDataKey(keyId, spec, numberOfBytes, context, region,
+                "GenerateDataKey");
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("Plaintext", Base64.getEncoder().encodeToString((byte[]) result.get("Plaintext")));
@@ -565,11 +577,11 @@ public class KmsJsonHandler {
         String algorithm = JsonNodes.asText(request.path("SigningAlgorithm"), null);
         KmsMessageType messageType = KmsMessageType.fromString(JsonNodes.asText(request.path("MessageType"), "RAW"));
 
-        byte[] signature = service.sign(keyId, message, algorithm, messageType, region);
+        KmsService.SignResult result = service.signAndResolveKey(keyId, message, algorithm, messageType, region);
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("KeyId", service.describeKey(keyId, region).getArn());
-        response.put("Signature", Base64.getEncoder().encodeToString(signature));
+        response.put("KeyId", result.keyArn());
+        response.put("Signature", Base64.getEncoder().encodeToString(result.signature()));
         response.put("SigningAlgorithm", algorithm);
         return Response.ok(response).build();
     }
@@ -581,10 +593,11 @@ public class KmsJsonHandler {
         String algorithm = JsonNodes.asText(request.path("SigningAlgorithm"), null);
         KmsMessageType messageType = KmsMessageType.fromString(JsonNodes.asText(request.path("MessageType"), "RAW"));
 
-        service.verify(keyId, message, signature, algorithm, messageType, region);
+        KmsService.VerifyResult result = service.verifyAndResolveKey(keyId, message, signature, algorithm, messageType,
+                region);
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("KeyId", service.describeKey(keyId, region).getArn());
+        response.put("KeyId", result.keyArn());
         response.put("SignatureValid", true);
         response.put("SigningAlgorithm", algorithm);
         return Response.ok(response).build();

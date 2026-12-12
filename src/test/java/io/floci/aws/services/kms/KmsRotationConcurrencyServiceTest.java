@@ -166,7 +166,7 @@ class KmsRotationConcurrencyServiceTest {
     }
 
     private static KmsService service(PausingKeys keys) {
-        return new KmsService(keys, new InMemoryStorage<>(), new InMemoryStorage<>(),
+        return new KmsService(keys, new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, "000000000000"));
     }
 

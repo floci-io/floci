@@ -63,7 +63,17 @@ it. Two readings say which, and where:
     ReEncrypt, which the request resources table checks as `kms:ReEncryptFrom` and `kms:ReEncryptTo`, is read in
     those parts, each from the source or the destination member of its own (`SourceEncryptionAlgorithm`,
     `SourceEncryptionContext.*()`), and each holds `kms:ReEncryptOnSameKey`, whether the two are checked on the same
-    key (`sameResourceKeys`).
+    key (`sameResourceKeys`). The guide gives `kms:TrailingDaysWithoutKeyUsage` as the number of whole days since a
+    date the key's record holds, rounded down, by three formulas, each naming the member of that record it counts from
+    and the keys it is for: those used since tracking started, and those not, created on or after, or before, the
+    date tracking started (`elapsedKeys`, the formulas as the guide gives them). The record is the output of the one
+    operation of botocore's model holding every member the formulas name as a timestamp (GetKeyLastUsage), whose
+    member botocore documents as absent where the key "has not been used since" is the one the formula for a used key
+    counts from, and whose member it documents as the date and time the key "was created" is the creation the others
+    compare (`created`). The guide's page on a key's last usage lists the operations whose use the record holds,
+    which must be the values of an enumeration of the record, and says ReEncrypt records its use for both of the two
+    keys it uses: each operation records the keys its output names in the shape the record's request names its key
+    in, one for each operation but ReEncrypt's two (`recordedBy`).
 
 The table comes from two sources:
 
@@ -253,10 +263,11 @@ def vendored_service(namespace: str) -> dict:
     has no value for it, or on the operations that always use it (`defaults`), takes that value there. A key the page
     gives whether the resources an operation names are the same one (`same`, by key, with the operations the page names)
     is read from no member: it holds whether the parts of the operation the request resources table checks are each
-    checked on the same resource. A namespace may have several pages, each read in the botocore model of its own SDK
-    client (`models`, by key); a key two pages give is refused."""
+    checked on the same resource. A key the page gives the time since a date of the resource's record (`since`, by
+    key, with the formulas it gives the date by) is read from no member either. A namespace may have several pages,
+    each read in the botocore model of its own SDK client (`models`, by key); a key two pages give is refused."""
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
-    names, prefixes, defaults, same = {}, {}, {}, {}
+    names, prefixes, defaults, same, since = {}, {}, {}, {}, {}
     for granted in CONDITION_SOURCES[namespace]:
         document = json.loads(granted["source"].read_text(encoding="utf-8"))
         for entry in document["keys"]:
@@ -264,19 +275,26 @@ def vendored_service(namespace: str) -> dict:
                 raise ValueError(f"{entry['key']} is given by two vendored pages")
             models[entry["key"]] = granted["model"]
         _vendored_entries(document, request, operations, stored, omitted, caller, keys_of,
-                          {"names": names, "prefixes": prefixes, "defaults": defaults, "same": same})
+                          {"names": names, "prefixes": prefixes, "defaults": defaults, "same": same,
+                           "since": since})
     return {"models": models, "request": request, "stored": tuple(stored), "operations": operations,
             "omitted": omitted, "vendored": frozenset(models), "caller": tuple(caller), "keysOf": keys_of,
-            "names": names, "prefixes": prefixes, "defaults": defaults, "same": same}
+            "names": names, "prefixes": prefixes, "defaults": defaults, "same": same, "since": since}
 
 
 def _vendored_entries(document: dict, request: dict, operations: dict, stored: list, omitted: dict,
                       caller: list, keys_of: dict, readings: dict) -> None:
     """Adds what one vendored page gives (`vendored_service`) to what a namespace's pages give; `readings` holds its
-    `names`, `prefixes`, `defaults` and `same`."""
+    `names`, `prefixes`, `defaults`, `same` and `since`."""
     for entry in document["keys"]:
         if entry.get("callerAccount"):
             caller.append(entry["key"])
+            continue
+        if "since" in entry:
+            readings["since"][entry["key"]] = {"since": entry["since"], "unit": entry["unit"],
+                                               "rounding": entry["rounding"],
+                                               "operations": frozenset(entry["operations"]),
+                                               "tracked": entry["tracked"]}
             continue
         if entry.get("same"):
             readings["same"][entry["key"]] = frozenset(entry["operations"])
@@ -315,7 +333,7 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
 # that carries it, each key read from the stored resource, and the operations each is read from.
 SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES}
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
-              "same": {}}
+              "same": {}, "since": {}}
 # The namespaces whose key a vendored page gives for the operations it names is read by name, as any other key, on the
 # namespace's other actions taking it; in another namespace, a key a page gives is read from no other action's request.
 # Granted for Lambda: its developer guide gives `lambda:FunctionUrlAuthType` the `AuthType` of CreateFunctionUrlConfig
@@ -330,7 +348,8 @@ def page_reads(namespace: str, key: str, operation: str) -> bool:
     `key`: for every operation taking a key the page gives, but, in a namespace `NAMED_BESIDE_PAGE_NAMESPACES` grants,
     only for the operations the page names for it, where it names them."""
     service = SERVICES.get(namespace, NO_SERVICE)
-    if key in service.get("caller", ()) or key in service.get("keysOf", {}) or key in service.get("same", {}):
+    if key in service.get("caller", ()) or key in service.get("keysOf", {}) or key in service.get("same", {}) \
+            or key in service.get("since", {}):
         return True
     if key in service.get("names", {}):
         return operation in service["operations"][key]
@@ -428,8 +447,9 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
     reference types as a boolean only from a boolean member (`BOOLEAN_KEY_TYPES`). A key a page gives the caller's
     account is taken where the action lists it, one a page gives the key of each pair another key holds where the
     action lists it and takes that key, one a page gives the names of members of where the action lists it and the page
-    names its operation, and one a page gives whether an operation's resources are the same one where the action lists
-    it and is a part of an operation the page names (`parts`)."""
+    names its operation, one a page gives whether an operation's resources are the same one where the action lists
+    it and is a part of an operation the page names (`parts`), and one a page gives the time since a date of the
+    resource's record where the action lists it and the page names its operation."""
     service = SERVICES.get(namespace, NO_SERVICE)
     read = set(service["request"]) | set(service["stored"])
     vendored = service.get("vendored", frozenset())
@@ -452,6 +472,7 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         keys |= {key for key in service["caller"] if key in own}
         keys |= {key for key, paired in service["keysOf"].items() if key in own and paired in keys}
         keys |= {key for key in service["names"] if key in own and action["Name"] in service["operations"][key]}
+        keys |= {key for key, given in service["since"].items() if key in own and action["Name"] in given["operations"]}
         keys |= {key for key, operations in service["same"].items() if key in own
                  and any(operation == f"{namespace}:{named}" for operation in parts().get(name, {})
                          for named in operations)}
@@ -1134,6 +1155,15 @@ def validate(document: dict) -> list[str]:
     for part in ("kms:ReEncryptFrom", "kms:ReEncryptTo"):
         if document.get("sameResourceKeys", {}).get(part) != ["kms:ReEncryptOnSameKey"]:
             problems.append(f"{part} does not take kms:ReEncryptOnSameKey, whether ReEncrypt's keys are one")
+    elapsed = document.get("elapsedKeys", {}).get("kms:TrailingDaysWithoutKeyUsage", {})
+    if elapsed.get("actions") != ["kms:DisableKey", "kms:ScheduleKeyDeletion"] \
+            or (elapsed.get("unit"), elapsed.get("rounding")) != ("day", "down") \
+            or (elapsed.get("record"), elapsed.get("created")) != ("GetKeyLastUsage", "KeyCreationDate") \
+            or {"used": True, "member": "KeyLastUsage.Timestamp"} not in elapsed.get("formulas", []) \
+            or elapsed.get("recordedBy", {}).get("ReEncrypt") != ["KeyId", "SourceKeyId"]:
+        problems.append("kms:TrailingDaysWithoutKeyUsage is not the whole days since the last use of DisableKey's and "
+                        "ScheduleKeyDeletion's key, as GetKeyLastUsage records it, with ReEncrypt recording both of "
+                        "its keys")
     if defaults.get("kms:GetKeyPolicy", {}).get("kms:PolicyName") != "default":
         problems.append("kms:GetKeyPolicy does not give kms:PolicyName the value default without a PolicyName")
     if members.get("cloudwatch:CreateResourceMetricsConfiguration", {}).get("cloudwatch:ResourceArn") != [
@@ -1260,7 +1290,8 @@ def unread_operations(actions: dict[str, list[str]]) -> list[str]:
     its kms:ReEncryptFrom and kms:ReEncryptTo."""
     unread = []
     for namespace, service in SERVICES.items():
-        for key, operations in [*service["operations"].items(), *service["same"].items()]:
+        for key, operations in [*service["operations"].items(), *service["same"].items(),
+                                *((key, given["operations"]) for key, given in service["since"].items())]:
             for operation in operations:
                 entry = f"{namespace}:{operation}"
                 each = [part for part, of in parts().items() if entry in of]
@@ -1293,12 +1324,13 @@ def omitted_places(namespace: str, model: dict, actions: dict[str, list[str]],
 
 def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `protocols`, `callerAccountKeys`,
-    `memberDefaults`, `memberNames`, `namePrefixes` and `sameResourceKeys` sections botocore and the vendored pages
-    give, and botocore's provenance. `protocols` gives the protocol each action's request is read in: the one of the
-    client whose model gives its members. `memberDefaults` gives the value an action's key takes where its request has
-    none for it, `memberNames` the names a key takes of the members of its structure, `namePrefixes` the start of the
-    name a key takes, and `sameResourceKeys` the keys each part of an operation takes whether the operation's parts
-    are checked on the same resource."""
+    `memberDefaults`, `memberNames`, `namePrefixes`, `sameResourceKeys` and `elapsedKeys` sections botocore and the
+    vendored pages give, and botocore's provenance. `protocols` gives the protocol each action's request is read in:
+    the one of the client whose model gives its members. `memberDefaults` gives the value an action's key takes where
+    its request has none for it, `memberNames` the names a key takes of the members of its structure, `namePrefixes`
+    the start of the name a key takes, `sameResourceKeys` the keys each part of an operation takes whether the
+    operation's parts are checked on the same resource, and `elapsedKeys` the keys holding the time since a date of
+    the resource's record (`elapsed_keys`)."""
     data, provenance = resolve_botocore_data(botocore_data)
     members, shapes, types, omitted, protocols = {}, {}, {}, {}, {}
     for namespace, service in SERVICES.items():
@@ -1385,7 +1417,106 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple
                              if any(key in keys for keys in actions.values())},
             "sameResourceKeys": {action: same for action, keys in sorted(actions.items())
                                  if (same := sorted(set(keys) & set(SERVICES.get(action.split(":", 1)[0],
-                                                                                 NO_SERVICE)["same"])))}}, provenance
+                                                                                 NO_SERVICE)["same"])))},
+            "elapsedKeys": elapsed_keys(actions, data)}, provenance
+
+
+def elapsed_keys(actions: dict[str, list[str]], data: Path) -> dict[str, dict]:
+    """Each key a vendored page gives the time since a date of the resource's record (`since`) that an action takes:
+    the actions taking it, the unit and rounding the page gives, its formulas as the page gives them, each the member
+    of the record it counts from and the keys it is for, and what `elapsed_record` reads in the botocore model of the
+    page's SDK client."""
+    found = {}
+    for namespace, service in sorted(SERVICES.items()):
+        for key, given in sorted(service["since"].items()):
+            taking = sorted(action for action, keys in actions.items() if key in keys)
+            if taking:
+                formulas = [{name: value for name, value in formula.items() if name != "sentence"}
+                            for formula in given["since"]]
+                found[key] = {"actions": taking, "unit": given["unit"], "rounding": given["rounding"],
+                              "formulas": formulas,
+                              **elapsed_record(key, formulas, given["tracked"],
+                                               _model(data, service["models"][key]))}
+    return found
+
+
+# What botocore documents of the record's members: the one absent while the resource has not been used since tracking
+# started, and the one holding the date the resource was created.
+UNUSED_ABSENT_RE = re.compile(r"\bAbsent if the [\w ]+ has not been used since\b")
+CREATED_RE = re.compile(r"^<p>The date and time when the [\w ]+ was created\.</p>$")
+
+
+def elapsed_record(key: str, formulas: list[dict], tracked: dict, model: dict) -> dict:
+    """The record a key's formulas read (`formulas`), in botocore's model: the output of the one operation holding
+    each member they name as a timestamp (`record`), the member holding the date the resource was created, which the
+    formulas for a resource not used since tracking started compare with the date they name (`created`), and the keys
+    each operation the usage page lists records its use for (`recordedBy`). The formula for a used resource must count
+    from the member botocore documents as absent while it is unused; the page's operations must be the values of an
+    enumeration of the record; and each must name in its output, in the shape the record's request names its resource
+    in, one key, or two where the page says it records its use for both of the two it uses."""
+    shapes = model["shapes"]
+    used = [formula for formula in formulas if formula["used"]]
+    unused = sorted(formula.get("created", "") for formula in formulas if not formula["used"])
+    if len(used) != 1 or unused != ["before", "on or after"] \
+            or len({formula["than"] for formula in formulas if not formula["used"]}) != 1:
+        raise ValueError(f"{key}'s formulas are not one for a resource used since tracking started and one for each "
+                         f"side of the date tracking started of one that was not")
+    members = sorted({formula["member"] for formula in formulas} | {formula["than"] for formula in formulas
+                                                                     if "than" in formula})
+    records = [name for name, operation in sorted(model["operations"].items())
+               if all(_member_spec(model, operation.get("output", {}).get("shape"), member) is not None
+                      and shapes[_member_spec(model, operation["output"]["shape"], member)["shape"]]["type"]
+                      == "timestamp" for member in members)]
+    if len(records) != 1:
+        raise ValueError(f"{len(records)} operations give {', '.join(members)} as timestamps, not one")
+    record = model["operations"][records[0]]
+    output = record["output"]["shape"]
+    if not UNUSED_ABSENT_RE.search(_member_spec(model, output, used[0]["member"]).get("documentation", "")):
+        raise ValueError(f"{records[0]} does not document {used[0]['member']} as absent while the resource is unused")
+    created = [member for member, spec in shapes[output]["members"].items()
+               if CREATED_RE.match(spec.get("documentation", "")) and shapes[spec["shape"]]["type"] == "timestamp"]
+    if len(created) != 1:
+        raise ValueError(f"{records[0]} documents {len(created)} members as when the resource was created, not one")
+    if sorted(tracked["operations"]) not in [sorted(shape["enum"]) for shape in _reached(model, output)
+                                             if "enum" in shape]:
+        raise ValueError(f"{records[0]} names no enumeration of the operations the usage page tracks")
+    request = shapes[record["input"]["shape"]]
+    named = [request["members"][member]["shape"] for member in request.get("required", [])]
+    if len(named) != 1:
+        raise ValueError(f"{records[0]}'s request names no one resource")
+    recorded_by = {}
+    for operation in tracked["operations"]:
+        if operation not in model["operations"]:
+            raise ValueError(f"the usage page tracks {operation}, which botocore does not model")
+        result = shapes[model["operations"][operation]["output"]["shape"]]
+        keys = sorted(member for member, spec in result.get("members", {}).items() if spec["shape"] == named[0])
+        if len(keys) != (2 if operation in tracked["twoKeys"] else 1):
+            raise ValueError(f"{operation}'s output names {len(keys)} keys in {named[0]}, not the "
+                             f"{'two' if operation in tracked['twoKeys'] else 'one'} the usage page records its use "
+                             f"for")
+        recorded_by[operation] = keys
+    return {"record": records[0], "created": created[0], "recordedBy": recorded_by}
+
+
+def _member_spec(model: dict, shape: str | None, member: str) -> dict | None:
+    """The botocore member spec of the dotted `member` of the structure `shape`, or None where it has no such member."""
+    spec = None
+    for part in member.split("."):
+        spec = model["shapes"].get(shape, {}).get("members", {}).get(part) if shape else None
+        if spec is None:
+            return None
+        shape = spec["shape"]
+    return spec
+
+
+def _reached(model: dict, shape: str, seen: frozenset = frozenset()) -> list[dict]:
+    """Each shape the structure `shape` holds, at any depth, itself included."""
+    if shape in seen:
+        return []
+    found = [model["shapes"][shape]]
+    for spec in model["shapes"][shape].get("members", {}).values():
+        found += _reached(model, spec["shape"], seen | {shape})
+    return found
 
 
 def names_member(action: str, model: dict, names: list[str]) -> str:
