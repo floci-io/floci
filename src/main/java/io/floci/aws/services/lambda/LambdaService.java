@@ -107,9 +107,11 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     public static final String DEFAULT_UPDATE_RUNTIME_ON = "Auto";
     static final String UPDATE_RUNTIME_ON_MANUAL = "Manual";
     private static final List<String> UPDATE_RUNTIME_ON_VALUES =
-            List.of(DEFAULT_UPDATE_RUNTIME_ON, UPDATE_RUNTIME_ON_MANUAL, "FunctionUpdate");
+            List.of("FunctionUpdate", UPDATE_RUNTIME_ON_MANUAL, DEFAULT_UPDATE_RUNTIME_ON);
     private static final String RUNTIME_VERSION_ARN_PATTERN =
-            "arn:(aws[a-zA-Z-]*):lambda:[a-z]{2}((-gov)|(-iso(b?)))?-[a-z]+-\\d{1}::runtime:.+"; // partition-literal[arn-regex]: Lambda model PutRuntimeManagementConfigRequest.RuntimeVersionArn
+            "((arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}::runtime:.+)" // partition-literal[arn-regex]: Lambda model RuntimeVersionArn
+            + "|(arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}" // partition-literal[arn-regex]: Lambda model RuntimeVersionArn
+            + ":runtime/[A-Za-z0-9_.-]{1,128}/version/[A-Za-z0-9_.-]{1,128}))";
     private static final Pattern RUNTIME_VERSION_ARN = Pattern.compile(RUNTIME_VERSION_ARN_PATTERN);
     private static final int RUNTIME_VERSION_ARN_MIN_LENGTH = 26;
     private static final int RUNTIME_VERSION_ARN_MAX_LENGTH = 2048;
@@ -4007,7 +4009,8 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         }
         if (UPDATE_RUNTIME_ON_MANUAL.equals(updateRuntimeOn) && runtimeVersionArn == null) {
             throw new AwsException("InvalidParameterValueException",
-                    "RuntimeVersionArn is required when UpdateRuntimeOn is Manual", 400);
+                    "Missing runtime version ARN. A runtime version ARN is required when UpdateRuntimeVersionOn=Manual. "
+                            + "Provide a valid runtime version ARN and retry the request.", 400);
         }
     }
 

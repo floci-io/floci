@@ -144,8 +144,12 @@ class LambdaRuntimeManagementConfigIntegrationTest {
     void manualWithoutARuntimeVersionIsRefused() {
         String name = createFunction(client);
 
-        assertThrows(InvalidParameterValueException.class, () -> client.putRuntimeManagementConfig(
-                request -> request.functionName(name).updateRuntimeOn(UpdateRuntimeOn.MANUAL)));
+        InvalidParameterValueException error = assertThrows(InvalidParameterValueException.class,
+                () -> client.putRuntimeManagementConfig(
+                        request -> request.functionName(name).updateRuntimeOn(UpdateRuntimeOn.MANUAL)));
+        assertEquals("Missing runtime version ARN. A runtime version ARN is required when "
+                + "UpdateRuntimeVersionOn=Manual. Provide a valid runtime version ARN and retry the request.",
+                error.awsErrorDetails().errorMessage());
 
         assertEquals(UpdateRuntimeOn.AUTO,
                 client.getRuntimeManagementConfig(request -> request.functionName(name)).updateRuntimeOn());
@@ -158,16 +162,26 @@ class LambdaRuntimeManagementConfigIntegrationTest {
         LambdaException error = assertThrows(LambdaException.class, () -> client.putRuntimeManagementConfig(
                 request -> request.functionName(name).updateRuntimeOn("Sometimes")));
         assertEquals(400, error.statusCode());
+        assertEquals("1 validation error detected: Value 'Sometimes' at 'updateRuntimeOn' failed to satisfy "
+                + "constraint: Member must satisfy enum value set: [FunctionUpdate, Manual, Auto]",
+                error.awsErrorDetails().errorMessage());
     }
 
     @Test
-    void aRuntimeVersionThatIsNotALambdaRuntimeArnIsRefused() {
+    void aRuntimeVersionThatIsNotALambdaRuntimeArnIsRefusedQuotingTheModelPattern() {
         String name = createFunction(client);
+        String functionArn = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:" + name;
 
         LambdaException error = assertThrows(LambdaException.class, () -> client.putRuntimeManagementConfig(
                 request -> request.functionName(name).updateRuntimeOn(UpdateRuntimeOn.MANUAL)
-                        .runtimeVersionArn("arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:" + name)));
+                        .runtimeVersionArn(functionArn)));
         assertEquals(400, error.statusCode());
+        assertEquals("1 validation error detected: Value '" + functionArn + "' at 'runtimeVersionArn' failed to "
+                + "satisfy constraint: Member must satisfy regular expression pattern: "
+                + "((arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}::runtime:.+)"
+                + "|(arn:(aws[a-zA-Z-]*):lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}"
+                + ":runtime/[A-Za-z0-9_.-]{1,128}/version/[A-Za-z0-9_.-]{1,128}))",
+                error.awsErrorDetails().errorMessage());
     }
 
     @Test
@@ -183,6 +197,19 @@ class LambdaRuntimeManagementConfigIntegrationTest {
         }
         assertEquals(UpdateRuntimeOn.AUTO,
                 client.getRuntimeManagementConfig(request -> request.functionName(name)).updateRuntimeOn());
+    }
+
+    @Test
+    void theModelsCurrentRuntimeArnShapesAreAccepted() {
+        String name = createFunction(client);
+
+        for (String arn : List.of(
+                "arn:aws:lambda:us-east-1:" + ACCOUNT + ":runtime/my-runtime/version/1.0",
+                "arn:aws:lambda:eusc-de-east-1::runtime:0b2e8c1a7f3d4e5b6a7c8d9e0f1a2b3c",
+                "arn:aws-iso-f:lambda:us-isof-south-1::runtime:0b2e8c1a7f3d4e5b6a7c8d9e0f1a2b3c")) {
+            assertEquals(arn, client.putRuntimeManagementConfig(request -> request.functionName(name)
+                    .updateRuntimeOn(UpdateRuntimeOn.MANUAL).runtimeVersionArn(arn)).runtimeVersionArn());
+        }
     }
 
     @Test
