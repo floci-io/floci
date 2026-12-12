@@ -6,6 +6,7 @@ import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.container.RdsBackendConnector;
 import io.floci.aws.services.rds.container.RdsBackendEndpointResolver;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.model.DatabaseEngine;
@@ -106,7 +107,7 @@ class FederatedTargetResolverTest {
         assertThat(resolved.runtimeId(), equalTo(instance.getDbInstanceArn()));
         assertThat(resolved.username(), equalTo("pguser"));
 
-        try (FederatedTargetResolver.JdbcHandle handle = resolver.openConnection(resolved)) {
+        try (RdsBackendConnector.BackendConnection handle = resolver.openConnection(resolved)) {
             assertThat(openedUrl.get(), equalTo("jdbc:postgresql://pg-backend.internal:55432/orders?sslmode=disable"));
             assertThat(openedProps.get().getProperty("connectTimeout"), equalTo("5"));
             assertThat(openedProps.get().getProperty("socketTimeout"), equalTo("30"));

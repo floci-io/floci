@@ -1149,11 +1149,8 @@ class RdsDataServiceTest {
         AtomicBoolean closed = new AtomicBoolean(false);
         RdsDataConnectionFactory failingFactory = new RdsDataConnectionFactory() {
             @Override
-            Connection open(RdsDataResourceResolver.DatabaseTarget target,
-                            EndpointInfo endpoint,
-                            String username,
-                            String password,
-                            String database) {
+            public Connection open(DatabaseEngine engine, EndpointInfo endpoint, String database,
+                                   String username, String password) {
                 return throwingSetAutoCommitConnection(closed);
             }
         };
@@ -1447,11 +1444,8 @@ class RdsDataServiceTest {
             };
             RdsDataConnectionFactory connectionFactory = new RdsDataConnectionFactory() {
                 @Override
-                Connection open(RdsDataResourceResolver.DatabaseTarget target,
-                                EndpointInfo endpoint,
-                                String username,
-                                String password,
-                                String database) throws SQLException {
+                public Connection open(DatabaseEngine engine, EndpointInfo endpoint, String database,
+                                       String username, String password) throws SQLException {
                     endpointsOpened.add(endpoint);
                     databasesOpened.add(database);
                     connectionsOpened.incrementAndGet();

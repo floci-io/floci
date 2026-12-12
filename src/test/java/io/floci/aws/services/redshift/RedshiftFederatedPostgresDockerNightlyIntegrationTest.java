@@ -123,9 +123,9 @@ class RedshiftFederatedPostgresDockerNightlyIntegrationTest {
         });
 
         secretId = "fed-pg-secret-" + suffix;
-        Secret secret = secretsManagerService.createSecret(secretId, null, null,
+        Secret secret = secretsManagerService.createSecret(secretId,
                 "{\"username\":\"pgadmin\",\"password\":\"PgSecret123!\"}",
-                null, List.of(), "test", REGION);
+                null, null, null, List.of(), REGION);
 
         try (Connection rdsConn = openRdsConnection(rds, "orders", "pgadmin", "PgSecret123!");
              Statement rdsStmt = rdsConn.createStatement()) {

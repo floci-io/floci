@@ -13,6 +13,8 @@ import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.container.RdsBackendConnector;
+import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
 import io.floci.aws.services.rds.container.RdsBackendEndpointResolver;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.model.DatabaseEngine;
@@ -27,8 +29,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.ObjectMapper;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -47,13 +47,12 @@ public class FederatedTargetResolver {
     private static final String REDSHIFT_PRINCIPAL = ServicePrincipals.of("redshift");
 
     private final RdsService rdsService;
-    private final RdsBackendGate backendGate;
-    private final RdsBackendEndpointResolver backendEndpointResolver;
     private final SecretsManagerService secretsManagerService;
     private final ServiceRoleAuthorizer authorizer;
     private final ObjectMapper objectMapper;
     private final String defaultRegion;
     private final ConnectionOpener connectionOpener;
+    private final RdsBackendConnector backendConnector;
 
     @FunctionalInterface
     interface ConnectionOpener {
@@ -62,39 +61,6 @@ public class FederatedTargetResolver {
 
     record ResolvedBackend(String runtimeId, DatabaseEngine engine, String database,
                            String username, String password) { }
-
-    static final class JdbcHandle implements AutoCloseable {
-        private final Connection connection;
-        private final RdsBackendGate.Lease lease;
-
-        JdbcHandle(Connection connection, RdsBackendGate.Lease lease) {
-            this.connection = connection;
-            this.lease = lease;
-        }
-
-        Connection connection() {
-            return connection;
-        }
-
-        @Override
-        public void close() throws SQLException {
-            SQLException failure = null;
-            try {
-                if (connection != null) {
-                    connection.close();
-                }
-            } catch (SQLException exception) {
-                failure = exception;
-            } finally {
-                if (lease != null) {
-                    lease.close();
-                }
-            }
-            if (failure != null) {
-                throw failure;
-            }
-        }
-    }
 
     @Inject
     public FederatedTargetResolver(RdsService rdsService, RdsBackendGate backendGate,
@@ -112,13 +78,13 @@ public class FederatedTargetResolver {
                             ServiceRoleAuthorizer authorizer, ObjectMapper objectMapper,
                             String defaultRegion, ConnectionOpener connectionOpener) {
         this.rdsService = rdsService;
-        this.backendGate = backendGate;
-        this.backendEndpointResolver = backendEndpointResolver;
         this.secretsManagerService = secretsManagerService;
         this.authorizer = authorizer;
         this.objectMapper = objectMapper;
         this.defaultRegion = defaultRegion;
         this.connectionOpener = connectionOpener;
+        this.backendConnector = new RdsBackendConnector(backendGate, backendEndpointResolver,
+                this::openWithReadTimeout);
     }
 
     ResolvedBackend resolve(FederatedSchemaBinding binding, String accountId, String clusterRegion) {
@@ -144,41 +110,32 @@ public class FederatedTargetResolver {
                 + binding.uri() + ":" + binding.port() + "' to a local RDS instance or Aurora cluster");
     }
 
-    JdbcHandle openConnection(ResolvedBackend target) throws SQLException {
-        RdsBackendGate.Lease lease;
+    BackendConnection openConnection(ResolvedBackend target) throws SQLException {
+        if (target.engine() != DatabaseEngine.POSTGRES) {
+            throw new SpectrumSqlException("0A000", "Federated queries are not supported for engine " + target.engine());
+        }
         try {
-            lease = backendGate.enterRuntime(target.runtimeId(), true);
+            return backendConnector.connect(target.runtimeId(), target.engine(), target.database(),
+                    target.username(), target.password(), true);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             throw new SpectrumReadException("58030",
                     "Interrupted while waiting for federated RDS backend to resume", exception);
-        }
-        try {
-            EndpointInfo endpoint = backendEndpointResolver.resolveBackendEndpoint(target.runtimeId(), target.engine());
-            String url = buildJdbcUrl(target.engine(), endpoint.host(), endpoint.port(), target.database());
-            Properties properties = new Properties();
-            properties.setProperty("user", target.username());
-            properties.setProperty("password", target.password());
-            properties.setProperty("connectTimeout", "5");
-            properties.setProperty("socketTimeout", "30");
-            Connection connection = connectionOpener.open(url, properties);
-            return new JdbcHandle(connection, lease);
+        } catch (RdsBackendConnector.EndpointUnavailableException exception) {
+            throw new SpectrumReadException("08001", "Federated RDS backend is unavailable: "
+                    + exception.getCause().getMessage(), exception);
         } catch (IllegalStateException | IllegalArgumentException | RdsBackendGate.ResumingException exception) {
-            lease.close();
             throw new SpectrumReadException("08001",
                     "Federated RDS backend is unavailable: " + exception.getMessage(), exception);
-        } catch (SQLException | RuntimeException exception) {
-            lease.close();
-            throw exception;
         }
     }
 
-    static String buildJdbcUrl(DatabaseEngine engine, String host, int port, String database) {
-        String encodedDb = URLEncoder.encode(database, StandardCharsets.UTF_8).replace("+", "%20");
-        if (engine != DatabaseEngine.POSTGRES) {
-            throw new SpectrumSqlException("0A000", "Federated queries are not supported for engine " + engine);
-        }
-        return "jdbc:postgresql://" + host + ":" + port + "/" + encodedDb + "?sslmode=disable";
+    private Connection openWithReadTimeout(DatabaseEngine engine, EndpointInfo endpoint, String database,
+                                           String username, String password) throws SQLException {
+        Properties properties = RdsBackendConnector.connectionProperties(engine, username, password);
+        properties.setProperty("socketTimeout", "30");
+        return connectionOpener.open(
+                RdsBackendConnector.jdbcUrl(engine, endpoint.host(), endpoint.port(), database), properties);
     }
 
     private DatabaseSecretCredentials readSecret(String secretArn, String accountId, String secretRegion) {

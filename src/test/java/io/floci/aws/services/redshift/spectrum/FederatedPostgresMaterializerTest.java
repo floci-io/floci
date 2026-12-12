@@ -2,9 +2,9 @@ package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.glue.GlueService;
+import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.model.DatabaseEngine;
-import io.floci.aws.services.redshift.spectrum.FederatedTargetResolver.JdbcHandle;
 import io.floci.aws.services.redshift.spectrum.FederatedTargetResolver.ResolvedBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -105,7 +105,7 @@ class FederatedPostgresMaterializerTest {
         queryStatement = mock(Statement.class);
         when(targetResolver.resolve(any(), anyString(), any())).thenReturn(
                 new ResolvedBackend("runtime-1", DatabaseEngine.POSTGRES, "orders", "u", "p"));
-        when(targetResolver.openConnection(any())).thenReturn(new JdbcHandle(connection, RdsBackendGate.Lease.NONE));
+        when(targetResolver.openConnection(any())).thenReturn(new BackendConnection(connection, RdsBackendGate.Lease.NONE));
         when(connection.createStatement()).thenReturn(txStatement, queryStatement);
         when(connection.prepareStatement(anyString())).thenReturn(catalogStatement);
     }
@@ -407,8 +407,8 @@ class FederatedPostgresMaterializerTest {
             when(secondConnection.prepareStatement(anyString())).thenReturn(secondCatalog);
             when(secondConnection.createStatement()).thenReturn(secondTx, secondQuery);
             when(targetResolver.openConnection(any())).thenReturn(
-                    new JdbcHandle(secondConnection, () -> { }),
-                    new JdbcHandle(connection, () -> { }));
+                    new BackendConnection(secondConnection, () -> { }),
+                    new BackendConnection(connection, () -> { }));
 
             CountDownLatch waiterStarted = new CountDownLatch(1);
             Future<SpectrumReadException> waiter = executor.submit(() -> {

@@ -2,11 +2,11 @@ package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.PostgresWire;
+import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
 import io.floci.aws.services.redshift.spectrum.ExternalMetadataWriter.FederatedColumnMetadata;
 import io.floci.aws.services.redshift.spectrum.ExternalMetadataWriter.FederatedTableMetadata;
 import io.floci.aws.services.redshift.spectrum.FederatedPostgresTypes.MappedColumn;
 import io.floci.aws.services.redshift.spectrum.FederatedPostgresTypes.SourceColumn;
-import io.floci.aws.services.redshift.spectrum.FederatedTargetResolver.JdbcHandle;
 import io.floci.aws.services.redshift.spectrum.FederatedTargetResolver.ResolvedBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -135,7 +135,7 @@ public class FederatedPostgresMaterializer {
         }
 
         ResolvedBackend target = targetResolver.resolve(binding, session.accountId(), clusterRegion);
-        try (JdbcHandle handle = targetResolver.openConnection(target)) {
+        try (BackendConnection handle = targetResolver.openConnection(target)) {
             Connection connection = handle.connection();
             connection.setAutoCommit(false);
             try {
