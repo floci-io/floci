@@ -22,6 +22,7 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Ports;
@@ -106,7 +107,7 @@ public class ContainerLifecycleManager {
     private final ConcurrentHashMap<String, Boolean> initializedSharedVolumes = new ConcurrentHashMap<>();
 
     /** Daemon CPU count, resolved on first use. Null until then, so that empty can mean "unknown". */
-    private final AtomicReference<OptionalInt> hostCpuCount = new AtomicReference<>();
+    private final AtomicReference<Info> daemonCpuInfo = new AtomicReference<>();
 
     /** Whether the daemon is Docker Desktop, resolved on first use and kept. Null until then. */
     private final AtomicReference<Boolean> dockerDesktop = new AtomicReference<>();
@@ -2074,36 +2075,39 @@ public class ContainerLifecycleManager {
      * larger task on fewer CPUs is closer to the caller's intent than refusing to run it.
      */
     private long clampToHostCpus(long nanoCpus) {
-        OptionalInt cpus = hostCpuCount();
-        if (cpus.isEmpty()) {
+        Info info = daemonCpuInfo();
+        Integer cpus = info == null ? null : info.getNCPU();
+        if (cpus == null || cpus <= 0) {
             return nanoCpus;
         }
-        long ceiling = cpus.getAsInt() * NANO_CPUS_PER_CPU;
+        long ceiling = cpus * NANO_CPUS_PER_CPU;
         if (nanoCpus <= ceiling) {
             return nanoCpus;
         }
         LOG.warnv("Requested {0} nanoCPUs but the Docker daemon reports {1} CPUs; clamping to {2}",
-                nanoCpus, cpus.getAsInt(), ceiling);
+                nanoCpus, cpus, ceiling);
         return ceiling;
     }
 
-    /** The daemon's CPU count, resolved once. Empty when the daemon did not report one. */
-    private OptionalInt hostCpuCount() {
-        OptionalInt cached = hostCpuCount.get();
+    /** Whether an optional quota should be skipped for this launch. */
+    public boolean cpuQuotaUnavailable() {
+        Info info = daemonCpuInfo();
+        return info == null || Boolean.FALSE.equals(info.getCpuCfsQuota());
+    }
+
+    /** Cache successful discovery only so a transient error can be retried on a later launch. */
+    private Info daemonCpuInfo() {
+        Info cached = daemonCpuInfo.get();
         if (cached != null) {
             return cached;
         }
-        OptionalInt resolved = OptionalInt.empty();
         try {
-            Integer ncpu = dockerClient.infoCmd().exec().getNCPU();
-            if (ncpu != null && ncpu > 0) {
-                resolved = OptionalInt.of(ncpu);
-            }
+            Info info = dockerClient.infoCmd().exec();
+            daemonCpuInfo.compareAndSet(null, info);
         } catch (RuntimeException e) {
-            LOG.debugv(e, "Could not read the Docker daemon's CPU count; leaving CPU quotas unclamped");
+            LOG.debugv(e, "Could not read the Docker daemon's CPU information");
         }
-        hostCpuCount.set(resolved);
-        return resolved;
+        return daemonCpuInfo.get();
     }
 
     /**

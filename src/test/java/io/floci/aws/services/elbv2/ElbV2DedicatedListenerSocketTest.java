@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
@@ -74,7 +75,7 @@ class ElbV2DedicatedListenerSocketTest {
     @BeforeEach
     void setUp() throws IOException {
         vertx = Vertx.vertx();
-        plane = new ElbV2DataPlane();
+        plane = new ElbV2DataPlane(new ProxyPeerAddresses());
         plane.vertx = vertx;
         plane.config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(plane.config.services().elbv2().mock()).thenReturn(false);

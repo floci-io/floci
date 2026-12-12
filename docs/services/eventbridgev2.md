@@ -20,6 +20,7 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `DescribeEventBus` | Return an event bus's name, description, configuration, state and times |
 | `DeleteEventBus` | Delete an event bus that has no subscribers or event sources that are not revoked |
 | `ListEventBuses` | List the Region's event buses in name order, filtered by name prefix, a page at a time |
+| `UpdateEventBus` | Change an event bus's description, KMS key or retention period, keeping those the request leaves out |
 | `CreateSubscriber` | Create a subscriber that delivers the events its filters match to an Amazon SQS queue, an Amazon SNS topic or an AWS Lambda function |
 | `DescribeSubscriber` | Return a subscriber's target, filters, transformer, delivery settings, state and times |
 | `ListSubscribers` | List the Region's subscribers, or one event bus's, filtered by name prefix, a page at a time |
@@ -35,11 +36,13 @@ The AWS CLI calls it `aws eventsv2` and the SDKs `EventBridgeV2`.
 | `TagResource` | Add tags to an event bus, a subscriber or an event source |
 | `UntagResource` | Remove tags from an event bus, a subscriber or an event source |
 | `ListTagsForResource` | List the tags of an event bus, a subscriber or an event source |
+| `PutResourcePolicy` | Attach the default resource policy to an event bus, in the form AWS keeps it |
+| `GetResourcePolicy` | Return an event bus's resource policy and its revision ID |
+| `ListResourcePolicies` | List the policy names and revision IDs attached to an event bus |
+| `DeleteResourcePolicy` | Remove an event bus's default resource policy |
 | `PutEvents` | Publish events in the EventBridge envelope to an event bus |
 | `PutRawEvents` | Publish events of your own shape, JSON or bytes, to an event bus |
 <!-- floci:actions:end -->
-
-Every other EventBridge V2 operation answers `UnsupportedOperation`.
 
 ## Event buses
 
@@ -53,15 +56,42 @@ Every other EventBridge V2 operation answers `UnsupportedOperation`.
 - `ListEventBuses` lists only your own buses. Floci does not share buses across accounts, so an
   `EventBusAccountId` naming another account lists none.
 - `EncryptionConfiguration.KmsKeyIdentifier` is stored and returned as given. AWS returns the key's ARN.
-  `CreateEventBus` and a CloudFormation update look the key up. A key that does not exist, or an ARN
+  `CreateEventBus`, `UpdateEventBus` and a CloudFormation update look the key up. A key that does not exist, or an ARN
   of another Region, fails with `AccessDeniedException` and
   `KMS_KEY_NOT_FOUND: The event bus's KMS key does not exist.`
   An ARN of another account, or an AWS managed key, fails with `AccessDeniedException` and
   `KMS_ACCESS_DENIED: The caller is not authorized to use the event bus's KMS key.`
   An empty value is accepted. The state of the key is not checked.
-- `StorageConfiguration.RetentionPeriodInDays` is stored and returned. No default retention period
-  is applied when it is omitted, and `RetentionWindowStartTime` is not returned. Events are not
-  retained, so they cannot be replayed.
+- `StorageConfiguration.RetentionPeriodInDays` is stored and returned, and is 1 when it was never set.
+  `RetentionWindowStartTime` is the time the bus was created. Events are not retained, so they cannot
+  be replayed.
+- `UpdateEventBus` applies at once and changes only the settings the request gives. An empty
+  `Description` clears the description. An empty `EncryptionConfiguration`, or an empty
+  `KmsKeyIdentifier`, removes the key. `LastModifiedTime` moves only when a value changes.
+  AWS moves a bus to `UPDATING` while it changes the key. Floci changes the key at once, so the bus stays
+  `ACTIVE`. AWS refuses to update a bus that is being deleted with `InvalidStateException`. Floci deletes
+  a bus at once, so it never answers that.
+
+## Resource policies
+
+`PutResourcePolicy`, `GetResourcePolicy`, `ListResourcePolicies` and `DeleteResourcePolicy` work on an event bus.
+Only the `default` policy can be stored. The `AWS_RAM` policy cannot be changed, and a read of it finds nothing.
+Any other policy name fails with `InvalidInputException`.
+
+A put keeps the document in the form AWS writes. It is compact, with `Version` first, then `Id`, then `Statement`.
+`Statement` is always a list. `Effect` is `Allow` or `Deny`. A one-value list of actions, resources or principals
+becomes a string. Principal values are sorted and de-duplicated, and an account ID under `AWS` becomes its root ARN.
+Condition values are written as text. A document with an unknown key, an unknown condition operator or an
+invalid value fails with `InvalidInputException`, and so do `{}`, a statement without `Action` or `Resource`, and
+`Allow` with `NotPrincipal`. Floci does not yet refuse a policy that grants public access, a statement on another
+service's actions or another resource, or a principal that does not exist.
+
+Every put makes a new revision ID. `ExpectedRevisionId` that does not match the stored revision fails with
+`ConflictException`. `NO_POLICY` makes a put create-only, and a delete refuses it. Deleting the bus deletes its policy.
+Publishing to a bus of another account is not supported yet.
+
+Under IAM enforcement, the policy of a bus is evaluated with the identity policies on `events` requests that name
+the bus.
 
 ## Subscribers and filters
 
@@ -205,8 +235,10 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   The codes of a queue or a topic are above. The message attributes are `BUS_ARN`, `SUBSCRIBER_ARN`,
   `TARGET_ARN`, `ERROR_CODE`, `ERROR_MESSAGE`, `EXHAUSTED_RETRY_CONDITION` and `RETRY_ATTEMPTS`. A standard
   queue gets the first event's group id as its message group id. A FIFO queue also gets the event id as its
-  deduplication id. An `EVENT` invocation that Lambda accepts counts as delivered. Pending retries are kept
-  in memory. A reset, a restart or deleting the subscriber drops them.
+  deduplication id. A dead-letter send that fails, because the queue is missing or the role is refused, is
+  retried five times with the same waits and then dropped. A `FIFO` subscriber's later events wait for it. An
+  `EVENT` invocation that Lambda accepts counts as delivered. Pending retries are kept in memory. A reset, a
+  restart or deleting the subscriber drops them.
 - The `OnFailureConfiguration` queue must be in the caller's Region and account, or `CreateSubscriber` and
   `UpdateSubscriber` answer `InvalidInputException`. A FIFO queue is accepted, and so is a queue that does not exist.
 - A `STOPPED` subscriber receives nothing. `StartingPosition` `POINT_IN_TIME` is stored but delivers
@@ -219,7 +251,7 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   resource policy that allows only `events.amazonaws.com` does not let the role in. A refused delivery fails with
   `ACCESS_DENIED` and is retried. When the role is refused, a missing queue is still `RESOURCE_NOT_FOUND`, but a
   missing topic or function is `ACCESS_DENIED`. When the role is allowed, a missing target is `RESOURCE_NOT_FOUND`
-  as above. A refused dead-letter send is dropped at once, where AWS retries it for a few minutes.
+  as above.
 
 ### Updating a subscriber
 
@@ -366,7 +398,7 @@ event source cannot be tagged or untagged, and still lists its tags. `TagResourc
 
 Under IAM enforcement, EventBridge V2 operations are authorized as the `events` actions of the same
 name, as on AWS, and checked on the resource their request names: `PutEvents`, `PutRawEvents`,
-`DescribeEventBus` and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber operations on the
+`DescribeEventBus`, `UpdateEventBus` and `DeleteEventBus` on the `event-busv2` ARN in `EventBusArn`, the subscriber operations on the
 `subscriber` ARN in `SubscriberArn`, and `CreateSubscriber` on its bus and on
 `subscriber/<name>/*`, and `CreateEventBus` on `event-busv2/<name>/*`. A V2 request is never
 checked on the default [EventBridge](eventbridge.md) bus.

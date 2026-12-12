@@ -17,6 +17,7 @@ import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.Throughput;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.UpdateTableRequest;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.WarmThroughput;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
+import io.floci.aws.services.dynamodb.model.BulkOperationDescription;
 import io.floci.aws.services.dynamodb.model.ConditionalCheckFailedException;
 import io.floci.aws.services.dynamodb.model.ContributorInsights;
 import io.floci.aws.services.dynamodb.model.ExportDescription;
@@ -40,6 +41,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -92,30 +94,34 @@ public class NativeDynamoDbJsonHandler {
     private final EmulatorConfig config;
     private final boolean randomizeOrder;
     private final DynamoDbPartiQLHandler partiQLHandler;
+    private final DynamoDbBulkOperationService bulkOperations;
     private final Object importLock = new Object();
 
     @Inject
     public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
-                                     ObjectMapper objectMapper, EmulatorConfig config) {
+                                     ObjectMapper objectMapper, EmulatorConfig config,
+                                     DynamoDbBulkOperationService bulkOperations) {
         this(dynamoDbService, tableService, objectMapper, config,
-                config.services().dynamodb().randomizeAttributeOrder());
+                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations);
     }
 
     private NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
-                                      ObjectMapper objectMapper, EmulatorConfig config, boolean randomizeOrder) {
+                                      ObjectMapper objectMapper, EmulatorConfig config, boolean randomizeOrder,
+                                      DynamoDbBulkOperationService bulkOperations) {
         this.dynamoDbService = dynamoDbService;
         this.tableService = tableService;
         this.objectMapper = objectMapper;
         this.config = config;
         this.randomizeOrder = randomizeOrder;
         this.partiQLHandler = new DynamoDbPartiQLHandler(dynamoDbService, objectMapper);
+        this.bulkOperations = bulkOperations;
     }
 
     /** Package-private constructor for testing. */
     NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, DynamoDbStreamService dynamoDbStreamService,
                               KinesisService kinesisService, ObjectMapper objectMapper) {
         this(dynamoDbService, new NativeDynamoDbTableService(dynamoDbService, dynamoDbStreamService, kinesisService),
-                objectMapper, null, false);
+                objectMapper, null, false, null);
     }
 
     private <T> T withShuffledFailureItem(Supplier<T> call) {
@@ -182,6 +188,11 @@ public class NativeDynamoDbJsonHandler {
             case "ImportTable" -> handleImportTable(request, region);
             case "DescribeImport" -> handleDescribeImport(request, region);
             case "ListImports" -> handleListImports(request, region);
+            case "StartBulkPutItems" -> bulkOperationResponse(
+                    bulkOperations.start(request, region, this::requireValidBulkRecord));
+            case "DescribeBulkOperation" -> bulkOperationResponse(bulkOperations.describe(request, region));
+            case "ListBulkOperations" -> handleListBulkOperations(request, region);
+            case "CancelBulkOperation" -> handleCancelBulkOperation(request, region);
             case "ExecuteStatement" -> handleExecuteStatement(request, region);
             case "ExecuteTransaction" -> handleExecuteTransaction(request, region);
             case "BatchExecuteStatement" -> handleBatchExecuteStatement(request, region);
@@ -213,9 +224,9 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleCreateTable(JsonNode request, String region) {
-        DynamoDbTableNames.requireShortName(textOrNull(request, "TableName"));
+        String tableName = DynamoDbTableNames.resolveForCreate(textOrNull(request, "TableName"), region);
         throwValidationErrors(createTableViolations(request));
-        TableDefinition table = createTableFromSpec(request, "", region, "ACTIVE");
+        TableDefinition table = createTableFromSpec(request, tableName, "", region, "ACTIVE");
 
         ObjectNode tableNode = tableToNode(table);
         reportRequestedWarmThroughput(tableNode, request);
@@ -232,12 +243,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     /** Shared by CreateTable and ImportTable, whose TableCreationParameters use the same keys. */
-    private TableDefinition createTableFromSpec(JsonNode request, String memberPrefix, String region,
-                                                String initialStatus) {
-        // Distinguish missing (undefined) from empty ("") for TableName
-        String tableNameRaw = (request.has("TableName") && !request.path("TableName").isNull())
-                ? JsonNodes.asText(request.path("TableName")) : null;
-        String tableName = DynamoDbTableNames.requireShortName(tableNameRaw);
+    private TableDefinition createTableFromSpec(JsonNode request, String tableName, String memberPrefix,
+                                                String region, String initialStatus) {
         DynamoDbService.validateBillingMode(request, memberPrefix);
 
         List<KeySchemaElement> keySchema = new ArrayList<>();
@@ -489,11 +496,18 @@ public class NativeDynamoDbJsonHandler {
                     "Table " + tableName + " is protected against deletion. To delete the table, "
                     + "DeletionProtectionEnabled must be set to false.", 400);
         }
+        ObjectNode description = tableToNode(table);
+        description.remove(MEMBERS_LEFT_OUT_OF_A_DELETED_TABLE);
+        description.put("TableStatus", "DELETING");
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("TableDescription", tableToNode(table));
+        response.set("TableDescription", description);
         dynamoDbService.deleteTable(tableName, region);
         return Response.ok(response).build();
     }
+
+    private static final List<String> MEMBERS_LEFT_OUT_OF_A_DELETED_TABLE = List.of("KeySchema",
+            "AttributeDefinitions", "CreationDateTime", "WarmThroughput", "GlobalSecondaryIndexes",
+            "LocalSecondaryIndexes", "VectorIndexes");
 
     // ── Global tables, the 2017.11.29 API ────────────────────────────────────
 
@@ -1270,24 +1284,101 @@ public class NativeDynamoDbJsonHandler {
 
     private void addItemCollectionMetrics(ObjectNode response, JsonNode request, String tableName,
                                            JsonNode itemOrKey, String region) {
-        String ricm = request.has("ReturnItemCollectionMetrics")
-                ? JsonNodes.asText(request.get("ReturnItemCollectionMetrics")) : null;
-        if (!"SIZE".equals(ricm) || itemOrKey == null) return;
+        if (!wantsItemCollectionMetrics(request) || itemOrKey == null) {
+            return;
+        }
         try {
             TableDefinition table = dynamoDbService.requireTableForItemCall(tableName, region);
             String pkName = table.getPartitionKeyName();
             JsonNode pkValue = itemOrKey.get(pkName);
-            if (pkValue == null) return;
-            ObjectNode metrics = objectMapper.createObjectNode();
-            ObjectNode collKey = objectMapper.createObjectNode();
-            collKey.set(pkName, pkValue);
-            metrics.set("ItemCollectionKey", collKey);
-            ArrayNode sizeRange = objectMapper.createArrayNode();
-            sizeRange.add(0.0);
-            sizeRange.add(1.0);
-            metrics.set("SizeEstimateRangeGB", sizeRange);
+            if (pkValue == null || !hasItemCollections(table)) {
+                return;
+            }
+            ObjectNode metrics = itemCollectionEntry(pkName, normalizedKeyValue(pkName, pkValue));
             response.set("ItemCollectionMetrics", metrics);
         } catch (Exception ignored) {}
+    }
+
+    private ObjectNode itemCollectionEntry(String partitionKeyName, JsonNode partitionKeyValue) {
+        ObjectNode metrics = objectMapper.createObjectNode();
+        ObjectNode collKey = objectMapper.createObjectNode();
+        collKey.set(partitionKeyName, partitionKeyValue);
+        metrics.set("ItemCollectionKey", collKey);
+        ArrayNode sizeRange = objectMapper.createArrayNode();
+        sizeRange.add(0.0);
+        sizeRange.add(1.0);
+        metrics.set("SizeEstimateRangeGB", sizeRange);
+        return metrics;
+    }
+
+    private static boolean wantsItemCollectionMetrics(JsonNode request) {
+        return "SIZE".equals(JsonNodes.asText(request.path("ReturnItemCollectionMetrics"), null));
+    }
+
+    private static boolean hasItemCollections(TableDefinition table) {
+        return table.getLocalSecondaryIndexes() != null && !table.getLocalSecondaryIndexes().isEmpty();
+    }
+
+    private ObjectNode buildItemCollectionMetrics(Map<String, List<JsonNode>> keysByTable, String region,
+                                                  boolean plainSpelling) {
+        ObjectNode result = objectMapper.createObjectNode();
+        for (Map.Entry<String, List<JsonNode>> entry : keysByTable.entrySet()) {
+            TableDefinition table = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
+            if (!hasItemCollections(table)) {
+                continue;
+            }
+            String pkName = table.getPartitionKeyName();
+            Set<String> seen = new HashSet<>();
+            ArrayNode entries = result.putArray(entry.getKey());
+            for (JsonNode keyNode : entry.getValue()) {
+                JsonNode value = keyNode.get(pkName);
+                JsonNode normalized = normalizedKeyValue(pkName, value);
+                if (seen.add(normalized.toString())) {
+                    entries.add(itemCollectionEntry(pkName, plainSpelling ? plainNumber(value) : normalized));
+                }
+            }
+        }
+        return result;
+    }
+
+    private JsonNode normalizedKeyValue(String keyName, JsonNode value) {
+        return DynamoDbNumberUtils.normalizeNumbersInItem(objectMapper.createObjectNode().set(keyName, value)).get(keyName);
+    }
+
+    private JsonNode plainNumber(JsonNode value) {
+        if (!value.has("N")) {
+            return value;
+        }
+        return objectMapper.createObjectNode().put("N", new BigDecimal(JsonNodes.asText(value.get("N"))).toPlainString());
+    }
+
+    private ObjectNode batchWriteItemCollectionMetrics(JsonNode requestItems, String region) {
+        Map<String, List<JsonNode>> keysByTable = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonNode> entry : requestItems.properties()) {
+            List<JsonNode> keys = new ArrayList<>();
+            for (JsonNode writeReq : entry.getValue()) {
+                keys.add(writeReq.has("PutRequest")
+                        ? writeReq.get("PutRequest").get("Item")
+                        : writeReq.get("DeleteRequest").get("Key"));
+            }
+            keysByTable.put(entry.getKey(), keys);
+        }
+        return buildItemCollectionMetrics(keysByTable, region, true);
+    }
+
+    private ObjectNode transactWriteItemCollectionMetrics(List<TransactAction> actions,
+                                                          Map<String, String> tableArns, String region) {
+        Map<String, List<JsonNode>> keysByTable = new LinkedHashMap<>();
+        for (TransactAction action : actions) {
+            if ("ConditionCheck".equals(action.type())) {
+                continue;
+            }
+            String resolved = DynamoDbTableNames.resolve(JsonNodes.asText(action.op().path("TableName")));
+            JsonNode keyNode = "Put".equals(action.type()) ? action.op().get("Item") : action.op().get("Key");
+            keysByTable.computeIfAbsent(tableArns.getOrDefault(resolved, resolved),
+                    k -> new ArrayList<>()).add(keyNode);
+        }
+        return buildItemCollectionMetrics(keysByTable, region, false);
     }
 
     private static final int MAX_TOTAL_SEGMENTS = 1_000_000;
@@ -1405,7 +1496,8 @@ public class NativeDynamoDbJsonHandler {
 
         if (keyConditionExpr == null && keyConditions == null) {
             throw new AwsException("ValidationException",
-                    "Either KeyConditions or KeyConditionExpression must be provided", 400);
+                    "Either the KeyConditions or KeyConditionExpression parameter must be specified in the request.",
+                    400);
         }
 
         // Validate empty KCE
@@ -1854,10 +1946,16 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
+        ObjectNode collectionMetrics = wantsItemCollectionMetrics(request)
+                ? batchWriteItemCollectionMetrics(requestItems, region) : null;
+
         dynamoDbService.batchWriteItem(withSortedPutItems(items), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("UnprocessedItems", objectMapper.createObjectNode());
+        if (collectionMetrics != null) {
+            response.set("ItemCollectionMetrics", collectionMetrics);
+        }
         if (costs != null) {
             ArrayNode ccArray = objectMapper.createArrayNode();
             for (Map.Entry<String, DynamoDbWriteCapacity.Cost> entry : costs.entrySet()) {
@@ -3038,12 +3136,17 @@ public class NativeDynamoDbJsonHandler {
                 : null;
 
         Map<String, String> tableArns = tableArnsByName(checked.actions());
+        ObjectNode collectionMetrics = wantsItemCollectionMetrics(request)
+                ? transactWriteItemCollectionMetrics(checked.actions(), tableArns, region) : null;
         try {
             DynamoDbService.TransactWriteResult result =
                     dynamoDbService.transactWriteItems(withSortedMaps(transactItems), region,
                             clientRequestToken, request);
             ObjectNode response = objectMapper.createObjectNode();
             addTransactWriteConsumedCapacity(response, request, result, tableArns);
+            if (collectionMetrics != null) {
+                response.set("ItemCollectionMetrics", collectionMetrics);
+            }
             return Response.ok(response).build();
         } catch (TransactionCanceledException e) {
             return transactWriteCanceled(e);
@@ -4469,9 +4572,11 @@ public class NativeDynamoDbJsonHandler {
             if (existing != null) {
                 return existing;
             }
+            JsonNode parameters = request.path("TableCreationParameters");
+            String tableName = DynamoDbTableNames.requireShortName(textOrNull(parameters, "TableName"));
             return dynamoDbService.startImport(request,
-                    createTableFromSpec(request.path("TableCreationParameters"), "tableCreationParameters.",
-                            region, "CREATING"), region);
+                    createTableFromSpec(parameters, tableName, "tableCreationParameters.", region, "CREATING"),
+                    region);
         }
     }
 
@@ -4480,6 +4585,52 @@ public class NativeDynamoDbJsonHandler {
 
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ImportTableDescription", objectMapper.valueToTree(desc));
+        return Response.ok(response).build();
+    }
+
+    private Response bulkOperationResponse(BulkOperationDescription desc) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("BulkOperationDescription", objectMapper.valueToTree(desc));
+        return Response.ok(response).build();
+    }
+
+    private Response handleCancelBulkOperation(JsonNode request, String region) {
+        BulkOperationDescription desc = bulkOperations.cancel(request, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("BulkOperationArn", desc.getBulkOperationArn());
+        response.put("BulkOperationStatus", desc.getBulkOperationStatus());
+        return Response.ok(response).build();
+    }
+
+    /** A bulk put record is checked as a PutItem request carrying the same members is. */
+    private void requireValidBulkRecord(JsonNode record) {
+        JsonNode item = record.path("Item");
+        String conditionExpression = record.has("ConditionExpression")
+                ? JsonNodes.asText(record.get("ConditionExpression")) : null;
+        JsonNode exprAttrNames = record.get("ExpressionAttributeNames");
+        JsonNode exprAttrValues = record.get("ExpressionAttributeValues");
+        requireReadableValues(item, VALIDATION_ENVELOPE);
+        DynamoDbAttributeValueValidator.requireNestingWithinLimit(item);
+        item.forEach(DynamoDbAttributeValueValidator::validate);
+        requireValidConditionMembers(record, conditionExpression, exprAttrNames, exprAttrValues);
+    }
+
+    private Response handleListBulkOperations(JsonNode request, String region) {
+        DynamoDbBulkOperationService.ListResult result = bulkOperations.list(request, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode summaries = response.putArray("BulkOperationsSummaryList");
+        for (BulkOperationDescription desc : result.operations()) {
+            ObjectNode summary = summaries.addObject();
+            summary.put("BulkOperationArn", desc.getBulkOperationArn());
+            summary.put("BulkOperationStatus", desc.getBulkOperationStatus());
+            summary.set("StartTime", objectMapper.valueToTree(desc.getStartTime()));
+            if (desc.getEndTime() != null) {
+                summary.set("EndTime", objectMapper.valueToTree(desc.getEndTime()));
+            }
+        }
+        if (result.nextToken() != null) {
+            response.put("NextToken", result.nextToken());
+        }
         return Response.ok(response).build();
     }
 

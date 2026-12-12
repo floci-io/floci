@@ -107,6 +107,37 @@ class DynamoDbTableNamesTest {
         assertEquals(400, ex.getHttpStatus());
     }
 
+    @Test
+    void requireCallerAccountRefusesAnyOtherAccountOfATableArn() {
+        DynamoDbTableNames.requireCallerAccount("arn:aws:dynamodb:us-east-1:000000000000:table/Orders", "000000000000");
+        DynamoDbTableNames.requireCallerAccount("Orders", "000000000000");
+        DynamoDbTableNames.requireCallerAccount("arn:aws:dynamodb:us-east-1:000000000000", "000000000000");
+        DynamoDbTableNames.requireCallerAccount(null, "000000000000");
+        for (String account : List.of("111111111111", "12345", "")) {
+            AwsException ex = assertThrows(AwsException.class, () -> DynamoDbTableNames.requireCallerAccount(
+                    "arn:aws:dynamodb:us-east-1:" + account + ":table/Orders", "000000000000"));
+            assertEquals("AccessDeniedException", ex.getErrorCode());
+            assertEquals("Access is denied", ex.getMessage());
+        }
+    }
+
+    @Test
+    void resolveForCreateTakesTheNameOfATableArn() {
+        assertEquals("Orders", DynamoDbTableNames.resolveForCreate(
+                "arn:aws:dynamodb:us-east-1:000000000000:table/Orders", "us-east-1"));
+        assertEquals("Orders", DynamoDbTableNames.resolveForCreate("Orders", "us-east-1"));
+        assertThrows(AwsException.class, () -> DynamoDbTableNames.resolveForCreate(
+                "arn:aws:dynamodb:eu-west-1:000000000000:table/Orders", "us-east-1"));
+        assertThrows(AwsException.class, () -> DynamoDbTableNames.resolveForCreate(
+                "arn:aws:dynamodb:us-east-1:000000000000:table/Orders/index/gsi", "us-east-1"));
+        assertThrows(AwsException.class, () -> DynamoDbTableNames.resolveForCreate(
+                "arn:aws-cn:dynamodb:us-east-1:000000000000:table/Orders", "us-east-1"));
+        assertThrows(AwsException.class, () -> DynamoDbTableNames.resolveForCreate(
+                "arn::dynamodb:us-east-1:000000000000:table/Orders", "us-east-1"));
+        assertEquals("Orders", DynamoDbTableNames.resolveForCreate(
+                "arn:aws-cn:dynamodb:cn-north-1:000000000000:table/Orders", "cn-north-1"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"", " ", "ab", "name with spaces"})
     void requireShortNameRejectsMalformedInput(String input) {

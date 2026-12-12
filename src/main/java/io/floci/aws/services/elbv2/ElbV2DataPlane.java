@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.config.TlsProxyServer.PinnedRoute;
 import io.floci.aws.config.TlsProxyServer.ServerNameTarget;
@@ -292,14 +293,18 @@ public class ElbV2DataPlane implements Resettable {
     private final Map<String, String> listenerRegions = new ConcurrentHashMap<>();
     private final ElbV2StickyCookie stickyCookie = new ElbV2StickyCookie();
 
+    private final ProxyPeerAddresses peerAddresses;
+
     private HttpClient proxyClient;
     private NetClient tcpClient;
 
-    public ElbV2DataPlane() {
-        this(new ConcurrentHashMap<>());
+    @Inject
+    public ElbV2DataPlane(ProxyPeerAddresses peerAddresses) {
+        this(new ConcurrentHashMap<>(), peerAddresses);
     }
 
-    ElbV2DataPlane(ConcurrentMap<String, ListenerBinding> listenerBindings) {
+    ElbV2DataPlane(ConcurrentMap<String, ListenerBinding> listenerBindings, ProxyPeerAddresses peerAddresses) {
+        this.peerAddresses = peerAddresses;
         this.listenerBindings = listenerBindings;
         for (int i = 0; i < DEDICATED_LOCK_STRIPES; i++) {
             dedicatedLocks[i] = new Object();
@@ -381,7 +386,8 @@ public class ElbV2DataPlane implements Resettable {
     boolean publishListener(Listener listener, String region, Integer previousPort,
                             BooleanSupplier publication, Supplier<List<Rule>> rules,
                             Function<Supplier<Boolean>, Boolean> admission) {
-        boolean live = !config.services().elbv2().mock() && !stopping && listener.getPort() != null;
+        boolean live = !config.services().elbv2().mock() && !stopping && listener.getPort() != null
+                && servesOnFlociAddress(listener.getProtocol());
         // Certificate ownership and material resolution must precede every port gate.
         ListenerBinding prepared = live ? binding(listener, region) : null;
         String arn = listener.getListenerArn();
@@ -403,7 +409,13 @@ public class ElbV2DataPlane implements Resettable {
                     return false;
                 }
                 if (!live) {
-                    return publication.getAsBoolean();
+                    if (!publication.getAsBoolean()) {
+                        return false;
+                    }
+                    if (expected != null) {
+                        dropBinding(arn, expected);
+                    }
+                    return true;
                 }
                 return installBinding(arn, expected, prepared, region,
                         () -> compileRules(rules.get()), publication, true);
@@ -435,14 +447,29 @@ public class ElbV2DataPlane implements Resettable {
                 return false;
             }
             if (expected != null) {
-                ruleChains.remove(arn);
-                listenerRegions.remove(arn);
-                listenerBindings.remove(arn, expected);
-                removePortBinding(arn, expected);
-                closeDedicatedSocket(arn);
+                dropBinding(arn, expected);
             }
             return true;
         });
+    }
+
+    private void dropBinding(String arn, ListenerBinding expected) {
+        ruleChains.remove(arn);
+        listenerRegions.remove(arn);
+        listenerBindings.remove(arn, expected);
+        removePortBinding(arn, expected);
+        closeDedicatedSocket(arn);
+    }
+
+    /**
+     * Whether Floci's address serves a listener of {@code protocol}: HTTP and HTTPS through its HTTP servers, TCP
+     * through its byte relay. A TLS, UDP, TCP_UDP, QUIC or GENEVE listener is registered but takes no port there,
+     * so it neither conflicts with nor shares a port with another load balancer's listener. A listener without a
+     * protocol is served as HTTP, as {@link #binding} reads it.
+     */
+    static boolean servesOnFlociAddress(String protocol) {
+        return protocol == null || "HTTP".equalsIgnoreCase(protocol) || "HTTPS".equalsIgnoreCase(protocol)
+                || "TCP".equalsIgnoreCase(protocol);
     }
 
     private boolean installBinding(String arn, ListenerBinding expected, ListenerBinding prepared,
@@ -1142,7 +1169,7 @@ public class ElbV2DataPlane implements Resettable {
     }
 
     public void requireCompatibleListenerProtocol(String listenerArn, int port, String protocol) {
-        if (config.services().elbv2().mock()) {
+        if (config.services().elbv2().mock() || !servesOnFlociAddress(protocol)) {
             return;
         }
         onPort(port, state -> {
@@ -1346,7 +1373,7 @@ public class ElbV2DataPlane implements Resettable {
                 PinnedRoute pin = tlsProxyServer.pinnedRoute(req.localAddress().port(), req.remoteAddress());
                 if (pin != null) {
                     listener = routing.listeners().get(pin.routeId());
-                    client = pin.client();
+                    client = peerAddresses.resolve(req.remoteAddress(), req.localAddress());
                 }
             } else {
                 listener = resolveListener(routing, RequestHost.of(req), true);

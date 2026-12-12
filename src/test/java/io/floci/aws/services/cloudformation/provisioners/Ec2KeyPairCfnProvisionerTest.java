@@ -752,7 +752,7 @@ class Ec2KeyPairCfnProvisionerTest {
     void aStubFromBeforeThisTypeWasProvisionedIsReplacedByARealKey() throws Exception {
         StackResource stub = resource();
         stub.setPhysicalId("Key-0a1b2c3d");
-        stub.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "Key");
+        stub.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "Key"));
         provisioner.delete(stub, REGION);
         verifyNoInteractions(ec2, ssm);
 
@@ -768,7 +768,7 @@ class Ec2KeyPairCfnProvisionerTest {
     void rollingBackAStubMigrationRestoresItsMissingInputs() throws Exception {
         StackResource stub = resource();
         stub.setPhysicalId("Key-0a1b2c3d");
-        stub.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "Key");
+        stub.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "Key"));
         when(ec2.createKeyPair(REGION, "deploy", null, null)).thenReturn(created("deploy", "key-1"));
         provisioner.provision(stub, props("{\"KeyName\": \"deploy\"}"), ctx("Key-0a1b2c3d"));
         when(ec2.describeKeyPairs(REGION, List.of("deploy"), List.of()))

@@ -17,7 +17,22 @@ named like the ones AWS creates (`<id>--table-s3`), which
 `GetTable` and `GetTableMetadataLocation` report as `warehouseLocation`. An
 Iceberg client such as Spark's `S3TablesCatalog` writes the table's data and
 metadata files there through Floci's S3 and commits each new metadata file
-with `UpdateTableMetadataLocation`. Deleting the table deletes its warehouse
+with `UpdateTableMetadataLocation`. A `CreateTable` that gives
+`metadata.iceberg.schema` writes the table's first metadata file
+(`metadata/00000-<uuid>.metadata.json`) in its warehouse, as AWS does: the format version the
+`format-version` property names (2 when not given, or 3), the fields numbered from 1 in order
+whatever ids they give, unpartitioned, unsorted, and the other `properties` kept, with
+`write.parquet.compression-codec` set to `zstd` unless one is given. As on AWS, `BadRequestException`
+(400) "The specified metadata is not valid" answers properties without a schema, a field without a
+name or a type, a name given twice, ids given for only some fields or given twice, a type that is not
+an Iceberg primitive of the table's format version (`timestamp_ns`, `timestamptz_ns`, `variant`,
+`unknown`, `geometry` and `geography` need format version 3), a decimal precision above 38 or below
+its scale, a `fixed` length of 0, and a required `unknown` field.
+`format-version` 1 is checked the same way, but Floci writes no file for it, where AWS writes a
+format version 1 table. The
+`schemaV2`, `partitionSpec` and `writeOrder` members do not shape that file yet, and a table created
+without a schema, with only a `schemaV2`, or in format version 1 has no metadata location until a
+client commits one. Deleting the table deletes its warehouse
 and everything in it, every object version included. A warehouse bucket is the
 table's storage, not a general purpose bucket, so `ListBuckets` leaves it out. Floci does not run an Iceberg engine itself: compaction,
 snapshot expiry, replication, data encryption, and publishing metrics to CloudWatch are outside
@@ -78,6 +93,30 @@ bucket. `GetTableBucketMetricsConfiguration` returns its ARN and the fixed ID
 you enable the configuration again. Snapshots store the setting only for enabled
 buckets. Before downgrading Floci, delete active metrics configurations and
 stop Floci cleanly so the file-backed stores flush the updated records.
+
+## Iceberg REST endpoint
+
+Floci serves Amazon S3 Tables' [Iceberg REST endpoint](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html) at `/iceberg` on the Floci endpoint (`https://s3tables.<region>.amazonaws.com/iceberg` on AWS), signed for the `s3tables` service. A request to `/iceberg` signed for `glue` reaches [AWS Glue's endpoint](glue.md#iceberg-rest-endpoint) instead. The warehouse is a table bucket's ARN, and `GetConfig` answers the path prefix `{prefix}` as that ARN URL-encoded.
+
+```python
+spark = (SparkSession.builder
+    .config("spark.sql.catalog.s3tables", "org.apache.iceberg.spark.SparkCatalog")
+    .config("spark.sql.catalog.s3tables.type", "rest")
+    .config("spark.sql.catalog.s3tables.uri", "http://localhost:4566/iceberg")
+    .config("spark.sql.catalog.s3tables.warehouse", "arn:aws:s3tables:us-east-1:000000000000:bucket/local-warehouse")
+    .config("spark.sql.catalog.s3tables.rest.sigv4-enabled", "true")
+    .config("spark.sql.catalog.s3tables.rest.signing-name", "s3tables")
+    .config("spark.sql.catalog.s3tables.rest.signing-region", "us-east-1")
+    .getOrCreate())
+```
+
+The operations served are `GetConfig`, `ListNamespaces`, `CreateNamespace`, `LoadNamespaceMetadata`, `DeleteNamespace`, `ListTables`, `CreateTable`, `LoadTable`, `TableExists`, `UpdateTable` and `DeleteTable`, and `GetConfig` lists their routes in `endpoints`. They act on the bucket's own namespaces and tables, in the caller's account and the Region the request is signed for, as S3 Tables' API reads a table bucket ARN: a table created here is an S3 Tables table at its warehouse location, and each commit writes the next metadata file there and moves the table's metadata location with its version token, a stale token answering `CommitFailedException` (409). The commit path is the one AWS Glue's endpoint uses for a federated table bucket. A bucket the caller does not hold there, one whose ARN names another Region or account included, answers `NoSuchWarehouseException` (404), and a table that does not exist answers `no_such_table` (404), the error type S3 Tables uses where AWS Glue's endpoint answers `NoSuchTableException`. A table with no metadata location yet, as a `CreateTable` without a schema leaves it, is listed, and loading it answers `invalid_metadata_location` (400), as on AWS.
+
+`CreateTable` requires `stage-create`, as S3 Tables does: a request without it answers `required_field_is_null` (400). Floci refuses with `BadRequestException` (400) what an S3 Tables table cannot be: a namespace of more than one level, a namespace property other than the `owner` Spark adds to every `CREATE NAMESPACE` (which is let go), a create that names a location, a staged create (`stage-create`), a commit that would create a table S3 Tables does not hold (`assert-create`, the second half of a staged create), a commit that moves a table out of its warehouse, and a `DeleteTable` without `purgeRequested=true`, since dropping a table deletes its warehouse, data and all, as S3 Tables' `DeleteTable` does.
+
+Under IAM enforcement, each route is checked as the first S3 Tables action the S3 User Guide lists for its operation, on the table bucket its `{prefix}` (or `GetConfig`'s `warehouse`) names, or on the table its path names, and each of its requests needs the actions the guide lists after it too: `LoadTable` also needs `s3tables:GetTableData`, and `CreateTable` and `UpdateTable` `s3tables:PutTableData`, `CreateTable`'s on the table it creates. The `s3tables:namespace` and `s3tables:tableName` condition keys take the namespace and the table from the path, never from a query parameter the caller adds. A request IAM refuses keeps the AWS JSON error, `AccessDeniedException` (403), where AWS answers in the Iceberg REST error model.
+
+Not yet: `RenameTable` (`POST /v1/{prefix}/tables/rename`) and `UpdateNamespaceProperties` are not served, nor are other accounts' table buckets.
 
 ## Example
 

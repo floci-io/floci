@@ -23,7 +23,7 @@ class S3TablesMetricsServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "111111111111";
     private final S3TablesService service = new S3TablesService(new InMemoryStorageFactory(ACCOUNT),
-            new RegionResolver(REGION, ACCOUNT), mock(S3Service.class));
+            new RegionResolver(REGION, ACCOUNT), mock(S3Service.class), mock(IcebergTableMetadataWriter.class));
 
     @Test
     void togglesOneConfigurationWithAStableWholeBucketId() {

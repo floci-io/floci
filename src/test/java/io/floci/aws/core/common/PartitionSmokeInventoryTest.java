@@ -35,7 +35,12 @@ class PartitionSmokeInventoryTest {
             "buildArn\\(|buildGlobalArn\\(|\\bArn\\.of\\(|\\bArn\\.global\\(|\\bnew (AwsArnUtils\\.)?Arn\\("
                     + "|dnsSuffixFor\\(|AwsEndpoints\\.\\w+\\("
                     // An ARN concatenated by hand mints as surely as Arn.of; a PARTITION_REGEX pattern only matches one.
-                    + "|\"arn:\"\\s*\\+(?!\\s*(?:AwsArnUtils\\s*\\.\\s*)?PARTITION_REGEX\\b)");
+                    + "|\"arn:\"\\s*\\+(?!\\s*(?:AwsArnUtils\\s*\\.\\s*)?PARTITION_REGEX\\b)"
+                    // The ARN a request's resource is checked by, filled from the service's published ARN format.
+                    + "|\\bRequestResources\\s*\\.\\s*(?:idArn|filledArn)\\("
+                    // Format-style minting: a format string, a builder, a join of the fields.
+                    + "|\"arn:%s|\\.\\s*append\\(\\s*\"arn:\"\\s*\\)"
+                    + "|\\bString\\s*\\.\\s*join\\(\\s*\":\"\\s*,\\s*\"arn\"\\s*,");
 
     @Test
     void everyMintingPackageIsCoveredOrExempted() {
@@ -86,6 +91,19 @@ class PartitionSmokeInventoryTest {
         assertFalse(mintsIn("// String arn = \"arn:\" + partition;\n/** see Arn.of( */ int x;"));
         assertTrue(mintsIn("String arn = \"arn:\" + /* the request's */ partition + \":iam::\" + account;"));
         assertTrue(mintsIn("String url = \"https://\" + host; Arn.of(service, region, account, resource);"));
+    }
+
+    @Test
+    void requestResourceAndFormatStyleMintingCount() {
+        assertTrue(mintsIn("return RequestResources.idArn(namespace(), type, id, partition, region, \"\");"));
+        assertTrue(mintsIn("return RequestResources\n        .filledArn(\"ec2\", type, filling, partition, region, account);"));
+        assertTrue(mintsIn("return String.format(\"arn:%s:sqs:%s:%s:%s\", partition, region, account, name);"));
+        assertTrue(mintsIn("return \"arn:%s:iam::%s:role/%s\".formatted(partition, account, name);"));
+        assertTrue(mintsIn("builder.append(\"arn:\").append(partition);"));
+        assertTrue(mintsIn("return String.join(\":\", \"arn\", partition, \"sqs\", region, account, name);"));
+        assertFalse(mintsIn("// RequestResources.idArn(namespace(), type, id, partition, region, account)"));
+        assertFalse(mintsIn("String message = String.format(\"%s is not an ARN\", value);"));
+        assertFalse(mintsIn("builder.append(\"arn:aws:\"); String.join(\":\", \"a\", \"b\");"));
     }
 
     private static boolean mintsIn(String source) {

@@ -47,6 +47,8 @@ public class CloudWatchCfnProvisioner implements CfnResourceProvisioner {
         alarm.setMetricName(ctx.resolveOptional(props, "MetricName"));
         alarm.setNamespace(ctx.resolveOptional(props, "Namespace"));
         alarm.setStatistic(ctx.resolveOptional(props, "Statistic"));
+        alarm.setExtendedStatistic(ctx.resolveOptional(props, "ExtendedStatistic"));
+        alarm.setEvaluateLowSampleCountPercentile(ctx.resolveOptional(props, "EvaluateLowSampleCountPercentile"));
         alarm.setUnit(ctx.resolveOptional(props, "Unit"));
         alarm.setComparisonOperator(ctx.resolveOptional(props, "ComparisonOperator"));
         alarm.setPeriod(parseIntProp(props, "Period", ctx, DEFAULT_PERIOD_SECONDS));

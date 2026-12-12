@@ -1,6 +1,7 @@
 package io.floci.aws.services.docdb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryResponse;
@@ -490,7 +491,7 @@ public class DocDbQueryHandler {
                 .elem("MultiAZ", false)
                 .elem("StorageEncrypted", storageEncryptedOf(i))
                 .elem("AvailabilityZone", i.getAvailabilityZone() != null
-                        ? i.getAvailabilityZone() : config.defaultAvailabilityZone())
+                        ? i.getAvailabilityZone() : AvailabilityZones.defaultForArn(i.getDbInstanceArn(), config))
                 .elem("AutoMinorVersionUpgrade", i.isAutoMinorVersionUpgrade())
                 .elem("PreferredMaintenanceWindow", i.getPreferredMaintenanceWindow() != null
                         ? i.getPreferredMaintenanceWindow() : BackupWindows.DEFAULT_MAINTENANCE_WINDOW)

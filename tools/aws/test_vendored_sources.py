@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Tests for vendored_sources.py, the flow every fetcher using it shares, through each of them and on its own."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import fetch_glue_iceberg_rest_translations
+import fetch_s3tables_conditions
+import fetch_s3tables_iceberg_rest_members
+import fetch_s3tables_iceberg_rest_translations
+import vendored_sources
+
+FETCHERS = (fetch_glue_iceberg_rest_translations, fetch_s3tables_conditions, fetch_s3tables_iceberg_rest_members,
+            fetch_s3tables_iceberg_rest_translations)
+
+
+def unreachable(url: str) -> str:
+    raise OSError("offline")
+
+
+@pytest.mark.parametrize("fetcher", FETCHERS, ids=lambda fetcher: fetcher.__name__)
+@pytest.mark.parametrize("argv", [[], ["--verify"]])
+def test_an_unreachable_source_fails_with_its_own_status_and_writes_nothing(fetcher, argv, monkeypatch, tmp_path):
+    monkeypatch.setattr(fetcher, "OUTPUT", tmp_path / "vendored.json")
+    assert fetcher.main(argv, fetch=unreachable) == 2
+    assert not (tmp_path / "vendored.json").exists()
+
+
+def test_a_file_is_stale_once_a_field_it_compares_differs_its_date_aside():
+    vendored = {"_source": {"retrieved": "2000-01-01"}, "kept": 1, "other": 2}
+    assert not vendored_sources.stale(vendored, {"_source": {}, "kept": 1, "other": 3}, ("kept",))
+    assert vendored_sources.stale(vendored, {"_source": {}, "kept": 1, "other": 3}, ("kept", "other"))
+
+
+def test_the_file_is_written_from_every_source_read_and_then_verified_against_them(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(vendored_sources, "REPO_ROOT", tmp_path)
+    output = tmp_path / "vendored.json"
+    served = {"a": "1", "b": "2"}
+
+    def run(argv: list[str]) -> int:
+        return vendored_sources.run(argv, "Vendor a and b.", "/x/fetch_ab.py", output, ("a", "b"), ("sum",),
+                                    served.__getitem__, lambda fetch: {"sum": int(fetch("a")) + int(fetch("b"))},
+                                    "the pages", "ab-sync", lambda built: f"sum {built['sum']}")
+
+    assert run([]) == 0
+    assert json.loads(output.read_text()) == {"sum": 3}
+    assert run(["--verify"]) == 0
+    served["b"] = "5"
+    assert run(["--verify"]) == 1
+    assert "vendored.json no longer matches the pages: run tools/aws/fetch_ab.py and then make ab-sync" in (
+        capsys.readouterr().err)

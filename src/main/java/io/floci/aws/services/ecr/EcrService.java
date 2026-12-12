@@ -230,7 +230,10 @@ public class EcrService implements ResourceProvider, Resettable {
         rule.setUpstreamRegistry(resolvedUpstreamRegistry);
         rule.setCredentialArn(credentialArn);
         rule.setCustomRoleArn(customRoleArn);
-        rule.setUpstreamRepositoryPrefix(upstreamPrefix);
+        boolean upstreamPrefixRequested = upstreamRepositoryPrefix != null && !upstreamRepositoryPrefix.isBlank();
+        rule.setUpstreamRepositoryPrefix(upstreamPrefixRequested || "ecr".equals(resolvedUpstreamRegistry)
+                ? upstreamPrefix
+                : null);
         rule.setCreatedAt(now);
         rule.setUpdatedAt(now);
         pullThroughCacheRuleStore.put(key, rule);

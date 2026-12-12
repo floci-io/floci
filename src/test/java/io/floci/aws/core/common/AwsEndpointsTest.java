@@ -25,6 +25,8 @@ class AwsEndpointsTest {
         assertEquals("abc123.execute-api." + region + "." + partitionCase.dnsSuffix(),
                 AwsEndpoints.executeApiHost("abc123", region));
         assertEquals("b.s3." + partitionCase.dnsSuffix(), AwsEndpoints.s3Host("b", region));
+        assertEquals("s3." + partitionCase.dnsSuffix(), AwsEndpoints.s3ServiceHost(region));
+        assertEquals("sts." + region + "." + AwsRegions.dnsSuffixFor(region), AwsEndpoints.host("sts", region));
         assertEquals("b.s3." + region + "." + partitionCase.dnsSuffix(), AwsEndpoints.s3RegionalHost("b", region));
         assertEquals("b.s3.dualstack." + region + "." + partitionCase.dnsSuffix(), AwsEndpoints.s3DualStackHost("b", region));
     }

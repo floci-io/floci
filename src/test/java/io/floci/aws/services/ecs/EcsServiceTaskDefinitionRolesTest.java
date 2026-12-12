@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.TaskDefinition;
@@ -7,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static io.floci.aws.services.ecs.EcsServiceFixtures.ACCOUNT;
 import static io.floci.aws.services.ecs.EcsServiceFixtures.REGION;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -36,6 +38,15 @@ class EcsServiceTaskDefinitionRolesTest {
                 "arn:aws:ecs:us-east-1:000000000000:daemon-task-definition/web:1")) {
             assertEquals(List.of(), service.taskDefinitionRoles("daemon-task-definition", reference, REGION), reference);
         }
+    }
+
+    /** {@code registeredBy} is an IAM principal, and an IAM ARN names no Region. */
+    @Test
+    void aTaskDefinitionIsRegisteredByAnIamPrincipalWithNoRegion() {
+        TaskDefinition web = register(EcsServiceFixtures.mockModeService());
+
+        assertEquals(new AwsArnUtils.Arn("aws", "iam", "", ACCOUNT, "root"),
+                AwsArnUtils.parse(web.getRegisteredBy()));
     }
 
     private static TaskDefinition register(EcsService service) {

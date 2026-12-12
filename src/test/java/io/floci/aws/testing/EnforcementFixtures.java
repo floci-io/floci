@@ -15,6 +15,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.UUID;
 import java.util.function.Supplier;
 
 import static io.restassured.RestAssured.given;
@@ -217,12 +218,26 @@ public final class EnforcementFixtures {
      * admit the caller.
      */
     public static Session assumeRole(int port, String callerAccessKeyId, String roleArn) {
+        SignedSession session = assumeRoleForSigning(port, callerAccessKeyId, roleArn, SESSION_NAME);
+        return new Session(session.accessKeyId(), session.sessionToken());
+    }
+
+    /** A role session's credentials with their secret, for a request that has to carry a real signature. */
+    public record SignedSession(String accessKeyId, String secretAccessKey, String sessionToken) {
+    }
+
+    /**
+     * Assumes {@code roleArn} as {@link #assumeRole} does, in a session named {@code sessionName}, keeping the secret
+     * the session signs with.
+     */
+    public static SignedSession assumeRoleForSigning(int port, String callerAccessKeyId, String roleArn,
+                                                     String sessionName) {
         XmlPath credentials = query(port, auth(callerAccessKeyId, "sts"), "AssumeRole",
-                "RoleArn", roleArn, "RoleSessionName", SESSION_NAME)
+                "RoleArn", roleArn, "RoleSessionName", sessionName)
                 .statusCode(200).extract().xmlPath();
-        return new Session(
-                credentials.getString("AssumeRoleResponse.AssumeRoleResult.Credentials.AccessKeyId"),
-                credentials.getString("AssumeRoleResponse.AssumeRoleResult.Credentials.SessionToken"));
+        String prefix = "AssumeRoleResponse.AssumeRoleResult.Credentials.";
+        return new SignedSession(credentials.getString(prefix + "AccessKeyId"),
+                credentials.getString(prefix + "SecretAccessKey"), credentials.getString(prefix + "SessionToken"));
     }
 
     /**
@@ -432,6 +447,29 @@ public final class EnforcementFixtures {
             previousPage = page;
         }
         s3.get().when().delete("/" + bucket).then().statusCode(204);
+    }
+
+    /**
+     * Creates a versioned bucket holding {@code present.txt}, and {@code deleted.txt} under a delete
+     * marker, registering its removal with {@code cleanup} as soon as it exists, and returns its name.
+     * Both objects hold a two-line CSV body, so SelectObjectContent can read {@code present.txt}.
+     *
+     * @param signer a request signer, such as {@code S3RequestSigner}, for an identity allowed to
+     *               create, version, write to and remove the bucket
+     */
+    public static String createBucketWithDeleteMarker(PartitionCleanup cleanup, int port, Filter signer) {
+        String bucket = "missing-list-" + UUID.randomUUID().toString().substring(0, 8);
+        given().port(port).filter(signer).when().put("/" + bucket).then().statusCode(200);
+        cleanup.register(() -> removeBucket(port, signer, bucket));
+        given().port(port).filter(signer).contentType("application/xml")
+                .body("<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>")
+                .when().put("/" + bucket + "?versioning").then().statusCode(200);
+        for (String key : new String[] {"present.txt", "deleted.txt"}) {
+            given().port(port).filter(signer).contentType("text/plain").body("a,b\n1,2\n")
+                    .when().put("/" + bucket + "/" + key).then().statusCode(200);
+        }
+        given().port(port).filter(signer).when().delete("/" + bucket + "/deleted.txt").then().statusCode(204);
+        return bucket;
     }
 
     /**

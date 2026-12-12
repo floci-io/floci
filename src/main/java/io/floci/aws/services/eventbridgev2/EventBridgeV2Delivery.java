@@ -69,6 +69,8 @@ public class EventBridgeV2Delivery {
             + "and request id when investigating, and contact AWS Support if the failure persists.";
     /** The call a dead-letter record goes to its queue with, one message at a time. */
     private static final String DEAD_LETTER_SEND = "sqs:SendMessage";
+    // AWS retries a dead-letter send that fails five times, with the waits of a delivery's retries.
+    private static final int DEAD_LETTER_RETRIES = 5;
 
     sealed interface Batch permits LambdaBatch, MessageBatch {
 
@@ -476,18 +478,7 @@ public class EventBridgeV2Delivery {
                 Duration delay = retryDelay(retries[first] + 1);
                 String condition = exhaustedCondition(subscriber, retries[first], delay, ageStart);
                 if (condition == null) {
-                    boolean cancelled;
-                    try {
-                        cancelled = sleeper.sleep(delay, scope);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        LOG.warnv("EventBridge V2 subscriber {0} stopped retrying after {1} retries: interrupted",
-                                subscriber.getArn(), retries[first]);
-                        return;
-                    }
-                    if (cancelled || scope.isClosed()) {
-                        LOG.debugv("EventBridge V2 subscriber {0} dropped a pending retry: the subscriber is gone",
-                                subscriber.getArn());
+                    if (!waitToRetry(subscriber, delay, scope, "retry")) {
                         return;
                     }
                     condition = exhaustedCondition(subscriber, retries[first], Duration.ZERO, ageStart);
@@ -590,11 +581,6 @@ public class EventBridgeV2Delivery {
             return;
         }
         String queueUrl = AwsArnUtils.arnToQueueUrl(queueArn, baseUrl);
-        if (!role.mayCall(subscriber, DEAD_LETTER_SEND, queueRequest(queueUrl))) {
-            LOG.warnv("EventBridge V2 subscriber {0} has a delivery role that may not send to its dead-letter queue "
-                    + "{1}, so nothing was sent", subscriber.getArn(), queueArn);
-            return;
-        }
         String targetArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"));
         Map<String, MessageAttributeValue> attributes = new LinkedHashMap<>();
         attributes.put("BUS_ARN", new MessageAttributeValue(subscriber.getEventBusArn(), "String"));
@@ -604,17 +590,55 @@ public class EventBridgeV2Delivery {
         attributes.put("ERROR_MESSAGE", new MessageAttributeValue(failure.errorMessage(), "String"));
         attributes.put("EXHAUSTED_RETRY_CONDITION", new MessageAttributeValue(condition, "String"));
         attributes.put("RETRY_ATTEMPTS", new MessageAttributeValue(String.valueOf(retries), "String"));
+        String body = deadLetterBody(batch, failure, condition, retries, targetArn);
+        boolean fifo = queue.resource().endsWith(".fifo");
+        JsonNode first = batch.published().get(0).systemMetadata();
+        String groupId = JsonNodes.asText(first.path("EventGroupId"), null);
+        String deduplicationId = fifo ? JsonNodes.asText(first.path("aws:EventId"), null) : null;
+        Runnable send = () -> RequestScopes.callAs(queue.accountId(), queue.region(), () -> sqsService.sendMessage(
+                queueUrl, body, 0, groupId, deduplicationId, attributes, queue.region()));
+        for (int retry = 1; !sendDeadLetter(subscriber, queueArn, queueUrl, send); retry++) {
+            if (retry > DEAD_LETTER_RETRIES) {
+                LOG.warnv("EventBridge V2 subscriber {0} gave up dead-lettering a batch to {1} after {2} retries",
+                        subscriber.getArn(), queueArn, DEAD_LETTER_RETRIES);
+                return;
+            }
+            if (!waitToRetry(subscriber, retryDelay(retry), scope, "dead-letter send")) {
+                return;
+            }
+        }
+    }
+
+    private boolean waitToRetry(SubscriberV2 subscriber, Duration delay, OrderedQueue<?> scope, String pending) {
+        boolean cancelled;
         try {
-            String body = deadLetterBody(batch, failure, condition, retries, targetArn);
-            boolean fifo = queue.resource().endsWith(".fifo");
-            JsonNode first = batch.published().get(0).systemMetadata();
-            String groupId = JsonNodes.asText(first.path("EventGroupId"), null);
-            String deduplicationId = fifo ? JsonNodes.asText(first.path("aws:EventId"), null) : null;
-            RequestScopes.callAs(queue.accountId(), queue.region(), () -> sqsService.sendMessage(
-                    queueUrl, body, 0, groupId, deduplicationId, attributes, queue.region()));
+            cancelled = sleeper.sleep(delay, scope);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOG.warnv("EventBridge V2 subscriber {0} dropped a pending {1}: interrupted", subscriber.getArn(), pending);
+            return false;
+        }
+        if (cancelled || scope.isClosed()) {
+            LOG.debugv("EventBridge V2 subscriber {0} dropped a pending {1}: the subscriber is gone",
+                    subscriber.getArn(), pending);
+            return false;
+        }
+        return true;
+    }
+
+    private boolean sendDeadLetter(SubscriberV2 subscriber, String queueArn, String queueUrl, Runnable send) {
+        if (!role.mayCall(subscriber, DEAD_LETTER_SEND, queueRequest(queueUrl))) {
+            LOG.warnv("EventBridge V2 subscriber {0} has a delivery role that may not send to its dead-letter queue "
+                    + "{1}", subscriber.getArn(), queueArn);
+            return false;
+        }
+        try {
+            send.run();
+            return true;
         } catch (RuntimeException e) {
             LOG.warnv("EventBridge V2 subscriber {0} failed to dead-letter a batch to {1}: {2}", subscriber.getArn(),
                     queueArn, e.getMessage());
+            return false;
         }
     }
 

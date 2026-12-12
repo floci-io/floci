@@ -143,6 +143,7 @@ AWS::SES::EmailIdentity	prior entity found by reusesPriorEntity; moves to the en
 AWS::SES::ReceiptRule	update not yet on the engine's changes (#6606)
 AWS::SNS::TopicPolicy	update not yet on the engine's changes (#6606)
 AWS::SQS::QueuePolicy	update not yet on the engine's changes (#6606)
+AWS::SSO::Instance	no create-only property: every update renames in place and reconciles Tags to the template
 AWS::SecretsManager::SecretTargetAttachment	update not yet on the engine's changes (#6606)
 AWS::ServiceDiscovery::HttpNamespace	update not yet on the engine's changes (#6606)
 AWS::ServiceDiscovery::PrivateDnsNamespace	update not yet on the engine's changes (#6606)

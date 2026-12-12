@@ -76,7 +76,7 @@ to, which is how IAM reads its own `maxItems`.
 
 The seven operations read last answered an absent member from a check of their own, which named the
 parameter as the request writes it, `RoleArn` rather than `roleArn`, and read a blank value as an
-absent one. Both of those move onto the form above, so a request missing `RoleSessionName` is
+absent one. Both of those move onto the form above, so an `AssumeRole` missing `RoleSessionName` is
 answered `Value null at 'roleSessionName' failed to satisfy constraint: Member must not be null`,
 and one sending it empty breaks its minimum length instead, which is the reading the model gives
 and the one the rest of this package already answers. What those seven gain is every bound the
@@ -292,6 +292,11 @@ The documents stay served while the feature is disabled. The issuer outlives a d
 the tokens already minted under it, which a relying party still has to verify until they expire.
 AWS does not document this either way, so it is Floci's reading. An issuer no account was given
 answers 404.
+
+## CloudTrail
+
+STS calls reach a logging trail as management events, with the read-only flag and response elements AWS records for
+each call and without secrets. See [CloudTrail STS coverage](cloudtrail.md#sts-coverage).
 
 ## Configuration
 
@@ -519,8 +524,8 @@ gives, which it says to "use ... if your IdP is not listed in the tab options": 
 `<issuer>:aud`, `<issuer>:oaud`, `<issuer>:amr` and `<issuer>:email`, each read from the claim the
 guide names, and absent where the token sets none. `<issuer>:aud` is the one audience the token was
 accepted for, the one the response returns as `Audience`: its `azp` where it sets one, as "AWS STS
-will use the value in the azp claim as the aud claim", or else the one of its `aud` list the
-provider lists, wherever the list names it, as the Service Authorization Reference types the key
+will use the value in the azp claim as the aud claim", or else its `aud`, which lists a single
+audience where the token sets no `azp`, as the Service Authorization Reference types the key
 `String`, a single value. `<issuer>:oaud` is the token's `aud`, each audience its list names, whether
 or not the token sets `azp`, and `<issuer>:amr` each value of its `amr`. `webIdentityClaims` in the
 generated `iam-authorized-actions.json` gives the mapping, from the guide's pages vendored by
@@ -756,12 +761,50 @@ When the token's `iss` names a known Floci issuer, all of the following are enfo
 - the RS256 signature, against the issuer's public key
 - `iss` matches that issuer exactly
 - `aud` contains `sts.amazonaws.com`, or `azp` is `sts.amazonaws.com` where the token sets one
+- a token whose `aud` lists more than one audience and that sets no `azp` is refused before its audiences are compared, with `InvalidIdentityToken` (400) and "Token audience contains more than one audience while authorized party is not present", as "AWS doesn't support JWT tokens with multiple audiences" ([AWS Knowledge Center](https://repost.aws/knowledge-center/iam-oidc-idp-federation)); an `aud` array holding one audience is read as that audience
 - `exp` / `nbf`, with 60s of clock-skew tolerance
-- the role's trust policy: `Principal.Federated` plus the `Condition` block, comparing the token's claims under the keys described above (`<oidcProvider>:sub`, `<oidcProvider>:aud` and the rest of the IAM User Guide's Default mapping) and `sts:RoleSessionName` (the request's `RoleSessionName`) with exact, **case-sensitive** equality (`StringEquals`, `StringNotEquals`, `StringLike`, and `StringNotLike` are supported)
+- the role's trust policy: `Principal.Federated` plus the `Condition` block, comparing the token's claims under the keys described above (`<oidcProvider>:sub`, `<oidcProvider>:aud` and the rest of the IAM User Guide's Default mapping) and `sts:RoleSessionName` (the session's name, as described below) with exact, **case-sensitive** equality (`StringEquals`, `StringNotEquals`, `StringLike`, and `StringNotLike` are supported)
 
 The response carries the token's real claims in `SubjectFromWebIdentityToken`, `Provider`, and `Audience`. A bad token returns `InvalidIdentityToken` (400), an expired one returns `ExpiredTokenException` (400), and a role that does not exist or a trust policy that does not permit the subject returns `AccessDenied` (403).
 
 By default, tokens from an issuer Floci does not host, or tokens that are not parseable JWTs, are treated as opaque and accepted for compatibility with existing workflows, provided the target role exists in IAM. See [EKS](eks.md) for the full IRSA walkthrough and the token-minting endpoint.
+
+### Session name, duration and role claims
+
+The AWS STS API reference lets the identity provider name, limit and authorize the session through
+three claims of the token. `https://aws.amazon.com/role_session_name` names it: "When the token carries that
+claim, its value names the session; otherwise the RoleSessionName parameter names it. You must
+supply one or the other, and if you supply both they must match exactly, including letter case."
+So `RoleSessionName` is optional on this operation, as the model now has it, and a request that
+gives neither, or gives both differing in any character, is answered `ValidationError` (400). The
+claim is held to the parameter's own constraints, 2 to 64 of `[\w+=,.@-]`, and a claim outside
+them, or one that is no string, `null` included, is answered `InvalidIdentityToken` (400). The name the claim gives
+is the one the session's ARN, its `AssumedRoleId` and the trust policy's `sts:RoleSessionName` carry.
+
+`https://aws.amazon.com/session_duration` limits it: "AWS STS uses the lower of the claim and the
+duration the request asks for, so the session_duration claim can shorten a session but never
+lengthen one." A request without `DurationSeconds` asks for the hour the operation defaults to, so a
+claim above 3600 leaves it at an hour. The claim is a whole number of seconds from 900 to 43200,
+"supplied either as a JSON number or as a numeric string", and anything else, `null` included, is
+answered `InvalidIdentityToken` (400). Floci reads the token's numbers exactly, so a fraction too
+close to a whole number for a double to tell apart, such as `899.99999999999999`, is still refused.
+The role's `MaxSessionDuration` is still checked against the requested `DurationSeconds`, as before.
+
+`https://aws.amazon.com/roles` lists the roles the token may assume: "When the token carries that
+claim, the claim's list of role ARNs must include the value of this parameter. Otherwise, AWS STS
+returns InvalidIdentityToken." The IAM User Guide gives the claim as a JSON array of ARNs or a
+semicolon-delimited string of them, and a claim in neither format lists no role. The claim sets
+`sts:RoleAuthorizedByIdp`, which the role's trust policy reads with the `Bool` operator: `true`
+when the claim lists the role, and `false` when the token carries no such claim, so the key is
+always present, as the guide says. AWS reads the key in resource control policies and VPC endpoint
+policies too; Floci evaluates neither, so the trust policy is where it applies here.
+
+The three claims are read from every token the operation accepts, the opaque ones included, since
+they name, limit and authorize the session whatever verified the token. The claim URLs, the codes,
+the duration range, the key with its two values and the roles claim's delimiter are the
+`webIdentitySession` section of the generated `iam-authorized-actions.json`, from the API
+reference's and the guide's sentences vendored by
+`tools/aws/fetch_sts_web_identity_session_claims.py`.
 
 ### Issuers registered in IAM
 

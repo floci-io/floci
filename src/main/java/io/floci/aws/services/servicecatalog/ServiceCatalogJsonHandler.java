@@ -326,9 +326,9 @@ public class ServiceCatalogJsonHandler {
                     ServiceCatalogService.DESCRIBE_PORTFOLIO_SHARE_TYPES);
         }
         // The type and principal together are what the share store keys a row under, so they are the only
-        // cursor unique per row: this emulator takes any OrganizationNode.Value without a format check, so
-        // one id can sit under two share types, and either half alone would put two shares on one cursor
-        // and drop the second past every page.
+        // cursor unique per row: the modeled OrganizationNode.Value pattern takes an account id under every
+        // node type, so one id can sit under two share types, and either half alone would put two shares
+        // on one cursor and drop the second past every page.
         // The filter the token was minted under belongs in the namespace for the same reason: a cursor
         // read back against a different filter names a position in a listing the caller is not walking,
         // and every ACCOUNT cursor sorts before an ORGANIZATIONAL_UNIT one, so the resume would answer an

@@ -1,6 +1,7 @@
 package io.floci.aws.services.emr;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
@@ -5374,7 +5375,7 @@ public class EmrService implements Resettable, StoredResourceArns, ContainerTear
                 // RunJobFlow stored them as an object; one an earlier Floci stored without a zone gets the Region's.
             }
         }
-        return recorded != null && !recorded.isBlank() ? recorded : cluster.getRegion() + "a";
+        return recorded != null && !recorded.isBlank() ? recorded : AvailabilityZones.first(cluster.getRegion());
     }
 
     // The primary instance's: the first of the MASTER group or fleet, which ListInstances numbers before the others.

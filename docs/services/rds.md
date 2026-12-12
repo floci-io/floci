@@ -194,7 +194,13 @@ the windows. The same checks as on AWS apply (`KmsKeyId` needs `StorageEncrypted
 windows are at least 30 minutes and may not overlap). `KmsKeyId` is accepted as a key ARN,
 key id, alias ARN or alias name, resolved against the KMS store in the request's region and
 returned as the key ARN; a key that does not exist or is not enabled is
-`KMSKeyNotAccessibleFault`. Where AWS picks a random window,
+`KMSKeyNotAccessibleFault`. A `CreateDBInstance` request with `StorageEncrypted` and no
+`KmsKeyId` encrypts the instance with the account's AWS managed `aws/rds` key, which
+`DescribeDBInstances` returns as its `KmsKeyId`, as AWS does. Only a standalone instance created through
+this request gets the default: an instance in a DB cluster does not, a read replica follows its source,
+and `AWS::RDS::DBInstance` still ignores `KmsKeyId`. The key is stored with the instance as its ARN, so
+when RDS state is persisted but KMS state is not, a restore or copy that reuses the ARN fails with
+`KMSKeyNotAccessibleFault` after a restart, as it does for a key you created. Where AWS picks a random window,
 Floci uses `04:00-06:00` and `mon:00:00-mon:03:00` (or, when the window given on create overlaps the
 usual default, a 30-minute window starting where the given one ends); a window given on modify is
 checked against the instance's other window. Modifications apply immediately —
@@ -1551,7 +1557,7 @@ endpoints. Omitting the flag preserves the current setting. Existing connections
 are not disconnected.
 
 
-A token can be signed with an access key or with temporary credentials: an assumed role's, or the execution role credentials Floci hands a Lambda function. A token signed with temporary credentials carries their session token in `X-Amz-Security-Token`, and it is accepted while that session is valid and only with the session token issued alongside the access key.
+A token can be signed with an access key of the database's account or with temporary credentials: an assumed role's, or the execution role credentials Floci hands a Lambda function. A token signed with temporary credentials carries their session token in `X-Amz-Security-Token`, and it is accepted while that session is valid and only with the session token issued alongside the access key.
 
 On RDS, a token is only good for the endpoint it was generated for: the hostname, port and region passed to `generate-db-auth-token` are the ones the instance (or cluster, or RDS Proxy) publishes. MySQL and MariaDB endpoints in Floci always refuse a token generated for another endpoint. PostgreSQL endpoints do the same by default; set `FLOCI_SERVICES_RDS_IAM_TOKEN_ENDPOINT_BINDING=false` to accept a token generated for another name, for clients that generate tokens for a container name or DNS alias the endpoint does not publish. Either way, the username must match the `DBUser` in the token exactly. Because clients on the host reach the same proxy over the loopback interface, a token generated for `localhost` or `127.0.0.1` on the published port is accepted as well. Clients on a Docker network connect by Floci's container name, so set `FLOCI_SERVICES_RDS_ENDPOINT_HOST` to that name (see [Docker Compose](#docker-compose)) so it is what the endpoint publishes and tokens are generated for. With [IAM enforcement](iam.md#iam-enforcement-mode) turned on, the token's principal must also be allowed `rds-db:connect` on the database user, scoped the way AWS scopes it:
 
@@ -1559,7 +1565,7 @@ On RDS, a token is only good for the endpoint it was generated for: the hostname
 arn:aws:rds-db:<region>:<account-id>:dbuser:<DbiResourceId>/<db-user-name>
 ```
 
-Aurora cluster endpoints and their member instance endpoints use the cluster's `DbClusterResourceId`, including after member reboot or runtime recovery, and connections through an RDS Proxy use the proxy's `prx-…` resource id. A token that fails any of these checks is refused with the engine's ordinary authentication failure; the reason is written to Floci's log.
+Aurora cluster endpoints and their member instance endpoints use the cluster's `DbClusterResourceId`, including after member reboot or runtime recovery, and connections through an RDS Proxy use the proxy's `prx-…` resource id. The check is the one IAM enforcement runs on a signed request, so service control policies, permissions boundaries and session policies apply to it too. The RDS guide lists no condition keys for the connection, so an RDS connection carries no `aws:SourceIp`, and a condition on it is evaluated as a condition on any key a request does not carry. A token that fails any of these checks is refused with the engine's ordinary authentication failure; the reason is written to Floci's log.
 
 On native PostgreSQL instance and cluster endpoints, the token names a database
 role (`DBUser`). The role must have its own `LOGIN` attribute and a direct or indirect grant of `rds_iam`, including when

@@ -71,10 +71,13 @@ final class RequestResourceMembers {
     private static final Pattern ONE_VARIABLE = Pattern.compile("[^$]*\\$\\{\\w+}");
     /** A separator and the characters a service mints after a name, each {@code ?}: {@code -??????}. */
     private static final Pattern MINTED_SUFFIX = Pattern.compile("[-_.]\\?+");
-    /** A member a REST request carries outside its body, by its name, and where: a path label or a query parameter. */
+    /**
+     * A member a REST request carries outside its body, by its name, and where: a path label, a query parameter or a
+     * header.
+     */
     private static final Pattern LOCATED_MEMBER = Pattern.compile("[A-Za-z][A-Za-z0-9_]*");
-    /** A path label may hold a hyphen, as API Gateway v2's {@code /v2/tags/{resource-arn}} does. */
-    private static final Pattern LOCATION = Pattern.compile("\\{[A-Za-z0-9_-]+}|\\?[A-Za-z0-9_.-]+");
+    /** A path label may hold a hyphen, as API Gateway v2's {@code /v2/tags/{resource-arn}} does, and a header does. */
+    private static final Pattern LOCATION = Pattern.compile("\\{[A-Za-z0-9_-]+}|\\?[A-Za-z0-9_.-]+|\\^[A-Za-z0-9-]+");
     // A botocore client, as the vendored routes name its model, an older API version of it as <client>@<apiVersion>.
     private static final Pattern CLIENT = Pattern.compile("[a-z0-9][a-z0-9-]*(?:@[0-9]{4}-[0-9]{2}-[0-9]{2})?");
     // A member of a request's body at any depth: Delete.Objects[].Key.
@@ -263,9 +266,10 @@ final class RequestResourceMembers {
      * custom action type's owner, {@code Custom}). A create naming other
      * resources beside the one it makes marks that one {@code made}, where its tags go (a webhook, not the pipeline
      * it connects to). A type whose ARN is all an id its service mints is named instead by the members its service
-     * finds it by, {@code find}, each one value, in the order its service reads them, filling none of its variables
-     * and read no other way, in the caller's account (a scalable target by its service namespace, resource id and
-     * scalable dimension). A resource with an {@code endpoint} applies only to a request the service of that endpoint
+     * finds it by, {@code find}, each one value, in the order its service reads them, and read no other way, in the
+     * caller's account (a scalable target by its service namespace, resource id and scalable dimension); those
+     * members fill none of its variables but the ones its {@code fill} gives, each from one of them, which name the
+     * resource only where its service finds none (an EKS access entry's cluster, by its {@code clusterName}). A resource with an {@code endpoint} applies only to a request the service of that endpoint
      * prefix serves, where two APIs share the operation's name and nothing in a request tells them apart
      * (EventBridge's {@code events} and EventBridge V2's {@code eventsv2}); null for every request. A resource of one
      * of {@code types} may be named {@code through} a member naming, by each of its values, a resource of its
@@ -486,8 +490,9 @@ final class RequestResourceMembers {
      * The file: each operation's resources, the resource types its action acts on, the resources it creates under a
      * parent and the one a create whose action acts on no type, or on other types alone, makes ({@code makes}), as
      * {@code <namespace>:<Operation>}, the members a REST operation's request carries outside its body, each
-     * namespace's ARN formats, and the namespaces it reads, those not read yet, and the others with resource types. A located member is a label of the request's path, {@code {Label}}, or a parameter of its
-     * query, {@code ?name}, by the member's name, and one the clients of an operation locate apart is under each
+     * namespace's ARN formats, and the namespaces it reads, those not read yet, and the others with resource types. A
+     * located member is a label of the request's path, {@code {Label}}, a parameter of its query, {@code ?name}, or a
+     * header, {@code ^Name}, by the member's name, and one the clients of an operation locate apart is under each
      * client ({@code locatedApart}), whose vendored route tells a request's client. Each operation's {@code forwarded}
      * requests are those its service makes to another as the caller, and its {@code statements} those it makes as the
      * caller to run each statement its request may carry. An {@code unread} operation names what it acts on in a body
@@ -859,7 +864,8 @@ final class RequestResourceMembers {
                 if (!LOCATED_MEMBER.matcher(member.getKey()).matches()
                         || !LOCATION.matcher(JsonNodes.asText(member.getValue(), "")).matches()) {
                     throw new IllegalStateException(RESOURCE_NAME + " locates " + operation.getKey() + "'s "
-                            + member.getKey() + " at " + member.getValue() + ", no label of a path or query parameter");
+                            + member.getKey() + " at " + member.getValue()
+                            + ", no path label, query parameter or header");
                 }
                 where.put(member.getKey(), JsonNodes.asText(member.getValue()));
             });
@@ -883,7 +889,7 @@ final class RequestResourceMembers {
                             || !LOCATION.matcher(JsonNodes.asText(member.getValue(), "")).matches()) {
                         throw new IllegalStateException(RESOURCE_NAME + " locates " + operation.getKey() + "'s "
                                 + member.getKey() + " at " + member.getValue() + " for " + client.getKey()
-                                + ", no client's label of a path or query parameter");
+                                + ", no client's path label, query parameter or header");
                     }
                     members.put(member.getKey(), JsonNodes.asText(member.getValue()));
                 });
@@ -1300,7 +1306,8 @@ final class RequestResourceMembers {
         for (JsonNode member : resource.path("find")) {
             find.add(foundMember(operation, JsonNodes.asText(member, "")));
         }
-        if (resource.has("find") && (!resource.path("find").isArray() || find.isEmpty() || !fill.isEmpty()
+        if (resource.has("find") && (!resource.path("find").isArray() || find.isEmpty()
+                || !find.containsAll(fill.values())
                 || (find.size() > 1 && find.stream().anyMatch(Member::list))
                 || FOUND_ONLY.stream().anyMatch(resource::has))) {
             throw new IllegalStateException(RESOURCE_NAME + " finds a " + type + " for " + operation + " by "

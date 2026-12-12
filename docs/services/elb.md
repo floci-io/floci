@@ -130,6 +130,7 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
   ingress and backend egress rules. These listeners cannot yet reproduce NAT allowlisting failures.
 - TCP listeners relay bytes bidirectionally without parsing HTTP or terminating TLS. TLS passthrough requires a TCP listener, with certificates configured at the target, not at the listener. Targets are selected per connection using round-robin among healthy targets, falling back to registered targets when none are healthy. The default TCP idle timeout is 350 seconds, configurable via the `tcp.idle_timeout.seconds` listener attribute (60 to 6000 seconds).
 - TCP listeners require a dedicated local port on Floci's address. Floci shares its address across load balancers, so a second listener on an in-use TCP port registers successfully and logs a warning, but serves no traffic there until the listener holding the port is deleted or moved, and ports reserved by Floci remain unavailable. With [addresses in a VPC](#addresses-in-a-vpc), every TCP listener is also served at its load balancer's own addresses, where neither limit applies. TLS-terminating NLB listeners are not provided by the TCP proxy.
+- Floci's address serves HTTP, HTTPS and TCP listeners only. A `TLS`, `UDP`, `TCP_UDP`, `QUIC`, `TCP_QUIC` or `GENEVE` listener is registered and described as usual but serves no traffic, on Floci's address or at its load balancer's own addresses, and takes no port, so it never conflicts with another load balancer's listener on the same port; for example, an NLB `TLS:443` listener and an ALB `HTTPS:443` listener can coexist, and the ALB serves the port. Changing a TCP listener to TLS releases its port.
 - An asynchronous socket-bind failure retains the admitted listeners and retries while they
   remain configured. Retry delays grow from 100 milliseconds to five seconds; a successful
   bind resets the delay. Deleting the last listener or stopping Floci cancels its retry.
@@ -144,6 +145,7 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 - HTTP or HTTPS listeners sharing a local port must use the same protocol. Requests select a load balancer by its DNS name, a hostname declared by its rules, or a certificate hostname; ambiguous hostnames return 502. TCP never serves a port alongside either protocol; see the TCP note above.
 - Load balancer, target group, listener, rule, and tag state is persisted through Floci storage and rebuilt on service startup.
 - Load balancers are created in `active` state.
+- `CreateLoadBalancer` is idempotent, as AWS documents it: repeating the call with the same name, type, scheme, IP address type, subnets, security groups and tags returns the existing load balancer, and changing any of them returns `DuplicateLoadBalancerName` with the message `A load balancer with the same name '<name>' exists, but with different settings`.
 - `CreateLoadBalancer` takes `Subnets` or `SubnetMappings`; specifying both is rejected with `ValidationError`. Application Load Balancers use the regional zone policy described below: by default, two distinct ordinary AZs are required in every region. Empty subnet requests remain invalid. Requests below the minimum return `ValidationError`: `At least two subnets in two different Availability Zones must be specified` (or `At least one subnet must be specified` when single-zone operation is enabled). Subnet-count checks precede lookup, and rejected requests create no load balancer. CloudFormation uses the same service validation; an update that keeps the balancer and omits subnets preserves its current subnets.
 - `SetSubnets` uses the same regional policy for `Subnets` and `SubnetMappings`. Specifying both, an empty request, or a request below the effective AZ minimum is rejected before mutation. Repeated zones return `InvalidConfigurationRequest`: `A load balancer cannot be attached to multiple subnets in the same Availability Zone`. With no subnets, NLB and GWLB return `ValidationError`: `At least one subnet must be specified`. AWS does not document the one-subnet ALB update error; Floci uses the create error and order. Each selected subnet must belong to the load balancer's VPC. Network Load Balancers may use one subnet. The AWS requirement that a Gateway Load Balancer retain every existing subnet is not currently enforced.
 - EC2 refuses deletion of subnets and VPCs still referenced by load balancers with `DependencyViolation`. These account- and region-scoped dependencies follow persisted load balancer state; changing subnets or deleting the load balancer releases its old references. A CloudFormation update that names other subnets in `Subnets` or `SubnetMappings` moves the load balancer the way `SetSubnets` does, and a rolled-back update moves it back. An independent target group does not prevent subnet or VPC deletion.
@@ -481,11 +483,14 @@ addresses of its own in its VPC, as on AWS, instead of sharing Floci's address:
   request needs no SNI server name or Host header to reach its load balancer.
 - Floci's DNS server answers the load balancer's DNS name with the addresses of its nodes, and a
   node's own name, `<zone>.<name>` (the user guides' `az.name-id.elb.region.amazonaws.com`), with
-  that node's address. A Route 53 alias record that points at the load balancer resolves to them
-  too, a Network Load Balancer's included. The answers live 60 seconds, as "The DNS entry also
-  specifies the time-to-live (TTL) of 60 seconds" (Elastic Load Balancing User Guide). The
-  addresses are private IPv4 addresses whatever the `Scheme` and `IpAddressType`. A load balancer
-  without listeners has its addresses all the same, and refuses connections at them.
+  that node's address. A public hosted zone's Route 53 alias record that points at the load
+  balancer resolves to them too, a Network Load Balancer's included, when the alias's name is
+  outside Floci's own suffixes; under them, the alias gets Floci's answer, as
+  [Route 53](route53.md#public-authoritative-dns) describes, and the nodes are reached through the
+  load balancer's own DNS name. The answers live 60 seconds, as "The DNS entry also specifies the
+  time-to-live (TTL) of 60 seconds" (Elastic Load Balancing User Guide). The addresses are private
+  IPv4 addresses whatever the `Scheme` and `IpAddressType`. A load balancer without listeners has
+  its addresses all the same, and refuses connections at them.
 - A restart of Floci serves each node again at the address it had. While a relay holds an address,
   `DeleteSubnet` and `DeleteVpc` refuse to remove its subnet and VPC. Deleting the load balancer
   removes its relays; one Docker does not confirm removed stays, holding its address, until Floci

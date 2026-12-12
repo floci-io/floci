@@ -549,7 +549,7 @@ class RedshiftServerlessCfnProvisionerTest {
     void anUnnamedDispatcherStubIsProvisionedAsANewResource(String type) {
         String stubId = "MyResource-12345678";
         StackResource r = resource(type, stubId);
-        r.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + r.getLogicalId());
+        r.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", r.getLogicalId()));
         ObjectNode props = mapper.createObjectNode();
         if (NAMESPACE_TYPE.equals(type)) {
             when(service.getNamespace(stubId, REGION)).thenThrow(new AwsException("ResourceNotFoundException", stubId, 404));

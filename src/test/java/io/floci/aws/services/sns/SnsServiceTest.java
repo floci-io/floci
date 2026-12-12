@@ -26,6 +26,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -823,6 +825,181 @@ class SnsServiceTest {
         assertTrue(snsService.matchesFilterPolicy(sub, body("""
                 {"Records":[{"name":"mybucket","region":"us-east-1"}]}
                 """), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeyNamesANestedPath() {
+        Subscription sub = subscriptionWithPolicy("{\"store.city\":[\"seattle\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"seattle\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"boston\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"store\":\"seattle\"}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"store.city\":\"seattle\"}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeyDescendsThroughAnArray() {
+        Subscription sub = subscriptionWithPolicy(
+                "{\"order\":{\"items\":{\"items.status\":[\"SHIPPED\",\"RETURNED\"]}}}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("""
+                {"customerId":"c-1","order":{"items":{"items":[
+                    {"sku":"s-1","status":"PENDING"},
+                    {"sku":"s-2","status":"SHIPPED","quantity":2}]}}}
+                """), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("""
+                {"customerId":"c-1","order":{"items":{"items":[{"sku":"s-1","status":"PENDING"}]}}}
+                """), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("""
+                {"customerId":"c-1","order":{"items":{"items":[]}}}
+                """), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedSiblingsUnderAnArrayMatchOneElement() {
+        String split = """
+                {"Records":[{"name":"mybucket","region":"us-west-2"},
+                            {"name":"other","region":"us-east-1"}]}
+                """;
+        String together = """
+                {"Records":[{"name":"other","region":"us-west-2"},
+                            {"name":"mybucket","region":"us-east-1"}]}
+                """;
+        for (String policy : new String[] {
+                "{\"Records.name\":[\"mybucket\"],\"Records.region\":[\"us-east-1\"]}",
+                "{\"Records\":{\"name\":[\"mybucket\"]},\"Records.region\":[\"us-east-1\"]}"}) {
+            Subscription sub = subscriptionWithPolicy(policy, "MessageBody");
+            assertFalse(snsService.matchesFilterPolicy(sub, body(split), null), policy);
+            assertTrue(snsService.matchesFilterPolicy(sub, body(together), null), policy);
+        }
+    }
+
+    @Test
+    void filterPolicy_messageBody_everyDotOfAKeyNamesALevel() {
+        Subscription sub = subscriptionWithPolicy("{\"a.b.c\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a\":{\"b\":{\"c\":\"x\"}}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a.b\":{\"c\":\"x\"}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a\":{\"b.c\":\"x\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a\":{\"b\":{\"c\":\"y\"}}}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedBodyKeysFillTheNestedPath() {
+        Subscription sub = subscriptionWithPolicy("{\"a.b\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a.b\":\"x\"}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a\":\"scalar\",\"a.b\":\"x\"}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a.b\":\"y\",\"a\":{\"b\":\"x\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a.b\":\"y\",\"a\":{\"b\":\"z\"}}"), null));
+
+        Subscription both = subscriptionWithPolicy("{\"a\":{\"b\":[\"x\"],\"c\":[\"y\"]}}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(both, body("{\"a.b\":\"x\",\"a\":{\"c\":\"y\"}}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedBodyKeysBesideAnArray() {
+        JsonNode body = body("{\"a\":[1],\"a.b\":\"x\"}");
+        assertTrue(snsService.matchesFilterPolicy(
+                subscriptionWithPolicy("{\"a.b\":[\"x\"]}", "MessageBody"), body, null));
+        assertTrue(snsService.matchesFilterPolicy(
+                subscriptionWithPolicy("{\"a.b\":[{\"exists\":true}]}", "MessageBody"), body, null));
+        assertTrue(snsService.matchesFilterPolicy(
+                subscriptionWithPolicy("{\"a\":[1]}", "MessageBody"), body, null));
+    }
+
+    /** A dotted key can name a path no JSON body nests to; past that it fails closed instead of recursing. */
+    @Test
+    void filterPolicy_messageBody_aDottedKeyDeeperThanAnyBodyFailsClosed() {
+        String deepest = String.join(".", Collections.nCopies(20_000, "a"));
+        Subscription tooDeep = subscriptionWithPolicy("{\"" + deepest + "\":[\"x\"]}", "MessageBody");
+        assertFalse(snsService.matchesFilterPolicy(tooDeep, body("{\"b\":1}"), null));
+
+        String deep = String.join(".", Collections.nCopies(400, "a"));
+        String nested = "{\"a\":".repeat(400) + "\"x\"" + "}".repeat(400);
+        Subscription reachable = subscriptionWithPolicy("{\"" + deep + "\":[\"x\"]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(reachable, body(nested), null));
+    }
+
+    /** A dotted body key names a deeper path; it never adds a value to the field it starts with. */
+    @Test
+    void filterPolicy_messageBody_dottedBodyKeyLeavesItsPrefixValueAlone() {
+        Subscription notCancelled = subscriptionWithPolicy(
+                "{\"status\":[{\"anything-but\":[\"CANCELLED\"]}]}", "MessageBody");
+        assertFalse(snsService.matchesFilterPolicy(notCancelled,
+                body("{\"status\":\"CANCELLED\",\"status.reason\":\"fraud\"}"), null));
+
+        Subscription notFive = subscriptionWithPolicy(
+                "{\"n\":[{\"anything-but\":5}]}", "MessageBody");
+        assertFalse(snsService.matchesFilterPolicy(notFive, body("{\"n\":5,\"n.unit\":\"kg\"}"), null));
+
+        Subscription absent = subscriptionWithPolicy("{\"status\":[{\"exists\":false}]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(absent, body("{\"status.reason\":\"fraud\"}"), null));
+        Subscription present = subscriptionWithPolicy("{\"status\":[{\"exists\":true}]}", "MessageBody");
+        assertFalse(snsService.matchesFilterPolicy(present, body("{\"status.reason\":\"fraud\"}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_aDottedKeyAndItsNestedFormBothApply() {
+        Subscription sub = subscriptionWithPolicy(
+                "{\"a.b\":[{\"prefix\":\"x\"}],\"a\":{\"b\":[{\"suffix\":\"z\"}]}}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"a\":{\"b\":\"xyz\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"a\":{\"b\":\"xy\"}}"), null));
+    }
+
+    /** Sibling $or groups are evaluated where they stand, not multiplied out into every combination. */
+    @Test
+    void filterPolicy_messageBody_manySiblingOrGroupsStayCheap() {
+        StringBuilder policy = new StringBuilder("{");
+        StringBuilder matching = new StringBuilder("{");
+        for (int i = 0; i < 40; i++) {
+            String comma = i == 0 ? "" : ",";
+            policy.append(comma).append("\"k").append(i)
+                    .append("\":{\"$or\":[{\"x\":[\"1\"]},{\"y\":[\"1\"]}]}");
+            matching.append(comma).append("\"k").append(i).append("\":{\"y\":\"1\"}");
+        }
+        Subscription sub = subscriptionWithPolicy(policy.append("}").toString(), "MessageBody");
+        JsonNode miss = body("{\"k0\":{\"z\":\"1\"}}");
+        JsonNode hit = body(matching.append("}").toString());
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            assertFalse(snsService.matchesFilterPolicy(sub, miss, null));
+            assertTrue(snsService.matchesFilterPolicy(sub, hit, null));
+        });
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeysInsideOr() {
+        Subscription sub = subscriptionWithPolicy(
+                "{\"$or\":[{\"store.city\":[\"seattle\"]},{\"store.zip\":[{\"prefix\":\"981\"}]}]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"seattle\"}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"tacoma\",\"zip\":\"98101\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"boston\",\"zip\":\"02101\"}}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageBody_operatorsUnderADottedKey() {
+        Subscription numeric = subscriptionWithPolicy(
+                "{\"order.total\":[{\"numeric\":[\">\",100]}]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(numeric, body("{\"order\":{\"total\":150}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(numeric, body("{\"order\":{\"total\":50}}"), null));
+
+        Subscription anythingBut = subscriptionWithPolicy(
+                "{\"order.state\":[{\"anything-but\":[\"CANCELLED\"]}]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(anythingBut, body("{\"order\":{\"state\":\"OPEN\"}}"), null));
+        assertFalse(snsService.matchesFilterPolicy(anythingBut, body("{\"order\":{\"state\":\"CANCELLED\"}}"), null));
+    }
+
+    @Test
+    void filterPolicy_messageAttributes_dottedNameStaysLiteral() {
+        Subscription sub = subscriptionWithPolicy("{\"store.city\":[\"seattle\"]}", null);
+        assertTrue(snsService.matchesFilterPolicy(sub, null, Map.of(
+                "store.city", new MessageAttributeValue("seattle", "String"))));
+        assertFalse(snsService.matchesFilterPolicy(sub, null, Map.of(
+                "store", new MessageAttributeValue("{\"city\":\"seattle\"}", "String"))));
+    }
+
+    @Test
+    void filterPolicy_messageBody_dottedKeyExistsFalse() {
+        Subscription sub = subscriptionWithPolicy("{\"store.city\":[{\"exists\":false}]}", "MessageBody");
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"region\":\"west\"}}"), null));
+        assertTrue(snsService.matchesFilterPolicy(sub, body("{\"other\":1}"), null));
+        assertFalse(snsService.matchesFilterPolicy(sub, body("{\"store\":{\"city\":\"seattle\"}}"), null));
     }
 
     @Test

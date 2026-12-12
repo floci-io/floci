@@ -1,5 +1,6 @@
 package io.floci.aws.services.networkfirewall;
 
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
@@ -852,7 +853,7 @@ public class NetworkFirewallService {
             }
         } else {
             for (int index = 0; index < AVAILABILITY_ZONES_PER_REGION; index++) {
-                String availabilityZone = region + (char) ('a' + index);
+                String availabilityZone = AvailabilityZones.name(region, index + 1);
                 String subnetId = "subnet-" + deterministicHex(
                         JsonNodes.asText(firewall.path("FirewallArn")) + "|subnet|" + availabilityZone, 17);
                 addAttachment(syncStates, availabilityZone, subnetId, JsonNodes.asText(firewall.path("FirewallArn")));

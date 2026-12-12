@@ -370,7 +370,7 @@ class CloudWatchLogsMetricFilterTest {
      */
     private static void assertSeries(String metric, Instant minute, List<Dimension> dimensions, JsonNode expected)
             throws Exception {
-        List<String> recorded = recordedStatistics(expected);
+        List<String> recorded = MetricFilterQueryAssertions.recordedStatistics(expected);
         boolean present = !recorded.isEmpty();
         List<Statistic> statistics = MetricFilterQueryAssertions.STATISTICS.stream().map(Statistic::fromValue).toList();
         List<Datapoint> points = awaitSeries(
@@ -410,11 +410,7 @@ class CloudWatchLogsMetricFilterTest {
 
     static List<Datapoint> awaitSeries(Supplier<List<Datapoint>> read, JsonNode expected, Duration timeout)
             throws InterruptedException {
-        return awaitSeries(read, expected, recordedStatistics(expected), timeout, "metric series");
-    }
-
-    private static List<String> recordedStatistics(JsonNode expected) {
-        return expected != null && expected.has("Sum") ? MetricFilterQueryAssertions.recorded(expected) : List.of();
+        return awaitSeries(read, expected, MetricFilterQueryAssertions.recordedStatistics(expected), timeout, "metric series");
     }
 
     private static List<Datapoint> awaitSeries(Supplier<List<Datapoint>> read, JsonNode expected,

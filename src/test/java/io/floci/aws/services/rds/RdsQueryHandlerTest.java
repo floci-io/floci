@@ -80,7 +80,8 @@ class RdsQueryHandlerTest {
         EmulatorConfig.RdsServiceConfig rdsConfig = mock(EmulatorConfig.RdsServiceConfig.class);
         when(config.services()).thenReturn(servicesConfig);
         when(servicesConfig.rds()).thenReturn(rdsConfig);
-        when(config.defaultAvailabilityZone()).thenReturn("us-east-1a");
+        when(config.defaultRegion()).thenReturn("us-east-1");
+        when(config.defaultAvailabilityZone()).thenReturn("us-east-1c");
         docDbHandler = mock(DocDbQueryHandler.class);
         neptuneHandler = mock(NeptuneQueryHandler.class);
         exportTaskService = mock(RdsExportTaskService.class);
@@ -458,6 +459,33 @@ class RdsQueryHandlerTest {
     }
 
     @Test
+    void describeDbInstances_anInstanceWithNoZoneReportsTheDefaultZoneOfItsRegion() {
+        DbInstance elsewhere = makeInstance("elsewhere");
+        elsewhere.setDbInstanceArn("arn:aws:rds:eu-west-1:000000000000:db:elsewhere");
+        DbInstance china = makeInstance("china");
+        china.setDbInstanceArn("arn:aws-cn:rds:cn-north-1:000000000000:db:china");
+        DbInstance home = makeInstance("home");
+        home.setDbInstanceArn("arn:aws:rds:us-east-1:000000000000:db:home");
+        DbInstance stored = makeInstance("stored-without-arn");
+
+        assertEquals("eu-west-1a", describedZone(elsewhere));
+        assertEquals("cn-north-1a", describedZone(china));
+        // The configured zone describes the configured default Region, and a record with no ARN is in it.
+        assertEquals("us-east-1c", describedZone(home));
+        assertEquals("us-east-1c", describedZone(stored));
+    }
+
+    private String describedZone(DbInstance instance) {
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+        String open = "<AvailabilityZone>";
+        int start = body.indexOf(open) + open.length();
+        assertEquals("<Name>" + body.substring(start, body.indexOf("</AvailabilityZone>")) + "</Name>",
+                body.substring(body.indexOf("<Name>"), body.indexOf("</Name>") + "</Name>".length()), body);
+        return body.substring(start, body.indexOf("</AvailabilityZone>"));
+    }
+
+    @Test
     void describeDbInstances_standardStorageReportsZeroThroughput() {
         // The API refuses StorageType=standard, so only a stored record can carry it.
         DbInstance instance = makeInstance("std");
@@ -485,6 +513,45 @@ class RdsQueryHandlerTest {
             assertTrue(body.contains("<Iops>" + row[1] + "</Iops>"), body);
             assertTrue(body.contains("<StorageThroughput>" + row[2] + "</StorageThroughput>"), body);
         }
+    }
+
+    @Test
+    void describeDbInstances_reportsTheStandbyZoneOfAMultiAzInstance() {
+        // No request field sets the standby zone: RDS picks a second zone from the DB subnet group,
+        // and Terraform's aws_db_instance reads the answer back as drift when it is absent.
+        DbInstance instance = makeInstance("multiaz");
+        instance.setMultiAz(true);
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+        when(service.standbyAvailabilityZone(instance)).thenReturn("us-east-1b");
+
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+        assertTrue(body.contains("<SecondaryAvailabilityZone>us-east-1b</SecondaryAvailabilityZone>"), body);
+    }
+
+    @Test
+    void describeDbInstances_reportsNoStandbyZoneForAClusterMember() {
+        // A cluster member reports MultiAZ for the cluster, but the cluster owns the zone pairing.
+        DbInstance instance = makeInstance("clustermember");
+        instance.setAvailabilityZone("us-east-1a");
+        instance.setMultiAz(true);
+        instance.setDbClusterIdentifier("cluster-multiaz");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+        assertFalse(body.contains("SecondaryAvailabilityZone"), body);
+    }
+
+    @Test
+    void describeDbInstances_reportsNoStandbyZoneWithoutMultiAz() {
+        DbInstance instance = makeInstance("singleaz");
+        instance.setAvailabilityZone("us-east-1a");
+        when(service.listDbInstances(null, null)).thenReturn(List.of(instance));
+
+        String body = (String) handler.handle("DescribeDBInstances", params()).getEntity();
+
+        assertFalse(body.contains("SecondaryAvailabilityZone"), body);
     }
 
     @Test

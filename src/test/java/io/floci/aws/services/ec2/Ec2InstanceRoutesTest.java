@@ -503,7 +503,7 @@ class Ec2InstanceRoutesTest {
                   case "$(ip -4 route show exact 10.98.0.0/16)" in
                     ''|*'proto 252'*) tunnel 10.0.0.3 flp0a000003 && ip route replace 10.98.0.0/16 dev flp0a000003 \
                 src "$src" proto 252 && echo 'set the route to 10.98.0.0/16' || { echo 'could not route 10.98.0.0/16 \
-                through the peering router 10.0.0.3' >&2; status=1; } ;;
+                through the router 10.0.0.3' >&2; status=1; } ;;
                     *) echo 'kept the route to 10.98.0.0/16 that is not Floci'"'"'s' >&2 ;;
                   esac ;;
                 esac

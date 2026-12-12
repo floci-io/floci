@@ -27,6 +27,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.boolParam;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.booleanResponse;
@@ -45,24 +46,25 @@ public class Ec2QueryHandler {
     private static final DateTimeFormatter ISO_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
             .withZone(ZoneOffset.UTC);
 
-    /** ReplaceRoute targets AWS accepts that a stored {@code Route} cannot represent here. */
     /** ModifyNetworkInterfaceAttribute members Floci does not apply, as their query names prefix them. */
     private static final List<String> UNAPPLIED_INTERFACE_ATTRIBUTES = List.of("EnablePrimaryIpv6",
             "EnaSrdSpecification", "ConnectionTrackingSpecification", "AssociatePublicIpAddress", "AssociatedSubnetId",
             "Attachment.DefaultEnaQueueCount", "Attachment.EnaQueueCount");
+    /**
+     * Route targets AWS accepts that ReplaceRoute can't set here, counted towards a route's one target by CreateRoute
+     * (which stores the egress-only gateway, so leaves it out) and ReplaceRoute.
+     */
     private static final List<String> UNSUPPORTED_ROUTE_TARGETS = List.of(
             "CarrierGatewayId", "CoreNetworkArn", "EgressOnlyInternetGatewayId",
-            "LocalGatewayId", "OdbNetworkArn",
-            "TransitGatewayId", "VpcEndpointId");
-
-    /** The gateway id a route table's built-in route carries (see Ec2Service#createRouteTable). */
-    private static final String LOCAL_GATEWAY_ID = "local";
+            "LocalGatewayId", "OdbNetworkArn", "VpcEndpointId");
 
     /**
      * The resource types CreateImage and CopyImage can tag: the AMI either action creates and
      * the snapshots it takes. RegisterImage creates no snapshots, so it allows only the image.
      */
     private static final Set<String> IMAGE_TAG_RESOURCE_TYPES = Set.of("image", "snapshot");
+    /** The RunInstances parameters a retry with the same ClientToken may change. */
+    private static final Set<String> RUN_INSTANCES_UNCOMPARED = Set.of("Action", "Version", "ClientToken", "DryRun");
 
     private final Ec2Service service;
     private final EmulatorConfig config;
@@ -216,6 +218,10 @@ public class Ec2QueryHandler {
                         handleModifyTransitGatewayVpcAttachment(params, region);
                 case "DeleteTransitGatewayVpcAttachment" ->
                         handleDeleteTransitGatewayVpcAttachment(params, region);
+                case "AcceptTransitGatewayVpcAttachment" ->
+                        handleAcceptTransitGatewayVpcAttachment(params, region);
+                case "RejectTransitGatewayVpcAttachment" ->
+                        handleRejectTransitGatewayVpcAttachment(params, region);
                 case "CreateTransitGatewayPeeringAttachment" ->
                         handleCreateTransitGatewayPeeringAttachment(params, region);
                 case "DescribeTransitGatewayPeeringAttachments" ->
@@ -865,6 +871,27 @@ public class Ec2QueryHandler {
     // ─── Instance handlers ────────────────────────────────────────────────────
 
     private Response handleRunInstances(MultivaluedMap<String, String> p, String region) {
+        String clientToken = p.getFirst("ClientToken");
+        if (dryRun(p) || !isSet(clientToken)) {
+            return runInstances(p, region);
+        }
+        return service.withRunInstancesClientToken(region, clientToken, () -> runInstances(p, region));
+    }
+
+    private Response runInstances(MultivaluedMap<String, String> p, String region) {
+        // A retry of a call whose answer was lost gets the first call's reservation, with nothing applied again.
+        // It is matched on the request as sent, before a launch template or anything else is resolved.
+        String tokenScope = null;
+        if (!dryRun(p) && isSet(p.getFirst("ClientToken"))) {
+            tokenScope = service.runInstancesTokenScope(region,
+                    firstNonBlank(p.getFirst("SubnetId"), p.getFirst("NetworkInterface.1.SubnetId")),
+                    p.getFirst("Placement.AvailabilityZone"));
+            Optional<Reservation> replay = service.replayRunInstances(region, p.getFirst("ClientToken"), tokenScope,
+                    runInstancesRequest(p));
+            if (replay.isPresent()) {
+                return runInstancesResponse(region, replay.get());
+            }
+        }
         String imageId = p.getFirst("ImageId");
         String instanceType = p.getFirst("InstanceType");
         int minCount = parseRunInstancesCount(p, "MinCount");
@@ -1043,7 +1070,8 @@ public class Ec2QueryHandler {
         }
         Reservation res = service.runInstances(region, imageId, instanceType, minCount, maxCount,
                 keyName, sgIds, subnetId, clientToken, instanceTags, userData, iamInstanceProfileArn,
-                associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex, null, metadataOptions,
+                associatePublicIp, networkInterfaceId, networkInterfaceDeviceIndex,
+                p.getFirst("Placement.AvailabilityZone"), metadataOptions,
                 creditSpecificationCpuCredits, userDataEncoded, dryRun(p),
                 p.getFirst("Placement.HostId"), p.getFirst("Placement.Tenancy"), blockDeviceMappings,
                 "spot".equals(marketType), privateIpAddress, capacitySpecification, shutdownBehavior);
@@ -1082,7 +1110,25 @@ public class Ec2QueryHandler {
         if (!volumeTags.isEmpty() && !res.getLaunchVolumeIds().isEmpty()) {
             service.createTags(region, res.getLaunchVolumeIds(), volumeTags);
         }
+        // Recorded once the whole call has succeeded, so a retry of a call that failed part way launches again.
+        if (tokenScope != null) {
+            service.recordRunInstancesRequest(region, res, tokenScope, runInstancesRequest(p));
+        }
+        return runInstancesResponse(region, res);
+    }
 
+    /** A RunInstances request as sent, every parameter but the token and the dry-run flag, in a stable order. */
+    private static List<String> runInstancesRequest(MultivaluedMap<String, String> p) {
+        List<String> request = new ArrayList<>();
+        new TreeMap<>(p).forEach((name, values) -> {
+            if (!RUN_INSTANCES_UNCOMPARED.contains(name) && !name.startsWith("X-Amz-")) {
+                values.forEach(value -> request.add(name + "=" + value));
+            }
+        });
+        return request;
+    }
+
+    private Response runInstancesResponse(String region, Reservation res) {
         XmlBuilder xml = new XmlBuilder()
                 .start("RunInstancesResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
@@ -3286,6 +3332,32 @@ public class Ec2QueryHandler {
         return xmlResponse(xml.build());
     }
 
+    private Response handleAcceptTransitGatewayVpcAttachment(MultivaluedMap<String, String> p, String region) {
+        return settledVpcAttachmentResponse(p, "AcceptTransitGatewayVpcAttachmentResponse",
+                attachmentId -> service.acceptTransitGatewayVpcAttachment(region, attachmentId));
+    }
+
+    private Response handleRejectTransitGatewayVpcAttachment(MultivaluedMap<String, String> p, String region) {
+        return settledVpcAttachmentResponse(p, "RejectTransitGatewayVpcAttachmentResponse",
+                attachmentId -> service.rejectTransitGatewayVpcAttachment(region, attachmentId));
+    }
+
+    /** Accept and reject answer with the attachment, its subnets and tags, under the same member name. */
+    private Response settledVpcAttachmentResponse(MultivaluedMap<String, String> p, String responseName,
+                                                  Function<String, TransitGatewayVpcAttachment> settle) {
+        // As for a peering attachment: DryRun is answered once the id is well formed, before it is looked up.
+        Ec2Service.requirePeeringAttachmentIdForm(p.getFirst("TransitGatewayAttachmentId"));
+        checkDryRun(p);
+        TransitGatewayVpcAttachment attachment = settle.apply(p.getFirst("TransitGatewayAttachmentId"));
+        XmlBuilder xml = new XmlBuilder()
+                .start(responseName, AwsNamespaces.EC2)
+                .elem("requestId", UUID.randomUUID().toString())
+                .start("transitGatewayVpcAttachment").raw(vpcAttachmentXml(attachment, true, true))
+                .end("transitGatewayVpcAttachment")
+                .end(responseName);
+        return xmlResponse(xml.build());
+    }
+
     private Response handleCreateTransitGatewayPeeringAttachment(MultivaluedMap<String, String> p, String region) {
         List<Tag> attachmentTags = parseTagsForResource(p, "transit-gateway-attachment");
         // In the real call's order, a missing member, then a malformed gateway, is refused first; an unknown one
@@ -3435,7 +3507,7 @@ public class Ec2QueryHandler {
     }
 
     private Response handleAssociateTransitGatewayRouteTable(MultivaluedMap<String, String> p, String region) {
-        TransitGatewayVpcAttachment attachment = service.associateTransitGatewayRouteTable(
+        TransitGatewayAssociation association = service.associateTransitGatewayRouteTable(
                 region, p.getFirst("TransitGatewayRouteTableId"), p.getFirst("TransitGatewayAttachmentId"),
                 dryRun(p));
         // Verified live: the call reports the transitional state even though the association is
@@ -3443,8 +3515,7 @@ public class Ec2QueryHandler {
         return xmlResponse(new XmlBuilder()
                 .start("AssociateTransitGatewayRouteTableResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .start("association").raw(associationXml(attachment, p.getFirst("TransitGatewayRouteTableId"),
-                        "associating", true)).end("association")
+                .start("association").raw(associationXml(association, "associating", true)).end("association")
                 .end("AssociateTransitGatewayRouteTableResponse").build());
     }
 
@@ -3453,12 +3524,12 @@ public class Ec2QueryHandler {
         // us-east-1).
         checkDryRun(p, "TransitGatewayRouteTableId", "TransitGatewayAttachmentId");
         String routeTableId = p.getFirst("TransitGatewayRouteTableId");
-        TransitGatewayVpcAttachment attachment = service.disassociateTransitGatewayRouteTable(
+        TransitGatewayAssociation association = service.disassociateTransitGatewayRouteTable(
                 region, routeTableId, p.getFirst("TransitGatewayAttachmentId"));
         return xmlResponse(new XmlBuilder()
                 .start("DisassociateTransitGatewayRouteTableResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
-                .start("association").raw(associationXml(attachment, routeTableId, "disassociating", true))
+                .start("association").raw(associationXml(association, "disassociating", true))
                 .end("association")
                 .end("DisassociateTransitGatewayRouteTableResponse").build());
     }
@@ -3467,16 +3538,15 @@ public class Ec2QueryHandler {
             MultivaluedMap<String, String> p, String region) {
         checkDryRun(p, "TransitGatewayRouteTableId");
         String routeTableId = p.getFirst("TransitGatewayRouteTableId");
-        List<TransitGatewayVpcAttachment> associated =
+        List<TransitGatewayAssociation> associated =
                 service.associationsOf(region, routeTableId, getFiltersList(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("GetTransitGatewayRouteTableAssociationsResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
                 .start("associations");
-        for (TransitGatewayVpcAttachment attachment : associated) {
+        for (TransitGatewayAssociation association : associated) {
             // The listing form carries no route table id: the caller named it in the request.
-            xml.start("item").raw(associationXml(attachment, routeTableId, attachment.getAssociationState(), false))
-                    .end("item");
+            xml.start("item").raw(associationXml(association, association.getState(), false)).end("item");
         }
         xml.end("associations").end("GetTransitGatewayRouteTableAssociationsResponse");
         return xmlResponse(xml.build());
@@ -3614,15 +3684,15 @@ public class Ec2QueryHandler {
         return xml.build();
     }
 
-    private String associationXml(TransitGatewayVpcAttachment attachment, String routeTableId,
-                                  String state, boolean includeRouteTableId) {
+    private String associationXml(TransitGatewayAssociation association, String state,
+                                  boolean includeRouteTableId) {
         XmlBuilder xml = new XmlBuilder();
         if (includeRouteTableId) {
-            xml.elem("transitGatewayRouteTableId", routeTableId);
+            xml.elem("transitGatewayRouteTableId", association.getTransitGatewayRouteTableId());
         }
-        return xml.elem("transitGatewayAttachmentId", attachment.getTransitGatewayAttachmentId())
-                .elem("resourceId", attachment.getVpcId())
-                .elem("resourceType", "vpc")
+        return xml.elem("transitGatewayAttachmentId", association.getTransitGatewayAttachmentId())
+                .elem("resourceId", association.getResourceId())
+                .elem("resourceType", association.getResourceType())
                 .elem("state", state)
                 .build();
     }
@@ -4882,21 +4952,18 @@ public class Ec2QueryHandler {
         String pcxId = p.getFirst("VpcPeeringConnectionId");
         String instanceId = p.getFirst("InstanceId");
         String networkInterfaceId = p.getFirst("NetworkInterfaceId");
+        String transitGatewayId = p.getFirst("TransitGatewayId");
+        // The egress-only gateway is a target CreateRoute holds; the others a route can't hold here are only counted,
+        // a blank one too, as AWS counts a blank TransitGatewayId.
+        List<String> unmodeledTargets = UNSUPPORTED_ROUTE_TARGETS.stream()
+                .filter(target -> !"EgressOnlyInternetGatewayId".equals(target) && p.getFirst(target) != null)
+                .toList();
         service.createRoute(region, rtId, dest, destIpv6, destPrefixList, gwId, natGwId, eigwId, pcxId,
-                instanceId, networkInterfaceId);
+                instanceId, networkInterfaceId, transitGatewayId, unmodeledTargets);
         return booleanResponse("CreateRoute");
     }
 
     private Response handleReplaceRoute(MultivaluedMap<String, String> p, String region) {
-        // A route holds only a gateway or a NAT gateway here. Every other AWS target keeps the
-        // UnsupportedOperation it returned before this action existed, rather than being accepted
-        // and quietly clearing the route it was meant to repoint.
-        for (String target : UNSUPPORTED_ROUTE_TARGETS) {
-            if (p.getFirst(target) != null) {
-                throw new AwsException("UnsupportedOperation",
-                        "ReplaceRoute with " + target + " is not supported.", 400);
-            }
-        }
         String rtId = p.getFirst("RouteTableId");
         String dest = p.getFirst("DestinationCidrBlock");
         String destIpv6 = p.getFirst("DestinationIpv6CidrBlock");
@@ -4906,18 +4973,12 @@ public class Ec2QueryHandler {
         String pcxId = p.getFirst("VpcPeeringConnectionId");
         String instanceId = p.getFirst("InstanceId");
         String networkInterfaceId = p.getFirst("NetworkInterfaceId");
-        // Resetting a route to the local target is expressible: `local` is the gateway id the
-        // route table's built-in route already carries, so it needs no new field on Route.
-        if (Boolean.parseBoolean(p.getFirst("LocalTarget"))) {
-            if (gwId != null || natGwId != null || pcxId != null || instanceId != null || networkInterfaceId != null) {
-                throw new AwsException("InvalidParameterCombination",
-                        "ReplaceRoute takes exactly one target.", 400);
-            }
-            gwId = LOCAL_GATEWAY_ID;
-        }
+        String transitGatewayId = p.getFirst("TransitGatewayId");
+        List<String> unmodeledTargets = UNSUPPORTED_ROUTE_TARGETS.stream()
+                .filter(target -> p.getFirst(target) != null).toList();
         service.replaceRoute(region, rtId, dest, destIpv6, destPrefixList, gwId, natGwId, pcxId,
-                instanceId, networkInterfaceId,
-                dryRun(p));
+                instanceId, networkInterfaceId, transitGatewayId, unmodeledTargets,
+                Boolean.parseBoolean(p.getFirst("LocalTarget")), dryRun(p));
         return booleanResponse("ReplaceRoute");
     }
 
@@ -5152,10 +5213,12 @@ public class Ec2QueryHandler {
                 getList(p, "SecondaryPrivateIpAddress"),
                 p.getFirst("SecondaryPrivateIpAddressCount"),
                 resourceTags,
+                p.getFirst("ClientToken"),
                 dryRun(p));
         XmlBuilder xml = new XmlBuilder()
                 .start("CreateNatGatewayResponse", AwsNamespaces.EC2)
                 .elem("requestId", UUID.randomUUID().toString())
+                .elem("clientToken", p.getFirst("ClientToken"))
                 .start("natGateway").raw(natGatewayXml(natGateway)).end("natGateway")
                 .end("CreateNatGatewayResponse");
         return xmlResponse(xml.build());
@@ -6595,6 +6658,7 @@ public class Ec2QueryHandler {
                     .elem("networkInterfaceId", r.getNetworkInterfaceId())
                     .elem("egressOnlyInternetGatewayId", r.getEgressOnlyInternetGatewayId())
                     .elem("vpcPeeringConnectionId", r.getVpcPeeringConnectionId())
+                    .elem("transitGatewayId", r.getTransitGatewayId())
                     .elem("state", r.getState())
                     .elem("origin", r.getOrigin())
                     .end("item");

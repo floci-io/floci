@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import java.util.Collections;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -295,14 +296,58 @@ class ResourceGroupsTaggingIntegrationTest {
             .body("ResourceTagMappingList[0].Tags[0].Value", equalTo("prod"));
     }
 
-    // ─── Write request validation ──────────────────────────────────────────────
-
-    /** AWS declares ResourceARNList for TagResources and UntagResources as a required list of 1 to 20
-     *  ARNs, and Tags and TagKeys as required members of 1 to 50 entries, so a request outside those
-     *  bounds is answered with InvalidParameterException, which is the only parameter error the two
-     *  operations declare. */
     @Test
     @Order(14)
+    void getResourcesRejectsAnEmptyArnList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ResourceARNList\": []}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    @Order(15)
+    void getResourcesAcceptsOneHundredArns() {
+        String arns = String.join(",", Collections.nCopies(100, "\"" + ARN_INSTANCE + "\""));
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ResourceARNList\": [%s]}".formatted(arns))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.size()", equalTo(1));
+    }
+
+    @Test
+    @Order(16)
+    void getResourcesRejectsMoreThanOneHundredArns() {
+        String arns = String.join(",", Collections.nCopies(101, "\"" + ARN_INSTANCE + "\""));
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ResourceARNList\": [%s]}".formatted(arns))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    // ─── Write request validation ──────────────────────────────────────────────
+
+    /** AWS declares ResourceARNList for TagResources and UntagResources as a required list of 1 to 20 ARNs,
+     *  and Tags and TagKeys as required collections of 1 to 50 entries. A body outside those bounds is
+     *  refused by Smithy's validation layer, which answers ValidationException rather than the
+     *  InvalidParameterException the two operations declare. */
+    @Test
+    @Order(21)
     void tagResourcesRejectsAMissingArnList() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
@@ -314,12 +359,13 @@ class ResourceGroupsTaggingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("ResourceARNList is required"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value null at 'resourceARNList' "
+                    + "failed to satisfy constraint: Member must not be null"));
     }
 
     @Test
-    @Order(14)
+    @Order(22)
     void tagResourcesRejectsAnEmptyArnList() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
@@ -331,12 +377,13 @@ class ResourceGroupsTaggingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("ResourceARNList is required"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'resourceARNList' "
+                    + "failed to satisfy constraint: Member must have length greater than or equal to 1"));
     }
 
     @Test
-    @Order(14)
+    @Order(23)
     void tagResourcesAcceptsTwentyArns() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
@@ -352,7 +399,7 @@ class ResourceGroupsTaggingIntegrationTest {
     }
 
     @Test
-    @Order(14)
+    @Order(24)
     void tagResourcesRejectsTwentyOneArns() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
@@ -364,12 +411,13 @@ class ResourceGroupsTaggingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("ResourceARNList exceeds the maximum size of 20"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'resourceARNList' "
+                    + "failed to satisfy constraint: Member must have length less than or equal to 20"));
     }
 
     @Test
-    @Order(14)
+    @Order(25)
     void tagResourcesRejectsAMissingTags() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
@@ -381,12 +429,13 @@ class ResourceGroupsTaggingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("Tags is required"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value null at 'tags' "
+                    + "failed to satisfy constraint: Member must not be null"));
     }
 
     @Test
-    @Order(14)
+    @Order(26)
     void tagResourcesRejectsAnEmptyTagsMap() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
@@ -398,12 +447,14 @@ class ResourceGroupsTaggingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("Tags is required"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value '{}' at 'tags' "
+                    + "failed to satisfy constraint: Member must have length greater than or equal to 1"));
     }
 
+    /** The recorded refusal of 51 tags quotes the map the call handed AWS, in that map's own order. */
     @Test
-    @Order(14)
+    @Order(27)
     void tagResourcesRejectsFiftyOneTags() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
@@ -415,12 +466,16 @@ class ResourceGroupsTaggingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("Tags exceeds the maximum size of 50"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value '"
+                    + IntStream.rangeClosed(1, 51).mapToObj(i -> "k" + i + "=v" + i)
+                            .collect(Collectors.joining(", ", "{", "}"))
+                    + "' at 'tags' failed to satisfy constraint: "
+                    + "Member must have length less than or equal to 50"));
     }
 
     @Test
-    @Order(15)
+    @Order(28)
     void untagResourcesRejectsAMissingTagKeys() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
@@ -432,12 +487,13 @@ class ResourceGroupsTaggingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("TagKeys is required"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value null at 'tagKeys' "
+                    + "failed to satisfy constraint: Member must not be null"));
     }
 
     @Test
-    @Order(15)
+    @Order(29)
     void untagResourcesRejectsAnEmptyTagKeysList() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
@@ -449,12 +505,13 @@ class ResourceGroupsTaggingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("TagKeys is required"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'tagKeys' "
+                    + "failed to satisfy constraint: Member must have length greater than or equal to 1"));
     }
 
     @Test
-    @Order(15)
+    @Order(30)
     void untagResourcesRejectsTwentyOneArns() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
@@ -466,20 +523,21 @@ class ResourceGroupsTaggingIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterException"))
-            .body("message", equalTo("ResourceARNList exceeds the maximum size of 20"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'resourceARNList' "
+                    + "failed to satisfy constraint: Member must have length less than or equal to 20"));
     }
 
-    /** A rejected request tags nothing, so the ARN keeps the tags it already had. */
+    /** A rejected request tags none of the ARNs it named, so one of them keeps the tags it already had. */
     @Test
-    @Order(16)
+    @Order(31)
     void rejectedWritesLeaveTheTagsUntouched() {
         given()
             .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
             .contentType(CONTENT_TYPE)
             .body("""
-                {"ResourceARNList": [%s], "Tags": {"Extra": "value"}}
-                """.formatted(arnList(21)))
+                {"ResourceARNList": ["%s", %s], "Tags": {"Extra": "value"}}
+                """.formatted(ARN_INSTANCE, arnList(20)))
         .when()
             .post("/")
         .then()

@@ -155,19 +155,19 @@ public class StreamBatchFailures {
         // its account-aware store is read.
         String destinationAccount = AwsArnUtils.accountOrDefault(destinationArn, esm.getAccountId());
         try {
-            if (destinationArn.contains(":sqs:")) {
+            if (AwsArnUtils.isArnFor(destinationArn, "sqs")) {
                 String region = AwsArnUtils.regionOrDefault(destinationArn, esm.getRegion());
                 String queueUrl = AwsArnUtils.arnToQueueUrl(destinationArn, baseUrl);
                 String record = invocationRecord(esm, batch, invokeResult, invokeCount, condition, false);
                 RequestScopes.runAs(destinationAccount, () -> sqsService.sendMessage(queueUrl, record, 0, region));
-            } else if (destinationArn.contains(":sns:")) {
+            } else if (AwsArnUtils.isArnFor(destinationArn, "sns")) {
                 String region = AwsArnUtils.regionOrDefault(destinationArn, esm.getRegion());
                 String record = invocationRecord(esm, batch, invokeResult, invokeCount, condition, false);
                 RequestScopes.runAs(destinationAccount, () ->
                         snsService.publish(destinationArn, null, record, "ESM OnFailure", region));
-            } else if (destinationArn.contains(":s3:")) {
+            } else if (AwsArnUtils.isArnFor(destinationArn, "s3")) {
                 AwsArnUtils.Arn arn = AwsArnUtils.parse(destinationArn);
-                if (!"s3".equals(arn.service()) || arn.resource().isBlank()) {
+                if (arn.resource().isBlank()) {
                     throw new IllegalArgumentException("Invalid S3 destination ARN: " + destinationArn);
                 }
                 String key = s3Key(esm.getUuid(), batch.shardId(), Instant.now(), UUID.randomUUID());

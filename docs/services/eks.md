@@ -497,7 +497,7 @@ launches nodes on AWS. Floci checks every 10 seconds.
   pods spread over zones get a node in each. `ScheduleAnyway` constraints, those on another key (`kubernetes.io/
   hostname` among them), `minDomains`, `matchLabelKeys` and the node affinity and taint policies aren't modelled.
 - **Instance.** One node a pool and pass (one a zone for pods that spread over zones), of the smallest type in the instance type catalog with at least 2 vCPUs
-  that fits all of the pool's waiting pods and the DaemonSet pods that would run on it (by their node selector,
+  whose architecture has a recommended image with a registering kubelet, and that fits all of the pool's waiting pods and the DaemonSet pods that would run on it (by their node selector,
   required node affinity and tolerations, against its labels and region), or else the largest of them. A node still joining has room for its
   DaemonSet pods taken too. AWS picked a 2-vCPU `c6a.large` for a pod of
   100m CPU. It is launched in a subnet of the pool's NodeClass, in the zone the pods ask for if they do, with its
@@ -519,9 +519,12 @@ launches nodes on AWS. Floci checks every 10 seconds.
   an Auto Mode node does: a guest shares the Docker host's kernel, so its kubelet sees the host's CPUs and memory,
   and the node's `NodeConfig` reserves the difference as `systemReserved` (Floci's own setting, read from the Docker
   host, less what nodeadm's CPU tiers take from the host's cores beyond the type's own; none when the host is no
-  bigger than the type), with nodeadm's usual reservations on top. Otherwise the instance joins with the Ready node Floci registers and keeps Ready for
-  every joined instance (see [Node metadata](#node-metadata-and-aws-outcome-alignment)), and pods are scheduled to
-  it but don't start.
+  bigger than the type), with nodeadm's usual reservations on top. When the recommended AMI has no worker
+  image whose kubelet registers a node, Auto Mode does not launch it for a pending pod. An Auto Mode instance
+  already joined without a kubelet gets a synthetic Ready node that is cordoned and tainted
+  `io.floci.eks/no-kubelet:NoSchedule` and offers zero allocatable pod slots, so the scheduler cannot put pods on it even if they tolerate every taint. Other joined
+  instances without a kubelet keep the synthetic registration described in
+  [Node metadata](#node-metadata-and-aws-outcome-alignment).
 - **Node.** The instance joins the cluster through its EKS bootstrap user data (a nodeadm `NodeConfig`), as any
   instance does. Its `apiServerEndpoint` is the API server's address in the cluster's VPC (the cluster node's
   address in its subnet, port 6443), as an EKS private endpoint answers inside the VPC: the endpoint
@@ -599,7 +602,14 @@ launches nodes on AWS. Floci checks every 10 seconds.
   on a later pass. Floci touches only the claims labelled `app.kubernetes.io/managed-by: eks`. `kubectl get
   nodeclaims` shows the type, capacity type, zone, node and readiness, as Karpenter's columns do.
 - **Pool status.** Each pool's `status.resources` (`cpu`, `memory`, `pods`, `nodes`) and `status.nodes` say what its
-  joined nodes have, the sum of their capacity, as AWS shows them.
+  joined nodes have, the sum of their capacity, as AWS shows them. Its `status.conditions` are those Karpenter writes:
+  `ValidationSucceeded`, `NodeClassReady` (`False` with `NodeClassNotFound` while the pool's NodeClass doesn't exist)
+  and `Ready`, `True` when both are (else `False` with `UnhealthyDependents`), each with the pool's generation as its
+  `observedGeneration` and keeping its `lastTransitionTime` while its status stays, so tools that read a NodePool's
+  `Ready` condition, such as Argo CD's health check, see the pool ready. Floci doesn't run Karpenter's runtime
+  validation, so `ValidationSucceeded` is always `True`, and it doesn't write `NodeRegistrationHealthy`. Conditions of
+  other types on the pool stay as they are. The status is written only when it changes, against the pool's
+  `resourceVersion` as Floci read it, so a pool changed in between is written on the next pass.
 - **Removal.** Turning compute off terminates the cluster's Auto Mode instances and takes their nodes out of it.
   Deleting the cluster terminates them, waits up to a minute for them to finish terminating, as they hold the
   cluster security group deleted next (one that doesn't fails the delete, which can be retried), and deletes the
@@ -615,7 +625,16 @@ smaller type, as its catalog has no prices, and moves a node's pods only within 
 
 While a cluster has the load balancing capability on (`kubernetesNetworkConfig.elasticLoadBalancing.enabled`), a
 Service of type `LoadBalancer` whose `loadBalancerClass` is `eks.amazonaws.com/nlb` gets a Network Load Balancer in
-the cluster's subnets, as [on AWS](https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html):
+one cluster subnet per Availability Zone. Role tags take precedence: `kubernetes.io/role/elb` selects public subnets
+and `kubernetes.io/role/internal-elb` selects private subnets (tag value `1` or empty). If no cluster subnet has the
+role tag for the load balancer's scheme, selection falls back to its route table: a route to an internet gateway
+makes the subnet public; subnets with an applicable table and no such route are private. A subnet uses its explicitly
+associated route table or the VPC main table.
+The [AWS guide](https://docs.aws.amazon.com/eks/latest/userguide/auto-configure-nlb.html) describes role tags.
+
+Subnet selection happens when a load balancer is created. Existing NLBs retain their subnets after an upgrade. A new
+or recreated Service stays pending if no eligible subnet is found, and Floci retries selection on later reconciliation
+passes after its tags or routes change.
 
 ```yaml
 apiVersion: v1
@@ -688,12 +707,11 @@ spec:
 - **Load balancer.** Named `k8s-<namespace>-<name>-<hash>`, with the scheme and subnets (`subnets.ids`) of the class's
   `IngressClassParams`, else the `alb.ingress.kubernetes.io/scheme` annotation and one cluster subnet per Availability
   Zone tagged `kubernetes.io/role/elb` for an internet-facing ALB or `kubernetes.io/role/internal-elb` for an internal
-  ALB (tag value `1` or empty). As in
-  ELBv2, it needs two subnets in two Availability Zones; an Ingress that can't have one is logged and the others are
-  served. An Ingress whose class names `IngressClassParams` that aren't there is logged and its load balancer left as
-  it is, as the Load Balancer Controller fails it: the annotations don't stand in for the class's settings.
-  Existing clusters that relied on untagged subnets for automatic ALB placement need the appropriate role tags, or
-  explicit `IngressClassParams.subnets.ids`.
+  ALB (tag value `1` or empty). When no cluster subnet carries that scheme's role tag, it uses the same route-table
+  fallback as Services. As in ELBv2, it needs two subnets in two Availability Zones; an Ingress that can't have one is
+  logged and the others are served. An Ingress whose class names `IngressClassParams` that aren't there is logged and
+  its load balancer left as it is, as the Load Balancer Controller fails it: the annotations don't stand in for the
+  class's settings.
 - **Listener and rules.** An HTTP listener on port 80, whose default answers a fixed 404 (`text/plain`), or forwards
   to the Ingress's `defaultBackend`. Each path of each rule becomes a listener rule, in order: a `Prefix` path `/` is
   the path pattern `/*`, as AWS makes it, another `Prefix` path `/p` is `/p` and `/p/*`, and an `Exact` path is itself;
@@ -802,16 +820,16 @@ real nodes run them:
 |---------|----------------------------|-----------|
 | An active managed node group | No | Run on the node, which stands for the group's nodes |
 | Auto Mode compute on, a node image whose kubelet registers its node for every architecture its NodePools launch for user pods | Yes | Get Auto Mode nodes and run there, as on EKS |
-| Auto Mode compute on, any such architecture whose node Floci registers | No | Run on the node, which stands for Auto Mode's nodes |
+| Auto Mode compute on, any such architecture without a registering kubelet | No | Pods without a pool selector may run on the cluster node; pool-selected pods launch only for worker-capable architectures, or stay `Pending` |
 | Neither (no node) | No, unless `FLOCI_SERVICES_EKS_CONTROL_PLANE_RUNS_PODS_WITHOUT_NODES=false` | Run on the node; with the setting `false`, stay `Pending`, as on EKS |
 
 - A NodePool launches for user pods unless its taints keep pods off (`NoSchedule` or `NoExecute`): the built-in
   `system` pool's `CriticalAddonsOnly` taint keeps them off, so with the built-in pools only `general-purpose`'s
   `amd64` counts. A pool's architectures are those its `kubernetes.io/arch` requirement allows, both without one.
-- For each of them, Auto Mode launches the recommended Amazon Linux 2023 image of the cluster's Kubernetes version
-  from the [image catalog](ec2.md); the node refuses user pods only when every one of those images has
-  `kubeletRegistersNode`, as pods on a node Floci registers itself are scheduled there but never start. With Floci's
-  own catalog, whose images are all registered by Floci, the node keeps running them.
+- Auto Mode considers only instance types whose architecture has a recommended Amazon Linux 2023 image of the cluster's Kubernetes version
+  in the [image catalog](ec2.md) with `kubeletRegistersNode: true`. A pod restricted to workerless architectures
+  stays `Pending` when it selects an Auto Mode pool. Floci's bundled catalog has no worker-capable EKS image,
+  so Auto Mode launches no workers from it. The cluster node remains available for pods without a pool selector.
 - Cluster-critical pods tolerate the taint and keep running there: k3s's CoreDNS and metrics-server, and Floci's Auto
   Mode EBS provisioner.
 - A Fargate profile doesn't count as a node: Floci keeps Fargate profiles as metadata only.
@@ -873,8 +891,9 @@ issuer's id. Floci's embedded DNS resolves it to the node's address in its subne
 on, for every client, as public DNS resolves a private endpoint's name on AWS ("resolved by public DNS servers to a
 private IP address from the VPC", [cluster endpoint access](https://docs.aws.amazon.com/eks/latest/userguide/cluster-endpoint.html));
 the API server answers on port 443 of that address, and its certificate names the host. So an instance or a pod in the
-cluster's VPC, or in a VPC peered with it whose route table routes to the cluster's (see
-[Traffic between peered VPCs](ec2.md#traffic-between-peered-vpcs)), reaches the API server by the endpoint's name
+cluster's VPC, or in a VPC peered with it or attached to the same transit gateway whose route table routes to the
+cluster's (see [Traffic between peered VPCs](ec2.md#traffic-between-peered-vpcs) and
+[Traffic through a transit gateway](ec2.md#traffic-through-a-transit-gateway)), reaches the API server by the endpoint's name
 when it resolves names through Floci's embedded DNS, as the containers Floci launches do.
 
 - **Which endpoint `describe-cluster` returns**: while private access is on, a caller in the cluster's VPC gets the
@@ -884,16 +903,22 @@ when it resolves names through Floci's embedded DNS, as the containers Floci lau
   applied from the host keeps working. Floci tells the caller's VPC from the address its request comes from, as its
   DNS does: an instance's, a task's or a cluster node's address in its subnet. An EC2 instance in another VPC of
   the cluster's Region gets the private endpoint too while the routes Floci programmed carry its traffic to the node
-  through a VPC peering connection, both ways: the instance's most specific route to the node's address and the
-  node's most specific route back to the instance's private address both go to the same active connection. Both
+  through a VPC peering connection or a transit gateway, both ways: the instance's most specific route to the node's
+  address and the node's most specific route back to the instance's private address both go to the same active
+  connection, or to the same transit gateway, which a route of the cluster's VPC goes to. Through a gateway, its
+  route tables must carry both ways too, as its router runs them (none while an update reconfigures it): the table associated with the
+  instance's VPC's attachment sends the node's address into the cluster's VPC's attachment, and the table associated
+  with that attachment sends the instance's address back (so in a hub-and-spoke layout an EC2 instance in the hub
+  VPC gets the private endpoints of the clusters in the spoke VPCs). Both
   sides' routes are the ones their last programming reported it set (from the instance's subnet's route table, and
   from the tables of the cluster's subnets), not what the tables give them: a route the programming skipped, or kept
   as the guest's own, isn't among them. While one is being programmed again after a route table change, after it
   stops, reboots, exits or starts again, when that programming fails or its output can't be read, and for the node
   after a delete or a replacement, even one that failed, until it starts again, it is taken to hold none. Any other caller
-  in a peered VPC gets the published endpoint: one whose routes miss either way, an ECS task, in which Floci programs
-  no routes, and a node of another EKS cluster, whose routes aren't looked up for this. The private endpoint's name
-  resolves for it all the same. `CreateCluster` and
+  in a peered or attached VPC gets the published endpoint: one whose routes miss either way, an ECS task, in which Floci programs
+  no routes, and a node of another EKS cluster, whose routes aren't looked up for this (a management cluster's
+  Argo CD, running on its node, among them). The private endpoint's name resolves for it all the same: a node of
+  another cluster given that name reaches the API server over the routes Floci programs in it. `CreateCluster` and
   `DeleteCluster` answer the same way. CloudFormation's `Endpoint` attribute is the published endpoint, since a
   stack's outputs are read from the host.
 - **When the cluster nodes don't resolve through Floci's DNS** (`floci.services.eks.embedded-dns: false`, or the
@@ -903,9 +928,11 @@ when it resolves names through Floci's embedded DNS, as the containers Floci lau
 - **When Floci can't tell the caller's VPC**, the caller gets the published endpoint:
   - a workload no VPC source claims: a Lambda function, a CodeBuild or Batch job in the VPC, or an instance whose
     start isn't confirmed yet;
-  - every caller when the address its request arrives from is a relay's: with TLS on (`floci.tls.enabled`), whose
-    front end passes no client address on; Floci running natively on Linux bound to loopback, which containers reach
-    through its bridge gateway relay; and Docker Desktop, whose containers reach the host through its gateway.
+  - every caller when the address its request arrives from is a relay's: Floci running natively on Linux bound to
+    loopback, which containers reach through its bridge gateway relay; and Docker Desktop, whose containers reach the
+    host through its gateway.
+- **With TLS on** (`floci.tls.enabled`), the caller is the client that connected to Floci's TLS proxy, so the rules
+  above apply as they do without TLS.
 - **Changing access**: `UpdateClusterConfig` (or a stack update or its rollback) that turns private access on or off
   makes the name resolve, or stop resolving, at once, and the running node answer on port 443, or stop, within moments
   (a caller in the VPC is given the private endpoint from the update on, so its first requests may come before the node
@@ -1269,6 +1296,7 @@ When a cluster is created in a VPC (`resourcesVpcConfig.vpcId` is specified) and
   - **Instance targets** (`InstanceId`): Resolved to the EC2 container bridge IP or private IP address on the shared Docker network.
   - **Network interface targets** (`NetworkInterfaceId`): Resolved to the ENI private IP address.
   - **VPC peering connection targets** (`VpcPeeringConnectionId`): Through the connection's router, over IP-in-IP, while the connection is active ([Traffic between peered VPCs](ec2.md#traffic-between-peered-vpcs)); left out otherwise.
+  - **Transit gateway targets** (`TransitGatewayId`): Through the gateway's router, over IP-in-IP, while the gateway has one on the cluster's VPC's network ([Traffic through a transit gateway](ec2.md#traffic-through-a-transit-gateway)); left out otherwise.
 - **Ignored and out-of-scope targets**:
   - The default route (`0.0.0.0/0`) is never overridden, preserving the container's external network reachability and Docker bridge routing.
   - Internet gateways (`igw-*`) and NAT gateways (`nat-*`) are out of scope because Docker networking already handles outbound traffic.

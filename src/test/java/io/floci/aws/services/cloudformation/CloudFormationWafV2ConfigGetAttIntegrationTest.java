@@ -8,6 +8,8 @@ import io.restassured.response.ValidatableResponse;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
@@ -306,45 +308,80 @@ class CloudFormationWafV2ConfigGetAttIntegrationTest {
         }
     }
 
-    @Test
-    void failedUpdateDoesNotReplayConfigRuleNameFromChangedStackOutput() {
+    private enum RulePropertySource {
+        DIRECT_STACK_OUTPUT, MAPPED_STACK_OUTPUT, CONDITION_ON_MAPPED_IMPORT, LITERAL_MAPPING
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(RulePropertySource.class)
+    void failedUpdateDoesNotReplayConfigRuleNameFromChangedStackOutput(RulePropertySource source) {
         String stackName = "cfn-config-output-rollback-" + Long.toString(System.nanoTime(), 36);
         String producer = stackName + "-producer";
         String ruleName = stackName + "-rule";
         String newName = ruleName + "-new";
-        String producerTemplate = "{\"Outputs\": {\"RuleName\": {\"Value\": \"%s\"}}}";
+        String producerTemplate = "{\"Outputs\": {\"RuleName\": {\"Value\": \"%s\", \"Export\": {\"Name\": \"" + producer + "\"}}}}";
         String consumerTemplate = """
-                {"Resources": {"Rule": {"Type": "AWS::Config::ConfigRule", "Properties": {
+                {%s"Resources": {"Rule": {"Type": "AWS::Config::ConfigRule", "Properties": {
                     "ConfigRuleName": %s,
                     "Source": {"Owner": "AWS", "SourceIdentifier": "S3_BUCKET_VERSIONING_ENABLED"},
-                    "MaximumExecutionFrequency": "%s"}}%s}}""";
-        String outputReference = """
+                    "MaximumExecutionFrequency": %s}}%s}}""";
+        String stackOutput = """
                 {"Fn::GetStackOutput": {"StackName": "%s", "OutputName": "RuleName"}}""".formatted(producer);
+        String mappedLookup = source == RulePropertySource.CONDITION_ON_MAPPED_IMPORT
+                ? "{\"Fn::ImportValue\": \"" + producer + "\"}" : stackOutput;
+        String mappings = source == RulePropertySource.DIRECT_STACK_OUTPUT ? "" : """
+                "Mappings": {"Config": {"Rule": {"Name": %s, "Frequency": "One_Hour"}}},
+                """.formatted(mappedLookup);
+        String mappedName = "{\"Fn::FindInMap\": [\"Config\", \"Rule\", \"Name\"]}";
+        String conditions = source == RulePropertySource.CONDITION_ON_MAPPED_IMPORT ? """
+                "Conditions": {"OriginalOutput": {"Fn::Equals": [%s, "%s"]}},
+                """.formatted(mappedName, ruleName) : "";
+        String nameExpression = switch (source) {
+            case DIRECT_STACK_OUTPUT -> stackOutput;
+            case MAPPED_STACK_OUTPUT -> mappedName;
+            case CONDITION_ON_MAPPED_IMPORT -> "{\"Fn::If\": [\"OriginalOutput\", \"%s\", \"%s\"]}".formatted(ruleName, newName);
+            case LITERAL_MAPPING -> "\"" + ruleName + "\"";
+        };
+        boolean restoresFrequency = source == RulePropertySource.LITERAL_MAPPING;
+        String frequencyExpression = restoresFrequency
+                ? "{\"Fn::FindInMap\": [\"Config\", \"Rule\", \"Frequency\"]}" : "\"One_Hour\"";
         try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
              ConfigClient config = AwsTestClients.create(ConfigClient.builder(), "test", Region.US_EAST_1)) {
             CfnStackWaits.createStack(cfn, producer, producerTemplate.formatted(ruleName), "CREATE_COMPLETE");
+            boolean consumerCreated = false;
             try {
-                CfnStackWaits.createStack(cfn, stackName,
-                        consumerTemplate.formatted(outputReference, "One_Hour", ""), "CREATE_COMPLETE");
+                String consumer = consumerTemplate.formatted(mappings + conditions, nameExpression, frequencyExpression, "");
+                cfn.createStack(request -> request.stackName(stackName).templateBody(consumer));
+                consumerCreated = true;
+                CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE");
                 CfnStackWaits.updateStack(cfn, producer, producerTemplate.formatted(newName), "UPDATE_COMPLETE");
                 assertAll(
-                        () -> CfnStackWaits.updateStack(cfn, stackName, consumerTemplate.formatted("\"" + ruleName + "\"",
-                                "Six_Hours", CfnStackWaits.failingResourceAfter("Rule")), "UPDATE_ROLLBACK_FAILED"),
+                        () -> CfnStackWaits.updateStack(cfn, stackName, consumerTemplate.formatted("", "\"" + ruleName + "\"",
+                                "\"Six_Hours\"", CfnStackWaits.failingResourceAfter("Rule")),
+                                restoresFrequency ? "UPDATE_ROLLBACK_COMPLETE" : "UPDATE_ROLLBACK_FAILED"),
                         () -> {
                             StackResourceDetail rule = cfn.describeStackResource(request -> request
                                     .stackName(stackName).logicalResourceId("Rule")).stackResourceDetail();
-                            assertEquals("UPDATE_FAILED", rule.resourceStatusAsString());
-                            assertEquals("Rollback is not implemented for AWS::Config::ConfigRule", rule.resourceStatusReason());
+                            assertEquals(restoresFrequency ? "UPDATE_COMPLETE" : "UPDATE_FAILED", rule.resourceStatusAsString());
+                            if (source == RulePropertySource.DIRECT_STACK_OUTPUT || source == RulePropertySource.MAPPED_STACK_OUTPUT) {
+                                assertEquals("Rollback is not implemented for AWS::Config::ConfigRule", rule.resourceStatusReason());
+                            }
                         },
                         () -> {
                             List<ConfigRule> rules = config.describeConfigRules().configRules().stream()
                                     .filter(rule -> List.of(ruleName, newName).contains(rule.configRuleName())).toList();
                             assertEquals(List.of(ruleName), rules.stream().map(ConfigRule::configRuleName).toList());
-                            assertEquals("Six_Hours", rules.getFirst().maximumExecutionFrequencyAsString());
+                            assertEquals(restoresFrequency ? "One_Hour" : "Six_Hours",
+                                    rules.getFirst().maximumExecutionFrequencyAsString());
                         });
             } finally {
-                CfnStackWaits.deleteStack(cfn, stackName);
+                if (consumerCreated) {
+                    CfnStackWaits.deleteStack(cfn, stackName);
+                }
                 CfnStackWaits.deleteStack(cfn, producer);
+                config.describeConfigRules().configRules().stream()
+                        .filter(rule -> newName.equals(rule.configRuleName()))
+                        .forEach(rule -> config.deleteConfigRule(request -> request.configRuleName(newName)));
             }
         }
     }

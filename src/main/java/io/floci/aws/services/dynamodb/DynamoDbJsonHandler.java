@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
@@ -13,6 +14,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The public DynamoDB entry point used by the JSON and CBOR controllers, API Gateway AWS
@@ -21,6 +23,13 @@ import java.util.Map;
  */
 @ApplicationScoped
 public class DynamoDbJsonHandler {
+
+    private static final Set<String> CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST = Set.of("CreateTable", "DeleteTable",
+            "DescribeTable", "UpdateTable", "DescribeTimeToLive", "UpdateTimeToLive", "DescribeContinuousBackups",
+            "UpdateContinuousBackups", "DescribeContributorInsights", "UpdateContributorInsights",
+            "ListContributorInsights", "CreateBackup", "ListBackups", "DescribeKinesisStreamingDestination",
+            "EnableKinesisStreamingDestination", "DisableKinesisStreamingDestination",
+            "UpdateKinesisStreamingDestination");
 
     private final DynamoDbOperations operations;
     private final RegionResolver regionResolver;
@@ -34,6 +43,10 @@ public class DynamoDbJsonHandler {
     public Response handle(String action, JsonNode request, String region) throws Exception {
         Scope scope = new Scope(regionResolver.getAccountId(),
                 region != null ? region : regionResolver.getDefaultRegion());
+        if (CALLS_REFUSING_ANOTHER_ACCOUNT_FIRST.contains(action) && request != null) {
+            DynamoDbTableNames.requireCallerAccount(JsonNodes.asText(request.path("TableName"), null),
+                    scope.accountId());
+        }
         return toResponse(operations.execute(new Call(scope, Api.DYNAMODB, action, request)));
     }
 

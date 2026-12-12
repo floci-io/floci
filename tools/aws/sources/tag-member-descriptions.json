@@ -65,7 +65,7 @@
       "https://docs.aws.amazon.com/marketplace/latest/developerguide/catalog-api-access-control.html"
     ],
     "fetcher": "tools/aws/fetch_tag_member_descriptions.py",
-    "retrieved": "2026-12-08",
+    "retrieved": "2026-12-10",
     "note": "The sentence of each tag member's API reference description saying whether it holds the tags of what the operation makes, whether it lists the keys of the tags the operation removes, which tagging actions the tags need either of, or which they need, copied as it stands, and the guide pages' sentences answering what an API reference does not."
   },
   "requests": [
@@ -843,7 +843,7 @@
       "parameter": "RemoveTagKeys",
       "page": "https://docs.aws.amazon.com/goto/WebAPI/route53-2013-04-01/ChangeTagsForResource",
       "keys": true,
-      "sentence": "A complex type that contains a list of the tags that you want to delete from the specified health check or hosted zone."
+      "sentence": "A complex type that contains a list of the tags that you want to delete from the specified health check, health check source, or hosted zone."
     },
     {
       "operation": "servicecatalog:UpdatePortfolio",

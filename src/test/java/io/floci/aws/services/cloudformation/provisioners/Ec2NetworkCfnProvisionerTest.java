@@ -18,6 +18,9 @@ import io.floci.aws.services.ec2.model.RouteTableAssociation;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.mockito.invocation.Invocation;
@@ -32,7 +35,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,6 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
@@ -63,6 +69,7 @@ class Ec2NetworkCfnProvisionerTest {
     private static final String RTB_ID = "rtb-0123456789abcdef0";
     private static final String IGW_ID = "igw-0123456789abcdef0";
     private static final String NAT_ID = "nat-0123456789abcdef0";
+    private static final String TGW_ID = "tgw-0123456789abcdef0";
     private static final String ASSOC_ID = "rtbassoc-0123456789abcdef0";
     private static final String ALLOC_ID = "eipalloc-0123456789abcdef0";
     private static final String PUBLIC_IP = "54.0.0.1";
@@ -200,7 +207,7 @@ class Ec2NetworkCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx());
 
-        verify(ec2).createRoute(REGION, RTB_ID, "0.0.0.0/0", null, null, IGW_ID, null, null, null);
+        verify(ec2).createRoute(REGION, RTB_ID, "0.0.0.0/0", null, null, IGW_ID, null, null, null, null, null, null);
         assertEquals(RTB_ID + "|0.0.0.0/0", r.getPhysicalId(), "Ref is the registry primary identifier");
         assertEquals(Set.of("CidrBlock"), r.getAttributes().keySet());
         assertEquals("0.0.0.0/0", r.getAttributes().get("CidrBlock"));
@@ -214,8 +221,35 @@ class Ec2NetworkCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx());
 
-        verify(ec2).createRoute(REGION, RTB_ID, null, null, "pl-63a5400a", null, NAT_ID, null, null);
+        verify(ec2).createRoute(REGION, RTB_ID, null, null, "pl-63a5400a", null, NAT_ID, null, null, null, null, null);
         assertEquals("pl-63a5400a", r.getAttributes().get("CidrBlock"));
+    }
+
+    @Test
+    void routePassesATransitGatewayTarget() {
+        StackResource r = resource("AWS::EC2::Route", "ToTgw");
+        ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID)
+                .put("DestinationCidrBlock", "10.20.0.0/16").put("TransitGatewayId", TGW_ID);
+
+        provisioner.provision(r, props, ctx());
+
+        verify(ec2).createRoute(REGION, RTB_ID, "10.20.0.0/16", null, null, null, null, null, null, null, null, TGW_ID);
+    }
+
+    @Test
+    void routePassesInstanceAndNetworkInterfaceTargets() {
+        ObjectNode toInstance = mapper.createObjectNode().put("RouteTableId", RTB_ID)
+                .put("DestinationCidrBlock", "10.21.0.0/16").put("InstanceId", "i-0123456789abcdef0");
+        ObjectNode toInterface = mapper.createObjectNode().put("RouteTableId", RTB_ID)
+                .put("DestinationCidrBlock", "10.22.0.0/16").put("NetworkInterfaceId", "eni-0123456789abcdef0");
+
+        provisioner.provision(resource("AWS::EC2::Route", "ToInstance"), toInstance, ctx());
+        provisioner.provision(resource("AWS::EC2::Route", "ToInterface"), toInterface, ctx());
+
+        verify(ec2).createRoute(REGION, RTB_ID, "10.21.0.0/16", null, null, null, null, null, null,
+                "i-0123456789abcdef0", null, null);
+        verify(ec2).createRoute(REGION, RTB_ID, "10.22.0.0/16", null, null, null, null, null, null, null,
+                "eni-0123456789abcdef0", null);
     }
 
     @Test
@@ -539,24 +573,63 @@ class Ec2NetworkCfnProvisionerTest {
 
     @Test
     void aRouteWithTheSameTableAndDestinationChangesItsTargetInPlace() {
-        Route route = new Route();
-        route.setDestinationCidrBlock("0.0.0.0/0");
-        route.setGatewayId(IGW_ID);
-        RouteTable rt = new RouteTable();
-        rt.setRouteTableId(RTB_ID);
-        rt.setRoutes(List.of(route));
-        when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
+        stubTableOf(route("0.0.0.0/0", route -> route.setGatewayId(IGW_ID)));
         StackResource r = prior("AWS::EC2::Route", "Default", RTB_ID + "|0.0.0.0/0", Map.of("CidrBlock", "0.0.0.0/0"));
         ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID).put("DestinationCidrBlock", "0.0.0.0/0").put("NatGatewayId", NAT_ID);
 
         provisioner.provision(r, props, ctx(RTB_ID + "|0.0.0.0/0"));
 
-        verify(ec2).replaceRoute(REGION, RTB_ID, "0.0.0.0/0", null, null, null, NAT_ID, null);
-        verify(ec2, never()).createRoute(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(ec2).replaceRoute(REGION, RTB_ID, "0.0.0.0/0", null, null, null, NAT_ID, null, null, null, null, false);
+        verify(ec2, never()).createRoute(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
         assertEquals(RTB_ID + "|0.0.0.0/0", r.getPhysicalId());
         assertTrue(provisioner.rollbackUpdate(r), "the prior target is restored from the snapshot");
-        verify(ec2).replaceRoute(REGION, RTB_ID, "0.0.0.0/0", null, null, IGW_ID, null, null);
+        verify(ec2).replaceRoute(REGION, RTB_ID, "0.0.0.0/0", null, null, IGW_ID, null, null, null, null, null, false);
         assertFalse(r.getAttributes().containsKey(Ec2NetworkCfnProvisioner.IN_PLACE_PRIOR_ATTR));
+    }
+
+    @Test
+    void anEgressOnlyTargetWithAnotherIsRefusedBeforeTheRouteIsDeleted() {
+        Route route = new Route();
+        route.setDestinationIpv6CidrBlock("::/0");
+        route.setGatewayId(IGW_ID);
+        stubTableOf(route);
+        StackResource r = prior("AWS::EC2::Route", "Ipv6Default", RTB_ID + "|::/0", Map.of("CidrBlock", "::/0"));
+        ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID).put("DestinationIpv6CidrBlock", "::/0")
+                .put("EgressOnlyInternetGatewayId", "eigw-0123456789abcdef0").put("TransitGatewayId", TGW_ID);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, props, ctx(RTB_ID + "|::/0")));
+
+        assertEquals("InvalidParameterCombination", refused.getErrorCode());
+        verify(ec2, never()).deleteRoute(any(), any(), any(), any(), any());
+    }
+
+    static Stream<Arguments> priorRouteTargets() {
+        return Stream.of(
+                Arguments.of("network interface", "eni-0123456789abcdef0", null),
+                Arguments.of("transit gateway", null, TGW_ID));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("priorRouteTargets")
+    void aRouteRepointedFromAnotherTargetGetsItBackOnRollback(String target, String priorInterface, String priorTgw) {
+        stubTableOf(route("10.20.0.0/16", route -> {
+            route.setNetworkInterfaceId(priorInterface);
+            route.setTransitGatewayId(priorTgw);
+        }));
+        StackResource r = prior("AWS::EC2::Route", "Repointed", RTB_ID + "|10.20.0.0/16",
+                Map.of("CidrBlock", "10.20.0.0/16"));
+        ObjectNode props = mapper.createObjectNode().put("RouteTableId", RTB_ID)
+                .put("DestinationCidrBlock", "10.20.0.0/16").put("NatGatewayId", NAT_ID);
+
+        provisioner.provision(r, props, ctx(RTB_ID + "|10.20.0.0/16"));
+
+        verify(ec2).replaceRoute(REGION, RTB_ID, "10.20.0.0/16", null, null, null, NAT_ID, null, null, null, null,
+                false);
+        assertTrue(provisioner.rollbackUpdate(r), "the prior target is restored from the snapshot");
+        verify(ec2).replaceRoute(REGION, RTB_ID, "10.20.0.0/16", null, null, null, null, null, null, priorInterface,
+                priorTgw, false);
     }
 
     @Test
@@ -566,11 +639,27 @@ class Ec2NetworkCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx(RTB_ID + "|0.0.0.0/0"));
 
-        verify(ec2).createRoute(REGION, RTB_ID, "10.1.0.0/16", null, null, IGW_ID, null, null, null);
+        verify(ec2).createRoute(REGION, RTB_ID, "10.1.0.0/16", null, null, IGW_ID, null, null, null, null, null, null);
         assertEquals(RTB_ID + "|10.1.0.0/16", r.getPhysicalId());
         assertEquals(RTB_ID + "|0.0.0.0/0", provisioner.updateCleanupPhysicalId(r));
         provisioner.completeUpdate(r);
         verify(ec2).deleteRoute(REGION, RTB_ID, "0.0.0.0/0", null, null);
+    }
+
+    /** A route to {@code destination}, its target set by {@code target}. */
+    private static Route route(String destination, Consumer<Route> target) {
+        Route route = new Route();
+        route.setDestinationCidrBlock(destination);
+        target.accept(route);
+        return route;
+    }
+
+    /** Stubs the stack's route table, {@code RTB_ID}, as holding {@code route} alone. */
+    private void stubTableOf(Route route) {
+        RouteTable rt = new RouteTable();
+        rt.setRouteTableId(RTB_ID);
+        rt.setRoutes(List.of(route));
+        when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
     }
 
     /** The EC2 Tag model has no equals, so tag lists are compared as key=value pairs. */
@@ -1213,7 +1302,8 @@ class Ec2NetworkCfnProvisionerTest {
         verify(ec2, never()).createSubnet(any(), any(), any(), any());
         verify(ec2, never()).createRouteTable(any(), any());
         verify(ec2, never()).associateRouteTable(any(), any(), any());
-        verify(ec2, never()).createRoute(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(ec2, never()).createRoute(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
         verify(ec2, never()).createNatGateway(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
@@ -1224,7 +1314,7 @@ class Ec2NetworkCfnProvisionerTest {
                 .put("DestinationCidrBlock", "10.40.0.18/24").put("GatewayId", IGW_ID), ctx());
         assertEquals(RTB_ID + "|10.40.0.0/24", created.getPhysicalId(), "the id carries the canonical CIDR the service stores");
         assertEquals("10.40.0.0/24", created.getAttributes().get("CidrBlock"));
-        verify(ec2).createRoute(REGION, RTB_ID, "10.40.0.18/24", null, null, IGW_ID, null, null, null);
+        verify(ec2).createRoute(REGION, RTB_ID, "10.40.0.18/24", null, null, IGW_ID, null, null, null, null, null, null);
 
         Route stored = new Route();
         stored.setDestinationCidrBlock("10.40.0.0/24");
@@ -1236,8 +1326,9 @@ class Ec2NetworkCfnProvisionerTest {
         StackResource updated = prior("AWS::EC2::Route", "Default", RTB_ID + "|10.40.0.0/24", Map.of("CidrBlock", "10.40.0.0/24"));
         provisioner.provision(updated, mapper.createObjectNode().put("RouteTableId", RTB_ID)
                 .put("DestinationCidrBlock", "10.40.0.18/24").put("GatewayId", IGW_ID), ctx(RTB_ID + "|10.40.0.0/24"));
-        verify(ec2).replaceRoute(REGION, RTB_ID, "10.40.0.18/24", null, null, IGW_ID, null, null);
-        verify(ec2, Mockito.times(1)).createRoute(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(ec2).replaceRoute(REGION, RTB_ID, "10.40.0.18/24", null, null, IGW_ID, null, null, null, null, null, false);
+        verify(ec2, Mockito.times(1)).createRoute(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any(), any());
         assertEquals(RTB_ID + "|10.40.0.0/24", updated.getPhysicalId());
     }
 
@@ -1415,22 +1506,17 @@ class Ec2NetworkCfnProvisionerTest {
 
     @Test
     void aFailedRouteRetargetPutsThePriorTargetBack() {
-        Route route = new Route();
-        route.setDestinationCidrBlock("0.0.0.0/0");
-        route.setGatewayId(IGW_ID);
-        RouteTable rt = new RouteTable();
-        rt.setRouteTableId(RTB_ID);
-        rt.setRoutes(List.of(route));
-        when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
+        stubTableOf(route("0.0.0.0/0", route -> route.setGatewayId(IGW_ID)));
         doThrow(new AwsException("InvalidNatGatewayID.NotFound", "gone", 400)).doNothing()
-                .when(ec2).replaceRoute(eq(REGION), eq(RTB_ID), eq("0.0.0.0/0"), isNull(), isNull(), any(), any(), any());
+                .when(ec2).replaceRoute(eq(REGION), eq(RTB_ID), eq("0.0.0.0/0"), isNull(), isNull(), any(), any(), any(), any(),
+                        any(), any(), anyBoolean());
         StackResource r = prior("AWS::EC2::Route", "Default", RTB_ID + "|0.0.0.0/0", Map.of("CidrBlock", "0.0.0.0/0"));
 
         assertThrows(AwsException.class, () -> provisioner.provision(r, mapper.createObjectNode().put("RouteTableId", RTB_ID)
                 .put("DestinationCidrBlock", "0.0.0.0/0").put("NatGatewayId", NAT_ID), ctx(RTB_ID + "|0.0.0.0/0")));
 
-        verify(ec2).replaceRoute(REGION, RTB_ID, "0.0.0.0/0", null, null, null, NAT_ID, null);
-        verify(ec2).replaceRoute(REGION, RTB_ID, "0.0.0.0/0", null, null, IGW_ID, null, null);
+        verify(ec2).replaceRoute(REGION, RTB_ID, "0.0.0.0/0", null, null, null, NAT_ID, null, null, null, null, false);
+        verify(ec2).replaceRoute(REGION, RTB_ID, "0.0.0.0/0", null, null, IGW_ID, null, null, null, null, null, false);
         assertFalse(r.getAttributes().containsKey(Ec2NetworkCfnProvisioner.IN_PLACE_PRIOR_ATTR));
     }
 

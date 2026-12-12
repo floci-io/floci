@@ -803,6 +803,27 @@ class DynamoDbServiceTest {
     }
 
     @Test
+    void queryOrdersStringSortKeysByUtf8Bytes() {
+        String region = "eu-west-1";
+        createOrdersTable(region);
+        // U+FF21 is EF BC A1 in UTF-8; U+1F600 is F0 9F 98 80, but its UTF-16 lead unit 0xD83D sorts first.
+        service.putItem("Orders", item("customerId", "c1", "orderId", "😀"), region);
+        service.putItem("Orders", item("customerId", "c1", "orderId", "Ａ"), region);
+        service.putItem("Orders", item("customerId", "c1", "orderId", "a"), region);
+
+        ObjectNode exprValues = mapper.createObjectNode();
+        exprValues.set(":pk", attributeValue("S", "c1"));
+        List<String> ordered = service.query("Orders", null, exprValues, "customerId = :pk", null, null, region)
+                .items().stream().map(found -> found.get("orderId").get("S").asString()).toList();
+        assertEquals(List.of("a", "Ａ", "😀"), ordered);
+
+        exprValues.set(":v", attributeValue("S", "Ａ"));
+        List<String> below = service.query("Orders", null, exprValues, "customerId = :pk AND orderId < :v",
+                null, null, region).items().stream().map(found -> found.get("orderId").get("S").asString()).toList();
+        assertEquals(List.of("a"), below);
+    }
+
+    @Test
     void queryWithScanIndexForwardFalseReturnsDescendingOrder() {
         createOrdersTable("us-east-1");
         service.putItem("Orders", item("customerId", "c1", "orderId", "o1"), "us-east-1");
@@ -4897,11 +4918,11 @@ class DynamoDbServiceTest {
 
     private static S3Service s3With(S3Object... objects) {
         S3Service s3 = mock(S3Service.class);
+        when(s3.getBucketOwnerAccountId("bucket")).thenReturn("000000000000");
         when(s3.listObjects("bucket", "imp/", null, Integer.MAX_VALUE)).thenReturn(List.of(objects));
         for (S3Object object : objects) {
-            when(s3.getObjectMetadata("bucket", object.getKey(), null)).thenReturn(object);
-            when(s3.openObjectStream("bucket", object.getKey(), null))
-                    .thenAnswer(invocation -> new ByteArrayInputStream(object.getData()));
+            when(s3.openObject("bucket", object.getKey(), null))
+                    .thenAnswer(invocation -> new S3Service.ObjectRead(object, new ByteArrayInputStream(object.getData())));
         }
         return s3;
     }
@@ -5081,7 +5102,7 @@ class DynamoDbServiceTest {
     @Test
     void runImport_missingBucket_failsWithS3NoSuchBucket() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.listObjects("missing", "imp/", null, Integer.MAX_VALUE))
+        when(s3.getBucketOwnerAccountId("missing"))
                 .thenThrow(new AwsException("NoSuchBucket", "The specified bucket does not exist.", 404));
         DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
         createUsersTableInCreating(svc);

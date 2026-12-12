@@ -44,6 +44,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -92,6 +93,13 @@ public class EventBridgeV2Service implements Resettable {
     static final int MAX_LIST_RESULTS = 100;
     private static final List<String> UPDATABLE_SETTINGS = List.of("Description", "State", "FilterConfiguration",
             "BatchConfiguration", "Transformer", "RetryPolicy", "OnFailureConfiguration", "LogConfiguration");
+    private static final String DEFAULT_POLICY = "default";
+    private static final String AWS_RAM_POLICY = "AWS_RAM";
+    private static final String NO_POLICY = "NO_POLICY";
+    private static final String POLICY_CONFLICT = "The resource policy revision does not match ExpectedRevisionId, "
+            + "or the event bus was recreated since that revision was read. Re-read the policy and re-evaluate "
+            + "before retrying. A recent policy change can take up to a minute to be reflected on all endpoints, "
+            + "so a read taken immediately after one may still return the earlier revision.";
     private static final String PUT_EVENTS_CONTENT_TYPE = "application/eventbridge+json";
 
     private final AccountAwareStorageBackend<EventBusV2> buses;
@@ -240,6 +248,46 @@ public class EventBridgeV2Service implements Resettable {
         return requireEventBus(requireText(request, "EventBusArn"), region);
     }
 
+    public synchronized EventBusV2 updateEventBus(JsonNode request, String region) {
+        EventBridgeV2RequestShapes.check("UpdateEventBus", request);
+        String eventBusArn = text(request, "EventBusArn");
+        checkOwnBus(eventBusArn, region);
+        EventBusV2 bus = EventBridgeV2EventSources.requireBus(eventBusArn,
+                name -> buses.get(storageKey(region, name)));
+        String description = text(request, "Description");
+        JsonNode encryption = request.get("EncryptionConfiguration");
+        String kmsKeyIdentifier = encryption == null || encryption.isNull() ? null
+                : Objects.requireNonNullElse(text(encryption, "KmsKeyIdentifier"), "");
+        JsonNode storage = request.get("StorageConfiguration");
+        JsonNode retention = storage == null ? null : storage.get("RetentionPeriodInDays");
+        eventSources.requireBusKey(kmsKeyIdentifier, region);
+
+        EventBusV2 changed = copyOf(bus);
+        boolean modified = false;
+        if (description != null && !description.equals(Objects.requireNonNullElse(bus.getDescription(), ""))) {
+            changed.setDescription(description);
+            modified = true;
+        }
+        if (kmsKeyIdentifier != null
+                && !kmsKeyIdentifier.equals(Objects.requireNonNullElse(bus.getKmsKeyIdentifier(), ""))) {
+            changed.setKmsKeyIdentifier(kmsKeyIdentifier.isEmpty() ? null : kmsKeyIdentifier);
+            modified = true;
+        }
+        if (retention != null && !retention.isNull()) {
+            int days = JsonNodes.intValue(retention);
+            if (days != Objects.requireNonNullElse(bus.getRetentionPeriodInDays(), 1)) {
+                changed.setRetentionPeriodInDays(days);
+                modified = true;
+            }
+        }
+        if (!modified) {
+            return bus;
+        }
+        changed.setLastModifiedTime(clock.instant());
+        buses.put(storageKey(region, bus.getName()), changed);
+        return changed;
+    }
+
     /** Deletes the bus {@code EventBusArn} names. */
     public void deleteEventBus(JsonNode request, String region) {
         deleteEventBus(requireText(request, "EventBusArn"), region);
@@ -285,6 +333,119 @@ public class EventBridgeV2Service implements Resettable {
                         .filter(bus -> namePrefix == null || bus.getName().startsWith(namePrefix))
                         .toList();
         return page(listed, EventBusV2::getName, request, "event-busv2");
+    }
+
+    // ──────────────────────────── Resource policies ────────────────────────────
+
+    public record BusPolicy(String resourceArn, String policyName, String policyDocument, String revisionId) {
+    }
+
+    public synchronized BusPolicy putResourcePolicy(JsonNode request, String region) {
+        EventBridgeV2RequestShapes.check("PutResourcePolicy", request);
+        String policyName = policyName(request);
+        requireModifiablePolicy(policyName);
+        EventBusV2 bus = requirePolicyBus(request, region);
+        String kept = BusPolicyDocuments.keep(MAPPER, text(request, "PolicyDocument"),
+                AwsArnUtils.parse(bus.getArn()).partition());
+        String expected = text(request, "ExpectedRevisionId");
+        if (NO_POLICY.equals(expected) ? bus.getPolicyDocument() != null : !matchesRevision(expected, bus)) {
+            throw policyConflict();
+        }
+        EventBusV2 changed = copyOf(bus);
+        changed.setPolicyDocument(kept);
+        changed.setPolicyRevisionId(UUID.randomUUID().toString());
+        buses.put(storageKey(region, bus.getName()), changed);
+        return new BusPolicy(bus.getArn(), DEFAULT_POLICY, kept, changed.getPolicyRevisionId());
+    }
+
+    public BusPolicy getResourcePolicy(JsonNode request, String region) {
+        EventBridgeV2RequestShapes.check("GetResourcePolicy", request);
+        String policyName = policyName(request);
+        EventBusV2 bus = requirePolicyBus(request, region);
+        if (AWS_RAM_POLICY.equals(policyName) || bus.getPolicyDocument() == null) {
+            throw new AwsException("ResourceNotFoundException",
+                    "No '" + policyName + "' resource policy is attached to this event bus", 404);
+        }
+        return new BusPolicy(bus.getArn(), DEFAULT_POLICY, bus.getPolicyDocument(), bus.getPolicyRevisionId());
+    }
+
+    public List<BusPolicy> listResourcePolicies(JsonNode request, String region) {
+        EventBridgeV2RequestShapes.check("ListResourcePolicies", request);
+        policyName(request);
+        EventBusV2 bus = requirePolicyBus(request, region);
+        if (bus.getPolicyDocument() == null) {
+            return List.of();
+        }
+        return List.of(new BusPolicy(bus.getArn(), DEFAULT_POLICY, bus.getPolicyDocument(),
+                bus.getPolicyRevisionId()));
+    }
+
+    public synchronized String deleteResourcePolicy(JsonNode request, String region) {
+        EventBridgeV2RequestShapes.check("DeleteResourcePolicy", request);
+        String policyName = policyName(request);
+        requireModifiablePolicy(policyName);
+        String expected = text(request, "ExpectedRevisionId");
+        if (NO_POLICY.equals(expected)) {
+            throw invalidInput("ExpectedRevisionId NO_POLICY is not valid on a request that removes the resource "
+                    + "policy. Omit ExpectedRevisionId, or supply the policy's current revision ID.");
+        }
+        if (expected == null && findEventBus(text(request, "ResourceArn"), region).isEmpty()) {
+            return null;
+        }
+        EventBusV2 bus = requirePolicyBus(request, region);
+        if (!matchesRevision(expected, bus)) {
+            throw policyConflict();
+        }
+        if (bus.getPolicyDocument() == null) {
+            return null;
+        }
+        EventBusV2 changed = copyOf(bus);
+        changed.setPolicyDocument(null);
+        changed.setPolicyRevisionId(null);
+        buses.put(storageKey(region, bus.getName()), changed);
+        return bus.getPolicyRevisionId();
+    }
+
+    /** The policy document of the bus the exact ARN names, in the account and Region it names. */
+    public Optional<String> resourcePolicy(String eventBusArn) {
+        if (busName(eventBusArn) == null) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(eventBusArn);
+        return findEventBus(eventBusArn, arn.region(), arn.accountId()).map(EventBusV2::getPolicyDocument);
+    }
+
+    private static String policyName(JsonNode request) {
+        String name = text(request, "PolicyName");
+        if (name == null) {
+            return DEFAULT_POLICY;
+        }
+        if (!DEFAULT_POLICY.equals(name) && !AWS_RAM_POLICY.equals(name)) {
+            throw invalidInput("PolicyName '" + name + "' is not a valid resource policy name. "
+                    + "Valid values are 'default' and 'AWS_RAM'.");
+        }
+        return name;
+    }
+
+    private static void requireModifiablePolicy(String policyName) {
+        if (AWS_RAM_POLICY.equals(policyName)) {
+            throw new AwsException("AccessDeniedException",
+                    "Only AWS Resource Access Manager can modify the AWS_RAM resource policy", 403);
+        }
+    }
+
+    private EventBusV2 requirePolicyBus(JsonNode request, String region) {
+        String arn = text(request, "ResourceArn");
+        return findEventBus(arn, region).orElseThrow(() -> EventBridgeV2EventSources.busNotFound(
+                busName(arn) == null ? arn : busName(arn)));
+    }
+
+    private static boolean matchesRevision(String expected, EventBusV2 bus) {
+        return expected == null || bus.getPolicyDocument() != null && expected.equals(bus.getPolicyRevisionId());
+    }
+
+    private static AwsException policyConflict() {
+        return new AwsException("ConflictException", POLICY_CONFLICT, 409);
     }
 
     // ──────────────────────────── Subscribers ────────────────────────────
@@ -694,6 +855,8 @@ public class EventBridgeV2Service implements Resettable {
         copy.setClientToken(bus.getClientToken());
         copy.setCreateRequest(bus.getCreateRequest());
         copy.setSequenceNumber(bus.getSequenceNumber());
+        copy.setPolicyDocument(bus.getPolicyDocument());
+        copy.setPolicyRevisionId(bus.getPolicyRevisionId());
         return copy;
     }
 

@@ -41,6 +41,18 @@ public class RequestContext {
     }
 
     /**
+     * Sets the Region the request runs in together with that Region's partition, as {@code regionResolver} scopes
+     * it ({@link RegionResolver#partitionForRegion}). A request names its partition only through its Region, so
+     * this is the way to set one: a request routed to the owner of an API or a function URL takes the owner's
+     * partition with the owner's Region, and what is minted afterwards ({@link RegionResolver#buildGlobalArn}) is
+     * in it. {@link #setRegion} alone leaves the partition of whatever Region was there before.
+     */
+    public void applyRegion(String region, RegionResolver regionResolver) {
+        this.region = region;
+        this.partition = regionResolver.partitionForRegion(region);
+    }
+
+    /**
      * The partition the request's signing region belongs to ({@code aws}, {@code aws-cn}, ...),
      * or null when nothing set it, in which case {@link RegionResolver#getPartition()} answers
      * with the deployment's partition.

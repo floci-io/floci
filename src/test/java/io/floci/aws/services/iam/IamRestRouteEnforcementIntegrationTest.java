@@ -36,8 +36,11 @@ import java.util.function.UnaryOperator;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -45,6 +48,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * REST requests whose route mapped to no IAM action were let through under enforcement
  * unchecked. These routes are mapped now, and a caller needs the action AWS checks for them.
+ * A request signed under a name that is no IAM namespace (the IoT data plane's {@code iotdata})
+ * is checked under the namespace AWS authorizes it under.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -839,6 +844,7 @@ class IamRestRouteEnforcementIntegrationTest {
             {"GET", "/2018-10-31/layers/" + layerName + "/versions/1", "lambda:GetLayerVersion", layer + ":1"},
             {"DELETE", "/2018-10-31/layers/" + layerName + "/versions/1", "lambda:DeleteLayerVersion", layer + ":1"},
             {"POST", "/2018-10-31/layers/" + layerName + "/versions", "lambda:PublishLayerVersion", layer},
+            {"GET", "/2018-10-31/layers/" + layerName + "/versions", "lambda:ListLayerVersions", layer},
         };
         for (String[] route : routes) {
             policy(user, allow(route[2], route[3].replace(ACCOUNT, "111122223333")));
@@ -2729,6 +2735,63 @@ class IamRestRouteEnforcementIntegrationTest {
                 .body(not(containsString("signin:CreateOAuth2Token")));
     }
 
+    /**
+     * SageMaker Runtime's InvokeEndpoint is checked as {@code sagemaker:InvokeEndpoint} on the endpoint its path names,
+     * read by the generated tables: refused with no grant and with a grant on another endpoint, and reaching the
+     * service with the grant on its own, which answers that no such endpoint exists.
+     */
+    @Test
+    void aSageMakerRuntimeInvocationIsCheckedOnTheEndpointItsPathNames() {
+        String user = user("route-sagemaker");
+        String endpoint = "route-endpoint-" + suffix();
+        String endpoints = "arn:aws:sagemaker:us-east-1:" + ACCOUNT + ":endpoint/";
+        refused(invokeEndpoint(user, endpoint), "sagemaker:InvokeEndpoint");
+
+        policy(user, allow("sagemaker:InvokeEndpoint", endpoints + "route-other"));
+        refused(invokeEndpoint(user, endpoint), "sagemaker:InvokeEndpoint");
+
+        policy(user, allow("sagemaker:InvokeEndpoint", endpoints + endpoint));
+        invokeEndpoint(user, endpoint).statusCode(400)
+                .body(containsString("Endpoint " + endpoint + " of account " + ACCOUNT + " not found."));
+    }
+
+    /**
+     * An invocation naming an inference component in its {@code X-Amzn-SageMaker-Inference-Component} header is
+     * checked on that component too, and one naming a model of a multi-model endpoint in its
+     * {@code X-Amzn-SageMaker-Target-Model} header carries it as {@code sagemaker:TargetModel}, which the SageMaker
+     * guide's policy matches with {@code StringLike}.
+     */
+    @Test
+    void aSageMakerRuntimeInvocationIsCheckedOnTheComponentAndModelItsHeadersName() {
+        String user = user("route-sagemaker-headers");
+        String endpoint = "route-endpoint-" + suffix();
+        String region = "arn:aws:sagemaker:us-east-1:" + ACCOUNT;
+        policy(user, allow("sagemaker:InvokeEndpoint", region + ":endpoint/" + endpoint));
+        refused(invokeEndpoint(user, endpoint, Map.of("X-Amzn-SageMaker-Inference-Component", "route-component")),
+                "inference-component/route-component");
+        policy(user, allow("sagemaker:InvokeEndpoint", region + ":endpoint/" + endpoint) + ","
+                + allow("sagemaker:InvokeEndpoint", region + ":inference-component/route-component"));
+        invokeEndpoint(user, endpoint, Map.of("X-Amzn-SageMaker-Inference-Component", "route-component"))
+                .statusCode(400);
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"sagemaker:InvokeEndpoint\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringLike\":{\"sagemaker:TargetModel\":[\"company_a/*\",\"common/*\"]}}}");
+        invokeEndpoint(user, endpoint, Map.of("X-Amzn-SageMaker-Target-Model", "company_a/model.tar.gz"))
+                .statusCode(400);
+        refused(invokeEndpoint(user, endpoint, Map.of("X-Amzn-SageMaker-Target-Model", "company_b/model.tar.gz")),
+                "sagemaker:InvokeEndpoint");
+        refused(invokeEndpoint(user, endpoint), "sagemaker:InvokeEndpoint");
+    }
+
+    private ValidatableResponse invokeEndpoint(String user, String endpoint) {
+        return invokeEndpoint(user, endpoint, Map.of());
+    }
+
+    private ValidatableResponse invokeEndpoint(String user, String endpoint, Map<String, String> headers) {
+        return as(user, "sagemaker").headers(headers).body("{}").post("/endpoints/{name}/invocations", endpoint)
+                .then();
+    }
+
     /** Creates an MSK configuration as the admin, removed afterwards, and returns its ARN. */
     private String mskConfiguration(String name) {
         String arn = adminOf("kafka").body(mskConfigurationBody("\"name\":\"" + name + "\""))
@@ -3419,6 +3482,147 @@ class IamRestRouteEnforcementIntegrationTest {
         return as(user, "macie2")
                 .body("{\"account\":{\"accountId\":\"" + accountId + "\",\"email\":\"m@example.com\"}" + tags + "}")
                 .post("/members").then();
+    }
+
+    @Test
+    void iotDataPlaneRequestsAreCheckedAsIotActions() {
+        String user = user("route-iotdata");
+        String topic = "route-sensors-" + suffix();
+
+        policy(user, allow("iot:Subscribe", "*"));
+        refused(as(user, "iotdata").body("{}").post("/topics/" + topic).then(), "iot:Publish");
+
+        policy(user, allow("iot:Publish", "arn:aws:iot:us-east-1:" + ACCOUNT + ":topic/" + topic));
+        as(user, "iotdata").body("{}").post("/topics/" + topic).then().statusCode(200);
+        refused(as(user, "iotdata").body("{}").post("/topics/other-" + topic).then(), "iot:Publish");
+    }
+
+    @Test
+    void iotJobsDataPlaneRequestsAreCheckedUnderItsOwnNamespaceWithTheirJobId() {
+        String user = user("route-iotjobs");
+        String thing = "route-thing-" + suffix();
+        String path = "/things/" + thing + "/jobs/";
+
+        // The control plane's action of the same name does not authorize the data plane's request.
+        policy(user, allow("iot:DescribeJobExecution", "*"));
+        refused(as(user, "iot-jobs-data").get(path + "route-job").then(), "iotjobsdata:DescribeJobExecution");
+
+        policy(user, "{\"Effect\":\"Allow\",\"Action\":\"iotjobsdata:DescribeJobExecution\",\"Resource\":"
+                + "\"arn:aws:iot:us-east-1:" + ACCOUNT + ":thing/" + thing + "\",\"Condition\":{\"StringEquals\":"
+                + "{\"iot:JobId\":\"route-job\"}}}");
+        // Allowed for that job, the request reaches the data plane, which has no such job execution.
+        as(user, "iot-jobs-data").get(path + "route-job").then().statusCode(404);
+        refused(as(user, "iot-jobs-data").get(path + "other-job").then(), "iotjobsdata:DescribeJobExecution");
+    }
+
+    /**
+     * The Jobs data plane's StartNextPendingJobExecution is the same request whether its {@code $next} is sent as
+     * itself or percent-encoded, as the router decodes it either way.
+     */
+    @Test
+    void iotJobsDataPlanesNextIsCheckedHoweverItIsEncoded() {
+        String user = user("route-iotnext");
+        String path = "/things/route-thing-" + suffix() + "/jobs/";
+        policy(user, allow("iotjobsdata:DescribeJobExecution", "*"));
+        for (String next : List.of("$next", "%24next")) {
+            refused(as(user, "iot-jobs-data").urlEncodingEnabled(false).body("{}").put(path + next).then(),
+                    "iotjobsdata:StartNextPendingJobExecution");
+        }
+    }
+
+    /**
+     * IoT's ListJobExecutionsForThing and the Jobs data plane's GetPendingJobExecutions share a path, as do the two
+     * DescribeJobExecution: each answers only its own members, so the data plane's action lists no finished
+     * execution, and the control plane's execution carries no job document.
+     */
+    @Test
+    void iotJobsPlanesSharingAPathAnswerOnlyTheirOwnMembers() {
+        String user = user("route-iotplanes");
+        String thing = "route-thing-" + suffix();
+        String thingArn = adminOf("iot").body("{}").post("/things/{thing}", thing).then().statusCode(200)
+                .extract().path("thingArn");
+        cleanup.register(() -> adminOf("iot").delete("/things/{thing}", thing));
+        String done = "route-done-" + suffix();
+        String queued = "route-queued-" + suffix();
+        for (String job : List.of(done, queued)) {
+            adminOf("iot").body("{\"targets\":[\"" + thingArn + "\"],\"document\":\"{}\"}")
+                    .put("/jobs/{job}", job).then().statusCode(200);
+        }
+        adminOf("iot-jobs-data").body("{\"status\":\"SUCCEEDED\"}")
+                .post("/things/{thing}/jobs/{job}", thing, done).then().statusCode(200);
+
+        policy(user, allow("iotjobsdata:GetPendingJobExecutions", "*") + ","
+                + allow("iotjobsdata:DescribeJobExecution", "*") + "," + allow("iot:DescribeJobExecution", "*"));
+        as(user, "iot-jobs-data").get("/things/{thing}/jobs", thing).then().statusCode(200)
+                .body("queuedJobs.jobId", contains(queued))
+                .body("inProgressJobs", empty())
+                .body("$", not(hasKey("executionSummaries")));
+        // Signed for another IoT name, the request is checked as the control plane's action and answered as it.
+        for (String signedFor : List.of("iot", "iotdata")) {
+            as(user, signedFor).get("/things/{thing}/jobs/{job}", thing, queued).then().statusCode(200)
+                    .body("execution.jobId", equalTo(queued))
+                    .body("execution", not(hasKey("jobDocument")));
+        }
+        as(user, "iot-jobs-data").get("/things/{thing}/jobs/{job}", thing, queued).then().statusCode(200)
+                .body("execution.jobDocument", equalTo("{}"));
+    }
+
+    /**
+     * The IoT Jobs data plane's StartCommandExecution is {@code iot:StartCommandExecution}, on the command and the
+     * thing its request names; the same request signed for the control plane lists command executions.
+     */
+    @Test
+    void iotJobsDataPlanesStartCommandExecutionIsCheckedAsIotsActionOnItsCommandAndThing() {
+        String user = user("route-iotcmd");
+        String commandArn = "arn:aws:iot:us-east-1:" + ACCOUNT + ":command/route-cmd-" + suffix();
+        String thingArn = "arn:aws:iot:us-east-1:" + ACCOUNT + ":thing/route-thing-" + suffix();
+        String body = "{\"commandArn\":\"" + commandArn + "\",\"targetArn\":\"" + thingArn + "\"}";
+
+        policy(user, allow("iotjobsdata:*", "*") + "," + allow("iot:ListCommandExecutions", "*"));
+        refused(as(user, "iot-jobs-data").body(body).post("/command-executions").then(),
+                "iot:StartCommandExecution");
+
+        policy(user, allow("iot:StartCommandExecution", commandArn));
+        refused(as(user, "iot-jobs-data").body(body).post("/command-executions").then(),
+                "iot:StartCommandExecution");
+
+        policy(user, allow("iot:StartCommandExecution", commandArn) + ","
+                + allow("iot:StartCommandExecution", thingArn));
+        // Allowed on both, the request reaches the data plane, which has no such command.
+        as(user, "iot-jobs-data").body(body).post("/command-executions").then().statusCode(400)
+                .body(containsString("was not found"));
+    }
+
+    @Test
+    void resourceGroupsTaggingApiRequestsAreCheckedAsTagActions() {
+        String user = user("route-tagging");
+
+        // A JSON protocol request is refused with a 400 AccessDeniedException.
+        policy(user, allow("tagging:GetResources", "*"));
+        as(user, "tagging").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "ResourceGroupsTaggingAPI_20170126.GetResources").body("{}")
+                .post("/").then().statusCode(400).body(containsString("tag:GetResources"));
+
+        policy(user, allow("tag:GetResources", "*"));
+        as(user, "tagging").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "ResourceGroupsTaggingAPI_20170126.GetResources").body("{}")
+                .post("/").then().statusCode(200);
+    }
+
+    @Test
+    void cloudControlRequestsAreCheckedAsCloudFormationActions() {
+        String user = user("route-cloudcontrol");
+        String body = "{\"TypeName\":\"AWS::S3::Bucket\"}";
+
+        policy(user, allow("cloudcontrolapi:ListResources", "*"));
+        as(user, "cloudcontrolapi").contentType("application/x-amz-json-1.0")
+                .header("X-Amz-Target", "CloudApiService.ListResources").body(body).post("/").then()
+                .statusCode(400).body(containsString("cloudformation:ListResources"));
+
+        policy(user, allow("cloudformation:ListResources", "*"));
+        as(user, "cloudcontrolapi").contentType("application/x-amz-json-1.0")
+                .header("X-Amz-Target", "CloudApiService.ListResources").body(body).post("/").then()
+                .statusCode(200);
     }
 
     private static String deny(String action, String resource) {

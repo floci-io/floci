@@ -3,7 +3,6 @@ package io.floci.aws.services.eks;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
-import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.elbv2.ElbV2Service;
 import io.floci.aws.services.elbv2.model.Action;
@@ -61,8 +60,6 @@ final class EksAutoModeIngresses {
     static final String SCHEME_ANNOTATION = "alb.ingress.kubernetes.io/scheme";
     static final String TARGET_TYPE_ANNOTATION = "alb.ingress.kubernetes.io/target-type";
     static final String HEALTH_CHECK_PATH_ANNOTATION = "alb.ingress.kubernetes.io/healthcheck-path";
-    private static final String PUBLIC_SUBNET_ROLE = "kubernetes.io/role/elb";
-    private static final String INTERNAL_SUBNET_ROLE = "kubernetes.io/role/internal-elb";
     private static final String PARAMS_GROUP = "eks.amazonaws.com"; // partition-literal: a Kubernetes API group
     private static final String DEFAULT_CLASS_ANNOTATION = "ingressclass.kubernetes.io/is-default-class";
     /** What Ingress names hash besides the Ingress, so a Service of the same name gets another name. */
@@ -383,32 +380,7 @@ final class EksAutoModeIngresses {
         if (!ingress.subnets().isEmpty()) {
             return ingress.subnets();
         }
-        if (cluster.getResourcesVpcConfig() == null || cluster.getResourcesVpcConfig().getSubnetIds() == null) {
-            return List.of();
-        }
-        List<String> candidates = cluster.getResourcesVpcConfig().getSubnetIds();
-        String role = "internet-facing".equals(ingress.scheme()) ? PUBLIC_SUBNET_ROLE : INTERNAL_SUBNET_ROLE;
-        Map<String, Subnet> byId = new HashMap<>();
-        for (Subnet subnet : ec2.subnetMetadata(region, candidates)) {
-            byId.put(subnet.getSubnetId(), subnet);
-        }
-        Set<String> zones = new LinkedHashSet<>();
-        List<String> selected = new ArrayList<>();
-        for (String id : candidates) {
-            Subnet subnet = byId.get(id);
-            if (subnet == null || subnet.getAvailabilityZone() == null || !hasRoleTag(subnet, role)) {
-                continue;
-            }
-            if (zones.add(subnet.getAvailabilityZone())) {
-                selected.add(id);
-            }
-        }
-        return List.copyOf(selected);
-    }
-
-    private static boolean hasRoleTag(Subnet subnet, String role) {
-        return subnet.getTags() != null && subnet.getTags().stream().anyMatch(tag -> tag != null
-                && role.equals(tag.getKey()) && ("1".equals(tag.getValue()) || "".equals(tag.getValue())));
+        return EksAutoModeSubnets.forScheme(ec2, cluster, region, ingress.scheme());
     }
 
     /**

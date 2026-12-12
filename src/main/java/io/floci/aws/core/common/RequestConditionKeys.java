@@ -3,7 +3,9 @@ package io.floci.aws.core.common;
 import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * The service condition keys each action takes that Floci reads from the request or from the resource it acts on,
@@ -31,6 +33,27 @@ final class RequestConditionKeys {
             }
         }
         return false;
+    }
+
+    /**
+     * The name the table gives a request's members under: its operation's, {@code <namespace>:<Operation>}, where the
+     * table gives an operation AWS authorizes under another action's name apart, with the keys its own request carries,
+     * none included (Bedrock's Converse, authorized as {@code bedrock:InvokeModel}, carries its guardrail and its tier
+     * in its body, not InvokeModel's headers, and StartAsyncInvoke no tier at all); else its action's.
+     */
+    static String entry(String action, String operation) {
+        return operation != null && !operation.equals(action) && TABLE.path("actions").has(operation)
+                ? operation : action;
+    }
+
+    /**
+     * The values of the request member at {@code member} that leave its place in a format of members, and the
+     * separator before it, out ({@code DRAFT}, of a guardrail's version); empty when none.
+     */
+    static Set<String> omitted(String entry, String member) {
+        Set<String> values = new HashSet<>();
+        TABLE.path("omittedPlaces").path(entry).path(member).forEach(value -> values.add(JsonNodes.asText(value)));
+        return values;
     }
 
     /** The dotted paths of the request members that carry {@code key} for {@code action}; empty when none. */

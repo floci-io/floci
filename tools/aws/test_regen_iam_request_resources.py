@@ -291,6 +291,24 @@ def test_a_rest_xml_request_is_read_for_its_path_and_query_members_alone():
         assert r.located_members(models, "GetThing") == ({"Id": "{Id}", "Marker": "?Marker"}, {}), protocol
 
 
+def test_a_member_in_a_header_is_located_by_the_headers_name():
+    # SageMaker Runtime's InvokeEndpoint names the inference component it invokes in a header; a map of the headers a
+    # prefix names (S3's x-amz-meta-) is no one member's value.
+    shapes = {"String": {"type": "string"}, "Map": {"type": "map", "key": {"shape": "String"},
+                                                     "value": {"shape": "String"}},
+              "In": {"type": "structure", "members": {
+                  "EndpointName": {"shape": "String", "location": "uri", "locationName": "EndpointName"},
+                  "InferenceComponentName": {"shape": "String", "location": "header",
+                                             "locationName": "X-Amzn-SageMaker-Inference-Component"},
+                  "Metadata": {"shape": "Map", "location": "headers", "locationName": "x-amz-meta-"}}}}
+    models = {"svc": {"metadata": {"apiVersion": "2017-05-13", "protocol": "rest-json"},
+                      "operations": {"InvokeEndpoint": {"input": {"shape": "In"}}}, "shapes": shapes}}
+    assert r.located_members(models, "InvokeEndpoint") == ({
+        "EndpointName": "{EndpointName}",
+        "InferenceComponentName": "^X-Amzn-SageMaker-Inference-Component"}, {})
+    assert r.LOCATED_RE.match("^X-Amzn-SageMaker-Inference-Component")
+
+
 def test_an_arn_inside_a_structure_or_a_lists_structures_is_read_by_its_path():
     shapes = {"String": {"type": "string"}, "Strings": {"type": "list", "member": {"shape": "String"}},
               "Priority": {"type": "structure", "members": {"RuleArn": {"shape": "String"}, "Priority": {"shape": "String"},
@@ -1501,6 +1519,11 @@ def test_a_well_formed_document_validates():
     document["operations"]["svc:B"]["resources"][0]["arnOf"] = {"Bus": "thing"}
     assert r.validate(with_apis_named(document)) == []
     assert r.validate(with_a_create()) == []
+    # A found type's fill names it from members it is found by, where its service finds none.
+    document = good_document()
+    document["operations"]["svc:B"]["resources"][0].update(fill={"GroupName": "Namespace"},
+                                                           find=["Namespace", "Name"])
+    assert r.validate(with_apis_named(document)) == []
     # A field of each of a list's structures fills a variable, read as given, or as an ARN.
     document = good_document()
     document["operations"]["svc:B"]["resources"][0].update(
@@ -1601,16 +1624,16 @@ def with_a_create() -> dict:
     (lambda d: d.update(mintedIds={"other": ["thing"]}), "mintedIds"),
     (lambda d: d.update(mintedIds={"svc": []}), "mintedIds"),
     (lambda d: d.pop("mintedIds"), "mintedIds"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0].update(find=["Namespace"]), "beside a fill"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0].update(fill={}, find=[]), "beside a fill"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0].update(fill={}, find=["Ids[]", "Namespace"]), "beside a fill"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0].update(find=["Namespace"]), "beside a fill of other members"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0].update(fill={}, find=[]), "beside a fill of other members"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0].update(fill={}, find=["Ids[]", "Namespace"]), "beside a fill of other members"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(defaults={"Names[]": "thing"}), "defaults of types"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(defaults={"Other": "thing"}), "defaults of types"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(defaults={}), "defaults of types"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(defaults=["thing"]), "defaults of types"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0].update(fill={}, find="Namespace"), "beside a fill"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0].update(fill={}, find="Namespace"), "beside a fill of other members"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(fill={}, find=["Namespace"], fixed={"GroupId": "g"}),
-     "beside a fill"),
+     "beside a fill of other members"),
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(find=["Namespace"]), "neither an ARN member"),
 ])
 def test_a_malformed_document_is_rejected(change, problem):
@@ -2272,6 +2295,26 @@ def test_a_rest_models_operations_the_reference_lists_for_no_client_take_their_o
     assert "svc:Gone" not in found
 
 
+def test_an_operation_authorized_as_its_own_name_in_another_namespace_is_that_namespaces_on_its_types(isolated):
+    # The Jobs data plane's StartCommandExecution, listed under iotjobsdata, is iot:StartCommandExecution, which acts
+    # on iot's commands and things; the iot-jobs-data client sends it.
+    control = reference("iot", {"StartCommandExecution": ["command", "thing"]},
+                        {"command": "arn:${Partition}:iot:${Region}:${Account}:command/${CommandId}",
+                         "thing": "arn:${Partition}:iot:${Region}:${Account}:thing/${ThingName}"})
+    control["Operations"] = []
+    jobs = reference("iotjobsdata", {"DescribeJobExecution": ["thing"], "StartCommandExecution": []},
+                     {"thing": "arn:${Partition}:iot:${Region}:${Account}:thing/${ThingName}"})
+    jobs["Actions"] = [action for action in jobs["Actions"] if action["Name"] == "DescribeJobExecution"]
+    for operation in jobs["Operations"]:
+        operation["SDK"][0]["Name"] = "iot-jobs-data"
+    jobs["Operations"][1]["AuthorizedActions"] = [{"Service": "iot", "Name": "StartCommandExecution"}]
+    found = r.checked_actions([control, jobs])
+    assert found["iot:StartCommandExecution"] == {"action": "iot:StartCommandExecution", "types": ["command", "thing"],
+                                                  "clients": ["iot-jobs-data"]}
+    assert "iotjobsdata:StartCommandExecution" not in found
+    assert found["iotjobsdata:DescribeJobExecution"]["action"] == "iotjobsdata:DescribeJobExecution"
+
+
 def test_a_namespace_reads_the_operations_of_the_rest_models_floci_routes_under_it(isolated, tmp_path):
     rest_models(isolated, {"svc-v2": "svc"})
     write_models(tmp_path, {"svc": model({"GetThing": {"ThingName": "String"}, "ListThings": {}}),
@@ -2460,6 +2503,72 @@ def test_resource_keys_are_the_reference_keys_a_member_of_the_types_shape_names(
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"ec2": model, "ec2@2014-09-01": older})
     assert r.resource_keys([document], Path("."), {"ec2": ["ec2"]}) == {"ec2": {"network-interface": {
         "ec2:NetworkInterfaceID": {"member": "NetworkInterfaceId"}, "ec2:Vpc": {"member": "VpcId", "arn": "vpc"}}}}
+
+
+def test_a_record_key_namespace_reads_each_key_at_the_member_its_vendored_source_names(monkeypatch, tmp_path):
+    source = tmp_path / "keys.json"
+    source.write_text(json.dumps({"keys": [
+        {"key": "svc:entryType", "member": "type"}, {"key": "svc:groups", "member": "groups"},
+        {"key": "svc:name", "member": "name"}, {"key": "svc:scope", "member": "scope"},
+        {"key": "svc:absent", "member": "absent"}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": source})
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"shapes": {
+        "AccessEntry": {"type": "structure", "members": {
+            "type": {"shape": "String"}, "groups": {"shape": "Strings"}, "name": {"shape": "String"},
+            "scope": {"shape": "Scope"}}},
+        "String": {"type": "string"}, "Strings": {"type": "list", "member": {"shape": "String"}},
+        "Scope": {"type": "structure", "members": {"type": {"shape": "String"}}}}}})
+    document = {"Name": "svc", "ConditionKeys": [], "Resources": [
+        {"Name": "access-entry", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:access-entry/${Id}"],
+         "ConditionKeys": ["aws:ResourceTag/${TagKey}", "svc:entryType", "svc:groups", "svc:scope", "svc:absent",
+                           "svc:other"]}]}
+    # A key at the member its source names, a scalar or a list of scalars, whatever the key is called; not a key the
+    # type's resource does not list (svc:name), a structure member, a member the shape lacks or a key it names none for.
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"access-entry": {
+        "svc:entryType": {"member": "type"}, "svc:groups": {"member": "groups"}}}}
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {}
+
+
+def test_a_principal_page_s_member_is_read_where_the_request_holds_its_data_type_s_shape(monkeypatch, tmp_path):
+    source = tmp_path / "principals.json"
+    entry = {"type": "access-entry", "shape": "AccessEntry", "member": "principalArn",
+             "sentence": "An access entry includes the Amazon Resource Name (ARN) of one, and only one, existing IAM "
+                         "principal. An IAM principal can't be included in more than one access entry."}
+    source.write_text(json.dumps({"entries": [entry]}), encoding="utf-8")
+    monkeypatch.setattr(r, "PRINCIPAL_SOURCES", {"svc": source})
+    monkeypatch.setattr(r, "PRINCIPAL_FETCHERS", {"svc": r.fetch_eks_access_entry_principals})
+    shapes = {"AccessEntry": {"type": "structure", "members": {"principalArn": {"shape": "PrincipalArn"}}},
+              "PrincipalArn": {"type": "string"}, "Other": {"type": "string"},
+              "DescribeRequest": {"type": "structure", "members": {"principalArn": {"shape": "PrincipalArn"}}},
+              "ListRequest": {"type": "structure", "members": {"principalArn": {"shape": "Other"}}}}
+    models = {"svc": {"shapes": shapes, "operations": {"Describe": {"input": {"shape": "DescribeRequest"}},
+                                                       "List": {"input": {"shape": "ListRequest"}}}}}
+    assert r.principal_entries(models, "svc:Describe") == [entry]
+    assert r.principal_entries(models, "svc:List") == []
+    assert r.principal_entries(models, "other:Describe") == []
+    source.write_text(json.dumps({"entries": [{**entry, "sentence": "An access entry includes a principal."}]}),
+                      encoding="utf-8")
+    with pytest.raises(ValueError, match="no longer gives a resource one principal's ARN"):
+        r.principal_entries(models, "svc:Describe")
+    source.write_text(json.dumps({"entries": [{**entry, "member": "principalIdentifier"}]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="holds no principalIdentifier"):
+        r.principal_entries(models, "svc:Describe")
+
+
+def test_the_vendored_table_finds_eks_access_entries_by_cluster_and_principal_and_reads_their_keys():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    found = {"type": "access-entry", "fill": {"ClusterName": "clusterName"}, "find": ["clusterName", "principalArn"],
+             "apis": ["rest-json/2017-11-01"]}
+    for operation in ("AssociateAccessPolicy", "DeleteAccessEntry", "DescribeAccessEntry",
+                      "ListAssociatedAccessPolicies", "UpdateAccessEntry"):
+        assert table["operations"][f"eks:{operation}"]["resources"] == [found], operation
+    assert table["operations"]["eks:DisassociateAccessPolicy"]["resources"] == [
+        {"types": ["access-entry"], "arn": "policyArn", "apis": ["rest-json/2017-11-01"]}, found]
+    assert table["resourceKeys"]["eks"] == {"access-entry": {
+        "eks:accessEntryType": {"member": "type"}, "eks:clusterName": {"member": "clusterName"},
+        "eks:kubernetesGroups": {"member": "kubernetesGroups"}, "eks:principalArn": {"member": "principalArn"},
+        "eks:username": {"member": "username"}}}
 
 
 PEERING_SHAPES = {
@@ -4256,6 +4365,97 @@ def test_an_action_a_vendored_table_authorizes_against_any_resource_alone_is_che
     assert r.authorized_against_resources("svc:DescribeThings", named, rows) == named
 
 
+# --------------------------------------------------------------------------- #
+# PERMISSION_SOURCES: the vendored Verified Permissions alias sentence
+# --------------------------------------------------------------------------- #
+
+ALIAS_ROW = {"member": "storeId", "alias": "store alias", "resource": "store", "action": "svc:GetStoreAlias",
+             "sentences": ["You can use a store alias to reference a store in any operation that accepts a storeId "
+                           "field as input."]}
+ALIAS_MODELS = {"svc": {"operations": {name: {"input": {"shape": f"{name}Input"}}
+                                       for name in ("Get", "Batch", "List", "Filter")},
+                        "shapes": {"GetInput": {"type": "structure", "members": {"storeId": {"shape": "Id"}}},
+                                   "BatchInput": {"type": "structure", "members": {"requests": {"shape": "Items"}}},
+                                   "Items": {"type": "list", "member": {"shape": "Item"}},
+                                   "Item": {"type": "structure", "members": {"storeId": {"shape": "Id"},
+                                                                             "thingId": {"shape": "Id"}}},
+                                   "ListInput": {"type": "structure", "members": {"nextToken": {"shape": "Id"},
+                                                                                  "storeIds": {"shape": "Ids"}}},
+                                   "Ids": {"type": "list", "member": {"shape": "Id"}},
+                                   "FilterInput": {"type": "structure", "members": {"filter": {"shape": "Filter"}}},
+                                   "Filter": {"type": "structure", "members": {"storeId": {"shape": "Id"}}},
+                                   "Id": {"type": "string"}}}}
+
+
+def test_a_member_that_may_give_an_alias_checks_the_aliases_action_through_it_beside_the_operations_own():
+    known = {"svc:Get": ["store"], "svc:Filter": [], "svc:List": [], "svc:GetStoreAlias": ["store-alias"]}
+    store = {"type": "store", "fill": {"StoreId": "storeId"}}
+    through = {"types": ["store-alias"], "through": "storeId", "action": "svc:GetStoreAlias"}
+    assert r.alias_resources("svc:Get", "svc:Get", [store], [ALIAS_ROW], known, ALIAS_MODELS) == (
+        [{**store, "action": "svc:Get"}, through], {"svc:Get": ["store"], "svc:GetStoreAlias": ["store-alias"]})
+    # The member in each of a list's structures: the store of each item, and its alias through the same path.
+    each = {"type": "store", "fill": {"StoreId": "requests[].storeId"}}
+    assert r.alias_resources("svc:Batch", "svc:Get", [each], [ALIAS_ROW], known, ALIAS_MODELS) == (
+        [{**each, "action": "svc:Get"}, {**through, "through": "requests[].storeId"}],
+        {"svc:Get": ["store"], "svc:GetStoreAlias": ["store-alias"]})
+    # An action the Service Reference gives no type of is checked on `*`, the alias's action beside it, here through a
+    # structure's member.
+    assert r.alias_resources("svc:Filter", "svc:Filter", [], [ALIAS_ROW], known, ALIAS_MODELS) == (
+        [{**through, "through": "filter.storeId"}], {"svc:Filter": [], "svc:GetStoreAlias": ["store-alias"]})
+    # A list of strings of another name holds no such member.
+    assert r.alias_resources("svc:List", "svc:List", [], [ALIAS_ROW], known, ALIAS_MODELS) == ([], None)
+
+
+def test_an_alias_sentence_naming_another_type_or_a_store_the_rules_read_no_other_way_is_refused():
+    known = {"svc:Get": ["store"], "svc:GetStoreAlias": ["store-alias"]}
+    with pytest.raises(ValueError, match="not the one type the Service Reference gives that action"):
+        r.alias_resources("svc:Get", "svc:Get", [], [{**ALIAS_ROW, "alias": "store nickname"}], known, ALIAS_MODELS)
+    with pytest.raises(ValueError, match="which the rules read no store from"):
+        r.alias_resources("svc:Get", "svc:Get", [{"type": "store", "fill": {"StoreId": "otherId"}}], [ALIAS_ROW],
+                          known, ALIAS_MODELS)
+
+
+def test_a_member_documented_as_always_prefixed_with_a_types_resource_part_gives_that_part(monkeypatch):
+    formats = {"store-alias": "arn:${Partition}:svc:${Region}:${Account}:store-alias/${AliasName}",
+               "store": "arn:${Partition}:svc::${Account}:store/${StoreId}"}
+    models = {"svc": {"operations": {"GetStoreAlias": {"input": {"shape": "GetStoreAliasInput"}}},
+                      "shapes": {"GetStoreAliasInput": {"type": "structure", "members": {
+                          "aliasName": {"shape": "Id", "documentation": "<p>The alias.</p> <note> <p>The alias name "
+                                        "must always be prefixed with <code>store-alias/</code>.</p> </note>"},
+                          "storeId": {"shape": "Id", "documentation": "<p>When using an alias name, prefix it with "
+                                      "<code>store-alias/</code>.</p>"}}},
+                          "Id": {"type": "string"}}}}
+    assert r.prefixed_members(models, "svc:GetStoreAlias", formats) == {}
+    monkeypatch.setattr(r, "PREFIXED_NAME_NAMESPACES", ("svc",))
+    assert r.prefixed_members(models, "svc:GetStoreAlias", formats) == {"aliasName": {"store-alias"}}
+
+
+def test_the_vendored_table_checks_a_policy_store_alias_beside_its_store_and_reads_alias_names_whole():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    through = {"types": ["policy-store-alias"], "through": "policyStoreId",
+               "action": "verifiedpermissions:GetPolicyStoreAlias", "apis": ["json/2021-12-01"]}
+    is_authorized = table["operations"]["verifiedpermissions:IsAuthorized"]
+    assert is_authorized["actions"] == {"verifiedpermissions:IsAuthorized": ["policy-store"],
+                                        "verifiedpermissions:GetPolicyStoreAlias": ["policy-store-alias"]}
+    assert is_authorized["resources"] == [
+        {"type": "policy-store", "fill": {"PolicyStoreId": "policyStoreId"},
+         "action": "verifiedpermissions:IsAuthorized", "apis": ["json/2021-12-01"]}, through]
+    # A batch call is checked as the action its API reference includes, on each store its request names.
+    assert table["operations"]["verifiedpermissions:BatchIsAuthorized"]["resources"] == [
+        {**is_authorized["resources"][0]}, through]
+    assert table["operations"]["verifiedpermissions:BatchGetPolicy"]["resources"] == [
+        {"type": "policy-store", "fill": {"PolicyStoreId": "requests[].policyStoreId"},
+         "action": "verifiedpermissions:GetPolicy", "apis": ["json/2021-12-01"]},
+        {**through, "through": "requests[].policyStoreId"}]
+    assert table["operations"]["verifiedpermissions:ListPolicyStoreAliases"]["resources"] == [
+        {**through, "through": "filter.policyStoreId"}]
+    assert table["operations"]["verifiedpermissions:GetPolicyStoreAlias"]["resources"] == [
+        {"type": "policy-store-alias", "fill": {"AliasName": "aliasName"}, "partialArn": True,
+         "apis": ["json/2021-12-01"]}]
+    assert "verifiedpermissions" in table["namespaces"]
+    assert "verifiedpermissions" not in table["notCovered"]
+
+
 def test_a_vendored_table_naming_an_action_the_reference_lacks_or_no_operation_is_checked_as_fails(isolated, tmp_path):
     path = tmp_path / "svc-permissions.json"
     path.write_text(json.dumps({"authorizedAgainst": [{"actions": ["svc:CreateThing"], "authorizedAgainst": "*",
@@ -5038,6 +5238,21 @@ def test_the_member_the_api_reference_says_names_what_inference_actions_deny_nam
     with pytest.raises(ValueError, match="checked as bedrock:InvokeAgent"):
         r.with_specified_resources("bedrock:Converse", "bedrock:InvokeAgent", [project], types, formats,
                                    [SPECIFIED_MODEL], models)
+
+
+def test_the_table_reads_invoke_model_s_project_and_model_as_converse_s():
+    # InvokeModel's page says what Converse's does of its project and its modelId, and InvokeModel carries its project
+    # in a header: so it is checked on the project the header names, the account's default one when it names none,
+    # and the model its modelId names, not the account's marketplace/model-endpoint/all-access.
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    for operation, converse in (("bedrock:InvokeModel", "bedrock:Converse"),
+                                ("bedrock:InvokeModelWithResponseStream", "bedrock:ConverseStream")):
+        entry = operations[operation]
+        assert entry["located"]["projectIdentifier"] == "^X-Amzn-Bedrock-ProjectIdentifier"
+        assert [{key: value for key, value in resource.items() if key != "apis"}
+                for resource in entry["resources"]] == [
+            {key: value for key, value in resource.items() if key != "apis"}
+            for resource in operations[converse]["resources"]], operation
 
 
 ACCELERATOR = "arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}"

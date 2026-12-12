@@ -43,6 +43,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -84,6 +85,12 @@ public class IamConditionContextResolver {
     private static final ObjectMapper DOCUMENT_MAPPER = JacksonConfig.jsonMapper();
     /** A member's place in a format of members the request condition key table gives ({@code {VPC.VPCId}}). */
     private static final Pattern MEMBER_PLACE = Pattern.compile("\\{([^}]+)}");
+    /** The variable in a key's name, which each value the table reads for it fills: {@code ${EncryptionContextKey}}. */
+    private static final Pattern KEY_VARIABLE = Pattern.compile("\\$\\{[^}]+}");
+    /** A step of a member of the table whose entry or element fills a key's variable ({@code *()}, {@code *(name)}). */
+    private static final String FILLING_STEP = "*(";
+    /** Reads no key holding a variable: a Query form, an XML body or a URL's parameters carry none. */
+    private static final Function<String, Map<String, List<String>>> NOTHING_FILLED = member -> Map.of();
 
     /** Set by {@code ResourceArnBuilder.readJsonBody}, which runs earlier in the same filter pass. */
     static final String BUFFERED_JSON_BODY = "floci.bufferedJsonBody";
@@ -278,19 +285,22 @@ public class IamConditionContextResolver {
     }
 
     /**
-     * The condition keys the table reads from the record of the resource {@code resource} names for
-     * {@code action}: what the service holding that resource keeps in the member the table asks for
-     * ({@link StoredResourceArns#recorded}), by key. Null when the action takes none, the ARN is of no type the
-     * table gives such a key, or the record holds nothing there, which is every resource a request names before
-     * the value is set on it. Read for each ARN on its own, as the stored tags are, and
+     * The condition keys the tables read from the record of the resource {@code resource} names for
+     * {@code action}: what the service holding that resource keeps in the member a table asks for, by key, the IAM
+     * condition key table's for the action ({@link StoredResourceArns#recorded}) and the request-resource table's for
+     * the resource's type, each value of a list ({@link StoredResourceArns#recordedValues}). Null when the action takes
+     * none, the ARN is of no type a table gives such a key, or the record holds nothing there, which is every resource
+     * a request names before the value is set on it. Read for each ARN on its own, as the stored tags are, and
      * {@link #withResourceTags} puts them in that ARN's context.
      */
     public Map<String, List<String>> resourceKeys(String action, String resource) {
-        Map<String, IamConditionKeys.Resource> keys = IamConditionKeys.resources(action);
-        if (keys.isEmpty() || !AwsArnUtils.isArn(resource)) {
+        if (!AwsArnUtils.isArn(resource)) {
             return null;
         }
-        StoredResourceArns stored = storedResourceArns(AwsArnUtils.parse(resource).service());
+        String namespace = AwsArnUtils.parse(resource).service();
+        Map<String, IamConditionKeys.Resource> keys = IamConditionKeys.resources(action);
+        Map<String, String> recordKeys = recordKeys(namespace, resource);
+        StoredResourceArns stored = keys.isEmpty() && recordKeys.isEmpty() ? null : storedResourceArns(namespace);
         if (stored == null) {
             return null;
         }
@@ -300,7 +310,38 @@ public class IamConditionContextResolver {
                 stored.recorded(resource, held.member()).ifPresent(value -> conditions.put(key, List.of(value)));
             }
         });
+        Map<String, List<String>> recorded = recordKeys.isEmpty() ? Map.of()
+                : stored.recordedValues(resource, new LinkedHashSet<>(recordKeys.values()));
+        recordKeys.forEach((key, member) -> {
+            List<String> values = recorded.getOrDefault(member, List.of());
+            if (!values.isEmpty()) {
+                conditions.put(key, values);
+            }
+        });
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /**
+     * The keys the request-resource table reads from the record of a resource of the type whose format the ARN
+     * {@code resource} fits, by the member each takes its value from as it stands (an EKS access entry's
+     * {@code eks:username}, its {@code username}); not one the ARN of another type gives, which EC2's own reading
+     * builds.
+     */
+    private static Map<String, String> recordKeys(String namespace, String resource) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, RequestResourceMembers.ArnFormat> formats = table.formats().getOrDefault(namespace, Map.of());
+        Map<String, String> keys = new LinkedHashMap<>();
+        table.resourceKeys().getOrDefault(namespace, Map.of()).forEach((type, typeKeys) -> {
+            RequestResourceMembers.ArnFormat format = formats.get(type);
+            if (format != null && format.pattern().matcher(resource).matches()) {
+                typeKeys.forEach((key, spec) -> {
+                    if (spec.arn() == null && spec.fill().isEmpty()) {
+                        keys.put(key, spec.member());
+                    }
+                });
+            }
+        });
+        return keys;
     }
 
     /**
@@ -338,19 +379,34 @@ public class IamConditionContextResolver {
      */
     private static List<String> resourceTagPrefixes(String namespace, String resource,
                                                     Map<String, List<String>> types) {
+        String type = fittedType(namespace, resource, types.keySet());
+        return type == null ? List.of() : types.get(type);
+    }
+
+    /**
+     * The resource type of {@code namespace} whose ARN format {@code resource} fits, the longest format where several
+     * do (a type whose ARN extends another's is its own); null when it fits none.
+     */
+    public static String resourceType(String namespace, String resource) {
+        return namespace == null || resource == null ? null : fittedType(namespace, resource,
+                RequestResourceMembers.table().formats().getOrDefault(namespace, Map.of()).keySet());
+    }
+
+    /** The type among {@code types} of {@code namespace} whose ARN format {@code resource} fits, the longest. */
+    private static String fittedType(String namespace, String resource, Collection<String> types) {
         Map<String, RequestResourceMembers.ArnFormat> formats = RequestResourceMembers.table().formats()
                 .getOrDefault(namespace, Map.of());
         RequestResourceMembers.ArnFormat fitted = null;
-        List<String> prefixes = List.of();
-        for (Map.Entry<String, List<String>> type : types.entrySet()) {
-            RequestResourceMembers.ArnFormat format = formats.get(type.getKey());
+        String fittedType = null;
+        for (String type : types) {
+            RequestResourceMembers.ArnFormat format = formats.get(type);
             if (format != null && format.pattern().matcher(resource).matches()
                     && (fitted == null || format.format().length() > fitted.format().length())) {
                 fitted = format;
-                prefixes = type.getValue();
+                fittedType = type;
             }
         }
-        return prefixes;
+        return fittedType;
     }
 
     /** The registered finder of the namespace's stored resources; null when there is none. */
@@ -359,7 +415,7 @@ public class IamConditionContextResolver {
             return null;
         }
         for (StoredResourceArns stored : storedResourceArns) {
-            if (stored.namespace().equals(namespace)) {
+            if (namespace.equals(stored.namespace())) {
                 return stored;
             }
         }
@@ -380,7 +436,7 @@ public class IamConditionContextResolver {
             case "lambda" -> lambdaConditionContext(action, ctx);
             default -> null;
         };
-        Map<String, List<String>> members = requestMemberConditions(action, ctx);
+        Map<String, List<String>> members = requestMemberConditions(credentialScope, action, ctx);
         if (own == null || members == null) {
             return own == null ? members : own;
         }
@@ -501,7 +557,8 @@ public class IamConditionContextResolver {
         Map<String, String> form = firstValues(params);
         Map<String, List<String>> withMembers = new HashMap<>(context);
         Map<String, List<String>> members = requestConditions(action,
-                member -> formValues(form, member.startsWith("?") ? member.substring(1) : member), null);
+                member -> formValues(form, member.startsWith("?") ? member.substring(1) : member),
+                NOTHING_FILLED, null);
         if (members != null) {
             withMembers.putAll(members);
         }
@@ -583,7 +640,7 @@ public class IamConditionContextResolver {
         return requestConditions(action, member -> {
             String value = parameter.apply(member.startsWith("?") ? member.substring(1) : member);
             return value == null ? List.of() : List.of(value);
-        }, null);
+        }, NOTHING_FILLED, null);
     }
 
     /**
@@ -593,18 +650,34 @@ public class IamConditionContextResolver {
      * carries none, or is sent in a protocol no reader here reads yet. A namespace botocore models in
      * smithy-rpc-v2-cbor can take awsJson and Query beside it, as CloudWatch does, so its request is read in the one
      * it arrives in. A member left out, or given a JSON null, names nothing, so an update takes no value from what the
-     * resource already has.
+     * resource already has. A member of the query string ({@code ?name}) is read from it in any protocol, one of
+     * the URI's path ({@code /label}, EKS's DisassociateAccessPolicy {@code policyArn}) from the label of the route
+     * the request matches ({@link IamActionRegistry#pathLabels}), decoded, and one in a header ({@code ^Name},
+     * SageMaker Runtime's {@code X-Amzn-SageMaker-Target-Model}) from that header, in any protocol. A key holding a
+     * variable is read from a JSON or CBOR body alone, under the name each entry or element its member steps through
+     * fills it with ({@link #filledValues}). An operation AWS authorizes under another action's name is read from the
+     * members the table gives it apart, where it does ({@link RequestConditionKeys#entry}): Converse's guardrail, in
+     * its body. A request a documented route takes ({@link #readNoMembers}) gives a member only where
+     * its route locates it, so S3 Tables' Iceberg routes give {@code s3tables:namespace} the path's
+     * {@code {namespace}}, never a query parameter the caller adds.
      */
-    private Map<String, List<String>> requestMemberConditions(String action, ContainerRequestContext ctx) {
-        List<String> keys = RequestConditionKeys.requestKeys(action);
+    private Map<String, List<String>> requestMemberConditions(String credentialScope, String action,
+                                                              ContainerRequestContext ctx) {
+        String entry = RequestConditionKeys.entry(action,
+                ctx.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY) instanceof String operation
+                        ? operation : null);
+        List<String> keys = RequestConditionKeys.requestKeys(entry);
         if (keys.isEmpty()) {
             return null;
         }
         String namespace = action.substring(0, action.indexOf(':'));
-        String protocol = RequestConditionKeys.protocol(action);
-        List<String> bodyMembers = keys.stream().flatMap(key -> RequestConditionKeys.members(action, key).stream())
-                .flatMap(member -> placedMembers(member).stream()).filter(member -> !member.startsWith("?")).toList();
+        String protocol = RequestConditionKeys.protocol(entry);
+        List<String> bodyMembers = keys.stream().flatMap(key -> RequestConditionKeys.members(entry, key).stream())
+                .flatMap(member -> placedMembers(member).stream())
+                .filter(member -> !member.startsWith("?") && !member.startsWith("/") && !member.startsWith("^"))
+                .toList();
         Function<String, List<String>> body;
+        Function<String, Map<String, List<String>>> filled = NOTHING_FILLED;
         boolean cbor = "smithy-rpc-v2-cbor".equals(protocol);
         if ("query".equals(protocol) || "ec2".equals(protocol) || (cbor && IamActionRegistry.isQueryRequest(ctx))) {
             Map<String, String> form = formParameters(ctx);
@@ -623,15 +696,40 @@ public class IamConditionContextResolver {
                 return null;
             }
             body = member -> json == null ? List.of()
-                    : memberValues(json, member, "boolean".equals(RequestConditionKeys.type(action, member)));
+                    : memberValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)));
+            filled = member -> json == null ? Map.of()
+                    : filledValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)));
         } else {
             return null;
         }
         MultivaluedMap<String, String> query = ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters();
-        Function<String, List<String>> values = member -> member.startsWith("?")
-                ? (query == null ? List.of() : query.getOrDefault(member.substring(1), List.of()))
-                : body.apply(member);
-        return requestConditions(action, member -> formattedValues(member, values),
+        Map<String, String> routed = carriesNoMembers(ctx) ? RequestResources.routeLocatedValues(action, ctx,
+                IamActionRegistry.pathLabels(credentialScope, ctx)) : null;
+        Map<String, String> labels = routed == null && keys.stream()
+                .flatMap(key -> RequestConditionKeys.members(entry, key).stream())
+                .anyMatch(member -> member.startsWith("/")) ? IamActionRegistry.pathLabels(credentialScope, ctx)
+                : Map.of();
+        // A member naming none of the resources the request is checked on gives no key a value (a GetTable's name
+        // beside the tableArn it is checked on).
+        Set<String> unselected = RequestResources.unselected(action, ctx,
+                () -> IamActionRegistry.pathLabels(credentialScope, ctx));
+        Function<String, List<String>> values = member -> {
+            String name = member.startsWith("?") || member.startsWith("/") || member.startsWith("^")
+                    ? member.substring(1) : member;
+            if (unselected.contains(name)) {
+                return List.of();
+            }
+            if (routed != null) {
+                String value = routed.get(name);
+                return value == null ? List.of() : List.of(value);
+            }
+            return member.startsWith("?") ? (query == null ? List.of() : query.getOrDefault(name, List.of()))
+                    : member.startsWith("/") ? Optional.ofNullable(labels.get(name)).map(List::of).orElse(List.of())
+                    : member.startsWith("^") ? Optional.ofNullable(RequestResources.headerValue(ctx, name))
+                            .map(List::of).orElse(List.of())
+                    : body.apply(member);
+        };
+        return requestConditions(entry, member -> formattedValues(entry, member, values), filled,
                 requestConditionSpelling(namespace));
     }
 
@@ -677,21 +775,29 @@ public class IamConditionContextResolver {
     /**
      * The values of a member of the table as {@code values} reads each member: its own, or, for a format of members,
      * the format with each member's place holding its value, when each holds one; none when one holds none or several.
+     * A place holding a value the table leaves out for it ({@link RequestConditionKeys#omitted}) is left out with the
+     * text before it: a guardrail's ARN alone for its {@code DRAFT} version, its ARN, {@code :} and the version for a
+     * numeric one.
      */
-    private static List<String> formattedValues(String member, Function<String, List<String>> values) {
+    private static List<String> formattedValues(String entry, String member,
+                                                Function<String, List<String>> values) {
         if (member.indexOf('{') < 0) {
             return values.apply(member);
         }
         StringBuilder formatted = new StringBuilder();
         Matcher place = MEMBER_PLACE.matcher(member);
+        int after = 0;
         while (place.find()) {
             List<String> value = values.apply(place.group(1));
             if (value.size() != 1) {
                 return List.of();
             }
-            place.appendReplacement(formatted, Matcher.quoteReplacement(value.getFirst()));
+            if (!RequestConditionKeys.omitted(entry, place.group(1)).contains(value.getFirst())) {
+                formatted.append(member, after, place.start()).append(value.getFirst());
+            }
+            after = place.end();
         }
-        place.appendTail(formatted);
+        formatted.append(member, after, member.length());
         return List.of(formatted.toString());
     }
 
@@ -747,9 +853,13 @@ public class IamConditionContextResolver {
 
     /**
      * Every value {@code values} reads for each member the table names for each key {@code action} takes, spelled by
-     * {@code spelling} as the namespace's service spells the member's shape; null when there are none.
+     * {@code spelling} as the namespace's service spells the member's shape; null when there are none. A key holding a
+     * variable takes the values {@code filled} reads for its member under the name each fills its variable with
+     * ({@code kms:EncryptionContext:AppName} for an encryption context pair {@code AppName}), a blank one included: the
+     * pair is in the request, and its service acts on it as given.
      */
     private static Map<String, List<String>> requestConditions(String action, Function<String, List<String>> values,
+                                                               Function<String, Map<String, List<String>>> filled,
                                                                RequestConditionSpelling spelling) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         for (String key : RequestConditionKeys.requestKeys(action)) {
@@ -757,15 +867,79 @@ public class IamConditionContextResolver {
             boolean arns = RequestConditionKeys.takesArns(key);
             for (String member : RequestConditionKeys.members(action, key)) {
                 String shape = RequestConditionKeys.shape(action, member);
-                for (String value : values.apply(member)) {
-                    if (value != null && !value.isBlank() && (!arns || AwsArnUtils.isArn(value))) {
-                        conditions.computeIfAbsent(key, ignored -> new ArrayList<>())
-                                .add(spelling == null ? value : spelling.spell(shape, value));
-                    }
+                if (!member.contains(FILLING_STEP)) {
+                    addConditions(conditions, key, values.apply(member), arns, shape, spelling, false);
+                    continue;
                 }
+                filled.apply(member).forEach((variable, found) -> addConditions(conditions,
+                        KEY_VARIABLE.matcher(key).replaceFirst(Matcher.quoteReplacement(variable)), found, arns,
+                        shape, spelling, true));
             }
         }
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    private static void addConditions(Map<String, List<String>> conditions, String key, List<String> values,
+                                      boolean arns, String shape, RequestConditionSpelling spelling, boolean blanks) {
+        for (String value : values) {
+            if (value != null && (blanks || !value.isBlank()) && (!arns || AwsArnUtils.isArn(value))) {
+                conditions.computeIfAbsent(key, ignored -> new ArrayList<>())
+                        .add(spelling == null ? value : spelling.spell(shape, value));
+            }
+        }
+    }
+
+    /**
+     * The scalar values at a member of the table that fills a key's variable, by the name each fills it with: its step
+     * {@code *()} steps into each entry of a map, whose key fills it (KMS's {@code EncryptionContext.*()}), and
+     * {@code *(name)} into each element of a list, whose member {@code name} fills it (CodeBuild's
+     * {@code secondarySources.*(sourceIdentifier).location}); an element whose member holds no value, a JSON null or a
+     * blank one fills nothing. A later element of a name replaces an earlier one, as a map built from the list holds
+     * it: CodeBuild's build runs with the last of its environment variables of a name. The steps around it are read as
+     * {@link #jsonValues} reads them.
+     */
+    private static Map<String, List<String>> filledValues(JsonNode body, String member, boolean bool) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        filledValues(body, member.split("\\."), 0, found, bool);
+        return found;
+    }
+
+    private static void filledValues(JsonNode node, String[] path, int step, Map<String, List<String>> found,
+                                     boolean bool) {
+        if (node == null || node.isNull() || node.isMissingNode() || step == path.length) {
+            return;
+        }
+        if ("*".equals(path[step])) {
+            node.forEach(element -> filledValues(element, path, step + 1, found, bool));
+            return;
+        }
+        if (!path[step].startsWith(FILLING_STEP)) {
+            filledValues(node.get(path[step]), path, step + 1, found, bool);
+            return;
+        }
+        String named = path[step].substring(FILLING_STEP.length(), path[step].length() - 1);
+        if (named.isEmpty()) {
+            node.properties().forEach(entry -> fill(found, entry.getKey(), entry.getValue(), path, step, bool));
+        } else if (node.isArray()) {
+            node.forEach(element -> {
+                JsonNode variable = element.get(named);
+                if (variable != null && variable.isValueNode() && !variable.isNull()) {
+                    fill(found, JsonNodes.asText(variable), element, path, step, bool);
+                }
+            });
+        }
+    }
+
+    private static void fill(Map<String, List<String>> found, String variable, JsonNode node, String[] path,
+                             int step, boolean bool) {
+        if (variable.isBlank()) {
+            return;
+        }
+        List<String> values = jsonValues(node, path, step + 1, new ArrayList<>(), bool);
+        found.remove(variable);
+        if (!values.isEmpty()) {
+            found.put(variable, values);
+        }
     }
 
     /** The registered spelling of the namespace's request members; null when there is none. */
@@ -1583,9 +1757,14 @@ public class IamConditionContextResolver {
      * carries no members, whose entity is left to its handler.
      */
     static byte[] bufferEntity(ContainerRequestContext ctx) {
-        if (carriesNoMembers(ctx)) {
-            return null;
-        }
+        return carriesNoMembers(ctx) ? null : sentEntity(ctx);
+    }
+
+    /**
+     * Reads the entity fully and puts an equivalent stream back for downstream readers, whatever the request's members
+     * are read as: a route a page documents may locate a member at a position of its body ({@code body.<path>}).
+     */
+    static byte[] sentEntity(ContainerRequestContext ctx) {
         InputStream in = ctx.getEntityStream();
         if (in == null) {
             return null;

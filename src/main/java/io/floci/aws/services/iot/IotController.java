@@ -5,6 +5,8 @@ import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.SignedServiceRoute;
+import io.floci.aws.core.common.UrlEncodedTags;
 import io.floci.aws.services.iot.model.IotCertificate;
 import io.floci.aws.services.iot.model.IotJob;
 import io.floci.aws.services.iot.model.IotJobExecution;
@@ -29,6 +31,7 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -48,6 +51,8 @@ import java.util.Map;
 public class IotController {
 
     private static final Logger LOG = Logger.getLogger(IotController.class);
+    /** The header CreateTopicRule's {@code tags} member is sent in. */
+    private static final String TAGGING_HEADER = "x-amz-tagging";
 
     private final IotService iotService;
     private final IotTagHandler iotTagHandler;
@@ -707,22 +712,32 @@ public class IotController {
         return Response.ok(response).build();
     }
 
+    /**
+     * ListJobExecutionsForThing and the Jobs data plane's GetPendingJobExecutions share this method and path: the
+     * signing name tells them apart. GetPendingJobExecutions answers only the queued and in-progress executions, every
+     * one of them, as it takes no page.
+     */
     @GET
     @Path("/things/{thingName}/jobs")
-    public Response listJobExecutionsForThing(@Context HttpHeaders headers,
+    public Response listJobExecutionsForThing(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                               @PathParam("thingName") String thingName,
                                               @QueryParam("maxResults") Integer maxResults,
                                               @QueryParam("nextToken") String nextToken) {
+        boolean pendingOnly = SignedServiceRoute.signingService(headers, uriInfo)
+                .filter(IotCommandController.JOBS_DATA_SCOPE::equals)
+                .isPresent();
         IotService.Page<IotJobExecution> page = iotService.listJobExecutionsForThing(thingName,
-                regionResolver.resolveRegion(headers), maxResults, nextToken);
+                regionResolver.resolveRegion(headers), pendingOnly ? null : maxResults, pendingOnly ? null : nextToken);
         ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode executionSummaries = response.putArray("executionSummaries");
+        ArrayNode executionSummaries = pendingOnly ? null : response.putArray("executionSummaries");
         ArrayNode queuedJobs = response.putArray("queuedJobs");
         ArrayNode inProgressJobs = response.putArray("inProgressJobs");
         page.items().forEach(execution -> {
-            ObjectNode controlSummary = executionSummaries.addObject();
-            controlSummary.put("jobId", execution.getJobId());
-            controlSummary.set("jobExecutionSummary", buildJobExecutionSummary(execution));
+            if (executionSummaries != null) {
+                ObjectNode controlSummary = executionSummaries.addObject();
+                controlSummary.put("jobId", execution.getJobId());
+                controlSummary.set("jobExecutionSummary", buildJobExecutionSummary(execution));
+            }
             if ("IN_PROGRESS".equals(execution.getStatus())) {
                 inProgressJobs.add(buildJobsDataExecutionSummary(execution));
             } else if ("QUEUED".equals(execution.getStatus())) {
@@ -735,14 +750,23 @@ public class IotController {
         return Response.ok(response).build();
     }
 
+    /**
+     * DescribeJobExecution of IoT and of its Jobs data plane share this method and path: the signing name tells them
+     * apart. Only the Jobs data plane's execution carries the job's document, so a request signed for any other name,
+     * checked as the control plane's action, gets none; an unsigned one gets it.
+     */
     @GET
     @Path("/things/{thingName}/jobs/{jobId}")
-    public Response describeJobExecution(@Context HttpHeaders headers,
+    public Response describeJobExecution(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                          @PathParam("thingName") String thingName,
                                          @PathParam("jobId") String jobId) {
         String region = regionResolver.resolveRegion(headers);
         IotJobExecution execution = iotService.describeJobExecution(thingName, jobId, region);
-        return Response.ok(jobExecutionResponse(execution, iotService.describeJob(jobId, region), true)).build();
+        boolean jobsDataPlane = SignedServiceRoute.signingService(headers, uriInfo)
+                .map(IotCommandController.JOBS_DATA_SCOPE::equals)
+                .orElse(true);
+        return Response.ok(jobExecutionResponse(execution, iotService.describeJob(jobId, region), jobsDataPlane))
+                .build();
     }
 
     @PUT
@@ -787,20 +811,25 @@ public class IotController {
         }
     }
 
+    /**
+     * A rule created by a PUT, which is not AWS's route for CreateTopicRule, so IAM checks no tags for it: it applies
+     * none, whatever its {@code x-amz-tagging} header holds.
+     */
     @PUT
     @Path("/rules/{ruleName}")
     public Response createTopicRule(@Context HttpHeaders headers,
                                     @PathParam("ruleName") String ruleName,
                                     String body) {
-        return createTopicRuleResponse(headers, ruleName, body);
+        return createTopicRuleResponse(headers, ruleName, body, Map.of());
     }
 
     @POST
     @Path("/rules/{ruleName}")
-    public Response createTopicRulePost(@Context HttpHeaders headers,
+    public Response createTopicRulePost(@Context HttpHeaders headers, @Context UriInfo uriInfo,
                                         @PathParam("ruleName") String ruleName,
                                         String body) {
-        return createTopicRuleResponse(headers, ruleName, body);
+        return createTopicRuleResponse(headers, ruleName, body, UrlEncodedTags.pairs(UrlEncodedTags.headerOrQuery(
+                headers.getHeaderString(TAGGING_HEADER), uriInfo.getQueryParameters(), TAGGING_HEADER)));
     }
 
     @PATCH
@@ -820,10 +849,18 @@ public class IotController {
         }
     }
 
-    private Response createTopicRuleResponse(HttpHeaders headers, String ruleName, String body) {
+    /**
+     * A rule created with {@code tags}: for AWS's POST, the tags its {@code tags} member sends in the
+     * {@code x-amz-tagging} header, "For URI Request parameters use format: ...key1=value1&key2=value2...", read where
+     * IAM reads them ({@link UrlEncodedTags}): the header, else the query parameter of its name, so the tags a policy
+     * is checked against are the tags stored.
+     */
+    private Response createTopicRuleResponse(HttpHeaders headers, String ruleName, String body,
+                                             Map<String, String> tags) {
         try {
             JsonNode request = objectMapper.readTree(body == null || body.isBlank() ? "{}" : body);
-            IotTopicRule rule = iotService.createTopicRule(ruleName, request, regionResolver.resolveRegion(headers));
+            IotTopicRule rule = iotService.createTopicRule(ruleName, request, tags,
+                    regionResolver.resolveRegion(headers));
             ObjectNode response = objectMapper.createObjectNode();
             response.put("ruleArn", rule.getRuleArn());
             response.put("ruleName", rule.getRuleName());

@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_iam_cloudtrail_shapes.py",
-    "botocore": "botocore 1.44.18 (local/aws/botocore)"
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
   },
   "operations": {
     "AcceptDelegationRequest": "AcceptDelegationRequestRequest",
@@ -1887,7 +1887,7 @@
         "Tags": "tagListType",
         "ContextProvider": "ContextProvider",
         "IdentityCenterInstanceArn": "identityCenterInstanceArnType",
-        "IdentityStoreArn": "arnType"
+        "IdentityStoreArn": "identityStoreArnType"
       }
     },
     "GetOrganizationsAccessReportRequest": {
@@ -2004,7 +2004,7 @@
         "AssertionEncryptionMode": "assertionEncryptionModeType",
         "PrivateKeyList": "privateKeyList",
         "IdentityCenterInstanceArn": "identityCenterInstanceArnType",
-        "IdentityStoreArn": "arnType"
+        "IdentityStoreArn": "identityStoreArnType"
       }
     },
     "GetSSHPublicKeyRequest": {
@@ -4306,6 +4306,9 @@
       "type": "string"
     },
     "identityCenterInstanceArnType": {
+      "type": "string"
+    },
+    "identityStoreArnType": {
       "type": "string"
     },
     "inlinePolicyTemplateListType": {

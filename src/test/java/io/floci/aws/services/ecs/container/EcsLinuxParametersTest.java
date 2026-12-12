@@ -94,6 +94,21 @@ class EcsLinuxParametersTest {
         assertEquals(LinuxOptions.NONE, spec.build().linuxOptions());
     }
 
+    @Test
+    void onlyCapabilitiesBeyondDockersDefaultSetAndSysPtraceCountAsPrivileged() {
+        ContainerDefinition def = new ContainerDefinition();
+        def.setUnparsed(Map.of("linuxParameters", Map.of("capabilities", Map.of(
+                "add", List.of("CHOWN", "sys_ptrace", "NET_BIND_SERVICE", "SYS_ADMIN", "all", "NET_ADMIN"),
+                "drop", List.of("SYS_MODULE")))));
+
+        assertEquals(List.of("SYS_ADMIN", "all", "NET_ADMIN"), EcsLinuxParameters.privilegedCapabilities(def));
+    }
+
+    @Test
+    void aDefinitionWithoutLinuxParametersAddsNoPrivilegedCapability() {
+        assertEquals(List.of(), EcsLinuxParameters.privilegedCapabilities(new ContainerDefinition()));
+    }
+
     private static LinuxOptions apply(Map<String, Object> linuxParameters, Integer memoryLimitMb) {
         return build(linuxParameters, memoryLimitMb).linuxOptions();
     }

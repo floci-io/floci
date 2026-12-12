@@ -3,6 +3,7 @@ package io.floci.aws.services.rds.proxy;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.BackendAuthenticator;
 import io.floci.aws.core.common.PostgresWire;
+import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.ParallelLocks;
@@ -61,6 +62,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 @ResourceLock(ParallelLocks.PORTS)
 class PostgresProtocolHandlerTest {
@@ -1820,9 +1822,7 @@ class PostgresProtocolHandlerTest {
                             // What PostgreSQL reports after RESET SESSION AUTHORIZATION and
                             // friends hand the session back to the connection's master role.
                             writeParameterStatus(out, "session_authorization", "masteruser");
-                            writeParameterStatus(out, "is_superuser", "on");
-                            writeCommandComplete(out, "RESET");
-                            writeReadyForQuery(out);
+                            assertEquals(-1, in.read(), "the role change must close the backend session");
                         });
                 return null;
             });
@@ -2709,7 +2709,8 @@ class PostgresProtocolHandlerTest {
     }
 
     private static RdsSigV4Validator testSigV4Validator() {
-        return new RdsSigV4Validator(IamServiceTestHelper.iamServiceWithAccessKey("AKIATEST", "secret"));
+        return new RdsSigV4Validator(IamServiceTestHelper.iamServiceWithAccessKey("AKIATEST", "secret"),
+                mock(IamAuthTokenAuthorizer.class));
     }
 
     private RdsProxyTlsCertificates testTlsCertificates() {

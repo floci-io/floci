@@ -22,6 +22,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1128,6 +1129,7 @@ class CognitoManagedLoginIntegrationTest {
         List<String> usernames = List.of(pool.email(), addEmailUser(pool.poolId(), false, true),
                 addEmailUser(pool.poolId(), true, false), disabledUser(pool.poolId()),
                 resetRequiredUser(pool.poolId()), "nobody-" + System.nanoTime() + "@example.com");
+        Map<String, Integer> emailsBefore = emailCounts(usernames);
 
         String expected = null;
         for (String username : usernames) {
@@ -1143,7 +1145,7 @@ class CognitoManagedLoginIntegrationTest {
                 assertTrue(page.contains("<button type=\"submit\" name=\"challenge\" value=\"EMAIL_OTP\">"), page);
             }
             assertEquals(expected, page, username);
-            assertEquals(0, emailsTo(username).size(), username);
+            assertEquals(emailsBefore.get(username).intValue(), emailsTo(username).size(), username);
         }
     }
 
@@ -1159,6 +1161,7 @@ class CognitoManagedLoginIntegrationTest {
         List<String> usernames = List.of(pool.email(), addEmailUser(pool.poolId(), false, false),
                 disabledUser(pool.poolId()), resetRequiredUser(pool.poolId()),
                 "nobody-" + System.nanoTime() + "@example.com");
+        Map<String, Integer> emailsBefore = emailCounts(usernames);
 
         String expectedCodeStep = null;
         String expectedRefusal = null;
@@ -1178,7 +1181,7 @@ class CognitoManagedLoginIntegrationTest {
                 wrongCode = differentCode(latestEmailCode(username));
                 expectedCodeStep = withoutPerRequestValues(html);
             } else {
-                assertEquals(0, emailsTo(username).size(), username);
+                assertEquals(emailsBefore.get(username).intValue(), emailsTo(username).size(), username);
             }
             assertEquals(expectedCodeStep, withoutPerRequestValues(html), username);
 
@@ -1508,6 +1511,15 @@ class CognitoManagedLoginIntegrationTest {
 
     private static JsonNode emailsTo(String email) {
         return SesMailbox.messagesTo(email);
+    }
+
+    /** How many emails each address has had so far, such as the reset code {@code AdminResetUserPassword} sends. */
+    private static Map<String, Integer> emailCounts(List<String> emails) {
+        Map<String, Integer> counts = new HashMap<>();
+        for (String email : emails) {
+            counts.put(email, emailsTo(email).size());
+        }
+        return counts;
     }
 
     private static String differentCode(String code) {

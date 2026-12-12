@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_network_firewall_shapes.py",
-    "botocore": "botocore 1.44.14 (installed package)"
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
   },
   "operations": {
     "ListTagsForResource": "ListTagsForResourceRequest"

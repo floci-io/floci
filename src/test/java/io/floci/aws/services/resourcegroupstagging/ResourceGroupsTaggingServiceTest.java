@@ -504,9 +504,10 @@ class ResourceGroupsTaggingServiceTest {
         assertTrue(service.getTagsForResource(REGION, westQueueArn).isEmpty());
     }
 
-    /** AWS declares ResourceARNList for both writes as a required list of 1 to 20 ARNs, and Tags and
-     *  TagKeys as required members of 1 to 50 entries, answered with the InvalidParameterException the
-     *  two operations declare. */
+    /** AWS declares ResourceARNList for both writes as a required list of 1 to 20 ARNs, and Tags and TagKeys
+     *  as required collections of 1 to 50 entries. It refuses a body outside those bounds from Smithy's
+     *  validation layer, which answers {@code ValidationException} rather than the {@code
+     *  InvalidParameterException} the two operations declare. */
     @Test
     void applyTagsRejectsAnEmptyArnListAndWritesNothing() {
         ResourceGroupsTaggingService service = service(List.of(), List.of());
@@ -514,9 +515,38 @@ class ResourceGroupsTaggingServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.applyTags(List.of(), Map.of("k", "v"), REGION));
 
-        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
-        assertEquals("ResourceARNList is required", e.getMessage());
+        assertEquals("1 validation error detected: Value at 'resourceARNList' failed to satisfy constraint: "
+                + "Member must have length greater than or equal to 1", e.getMessage());
+    }
+
+    /** A member the body does not carry is the not-null violation, which names null as its value. */
+    @Test
+    void applyTagsRejectsAMissingArnList() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.applyTags(null, Map.of("k", "v"), REGION));
+
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("1 validation error detected: Value null at 'resourceARNList' failed to satisfy "
+                + "constraint: Member must not be null", e.getMessage());
+    }
+
+    /** A body that breaks both members is refused once, listing the violations in the order the model gives. */
+    @Test
+    void applyTagsRejectsAMissingArnListAndAnEmptyTagMap() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.applyTags(null, Map.of(), REGION));
+
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("2 validation errors detected: "
+                + "Value null at 'resourceARNList' failed to satisfy constraint: Member must not be null; "
+                + "Value '{}' at 'tags' failed to satisfy constraint: "
+                + "Member must have length greater than or equal to 1", e.getMessage());
     }
 
     @Test
@@ -527,9 +557,10 @@ class ResourceGroupsTaggingServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.applyTags(arns, Map.of("k", "v"), REGION));
 
-        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
-        assertEquals("ResourceARNList exceeds the maximum size of 20", e.getMessage());
+        assertEquals("1 validation error detected: Value at 'resourceARNList' failed to satisfy constraint: "
+                + "Member must have length less than or equal to 20", e.getMessage());
         assertTrue(service.getTagsForResource(REGION, arns.get(0)).isEmpty());
         assertTrue(service.getTagsForResource(REGION, arns.get(20)).isEmpty());
     }
@@ -550,11 +581,14 @@ class ResourceGroupsTaggingServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.applyTags(List.of(INSTANCE_ARN), Map.of(), REGION));
 
-        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
-        assertEquals("Tags is required", e.getMessage());
+        assertEquals("1 validation error detected: Value '{}' at 'tags' failed to satisfy constraint: "
+                + "Member must have length greater than or equal to 1", e.getMessage());
     }
 
+    /** The recorded refusal of 51 tags quotes the map inside the violation, which is the form only a map
+     *  carries here: a list violation names its member, because echoing 21 ARNs adds nothing to it. */
     @Test
     void applyTagsRejectsMoreThanFiftyTagsAndWritesNothing() {
         ResourceGroupsTaggingService service = service(List.of(), List.of());
@@ -564,9 +598,11 @@ class ResourceGroupsTaggingServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.applyTags(List.of(INSTANCE_ARN), tags, REGION));
 
-        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
-        assertEquals("Tags exceeds the maximum size of 50", e.getMessage());
+        assertEquals("1 validation error detected: Value '" + tags
+                + "' at 'tags' failed to satisfy constraint: Member must have length less than or equal to 50",
+                e.getMessage());
         assertTrue(service.getTagsForResource(REGION, INSTANCE_ARN).isEmpty());
     }
 
@@ -578,9 +614,24 @@ class ResourceGroupsTaggingServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.removeTags(List.of(INSTANCE_ARN), List.of(), REGION));
 
-        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
-        assertEquals("TagKeys is required", e.getMessage());
+        assertEquals("1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: "
+                + "Member must have length greater than or equal to 1", e.getMessage());
+        assertEquals("v", service.getTagsForResource(REGION, INSTANCE_ARN).get("k"));
+    }
+
+    @Test
+    void removeTagsRejectsAMissingTagKeyList() {
+        ResourceGroupsTaggingService service = service(List.of(), List.of());
+        service.tagResources(List.of(INSTANCE_ARN), Map.of("k", "v"), REGION);
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> service.removeTags(List.of(INSTANCE_ARN), null, REGION));
+
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("1 validation error detected: Value null at 'tagKeys' failed to satisfy constraint: "
+                + "Member must not be null", e.getMessage());
         assertEquals("v", service.getTagsForResource(REGION, INSTANCE_ARN).get("k"));
     }
 
@@ -593,9 +644,10 @@ class ResourceGroupsTaggingServiceTest {
         AwsException e = assertThrows(AwsException.class,
                 () -> service.removeTags(List.of(INSTANCE_ARN), keys, REGION));
 
-        assertEquals("InvalidParameterException", e.getErrorCode());
+        assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
-        assertEquals("TagKeys exceeds the maximum size of 50", e.getMessage());
+        assertEquals("1 validation error detected: Value at 'tagKeys' failed to satisfy constraint: "
+                + "Member must have length less than or equal to 50", e.getMessage());
         assertEquals("v", service.getTagsForResource(REGION, INSTANCE_ARN).get("k"));
     }
 

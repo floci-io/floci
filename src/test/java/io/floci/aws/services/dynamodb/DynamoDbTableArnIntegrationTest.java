@@ -6,6 +6,7 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
@@ -13,6 +14,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 class DynamoDbTableArnIntegrationTest {
@@ -429,25 +431,200 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     @Test
-    void createTableRejectsArnInput() {
-        String bogusArn = "arn:aws:dynamodb:us-east-1:000000000000:table/bogus-" + UUID.randomUUID().toString().substring(0, 8);
-        given()
-            .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
-            .contentType(DYNAMODB_CONTENT_TYPE)
-            .body("""
-                {
-                    "TableName": "%s",
-                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
-                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
-                    "BillingMode": "PAY_PER_REQUEST"
-                }
-                """.formatted(bogusArn))
+    void createTableByArnCreatesTheTableTheArnNames() {
+        String tableName = tableName("create-by-arn");
+        String tableArn = "arn:aws:dynamodb:us-east-1:000000000000:table/" + tableName;
+
+        assertEquals(tableArn, createTable(tableArn));
+        ddb("DescribeTable", """
+                {"TableName": "%s"}
+                """.formatted(tableName))
+            .statusCode(200)
+            .body("Table.TableName", equalTo(tableName))
+            .body("Table.TableArn", equalTo(tableArn));
+
+        createTableRequest(tableArn)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ResourceInUseException"))
+            .body("message", equalTo("Table already exists: " + tableName));
+
+        ddb("DeleteTable", """
+                {"TableName": "%s"}
+                """.formatted(tableArn))
+            .statusCode(200)
+            .body("TableDescription.TableName", equalTo(tableName));
+    }
+
+    @Test
+    void createTableByArnRefusesAnotherRegion() {
+        String tableName = tableName("create-elsewhere");
+
+        createTableRequest("arn:aws:dynamodb:eu-west-1:000000000000:table/" + tableName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"));
+        ddb("DescribeTable", """
+                {"TableName": "%s"}
+                """.formatted(tableName))
+            .statusCode(400)
+            .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void controlPlaneCallsRefuseAnotherAccountAheadOfEveryOtherCheck() {
+        String tableName = tableName("other-account");
+        String tableArn = createTable(tableName);
+        String streamArn = "arn:aws:kinesis:us-east-1:000000000000:stream/" + tableName;
+        List<String> calls = List.of(
+                "CreateTable|, \"BillingMode\": \"PAY_PER_REQUEST\"",
+                "DescribeTable|",
+                "UpdateTable|",
+                "UpdateTable|, \"BillingMode\": \"BOGUS\"",
+                "DeleteTable|",
+                "DescribeTimeToLive|",
+                "UpdateTimeToLive|, \"TimeToLiveSpecification\": {\"Enabled\": true, \"AttributeName\": \"\"}",
+                "DescribeContinuousBackups|",
+                "UpdateContinuousBackups|, \"PointInTimeRecoverySpecification\": {\"PointInTimeRecoveryEnabled\": true}",
+                "DescribeContributorInsights|",
+                "UpdateContributorInsights|, \"ContributorInsightsAction\": \"ENABLE\"",
+                "ListContributorInsights|",
+                "CreateBackup|, \"BackupName\": \"other-account\"",
+                "ListBackups|",
+                "DescribeKinesisStreamingDestination|",
+                "EnableKinesisStreamingDestination|, \"StreamArn\": \"" + streamArn + "\"",
+                "DisableKinesisStreamingDestination|, \"StreamArn\": \"" + streamArn + "\"",
+                "UpdateKinesisStreamingDestination|, \"StreamArn\": \"" + streamArn + "\", "
+                        + "\"UpdateKinesisStreamingConfiguration\": {\"ApproximateCreationDateTimePrecision\": \"MICROSECOND\"}");
+
+        for (String other : List.of(
+                tableArn.replace(":000000000000:", ":111111111111:"),
+                tableArn.replace(":000000000000:", ":12345:"),
+                tableArn.replace(":000000000000:", "::"),
+                tableArn.replace(":us-east-1:000000000000:table/", ":eu-west-1:111111111111:dummy/"))) {
+            for (String call : calls) {
+                String[] parts = call.split("\\|", 2);
+                ddb(parts[0], "{\"TableName\": \"" + other + "\"" + parts[1] + "}")
+                    .statusCode(400)
+                    .body("__type", equalTo("AccessDeniedException"))
+                    .body("message", equalTo("Access is denied"));
+            }
+        }
+        ddb("DescribeTable", """
+                {"TableName": "%s"}
+                """.formatted(tableName))
+            .statusCode(200)
+            .body("Table.TableStatus", equalTo("ACTIVE"));
+    }
+
+    @Test
+    void dataPlaneCallsRefuseAnotherAccountAtTheTableLookup() {
+        String tableName = tableName("data-other-account");
+        String other = createTable(tableName).replace(":000000000000:", ":111111111111:");
+        String key = ", \"Key\": {\"pk\": {\"S\": \"a\"}}";
+        String values = ", \"ExpressionAttributeValues\": {\":v\": {\"S\": \"x\"}}";
+        List<String> calls = List.of(
+                "GetItem|" + key,
+                "GetItem|, \"Key\": {}",
+                "PutItem|, \"Item\": {\"pk\": {\"S\": \"a\"}}",
+                "PutItem|, \"Item\": {\"nope\": {\"S\": \"x\"}}",
+                "UpdateItem|" + key + ", \"UpdateExpression\": \"SET v = :v\"" + values,
+                "UpdateItem|" + key + ", \"UpdateExpression\": \"SET pk = :v\"" + values,
+                "DeleteItem|" + key,
+                "Query|, \"KeyConditionExpression\": \"pk = :v\"" + values,
+                "Query|, \"IndexName\": \"nope\", \"KeyConditionExpression\": \"pk = :v\"" + values,
+                "Scan|");
+        for (String call : calls) {
+            String[] parts = call.split("\\|", 2);
+            ddb(parts[0], "{\"TableName\": \"" + other + "\"" + parts[1] + "}")
+                .statusCode(400)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", equalTo("The caller is not authorized to access the specified resource."));
+        }
+        String item = "{\"TableName\": \"" + other + "\", \"%s\": {\"pk\": {\"S\": \"a\"}}}";
+        for (String[] call : List.of(
+                new String[] {"BatchGetItem", "{\"RequestItems\": {\"" + other + "\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}}}"},
+                new String[] {"TransactWriteItems", "{\"TransactItems\": [{\"Put\": " + item.formatted("Item") + "}]}"},
+                new String[] {"TransactGetItems", "{\"TransactItems\": [{\"Get\": " + item.formatted("Key") + "}]}"})) {
+            ddb(call[0], call[1])
+                .statusCode(400)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", equalTo("The caller is not authorized to access the specified resource."));
+        }
+        ddb("Scan", """
+                {"TableName": "%s", "Select": "COUNT"}
+                """.formatted(tableName))
+            .statusCode(200)
+            .body("Count", equalTo(0));
+    }
+
+    @Test
+    void dataPlaneCallsReportAFaultOfTheRequestAheadOfAnotherAccount() {
+        String other = createTable(tableName("data-other-account-fault")).replace(":000000000000:", ":111111111111:");
+        String key = ", \"Key\": {\"pk\": {\"S\": \"a\"}}";
+        for (String[] call : List.of(
+                new String[] {"GetItem", key + ", \"ProjectionExpression\": \"a,,b\"",
+                        "Invalid ProjectionExpression: Syntax error; token: \",\", near: \",,b\""},
+                new String[] {"UpdateItem", key + ", \"UpdateExpression\": \"SET v = :missing\"",
+                        "1 validation error detected: Invalid UpdateExpression: An expression attribute value used in "
+                                + "expression is not defined; attribute value: :missing"},
+                new String[] {"Query", "",
+                        "Either the KeyConditions or KeyConditionExpression parameter must be specified in the request."},
+                new String[] {"Scan", ", \"Segment\": 1",
+                        "The TotalSegments parameter is required but was not present in the request when Segment "
+                                + "parameter is present"})) {
+            ddb(call[0], "{\"TableName\": \"" + other + "\"" + call[1] + "}")
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(call[2]));
+        }
+    }
+
+    @Test
+    void createTableByArnOfAnotherAccountCreatesNothing() {
+        String tableName = tableName("create-other-account");
+
+        createTableRequest("arn:aws:dynamodb:us-east-1:111111111111:table/" + tableName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("AccessDeniedException"))
+            .body("message", equalTo("Access is denied"));
+        ddb("DescribeTable", """
+                {"TableName": "%s"}
+                """.formatted(tableName))
+            .statusCode(400)
+            .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void createTableByArnRefusesAnotherPartition() {
+        String tableName = tableName("create-partition");
+        String chinaArn = "arn:aws-cn:dynamodb:us-east-1:000000000000:table/" + tableName;
+
+        createTableRequest(chinaArn)
         .when()
             .post("/")
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
-            .body("message", containsString("must be a short name, not an ARN"));
+            .body("message", equalTo("1 validation error detected: Invalid AWS partition in '" + chinaArn + "'"));
+        createTableRequest("arn::dynamodb:us-east-1:000000000000:table/" + tableName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"));
+        ddb("DescribeTable", """
+                {"TableName": "%s"}
+                """.formatted(tableName))
+            .statusCode(400)
+            .body("__type", equalTo("ResourceNotFoundException"));
     }
 
     @Test
@@ -495,23 +672,14 @@ class DynamoDbTableArnIntegrationTest {
     }
 
     private static String createTable(String tableName, String authorization) {
-        RequestSpecification request = given()
-            .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
-            .contentType(DYNAMODB_CONTENT_TYPE);
+        RequestSpecification request = createTableRequest(tableName);
         if (authorization != null) {
             request.header("Authorization", authorization)
                     .header("X-Amz-Date", "20260215T120000Z")
                     .header("X-Amz-Security-Token", "session-token");
         }
 
-        return request.body("""
-                {
-                    "TableName": "%s",
-                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
-                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
-                    "BillingMode": "PAY_PER_REQUEST"
-                }
-                """.formatted(tableName))
+        return request
         .when()
             .post("/")
         .then()
@@ -519,6 +687,20 @@ class DynamoDbTableArnIntegrationTest {
             .extract()
             .jsonPath()
             .getString("TableDescription.TableArn");
+    }
+
+    private static RequestSpecification createTableRequest(String tableName) {
+        return given()
+            .header("X-Amz-Target", "DynamoDB_20120810.CreateTable")
+            .contentType(DYNAMODB_CONTENT_TYPE)
+            .body("""
+                {
+                    "TableName": "%s",
+                    "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                    "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                    "BillingMode": "PAY_PER_REQUEST"
+                }
+                """.formatted(tableName));
     }
 
     private static String createKinesisStream(String streamName) {

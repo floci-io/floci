@@ -19,6 +19,7 @@ import io.floci.aws.services.cloudformation.CfnDropPolicyTable;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TestTime;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
@@ -60,7 +61,9 @@ class AppSyncCfnProvisionerTest {
     private static final String API_ARN = "arn:aws:appsync:eu-west-1:000000000000:apis/" + API_ID;
 
     private final AppSyncService appSync = mock(AppSyncService.class);
-    private final AppSyncCfnProvisioner provisioner = new AppSyncCfnProvisioner(appSync);
+    private final TestTime time = TestTime.create();
+    private final AppSyncCfnProvisioner provisioner =
+            new AppSyncCfnProvisioner(appSync, time::nanoTime, time::sleepAdvancing);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
@@ -300,8 +303,45 @@ class AppSyncCfnProvisionerTest {
         // Every AppSync call for the API is refused with a 409 while the schema is PROCESSING, so a
         // provision that returned early would fail the data sources and resolvers behind it.
         verify(appSync, Mockito.times(3)).getSchemaCreationStatus(API_ID);
+        assertEquals(TestTime.DEFAULT_START.plusMillis(50), time.now(), "two 25 ms polls");
         assertEquals(API_ID + "GraphQLSchema", r.getPhysicalId());
         assertEquals(API_ID, r.getAttributes().get("ApiId"));
+    }
+
+    @Test
+    void schemaThatCompilesAtTheTwoMinuteDeadlineStillCompletes() {
+        schemaSucceedsAt(TestTime.DEFAULT_START.plusSeconds(120));
+        StackResource r = resource("AWS::AppSync::GraphQLSchema", "GraphQlSchema");
+        ObjectNode props = mapper.createObjectNode().put("ApiId", API_ID).put("Definition", "type Query { ping: String }");
+
+        provisioner.provision(r, props, ctx());
+
+        assertEquals(TestTime.DEFAULT_START.plusSeconds(120), time.now());
+        assertEquals(API_ID + "GraphQLSchema", r.getPhysicalId());
+    }
+
+    @Test
+    void schemaStillProcessingAtTheDeadlineFailsTheResource() {
+        schemaSucceedsAt(TestTime.DEFAULT_START.plusSeconds(120).plusNanos(1));
+        StackResource r = resource("AWS::AppSync::GraphQLSchema", "GraphQlSchema");
+        ObjectNode props = mapper.createObjectNode().put("ApiId", API_ID).put("Definition", "type Query { ping: String }");
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertEquals("Schema creation for API " + API_ID + " did not complete within 120s (status PROCESSING).",
+                e.getMessage());
+        assertNull(r.getPhysicalId());
+        assertEquals(TestTime.DEFAULT_START.plusSeconds(120), time.now());
+    }
+
+    private void schemaSucceedsAt(Instant instant) {
+        when(appSync.getSchemaCreationStatus(API_ID)).thenAnswer(call -> {
+            SchemaCreationStatus status = new SchemaCreationStatus();
+            status.setStatus(time.now().isBefore(instant)
+                    ? SchemaCreationStatusType.PROCESSING : SchemaCreationStatusType.SUCCESS);
+            return status;
+        });
     }
 
     @Test

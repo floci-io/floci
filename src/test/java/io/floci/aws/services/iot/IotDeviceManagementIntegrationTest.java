@@ -116,7 +116,8 @@ class IotDeviceManagementIntegrationTest {
             DescribeJobResponse job = iot.describeJob(r -> r.jobId("configure-meters"));
             assertEquals(templateArn, job.job().jobTemplateArn());
             assertEquals("push configuration", job.job().description());
-            given().header("Authorization", auth("111100000303", "iot"))
+            // The Jobs data plane's execution carries the job's document; the control plane's does not.
+            given().header("Authorization", auth("111100000303", "iot-jobs-data"))
             .when().get("/things/meter/jobs/configure-meters")
             .then().statusCode(200).body("execution.jobDocument", equalTo("{\"interval\":60}"));
             assertEquals(1, iot.listJobExecutionsForThing(r -> r.thingName("meter")).executionSummaries().size());

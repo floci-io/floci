@@ -22,13 +22,17 @@ and a note on the page says which member names the inference target those action
     To deny all inference access to resources that you specify in the modelId field, you need to deny access to the
     bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions.
 
-This script reads the Service Reference for the operations of the bedrock-runtime client that no action of their own
-name authorizes and that it lists several actions for, and copies each one's sentence as it stands, with the action
-it names, and the sentence after it saying what a request leaving a member out acts on, with the member, the value
-it stands for and the type it names, and the note's sentence, with the member and the actions it names. A page
-giving no such sentence, or a sentence saying the operation requires a permission, what a request leaving a member
-out acts on, or which member names what those actions deny, in any other wording, is refused, so a reworded page
-fails rather than leaving the operation checked as an action AWS does not publish. Nothing in the output is written
+InvokeModel's and InvokeModelWithResponseStream's pages say the same of their own action, their project and their
+modelId, and InvokeModelWithBidirectionalStream's and StartAsyncInvoke's of their modelId.
+
+This script reads the Service Reference for the operations of the bedrock-runtime client. For those that no action of
+their own name authorizes and that it lists several actions for, it copies the sentence saying the action required as
+it stands, with the action it names. For every one, it copies the sentence after that one saying what a request
+leaving a member out acts on, with the member, the value it stands for and the type it names, and the note's sentence,
+with the member and the actions it names. A page of the first kind giving no such sentence, or any page giving a
+sentence saying the operation requires a permission, what a request leaving a member out acts on, or which member
+names what those actions deny, in any other wording, is refused, so a reworded page fails rather than leaving the
+operation checked as an action AWS does not publish, or on resources other than AWS's. Nothing in the output is written
 by hand, and the generators read it against the Service Reference's authorized actions and the resources botocore
 gives the request.
 
@@ -84,6 +88,13 @@ def body(page: str) -> str:
     return match.group("body") if match else page
 
 
+def runtime_operations(reference: dict) -> list[str]:
+    """Every operation of the bedrock-runtime client, whose page may say what a request leaving a member out acts on
+    and which member names what inference actions deny."""
+    return sorted(operation["Name"] for operation in reference.get("Operations", [])
+                  if {sdk.get("Name") for sdk in operation.get("SDK") or []} == {CLIENT})
+
+
 def operations(reference: dict) -> list[str]:
     """The operations of the bedrock-runtime client the Service Reference lists as authorized by several actions, no
     action of their own name among its actions."""
@@ -123,19 +134,20 @@ def read_required(operation: str, page: str) -> dict:
 
 
 def read_omitted(operation: str, page: str) -> list[dict]:
-    """The sentences after the one saying the action the operation requires that say what a request leaving a member
-    out acts on, each with the member, the value the sentence says leaving it out stands for, and the type it names:
-    "If you omit projectIdentifier or specify default, this includes permission on the default project for your
-    account."."""
+    """The page's sentences saying what a request leaving a member out acts on, in any paragraph, each with the member,
+    the value the sentence says leaving it out stands for, and the type it names: "If you omit projectIdentifier or
+    specify default, this includes permission on the default project for your account.". A sentence opening as one
+    does in another wording is refused, so a page moving or rewording it never drops the default it gives."""
     found = []
-    for sentence in requirement(operation, page)[1:]:
-        if not OMITS_RE.match(sentence):
-            continue
-        said = omitted(sentence)
-        if said is None:
-            raise ValueError(f"{API_PAGE.format(operation=operation)} says '{sentence}', which gives what a request "
-                             f"leaving a member out acts on in no wording it used: its wording changed")
-        found.append({"operation": operation, "sentence": sentence, **said})
+    for paragraph in re.findall(r"<p>(.*?)</p>", body(page), re.S):
+        for sentence in SENTENCE_RE.split(text(paragraph)):
+            if not OMITS_RE.match(sentence):
+                continue
+            said = omitted(sentence)
+            if said is None:
+                raise ValueError(f"{API_PAGE.format(operation=operation)} says '{sentence}', which gives what a "
+                                 f"request leaving a member out acts on in no wording it used: its wording changed")
+            found.append({"operation": operation, "sentence": sentence, **said})
     return found
 
 
@@ -176,21 +188,23 @@ SENTENCES = {"omitted": omitted, "specified": specified}
 
 def build(reference: dict, pages: dict[str, str]) -> dict:
     named = operations(reference)
+    stated = runtime_operations(reference)
     return {
         "_source": {
-            "pages": [REFERENCE, *(API_PAGE.format(operation=operation) for operation in named)],
+            "pages": [REFERENCE, *(API_PAGE.format(operation=operation) for operation in stated)],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The sentence of each Bedrock Runtime operation's API reference page saying the action it "
                     "requires permission for, for the operations the Service Reference lists as authorized by "
-                    "several actions, none of their own name, copied as it stands with the action it names, and "
-                    "the sentence after it saying what a request leaving a member out acts on, with the member, "
-                    "the value it stands for and the type it names, and the note saying which member names the "
-                    "resources inference actions deny, with the member and the actions.",
+                    "several actions, none of their own name, copied as it stands with the action it names, and, "
+                    "for every Bedrock Runtime operation, the sentence saying what a request leaving a member out "
+                    "acts on, with the member, the value it stands for and the type it names, and the "
+                    "note saying which member names the resources inference actions deny, with the member and the "
+                    "actions.",
         },
         "required": [read_required(operation, pages[operation]) for operation in named],
-        "omitted": [found for operation in named for found in read_omitted(operation, pages[operation])],
-        "specified": [found for operation in named for found in read_specified(operation, pages[operation])],
+        "omitted": [found for operation in stated for found in read_omitted(operation, pages[operation])],
+        "specified": [found for operation in stated for found in read_specified(operation, pages[operation])],
     }
 
 
@@ -201,9 +215,10 @@ def fetch_url(url: str) -> str:
 
 
 def fetch_all(fetch=fetch_url) -> tuple[dict, dict[str, str]]:
-    """The Service Reference and the page of each operation `operations` keeps."""
+    """The Service Reference and the page of each operation of the bedrock-runtime client."""
     reference = json.loads(fetch(REFERENCE))
-    return reference, {operation: fetch(API_PAGE.format(operation=operation)) for operation in operations(reference)}
+    return reference, {operation: fetch(API_PAGE.format(operation=operation))
+                       for operation in runtime_operations(reference)}
 
 
 def stale(vendored: dict, reference: dict, pages: dict[str, str]) -> bool:

@@ -60,6 +60,7 @@ public class EventBridgeV2Handler {
             case "DescribeEventBus" -> handleDescribeEventBus(request, region);
             case "DeleteEventBus" -> handleDeleteEventBus(request, region);
             case "ListEventBuses" -> handleListEventBuses(request, region);
+            case "UpdateEventBus" -> handleUpdateEventBus(request, region);
             case "CreateSubscriber" -> handleCreateSubscriber(request, region);
             case "DescribeSubscriber" -> handleDescribeSubscriber(request, region);
             case "ListSubscribers" -> handleListSubscribers(request, region);
@@ -75,6 +76,10 @@ public class EventBridgeV2Handler {
             case "TagResource" -> handleTagResource(request, region);
             case "UntagResource" -> handleUntagResource(request, region);
             case "ListTagsForResource" -> handleListTagsForResource(request, region);
+            case "PutResourcePolicy" -> handlePutResourcePolicy(request, region);
+            case "GetResourcePolicy" -> handleGetResourcePolicy(request, region);
+            case "ListResourcePolicies" -> handleListResourcePolicies(request, region);
+            case "DeleteResourcePolicy" -> handleDeleteResourcePolicy(request, region);
             case "PutEvents" -> putEventsResponse(service.putEvents(request, region));
             case "PutRawEvents" -> putEventsResponse(service.putRawEvents(request, region));
             default -> throw new AwsException("UnsupportedOperation",
@@ -104,12 +109,40 @@ public class EventBridgeV2Handler {
         if (bus.getKmsKeyIdentifier() != null) {
             response.putObject("EncryptionConfiguration").put("KmsKeyIdentifier", bus.getKmsKeyIdentifier());
         }
-        if (bus.getRetentionPeriodInDays() != null) {
-            response.putObject("StorageConfiguration").put("RetentionPeriodInDays", bus.getRetentionPeriodInDays());
-        }
+        putStorageConfiguration(response, bus);
         response.put("State", bus.getState());
         response.put("CreationTime", epochSeconds(bus.getCreationTime()));
         return response;
+    }
+
+    private void putStorageConfiguration(ObjectNode response, EventBusV2 bus) {
+        ObjectNode storage = response.putObject("StorageConfiguration");
+        storage.put("RetentionPeriodInDays",
+                bus.getRetentionPeriodInDays() == null ? 1 : bus.getRetentionPeriodInDays());
+        storage.put("RetentionWindowStartTime", epochSeconds(bus.getCreationTime()));
+    }
+
+    private Response handleUpdateEventBus(JsonNode request, String region) {
+        EventBusV2 bus = service.updateEventBus(request, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("EventBusArn", bus.getArn());
+        response.put("Name", bus.getName());
+        if (bus.getDescription() != null && !bus.getDescription().isEmpty()) {
+            response.put("Description", bus.getDescription());
+        }
+        JsonNode encryption = request.get("EncryptionConfiguration");
+        if (encryption != null && !encryption.isNull()) {
+            ObjectNode echoed = response.putObject("EncryptionConfiguration");
+            if (encryption.hasNonNull("KmsKeyIdentifier")) {
+                echoed.set("KmsKeyIdentifier", encryption.get("KmsKeyIdentifier"));
+            }
+        } else if (bus.getKmsKeyIdentifier() != null && !bus.getKmsKeyIdentifier().isEmpty()) {
+            response.putObject("EncryptionConfiguration").put("KmsKeyIdentifier", bus.getKmsKeyIdentifier());
+        }
+        putStorageConfiguration(response, bus);
+        response.put("State", bus.getState());
+        response.put("LastModifiedTime", epochSeconds(bus.getLastModifiedTime()));
+        return Response.ok(response).build();
     }
 
     private Response handleDeleteEventBus(JsonNode request, String region) {
@@ -329,6 +362,43 @@ public class EventBridgeV2Handler {
         webhook.put("WebhookUrl", service.webhookUrl(source));
         webhook.put("SecretArn", source.getSecretArn());
         return details;
+    }
+
+    private Response handlePutResourcePolicy(JsonNode request, String region) {
+        EventBridgeV2Service.BusPolicy policy = service.putResourcePolicy(request, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("ResourceArn", policy.resourceArn());
+        response.put("PolicyName", policy.policyName());
+        response.put("RevisionId", policy.revisionId());
+        return Response.ok(response).build();
+    }
+
+    private Response handleGetResourcePolicy(JsonNode request, String region) {
+        EventBridgeV2Service.BusPolicy policy = service.getResourcePolicy(request, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("ResourceArn", policy.resourceArn());
+        response.put("PolicyDocument", policy.policyDocument());
+        response.put("PolicyName", policy.policyName());
+        response.put("RevisionId", policy.revisionId());
+        return Response.ok(response).build();
+    }
+
+    private Response handleListResourcePolicies(JsonNode request, String region) {
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode summaries = response.putArray("PolicySummaries");
+        for (EventBridgeV2Service.BusPolicy policy : service.listResourcePolicies(request, region)) {
+            summaries.addObject().put("PolicyName", policy.policyName()).put("RevisionId", policy.revisionId());
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response handleDeleteResourcePolicy(JsonNode request, String region) {
+        String removed = service.deleteResourcePolicy(request, region);
+        ObjectNode response = objectMapper.createObjectNode();
+        if (removed != null) {
+            response.put("RevisionId", removed);
+        }
+        return Response.ok(response).build();
     }
 
     private Response handleTagResource(JsonNode request, String region) {

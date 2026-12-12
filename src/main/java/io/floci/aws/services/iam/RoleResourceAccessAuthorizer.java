@@ -69,6 +69,18 @@ public class RoleResourceAccessAuthorizer {
      */
     public Optional<String> requestRefusal(String roleArn, String operation, JsonNode request, String partition,
                                            String region, String accountId) {
+        return requestRefusalAs(operation, request, partition, region, accountId,
+                (check, context) -> refusal(roleArn, check.action(), check.resource(), region, context));
+    }
+
+    /**
+     * Returns why the JSON request for {@code operation} may not be made, as {@code decision} decides each check the
+     * same request made directly needs ({@link ResourceArnBuilder#requestChecks}) with the condition keys its
+     * resource gives it ({@link IamConditionContextResolver#withResourceContext}), or nothing when every check
+     * passes. An operation the tables do not read is refused, since nothing says what it may act on.
+     */
+    public Optional<String> requestRefusalAs(String operation, JsonNode request, String partition, String region,
+                                             String accountId, CheckDecision decision) {
         List<RequestChecks.Check> checks = resourceArns.requestChecks(operation, request, partition, region, accountId);
         if (checks.isEmpty()) {
             return Optional.of("the generated IAM tables read no " + operation + " request");
@@ -76,12 +88,18 @@ public class RoleResourceAccessAuthorizer {
         for (RequestChecks.Check check : checks) {
             Map<String, List<String>> context = conditionContext.withResourceContext(check.context(), check.action(),
                     check.resource());
-            Optional<String> refused = refusal(roleArn, check.action(), check.resource(), region, context);
+            Optional<String> refused = decision.refusal(check, context);
             if (refused.isPresent()) {
                 return refused;
             }
         }
         return Optional.empty();
+    }
+
+    /** Why one check of a request is refused, given the condition keys its resource gives it, or nothing. */
+    @FunctionalInterface
+    public interface CheckDecision {
+        Optional<String> refusal(RequestChecks.Check check, Map<String, List<String>> context);
     }
 
     /**
@@ -141,7 +159,7 @@ public class RoleResourceAccessAuthorizer {
             return Optional.empty();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(roleArn);
-        String roleName = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);
+        String roleName = arn.resourceId();
         return iamService.findRole(arn.accountId(), roleName)
                 .filter(role -> IamService.roleArnMatches(roleArn, role));
     }
@@ -218,7 +236,7 @@ public class RoleResourceAccessAuthorizer {
     public static String sessionArn(String roleArn) {
         try {
             AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
-            String roleName = role.resource().substring(role.resource().lastIndexOf('/') + 1);
+            String roleName = role.resourceId();
             return AwsArnUtils.Arn.global(role.partition(), "sts", role.accountId(), "assumed-role/" + roleName)
                     .toString();
         } catch (IllegalArgumentException ignored) {

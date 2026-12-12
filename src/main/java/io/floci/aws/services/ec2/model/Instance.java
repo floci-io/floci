@@ -46,6 +46,7 @@ public class Instance {
     private Instant launchTime;
     private int amiLaunchIndex;
     private String clientToken;
+    private List<String> runInstancesRequest;
     private String monitoring = "disabled";
     private boolean sourceDestCheck = true;
     private boolean ebsOptimized = false;
@@ -102,6 +103,20 @@ public class Instance {
      * restore when {@code publicIpFromServiceNetwork} is on, so reporting it needs no Docker call.
      */
     private String serviceNetworkIp;
+    /**
+     * The local GPU devices this instance's container was given at launch, in {@code cdi} and
+     * {@code device-ids} modes. Held until the instance is terminated and its container is gone,
+     * including while it is stopped, so a launch takes only devices no other container can use.
+     * Null for an instance that holds none. Not part of the AWS wire format.
+     */
+    private List<String> gpuDevices;
+    /**
+     * Set when the instance's container was given GPUs and could not say which: by count, where
+     * the daemon chose them, with no devices recorded here. Stored so that the hold outlives a
+     * restart, and cleared with the devices once the container is gone. Not part of the AWS wire
+     * format.
+     */
+    private boolean gpuDevicesUnidentified;
     private String userData;
     private String encodedUserData;
     private int sshHostPort;
@@ -222,6 +237,10 @@ public class Instance {
     public String getClientToken() { return clientToken; }
     public void setClientToken(String clientToken) { this.clientToken = clientToken; }
 
+    /** The parameters of the RunInstances call that launched the instance, which a retry with its token must repeat. */
+    public List<String> getRunInstancesRequest() { return runInstancesRequest; }
+    public void setRunInstancesRequest(List<String> runInstancesRequest) { this.runInstancesRequest = runInstancesRequest; }
+
     public String getMonitoring() { return monitoring; }
     public void setMonitoring(String monitoring) { this.monitoring = monitoring; }
 
@@ -316,6 +335,14 @@ public class Instance {
     public String getInstanceInitiatedShutdownBehavior() { return instanceInitiatedShutdownBehavior; }
     public void setInstanceInitiatedShutdownBehavior(String instanceInitiatedShutdownBehavior) {
         this.instanceInitiatedShutdownBehavior = instanceInitiatedShutdownBehavior;
+    }
+
+    public List<String> getGpuDevices() { return gpuDevices; }
+    public void setGpuDevices(List<String> gpuDevices) { this.gpuDevices = gpuDevices; }
+
+    public boolean isGpuDevicesUnidentified() { return gpuDevicesUnidentified; }
+    public void setGpuDevicesUnidentified(boolean gpuDevicesUnidentified) {
+        this.gpuDevicesUnidentified = gpuDevicesUnidentified;
     }
 
     public boolean isClusterNodeCopy() { return clusterNodeCopy; }

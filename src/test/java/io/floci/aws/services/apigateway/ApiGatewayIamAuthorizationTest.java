@@ -8,6 +8,7 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -19,7 +20,9 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
+import static io.floci.aws.services.apigateway.ApiGatewayMockMethodFixtures.createMockMethod;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
@@ -42,6 +45,7 @@ class ApiGatewayIamAuthorizationTest {
     private static final String ACCESS_KEY = "test";
     private static final String SECRET_KEY = "test";
     private static final String STAGE = "test";
+    private static final Supplier<RequestSpecification> JSON_REQUEST = () -> given().contentType(ContentType.JSON);
 
     private static String apiId;
     private static String iamResourceId;
@@ -66,8 +70,8 @@ class ApiGatewayIamAuthorizationTest {
                 .then().statusCode(200)
                 .extract().path("item[0].id");
 
-        iamResourceId = createMockMethod(rootId, "iam", "AWS_IAM");
-        createMockMethod(rootId, "open", "NONE");
+        iamResourceId = createMockMethod(JSON_REQUEST, apiId, rootId, "iam", "GET", "AWS_IAM");
+        createMockMethod(JSON_REQUEST, apiId, rootId, "open", "GET", "NONE");
 
         String deploymentId = given().contentType(ContentType.JSON)
                 .body("{\"description\":\"v1\"}")
@@ -79,34 +83,6 @@ class ApiGatewayIamAuthorizationTest {
                 .body("{\"stageName\":\"" + STAGE + "\",\"deploymentId\":\"" + deploymentId + "\"}")
                 .when().post("/restapis/" + apiId + "/stages")
                 .then().statusCode(201);
-    }
-
-    private static String createMockMethod(String rootId, String pathPart, String authorizationType) {
-        String resourceId = given().contentType(ContentType.JSON)
-                .body("{\"pathPart\":\"" + pathPart + "\"}")
-                .when().post("/restapis/" + apiId + "/resources/" + rootId)
-                .then().statusCode(201)
-                .extract().path("id");
-
-        String methodPath = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET";
-        given().contentType(ContentType.JSON)
-                .body("{\"authorizationType\":\"" + authorizationType + "\"}")
-                .when().put(methodPath)
-                .then().statusCode(201);
-        given().contentType(ContentType.JSON)
-                .body("{\"responseParameters\":{}}")
-                .when().put(methodPath + "/responses/200")
-                .then().statusCode(201);
-        given().contentType(ContentType.JSON)
-                .body("{\"type\":\"MOCK\",\"requestTemplates\":{\"application/json\":\"{\\\"statusCode\\\": 200}\"}}")
-                .when().put(methodPath + "/integration")
-                .then().statusCode(201);
-        given().contentType(ContentType.JSON)
-                .body("{\"selectionPattern\":\"\",\"responseTemplates\":"
-                        + "{\"application/json\":\"{\\\"reached\\\":\\\"integration\\\"}\"}}")
-                .when().put(methodPath + "/integration/responses/200")
-                .then().statusCode(201);
-        return resourceId;
     }
 
     @Test
@@ -202,6 +178,50 @@ class ApiGatewayIamAuthorizationTest {
         given().when().get(userRequestPath("open"))
                 .then().statusCode(200)
                 .body("reached", equalTo("integration"));
+    }
+
+    @Test
+    @Order(18)
+    void aResourcePolicyDecidesNothingWithIamEnforcementOff() throws Exception {
+        // IAM enforcement is off here, so a policy that denies every caller refuses none: a signed user reaches the
+        // AWS_IAM method and an unsigned caller the open one, as before resource policies were evaluated.
+        String denyEveryone = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\","
+                + "\"Principal\":\"*\",\"Action\":\"execute-api:Invoke\",\"Resource\":\"execute-api:/*\"}]}";
+        String deniedApi = given().contentType(ContentType.JSON)
+                .body(Map.of("name", "rest-iam-auth-denying-policy", "policy", denyEveryone))
+                .when().post("/restapis")
+                .then().statusCode(201)
+                .extract().path("id");
+        try {
+            String rootId = given().when().get("/restapis/" + deniedApi + "/resources")
+                    .then().statusCode(200)
+                    .extract().path("item[0].id");
+            createMockMethod(JSON_REQUEST, deniedApi, rootId, "iam", "GET", "AWS_IAM");
+            createMockMethod(JSON_REQUEST, deniedApi, rootId, "open", "GET", "NONE");
+            String deploymentId = given().contentType(ContentType.JSON)
+                    .body("{}")
+                    .when().post("/restapis/" + deniedApi + "/deployments")
+                    .then().statusCode(201)
+                    .extract().path("id");
+            given().contentType(ContentType.JSON)
+                    .body("{\"stageName\":\"" + STAGE + "\",\"deploymentId\":\"" + deploymentId + "\"}")
+                    .when().post("/restapis/" + deniedApi + "/stages")
+                    .then().statusCode(201);
+            UserCredentials user = EnforcementFixtures.createUser(cleanup, baseUri.getPort(),
+                    EnforcementFixtures.auth(ACCESS_KEY, "iam"), "rest-iam-denied-by-policy-user");
+            String iamPath = "/restapis/" + deniedApi + "/" + STAGE + "/_user_request_/iam";
+
+            given().headers(ExecuteApiRequestSigner.signedHeaders("GET", iamPath, Map.of(), host(), null,
+                            user.accessKeyId(), user.secretAccessKey(), REGION, Instant.now()))
+                    .when().get(iamPath)
+                    .then().statusCode(200)
+                    .body("reached", equalTo("integration"));
+            given().when().get("/execute-api/" + deniedApi + "/" + STAGE + "/open")
+                    .then().statusCode(200)
+                    .body("reached", equalTo("integration"));
+        } finally {
+            given().when().delete("/restapis/" + deniedApi);
+        }
     }
 
     @Test
