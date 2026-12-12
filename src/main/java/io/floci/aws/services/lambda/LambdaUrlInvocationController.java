@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CookieHeaders;
@@ -15,7 +14,6 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.smallrye.common.annotation.RunOnVirtualThread;
-import io.vertx.ext.web.RoutingContext;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
@@ -77,27 +75,17 @@ public class LambdaUrlInvocationController {
     private final RequestContext requestContext;
     private final LambdaUrlAuthorizer urlAuthorizer;
     private final CurrentVertxRequest currentVertxRequest;
-    private final ProxyPeerAddresses proxyPeers;
-
-    /** As below, off a request: every event's source IP is loopback. */
-    public LambdaUrlInvocationController(LambdaService lambdaService, RegionResolver regionResolver,
-                                         ObjectMapper objectMapper, RequestContext requestContext,
-                                         LambdaUrlAuthorizer urlAuthorizer) {
-        this(lambdaService, regionResolver, objectMapper, requestContext, urlAuthorizer, null, null);
-    }
 
     @Inject
     public LambdaUrlInvocationController(LambdaService lambdaService, RegionResolver regionResolver,
                                          ObjectMapper objectMapper, RequestContext requestContext,
-                                         LambdaUrlAuthorizer urlAuthorizer, CurrentVertxRequest currentVertxRequest,
-                                         ProxyPeerAddresses proxyPeers) {
+                                         LambdaUrlAuthorizer urlAuthorizer, CurrentVertxRequest currentVertxRequest) {
         this.lambdaService = lambdaService;
         this.regionResolver = regionResolver;
         this.objectMapper = objectMapper;
         this.requestContext = requestContext;
         this.urlAuthorizer = urlAuthorizer;
         this.currentVertxRequest = currentVertxRequest;
-        this.proxyPeers = proxyPeers;
     }
 
     @GET
@@ -302,8 +290,7 @@ public class LambdaUrlInvocationController {
      * {@code X-Forwarded-For} header doesn't change it. Loopback off a request, or when the connection names none.
      */
     private String sourceIp() {
-        RoutingContext context = currentVertxRequest != null ? currentVertxRequest.getCurrent() : null;
-        String address = context != null ? RequestSourceAddress.of(context.request(), proxyPeers) : null;
+        String address = RequestSourceAddress.ofCurrent(currentVertxRequest);
         return address != null ? address : "127.0.0.1";
     }
 
