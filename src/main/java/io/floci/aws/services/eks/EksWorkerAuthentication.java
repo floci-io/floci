@@ -17,7 +17,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-/** Maps verified instance credentials to node identities using server-owned EC2 metadata. */
+/**
+ * Maps verified instance credentials to node identities using server-owned EC2 metadata, and the other callers of the
+ * cluster's own account to the legacy cluster-admin identity. A caller acting in another account has no identity.
+ */
 @ApplicationScoped
 class EksWorkerAuthentication {
     private final IamService iam;
@@ -52,7 +55,10 @@ class EksWorkerAuthentication {
         }
         EksSessionIdentity identity = session.get();
         if (identity.instanceId() == null) {
-            return legacyIdentity();
+            // As for a long-term key: a session acts in its role's account, else in the one it belongs to.
+            return Optional.ofNullable(AwsArnUtils.accountOrDefault(identity.roleArn(), identity.accountId()))
+                    .filter(owner -> owner.equals(clusterAccount(account)))
+                    .flatMap(owner -> legacyIdentity());
         }
         if (account == null || region == null || createdAt == null || !account.equals(identity.accountId())
                 || !region.equals(token.region()) || identity.roleArn() == null || identity.roleId() == null) {

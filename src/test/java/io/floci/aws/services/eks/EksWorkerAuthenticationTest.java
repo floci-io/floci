@@ -116,6 +116,43 @@ class EksWorkerAuthenticationTest {
         assertTrue(auth.authenticate(longTermToken(OTHER_ACCOUNT), "demo", null, null, null).isEmpty());
     }
 
+    @Test
+    void sessionOfARoleInTheClustersAccountGetsTheLegacyIdentity() {
+        // Assumed from another account, the session still acts in its role's.
+        session(OTHER_ACCOUNT, ROLE);
+        assertEquals(List.of("system:masters"), authenticate().orElseThrow().get("groups"));
+    }
+
+    @Test
+    void sessionOfARoleInAnotherAccountIsRejected() {
+        session(ACCOUNT, "arn:aws:iam::" + OTHER_ACCOUNT + ":role/worker");
+        assertTrue(authenticate().isEmpty());
+    }
+
+    @Test
+    void sessionWithoutARoleActsInTheAccountItBelongsTo() {
+        session(ACCOUNT, null);
+        assertEquals(List.of("system:masters"), authenticate().orElseThrow().get("groups"));
+        session(OTHER_ACCOUNT, null);
+        assertTrue(authenticate().isEmpty());
+        session(null, null);
+        assertTrue(authenticate().isEmpty());
+    }
+
+    @Test
+    void unscopedWebhookAdmitsOnlyTheDefaultAccountsSessions() {
+        session(OTHER_ACCOUNT, "arn:aws:iam::" + DEFAULT_ACCOUNT + ":role/worker");
+        assertTrue(auth.authenticate(verified, "demo", null, null, null).isPresent());
+        session(DEFAULT_ACCOUNT, ROLE);
+        assertTrue(auth.authenticate(verified, "demo", null, null, null).isEmpty());
+    }
+
+    /** A session that is not an EC2 instance's. */
+    private void session(String owner, String roleArn) {
+        when(iam.findEksSessionIdentity(KEY)).thenReturn(Optional.of(
+                new EksSessionIdentity(owner, roleArn, null, null)));
+    }
+
     private static EksTokenValidator.VerifiedToken longTermToken(String keyAccountId) {
         return new EksTokenValidator.VerifiedToken(LONG_TERM_KEY, REGION, keyAccountId);
     }
