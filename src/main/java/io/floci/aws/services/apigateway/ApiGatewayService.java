@@ -189,6 +189,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static final String V2_EDGE_DOMAIN_MESSAGE = "Only REGIONAL domain names can be managed through the "
             + "API Gateway V2 API. For EDGE domain names, please use the API Gateway V1 API. Also note that only REST "
             + "APIs can be attached to EDGE domain names.";
+    /** What AWS answers for a v1 base path mapping call whose target is an HTTP or WebSocket API. */
+    private static final String V1_MAPPING_OF_V2_API_MESSAGE = "Mixing of REST APIs and HTTP APIs on the same "
+            + "domain name can only be accomplished through API Gateway's V2 DomainName interface. Currently, "
+            + "WebSocket APIs can only be attached to a domain name with other WebSocket APIs. This must also occur "
+            + "through API Gateway's V2 DomainName interface.";
     /** What AWS answers for a v2 domain created or updated with the EDGE endpoint type. */
     private static final String V2_EDGE_ENDPOINT_TYPE_MESSAGE =
             "EDGE endpoint type is not supported for APIGatewayV2 domainName";
@@ -3254,6 +3259,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     public BasePathMapping createBasePathMapping(String region, String domainName, Map<String, Object> request) {
+        getDomainName(region, domainName);
+        requireNotAV2Api(region, (String) request.get("restApiId"));
         return createBasePathMapping(region, domainName, request, REST_API_TYPE, Set.of());
     }
 
@@ -3405,6 +3412,15 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             }
         }
 
+        // AWS checks the target of every patch, so one that sets the stage or API a WebSocket mapping already
+        // has is refused too (measured).
+        requireNotAV2Api(region, newRestApiId);
+        if (!Objects.equals(newRestApiId, mapping.getRestApiId()) || !Objects.equals(newStage, mapping.getStage())) {
+            // A mapping the v2 API made to an HTTP or WebSocket API can be retargeted here, and only to a REST
+            // API, after which the custom-domain routes have to serve it as one.
+            requireProtocolTypesCompatible(region, domainName, REST_API_TYPE, normalizedPath);
+            mapping.setApiType(REST_API_TYPE);
+        }
         mapping.setRestApiId(newRestApiId);
         mapping.setStage(newStage);
         basePathMappingStore.put(mappingKey(region, domainName, normalizedPath), mapping);
@@ -3660,6 +3676,18 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             throw new AwsException("BadRequestException", "Invalid stage identifier specified", 400);
         }
         return new MappingTarget(apiId, stageName, restApi ? REST_API_TYPE : apiType);
+    }
+
+    /**
+     * The v1 base path mapping calls map only REST APIs. AWS refuses an HTTP or WebSocket API there, even
+     * on a domain with no other mapping and for a PATCH of only the stage of a mapping the v2 API made to
+     * one, even one that sets the stage or API the mapping already has (measured, us-east-1, 2026-12-11 and
+     * 2026-12-12). An id that also names a REST API, which only an overridden id can do, is that REST API here.
+     */
+    private void requireNotAV2Api(String region, String apiId) {
+        if (v2ApiType(region, apiId) != null && !restApiExists(region, apiId)) {
+            throw new AwsException("BadRequestException", V1_MAPPING_OF_V2_API_MESSAGE, 400);
+        }
     }
 
     private String v2ApiType(String region, String apiId) {

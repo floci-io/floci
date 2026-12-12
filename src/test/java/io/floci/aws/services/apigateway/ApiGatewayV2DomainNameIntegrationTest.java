@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import static io.floci.aws.testing.ApiGatewayRequests.createRestApi;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -276,9 +277,11 @@ class ApiGatewayV2DomainNameIntegrationTest {
         .then()
             .statusCode(201);
 
+        // The v1 call maps only REST APIs.
+        String restApiId = createRestApi("root-spelling-api");
         given()
             .contentType(ContentType.JSON)
-            .body("{\"restApiId\":\"%s\",\"stage\":\"$default\",\"basePath\":\"\"}".formatted(apiId))
+            .body("{\"restApiId\":\"%s\",\"stage\":\"$default\",\"basePath\":\"\"}".formatted(restApiId))
         .when()
             .post("/domainnames/" + otherDomain + "/basepathmappings")
         .then()
@@ -441,14 +444,7 @@ class ApiGatewayV2DomainNameIntegrationTest {
     @Order(11)
     void aRestApiCanBeMappedUnderAKeyWithSeveralLevels() {
         // AWS takes a REST API here too: the v2 API is how a REST API gets a multi-level mapping.
-        String restApiId = given()
-                .contentType(ContentType.JSON)
-                .body("{\"name\":\"v2-mapped-rest-api\"}")
-            .when()
-                .post("/restapis")
-            .then()
-                .statusCode(201)
-                .extract().path("id");
+        String restApiId = createRestApi("v2-mapped-rest-api");
         given()
             .contentType(ContentType.JSON)
             .body("{\"stageName\":\"prod\"}")
