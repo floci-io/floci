@@ -123,6 +123,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     private static final int GROUP_INLINE_POLICY_SIZE_LIMIT = 5_120;
     private static final int ROLE_INLINE_POLICY_SIZE_LIMIT = 10_240;
     private static final Logger LOG = Logger.getLogger(IamService.class);
+
+    private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE =
+            "Cannot attach a Service Role Policy to a Customer Role";
+    private static final String SERVICE_ROLE_POLICY_NOT_ATTACHABLE = "The request failed because AWS service role "
+            + "policies can only be attached to the service-linked role for that service.";
     private static final String CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     private static final String TEMPORARY_ACCESS_KEY_PREFIX = "ASIA";
     private static final String FEDERATED_USER_PREFIX = "federated-user/";
@@ -2162,6 +2167,18 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
     }
 
+    /**
+     * Refuses an AWS managed policy the catalog records as not attachable, one AWS keeps for the
+     * service-linked role of its service. AWS words the role case itself; the user and group
+     * cases carry the description AWS documents for {@code PolicyNotAttachable}.
+     */
+    private static void requireAttachableByCaller(IamPolicy policy, String message) {
+        if (AwsManagedPolicies.isManagedPolicyArn(policy.getArn())
+                && !AwsManagedPolicies.isAttachable(policy.getPolicyName())) {
+            throw new AwsException("PolicyNotAttachable", message, 400);
+        }
+    }
+
     private IamPolicy requirePolicy(String policyArn) {
         return requirePolicy(policyArn, PolicyNotFound.PLAIN);
     }
@@ -2677,6 +2694,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         IamUser user = getUser(userName);
         IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
         if (!user.getAttachedPolicyArns().contains(policy.getArn())) {
+            requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
             user.getAttachedPolicyArns().add(policy.getArn());
             users.put(userName, user);
             incrementCustomerManagedPolicyAttachmentCount(policy);
@@ -2708,6 +2726,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         IamGroup group = getGroup(groupName);
         IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
         if (!group.getAttachedPolicyArns().contains(policy.getArn())) {
+            requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
             group.getAttachedPolicyArns().add(policy.getArn());
             groups.put(groupName, group);
             incrementCustomerManagedPolicyAttachmentCount(policy);
@@ -2742,6 +2761,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             requireNotServiceLinked(role, roleName);
             IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
             if (!role.getAttachedPolicyArns().contains(policy.getArn())) {
+                requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE);
                 role.getAttachedPolicyArns().add(policy.getArn());
                 roles.put(roleName, role);
                 incrementCustomerManagedPolicyAttachmentCount(policy);
