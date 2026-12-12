@@ -31,12 +31,13 @@ final class LambdaFunctionUrlFixtures {
 
     /**
      * Stubs a mocked {@code lambdaService} so the function URL {@code urlId} targets a function with
-     * {@code functionArn}, in that ARN's account, whose synchronous invocations answer 200 with the event they were
+     * {@code functionArn}, in that ARN's account and named as it names the function (without the version or alias a
+     * qualified ARN ends with), whose synchronous invocations answer 200 with the event they were
      * given as the body, and returns the function for a test to adjust (its URL config, for one).
      */
     static LambdaFunction echoInvocationEvent(LambdaService lambdaService, String urlId, String functionArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(functionArn);
-        String name = arn.resourceAfterType();
+        String name = arn.resourceAfterType().split(":", 2)[0];
         LambdaFunction function = new LambdaFunction();
         function.setFunctionName(name);
         function.setFunctionArn(functionArn);
