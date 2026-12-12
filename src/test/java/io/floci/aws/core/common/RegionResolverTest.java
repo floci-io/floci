@@ -326,6 +326,16 @@ class RegionResolverTest {
     }
 
     @Test
+    void inRegionPartitionAgreesWithTheArnsItMints() {
+        RegionResolver china = new RegionResolver("cn-north-1", "000000000000");
+        assertTrue(china.inRegionPartition(AwsArnUtils.parse(china.buildArn("sqs", "xx-nowhere-9", "q"))));
+        assertTrue(china.inRegionPartition(AwsArnUtils.parse("arn:aws:sqs:us-east-1:000000000000:q")));
+        assertFalse(china.inRegionPartition(AwsArnUtils.parse("arn:aws:sqs:cn-north-1:000000000000:q")));
+        assertFalse(china.inRegionPartition(AwsArnUtils.parse("arn:aws:sqs:xx-nowhere-9:000000000000:q")));
+        assertFalse(resolver.inRegionPartition(AwsArnUtils.parse("arn:aws-cn:sqs:us-east-1:000000000000:q")));
+    }
+
+    @Test
     void buildArnPreservesAnExplicitOwnerAcrossRegionalAndGlobalScopes() {
         RegionResolver china = new RegionResolver("cn-north-1", "000000000000");
         assertEquals("arn:aws-cn:rds:xx-nowhere-9:222222222222:db:db1",
