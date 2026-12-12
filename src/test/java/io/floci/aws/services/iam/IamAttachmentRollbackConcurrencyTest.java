@@ -24,7 +24,7 @@ class IamAttachmentRollbackConcurrencyTest {
     @Test
     void ordinaryAttachWaitsForRestoreAndCountsTheAttachmentOnce() throws Exception {
         String arn = createAttachedPolicy();
-        Runnable restore = iam.detachUserPolicyWithRollback("principal", arn);
+        Runnable restore = iam.detachUserPolicyWithRollback("principal", arn, iam.getUser("principal").getUserId());
         users.parkNextRead();
 
         assertOperationWaitsForParkedStore(users, restore, () -> iam.attachUserPolicy("principal", arn));
@@ -38,7 +38,7 @@ class IamAttachmentRollbackConcurrencyTest {
     @Test
     void restoreWaitsForOrdinaryAttachAndCountsTheAttachmentOnce() throws Exception {
         String arn = createAttachedPolicy();
-        Runnable restore = iam.detachUserPolicyWithRollback("principal", arn);
+        Runnable restore = iam.detachUserPolicyWithRollback("principal", arn, iam.getUser("principal").getUserId());
         users.parkNextRead();
 
         assertOperationWaitsForParkedStore(users, () -> iam.attachUserPolicy("principal", arn), restore);
@@ -50,7 +50,7 @@ class IamAttachmentRollbackConcurrencyTest {
     @Test
     void ordinaryDetachWaitsForRestoreAndRemovesItsCount() throws Exception {
         String arn = createAttachedPolicy();
-        Runnable restore = iam.detachUserPolicyWithRollback("principal", arn);
+        Runnable restore = iam.detachUserPolicyWithRollback("principal", arn, iam.getUser("principal").getUserId());
         users.parkNextWrite();
 
         assertOperationWaitsForParkedStore(users, restore, () -> iam.detachUserPolicy("principal", arn));

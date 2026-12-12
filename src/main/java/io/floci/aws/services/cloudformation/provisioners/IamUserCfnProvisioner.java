@@ -206,7 +206,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
             for (String stale : previousManagedArns) {
                 if (!canonicalPolicyArns.contains(stale) && originalPolicyArns.contains(stale)) {
                     detachedByThisAttempt.put(stale,
-                            iamService.detachUserPolicyWithRollback(resolvedUserName, stale));
+                            iamService.detachUserPolicyWithRollback(resolvedUserName, stale, user.getUserId()));
                 }
             }
             for (String stale : previousGroups) {

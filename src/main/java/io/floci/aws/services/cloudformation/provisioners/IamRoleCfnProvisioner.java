@@ -271,7 +271,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
             for (String stale : previousManagedArns) {
                 if (!canonicalPolicyArns.contains(stale) && originalPolicyArns.contains(stale)) {
                     detachedByThisAttempt.put(stale,
-                            iamService.detachRolePolicyWithRollback(resolvedRoleName, stale));
+                            iamService.detachRolePolicyWithRollback(resolvedRoleName, stale, role.getRoleId()));
                 }
             }
         } catch (RuntimeException failure) {

@@ -2802,8 +2802,9 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     }
 
     /** Captures an existing attachment for internal compensation without relaxing manual attach checks. */
-    public Runnable detachUserPolicyWithRollback(String userName, String policyArn) {
-        return detachPolicyWithRollback(users, userName, policyArn, () -> getUser(userName),
+    public Runnable detachUserPolicyWithRollback(String userName, String policyArn, String expectedPrincipalId) {
+        return detachPolicyWithRollback(users, userName, policyArn, expectedPrincipalId,
+                () -> getUser(userName),
                 IamUser::getUserId, IamUser::getAttachedPolicyArns,
                 () -> detachUserPolicy(userName, policyArn));
     }
@@ -2880,19 +2881,23 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
     }
 
-    public Runnable detachRolePolicyWithRollback(String roleName, String policyArn) {
-        return detachPolicyWithRollback(roles, roleName, policyArn, () -> getRole(roleName),
+    public Runnable detachRolePolicyWithRollback(String roleName, String policyArn, String expectedPrincipalId) {
+        return detachPolicyWithRollback(roles, roleName, policyArn, expectedPrincipalId,
+                () -> getRole(roleName),
                 IamRole::getRoleId, IamRole::getAttachedPolicyArns,
                 () -> detachRolePolicy(roleName, policyArn));
     }
 
     private <T> Runnable detachPolicyWithRollback(StorageBackend<String, T> store, String principal,
-                                                  String policyArn, Supplier<T> lookup,
+                                                  String policyArn, String expectedPrincipalId, Supplier<T> lookup,
                                                   Function<T, String> identity,
                                                   Function<T, List<String>> attachments, Runnable detach) {
         synchronized (resourceNameLock) {
             T original = lookup.get();
             String principalId = identity.apply(original);
+            if (expectedPrincipalId == null || !expectedPrincipalId.equals(principalId)) {
+                throw attachmentRollbackConflict(principal, policyArn);
+            }
             String account = regionResolver.getAccountId();
             IamPolicy policy = resolvePolicy(policyArn).orElse(null);
             String canonicalArn = policy == null ? policyArn : policy.getArn();
@@ -2924,8 +2929,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     private static AwsException attachmentRollbackConflict(String principal, String policyArn) {
         return new AwsException("ConcurrentModification",
-                "Cannot restore policy " + policyArn + " on " + principal
-                        + " because its account or resource identity changed after the detach.", 409);
+                "Cannot compensate policy " + policyArn + " on " + principal
+                        + " because its account or resource identity does not match the selected attachment.", 409);
     }
 
     public List<IamPolicy> listAttachedRolePolicies(String roleName, String pathPrefix) {

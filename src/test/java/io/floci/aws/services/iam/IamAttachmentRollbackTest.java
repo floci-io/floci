@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -156,6 +157,57 @@ class IamAttachmentRollbackTest {
         assertEquals(List.of(), attachments(kind));
     }
 
+    @ParameterizedTest
+    @CsvSource({"User", "Role"})
+    void provisionerCannotDetachFromPrincipalReplacedAfterAdoption(String kind) throws Exception {
+        String id = create(kind);
+        String arn = iam.createPolicy("customer", "/", null, EMPTY_POLICY_DOCUMENT, new HashMap<>()).getArn();
+        attach(kind, arn);
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Principal");
+        resource.setResourceType("AWS::IAM::" + kind);
+        resource.setPhysicalId("principal");
+        resource.setAttributes(new HashMap<>());
+        resource.getAttributes().put("User".equals(kind) ? "__FlociUserId" : "RoleId", id);
+        resource.getAttributes().put("__FlociManagedPolicyArns", arn);
+        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+        when(engine.resolve(any())).thenAnswer(call -> ((JsonNode) call.getArgument(0)).asString());
+        when(engine.resolveStringList(any())).thenCallRealMethod();
+        when(engine.resolveNode(any())).thenAnswer(call -> call.getArgument(0));
+        when(engine.resolveJsonAttributeStrict(any())).thenAnswer(call -> call.getArgument(0).toString());
+        ProvisionContext context = new ProvisionContext(engine, "us-east-1", "000000000000", "stack", "principal");
+        JsonNode props = JacksonConfig.jsonMapper().readTree("{\"" + kind + "Name\":\"principal\"}");
+        if ("User".equals(kind)) {
+            doAnswer(call -> {
+                iam.detachUserPolicy("principal", arn);
+                iam.deleteUser("principal");
+                create(kind);
+                attach(kind, arn);
+                return call.callRealMethod();
+            }).when(iam).detachUserPolicyWithRollback("principal", arn, id);
+        } else {
+            doAnswer(call -> {
+                iam.detachRolePolicy("principal", arn);
+                iam.deleteRole("principal");
+                create(kind);
+                attach(kind, arn);
+                return call.callRealMethod();
+            }).when(iam).detachRolePolicyWithRollback("principal", arn, id);
+        }
+
+        AwsException failure = assertThrows(AwsException.class, () -> {
+            if ("User".equals(kind)) {
+                new IamUserCfnProvisioner(iam).provision(resource, props, context);
+            } else {
+                new IamRoleCfnProvisioner(iam).provision(resource, props, context);
+            }
+        });
+
+        assertEquals("ConcurrentModification", failure.getErrorCode());
+        assertEquals(List.of(arn), attachments(kind));
+        assertEquals(1, iam.getPolicy(arn).getAttachmentCount());
+    }
+
     private String create(String kind) {
         return "User".equals(kind) ? iam.createUser("principal", "/", null).getUserId()
                 : iam.createRole("principal", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null).getRoleId();
@@ -167,8 +219,8 @@ class IamAttachmentRollbackTest {
     }
 
     private Runnable detach(String kind, String arn) {
-        return "User".equals(kind) ? iam.detachUserPolicyWithRollback("principal", arn)
-                : iam.detachRolePolicyWithRollback("principal", arn);
+        return "User".equals(kind) ? iam.detachUserPolicyWithRollback("principal", arn, iam.getUser("principal").getUserId())
+                : iam.detachRolePolicyWithRollback("principal", arn, iam.getRole("principal").getRoleId());
     }
 
     private void attach(String kind, String arn) {
