@@ -9,12 +9,11 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import java.net.HttpURLConnection;
-import java.net.URI;
 import java.util.Optional;
 
 /**
@@ -33,8 +32,7 @@ public class FlociDuckManager implements ContainerTeardown {
     private static final Logger LOG = Logger.getLogger(FlociDuckManager.class);
     private static final String CONTAINER_NAME = "duck";
     private static final int DUCK_PORT = 3000;
-    private static final int HEALTH_POLL_MAX_MS = 30_000;
-    private static final int HEALTH_POLL_INTERVAL_MS = 500;
+    private static final String HEALTH_PATH = "/health";
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -66,24 +64,13 @@ public class FlociDuckManager implements ContainerTeardown {
         Optional<String> configured = config.services().duck().url();
         if (configured.isPresent() && !configured.get().isBlank()) {
             String url = configured.get();
-            if (probeHealth(url)) {
+            if (SidecarHealthHelper.probeHealth(url, HEALTH_PATH)) {
                 resolvedUrl = url;
                 LOG.infov("floci-duck is available at pre-configured URL: {0}", url);
                 return true;
             }
         }
         return false;
-    }
-
-    private boolean probeHealth(String baseUrl) {
-        try {
-            HttpURLConnection conn = (HttpURLConnection) URI.create(baseUrl + "/health").toURL().openConnection();
-            conn.setConnectTimeout(500);
-            conn.setReadTimeout(500);
-            return conn.getResponseCode() == 200;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     /**
@@ -132,34 +119,10 @@ public class FlociDuckManager implements ContainerTeardown {
 
         String url = "http://" + endpoint;
         LOG.infov("floci-duck container started, waiting for health check at {0}", url);
-        waitForHealth(url);
+        SidecarHealthHelper.waitForHealth(url, HEALTH_PATH);
 
         resolvedUrl = url;
         LOG.infov("floci-duck is ready at {0}", resolvedUrl);
-    }
-
-    private void waitForHealth(String baseUrl) {
-        String healthUrl = baseUrl + "/health";
-        long deadline = System.currentTimeMillis() + HEALTH_POLL_MAX_MS;
-
-        while (System.currentTimeMillis() < deadline) {
-            try {
-                HttpURLConnection conn = (HttpURLConnection) URI.create(healthUrl).toURL().openConnection();
-                conn.setConnectTimeout(2000);
-                conn.setReadTimeout(2000);
-                if (conn.getResponseCode() == 200) {
-                    return;
-                }
-            } catch (Exception ignored) {
-            }
-            try {
-                Thread.sleep(HEALTH_POLL_INTERVAL_MS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("Interrupted while waiting for floci-duck", e);
-            }
-        }
-        throw new RuntimeException("floci-duck did not become healthy within " + HEALTH_POLL_MAX_MS + " ms");
     }
 
     /**
