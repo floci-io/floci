@@ -159,7 +159,7 @@ public class RoleResourceAccessAuthorizer {
             return Optional.empty();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(roleArn);
-        String roleName = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);
+        String roleName = arn.resourceId();
         return iamService.findRole(arn.accountId(), roleName)
                 .filter(role -> IamService.roleArnMatches(roleArn, role));
     }
@@ -236,7 +236,7 @@ public class RoleResourceAccessAuthorizer {
     public static String sessionArn(String roleArn) {
         try {
             AwsArnUtils.Arn role = AwsArnUtils.parse(roleArn);
-            String roleName = role.resource().substring(role.resource().lastIndexOf('/') + 1);
+            String roleName = role.resourceId();
             return AwsArnUtils.Arn.global(role.partition(), "sts", role.accountId(), "assumed-role/" + roleName)
                     .toString();
         } catch (IllegalArgumentException ignored) {

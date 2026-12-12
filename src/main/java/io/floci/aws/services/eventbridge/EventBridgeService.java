@@ -1906,7 +1906,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      */
     public Optional<String> findBusPolicy(String busArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(busArn);
-        String name = arn.resource().substring("event-bus/".length());
+        String name = arn.resourceAfterType();
         return getInAccount(busStore, arn.accountId(), busKey(arn.region(), name))
                 .map(EventBus::getPolicy)
                 .filter(policy -> !policy.isBlank());

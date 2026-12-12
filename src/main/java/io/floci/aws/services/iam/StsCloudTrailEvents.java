@@ -207,8 +207,8 @@ public class StsCloudTrailEvents {
             parameters.put("sAMLAssertionID", assertionId);
         }
         String arn = JsonNodes.asText(result.path("assumedRoleUser").path("arn"), "");
-        if (arn.contains("/")) {
-            parameters.put("roleSessionName", arn.substring(arn.lastIndexOf('/') + 1));
+        if (AwsArnUtils.isArn(arn) && AwsArnUtils.parse(arn).resource().indexOf('/') >= 0) {
+            parameters.put("roleSessionName", AwsArnUtils.parse(arn).resourceId());
         }
         return parameters.isEmpty() ? null : parameters;
     }

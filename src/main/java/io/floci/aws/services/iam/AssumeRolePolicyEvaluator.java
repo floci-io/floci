@@ -184,7 +184,7 @@ public class AssumeRolePolicyEvaluator {
         if (!arn.resource().startsWith("role/")) {
             return new IamService.CallerArns(principalArn, principalArn);
         }
-        String roleName = arn.resource().substring(arn.resource().lastIndexOf('/') + 1);
+        String roleName = arn.resourceId();
         String session = AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(), "assumed-role/" + roleName)
                 .toString();
         return new IamService.CallerArns(session, principalArn, IamService.CallerArns.TYPE_ASSUMED_ROLE, null, null);

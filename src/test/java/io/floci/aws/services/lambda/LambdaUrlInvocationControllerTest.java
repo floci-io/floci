@@ -9,6 +9,8 @@ import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import io.floci.aws.services.lambda.model.ResponseStreamListener;
+import io.floci.aws.testing.PartitionMatrix;
+import io.floci.aws.testing.PartitionMatrix.PartitionCase;
 import jakarta.ws.rs.core.GenericEntity;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -16,6 +18,8 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
 
@@ -129,6 +133,42 @@ class LambdaUrlInvocationControllerTest {
         verify(lambdaService).invokeArn(eq(aliasArn), event.capture(), eq(InvocationType.RequestResponse));
         assertTrue(new String(event.getValue(), StandardCharsets.UTF_8)
                 .contains("\"accountId\":\"" + accountId + "\""));
+    }
+
+    /**
+     * A function URL names no Region and is not signed, so the request arrives in the deployment's Region and
+     * partition; it then runs in the function's Region, and in that Region's partition with it.
+     */
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void aUrlOfAFunctionInAnotherPartitionRunsInThatPartition(PartitionCase partitionCase) {
+        String accountId = "100000000012";
+        String aliasArn = "arn:" + partitionCase.partition() + ":lambda:" + partitionCase.region() + ":" + accountId
+                + ":function:account-function:live";
+        LambdaAlias alias = new LambdaAlias();
+        alias.setFunctionName("account-function");
+        alias.setName("live");
+        alias.setAliasArn(aliasArn);
+        alias.setUrlConfig(new LambdaUrlConfig());
+        LambdaService lambdaService = mock(LambdaService.class);
+        when(lambdaService.getTargetByUrlId("url-id")).thenReturn(alias);
+        InvokeResult invokeResult = new InvokeResult();
+        invokeResult.setStatusCode(200);
+        invokeResult.setPayload("{\"statusCode\":200,\"body\":\"ok\"}".getBytes(StandardCharsets.UTF_8));
+        when(lambdaService.invokeArn(eq(aliasArn), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(invokeResult);
+        RequestContext requestContext = new RequestContext();
+        RegionResolver commercialDeployment = new RegionResolver("us-east-1", accountId);
+        requestContext.applyRegion("us-east-1", commercialDeployment);
+        LambdaUrlInvocationController controller = new LambdaUrlInvocationController(lambdaService,
+                commercialDeployment, JacksonConfig.jsonMapper(), requestContext, allowingAuthorizer());
+
+        Response response = controller.handleGet("url-id", "", headersWith(null),
+                uriInfoFor("http://localhost/lambda-url/url-id/"));
+
+        assertEquals(200, response.getStatus());
+        assertEquals(partitionCase.region(), requestContext.getRegion());
+        assertEquals(partitionCase.partition(), requestContext.getPartition());
     }
 
     @Test

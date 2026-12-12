@@ -205,6 +205,16 @@ class RegionResolverTest {
         assertEquals("us-east-1", resolver.resolveRegionFromPresignedCredential("only-two/parts"));
     }
 
+    /**
+     * A pin of today's behaviour, not a requirement: a credential whose Region segment is there but blank answers
+     * with that blank label rather than the default Region, unlike a credential with too few segments.
+     */
+    @Test
+    void resolveRegionFromPresignedCredential_blankRegionSegment_pinsTheBlankLabel() {
+        assertEquals("", resolver.resolveRegionFromPresignedCredential("AKID/20260617//s3/aws4_request"));
+        assertEquals(" ", resolver.resolveRegionFromPresignedCredential("AKID/20260617/ /s3/aws4_request"));
+    }
+
     // --- resolveRegionFromHost(String host) tests (issue #1871) ---
 
     @Test

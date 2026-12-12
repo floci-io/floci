@@ -1,6 +1,7 @@
 package io.floci.aws.services.kinesis;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsEventStreamEncoder;
 import io.floci.aws.core.common.AwsException;
@@ -35,6 +36,7 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class KinesisJsonHandler {
 
+    private static final String STREAM = "stream";
     private static final int LIST_SHARDS_MAX_PAGE_SIZE = 1000;
     private static final int DESCRIBE_STREAM_MAX_PAGE_SIZE = 100;
     private static final int LIST_TAGS_MAX_PAGE_SIZE = 50;
@@ -133,11 +135,10 @@ public class KinesisJsonHandler {
     }
 
     private String parseStreamNameFromArn(String streamArn) {
-        int streamIdx = streamArn.indexOf(":stream/");
-        if (streamIdx < 0) {
+        if (!AwsArnUtils.isArnFor(streamArn, "kinesis", STREAM)) {
             return null;
         }
-        String after = streamArn.substring(streamIdx + 8);
+        String after = AwsArnUtils.parse(streamArn).resourceAfterType();
         int slash = after.indexOf('/');
         String name = slash >= 0 ? after.substring(0, slash) : after;
         return name.isBlank() ? null : name;

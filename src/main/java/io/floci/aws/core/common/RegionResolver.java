@@ -343,7 +343,7 @@ public class RegionResolver {
      * none, as records stored before their service kept them per Region are.
      */
     public String regionOf(String arn) {
-        return AwsArnUtils.regionOrDefault(arn, getDefaultRegion());
+        return AwsArnUtils.regionIfArn(arn).orElseGet(this::getDefaultRegion);
     }
 
     /** Whether a resource whose ARN is {@code arn} is of the request's Region, as {@link #regionOf} reads it. */

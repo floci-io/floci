@@ -277,25 +277,25 @@ public class EventBridgeInvoker {
         }
 
         try {
-            if (arn.contains(":lambda:") || arn.contains(":function:")) {
+            if (AwsArnUtils.isArnFor(arn, "lambda")) {
                 lambdaService.invokeArn(arn, payload.getBytes(), InvocationType.Event);
                 LOG.debugv("EventBridge delivered to Lambda: {0}", arn);
-            } else if (arn.contains(":sqs:")) {
+            } else if (AwsArnUtils.isArnFor(arn, "sqs")) {
                 String queueUrl = AwsArnUtils.arnToQueueUrl(arn, baseUrl);
                 String messageGroupId = target.getSqsParameters() != null
                         ? target.getSqsParameters().getMessageGroupId() : null;
                 sqsService.sendMessage(queueUrl, payload, 0, messageGroupId, null, region);
                 LOG.debugv("EventBridge delivered to SQS: {0}", arn);
-            } else if (arn.contains(":sns:")) {
-                String topicRegion = extractRegionFromArn(arn, region);
+            } else if (AwsArnUtils.isArnFor(arn, "sns")) {
+                String topicRegion = AwsArnUtils.regionOrDefault(arn, region);
                 snsService.publish(arn, null, payload, "EventBridge", topicRegion);
                 LOG.debugv("EventBridge delivered to SNS: {0}", arn);
-            } else if (arn.contains(":batch:") && arn.contains(":job-queue/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "batch", "job-queue")) {
                 if (batchService == null || target.getBatchParameters() == null) {
                     LOG.warnv("EventBridge Batch target missing Batch service or parameters: {0}", arn);
                     return;
                 }
-                String targetRegion = extractRegionFromArn(arn, region);
+                String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
                 batchService.submitFromEventBridge(
                         arn,
                         target.getBatchParameters().getJobDefinition(),
@@ -305,18 +305,18 @@ public class EventBridgeInvoker {
                         targetRegion
                 );
                 LOG.debugv("EventBridge delivered to Batch: {0}", arn);
-            } else if (arn.contains(":ecs:") && arn.contains(":cluster/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "ecs", "cluster")) {
                 if (ecsService == null || target.getEcsParameters() == null) {
                     LOG.warnv("EventBridge ECS target missing ECS service or EcsParameters: {0}", arn);
                     return;
                 }
-                String targetRegion = extractRegionFromArn(arn, region);
+                String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
                 boolean inputOverridden = target.getInput() != null
                         || target.getInputPath() != null
                         || target.getInputTransformer() != null;
                 deliverToEcsRunTask(target, payload, inputOverridden, targetRegion);
                 LOG.debugv("EventBridge delivered to ECS RunTask: {0}", arn);
-            } else if (arn.contains(":firehose:") && arn.contains(":deliverystream/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "firehose", "deliverystream")) {
                 if (firehoseService == null) {
                     LOG.warnv("EventBridge Firehose target missing Firehose service: {0}", arn);
                     return;
@@ -333,8 +333,7 @@ public class EventBridgeInvoker {
                     firehoseService.putRecord(streamArn.accountId(), streamArn.region(), streamName, record);
                 }
                 LOG.debugv("EventBridge delivered to Firehose: {0}", arn);
-            } else if (AwsArnUtils.isArnFor(arn, "kinesis")
-                    && AwsArnUtils.parse(arn).resource().startsWith("stream/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "kinesis", "stream")) {
                 if (kinesisService == null) {
                     throw new AwsException("ServiceNotAvailableException", "Kinesis delivery is not available.", 400);
                 }
@@ -359,14 +358,14 @@ public class EventBridgeInvoker {
                     || AwsArnUtils.isArnFor(arn, "redshift-serverless")) {
                 deliverToRedshiftData(target, arn, eventJson, ruleArn);
             } else if (isStateMachineArn(arn)) {
-                String targetRegion = extractRegionFromArn(arn, region);
+                String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
                 String targetAccount = AwsArnUtils.parse(arn).accountId();
                 RequestScopes.runAs(targetAccount,
                         () -> stepFunctionsService.startExecution(arn, null, payload, targetRegion));
                 LOG.debugv("EventBridge started Step Functions execution: {0}", arn);
-            } else if (arn.contains(":events:") && arn.contains(":event-busv2/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "events", "event-busv2")) {
                 forwardToEventBusV2(arn, ruleArn, eventJson);
-            } else if (arn.contains(":events:") && arn.contains(":event-bus/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "events", "event-bus")) {
                 if (eventBridgeService == null) {
                     LOG.warnv("EventBridge event-bus target missing EventBridge service: {0}", arn);
                     return;
@@ -377,7 +376,7 @@ public class EventBridgeInvoker {
                     LOG.warnv("EventBridge bus-to-bus depth {0} exceeded at target {1}; dropping", depth, arn);
                     return;
                 }
-                String targetRegion = extractRegionFromArn(arn, region);
+                String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
                 // Input overrides shape only Detail; the rest of the entry comes from the original
                 // event envelope, matching AWS event-bus target semantics.
                 JsonNode envelope = objectMapper.readTree(eventJson);
@@ -443,9 +442,9 @@ public class EventBridgeInvoker {
                         BUS_TO_BUS_DEPTH.set(depth);
                     }
                 }
-            } else if (arn.contains(":events:") && arn.contains(":api-destination/")) {
+            } else if (AwsArnUtils.isArnFor(arn, "events", "api-destination")) {
                 deliverToApiDestination(target, payload, region);
-            } else if (arn.contains(":appsync:")) {
+            } else if (AwsArnUtils.isArnFor(arn, "appsync")) {
                 if (appSyncTargetInvoker == null) {
                     throw new AwsException("ServiceNotAvailableException", "AppSync delivery is not available.", 400);
                 }
@@ -470,7 +469,7 @@ public class EventBridgeInvoker {
 
         AwsArnUtils.Arn arn = AwsArnUtils.parse(targetArn);
         String fallbackRegion = regionResolver == null ? null : regionResolver.getRegion();
-        String targetRegion = extractRegionFromArn(targetArn, fallbackRegion);
+        String targetRegion = AwsArnUtils.regionOrDefault(targetArn, fallbackRegion);
         String ruleAccount = regionResolver != null && regionResolver.getAccountId() != null
                 ? regionResolver.getAccountId()
                 : arn.accountId();
@@ -680,10 +679,6 @@ public class EventBridgeInvoker {
             LOG.debugv("EventBridge Batch payload is not a JSON object with Parameters: {0}", e.getMessage());
         }
         return parameters;
-    }
-
-    private static String extractRegionFromArn(String arn, String defaultRegion) {
-        return AwsArnUtils.regionOrDefault(arn, defaultRegion);
     }
 
     private static boolean isStateMachineArn(String arn) {
