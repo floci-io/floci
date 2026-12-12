@@ -6,6 +6,9 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.stepfunctions.StepFunctionsKeyAuthorizer.RoleUse;
+import io.floci.aws.services.stepfunctions.model.Activity;
+import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -44,7 +48,10 @@ class StepFunctionsServiceKeyCheckTest {
             + ":key/5d8f2c1e-0000-4000-8000-000000000002";
 
     private final AccountAwareStorageBackend<StateMachine> stateMachines = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final AccountAwareStorageBackend<Execution> executions = AccountAwareStorageBackend.inMemory(ACCOUNT);
+    private final AccountAwareStorageBackend<Activity> activities = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final KmsService kms = mock(KmsService.class);
+    private final StepFunctionsKeyAuthorizer authorizer = mock(StepFunctionsKeyAuthorizer.class);
     private final List<String> checked = new ArrayList<>();
     private StepFunctionsService service;
 
@@ -52,14 +59,17 @@ class StepFunctionsServiceKeyCheckTest {
     void setUp() {
         StorageFactory factory = mock(StorageFactory.class);
         doReturn(stateMachines).when(factory).create(eq("stepfunctions"), eq("sfn-state-machines.json"), any());
+        doReturn(executions).when(factory).create(eq("stepfunctions"), eq("sfn-executions.json"), any());
+        doReturn(activities).when(factory).create(eq("stepfunctions"), eq("sfn-activities.json"), any());
         for (String key : List.of(KEY, OTHER_KEY)) {
             when(kms.findKeyArnOfAccount(key, ACCOUNT, REGION)).thenReturn(Optional.of(key));
         }
         for (String name : List.of(KEY_ID, "alias/orders")) {
             when(kms.findKeyArnOfAccount(name, ACCOUNT, REGION)).thenReturn(Optional.of(KEY));
         }
-        service = new StepFunctionsService(factory, new RegionResolver(REGION, ACCOUNT), null,
-                JacksonConfig.jsonMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), kms);
+        service = new StepFunctionsService(factory, new RegionResolver(REGION, ACCOUNT), mock(AslExecutor.class),
+                JacksonConfig.jsonMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), kms,
+                authorizer);
     }
 
     /** Callback tokens and activity queues wait on the service's lock, so no policy is evaluated under it. */
@@ -109,6 +119,48 @@ class StepFunctionsServiceKeyCheckTest {
         }
         assertEquals("StateMachineAlreadyExists", assertThrows(AwsException.class,
                 () -> create(OTHER_KEY, key -> { })).getErrorCode());
+    }
+
+    /** The role is checked on the key of the state machine before the execution is recorded, outside any lock. */
+    @Test
+    void anExecutionWhoseRoleMayNotUseTheKeyIsNotRecorded() {
+        create(KEY, key -> { });
+        AwsException refused = new AwsException("KmsAccessDeniedException", "refused", 400);
+        doAnswer(call -> {
+            checkUnlocked(call.getArgument(2));
+            throw refused;
+        }).when(authorizer).authorizeRole(ROLE, RoleUse.STANDARD, new EncryptionKey(KEY, MACHINE));
+
+        assertEquals(refused, assertThrows(AwsException.class,
+                () -> service.startExecution(MACHINE, "first", "{}", REGION)));
+
+        assertEquals(List.of(KEY), checked);
+        assertEquals(List.of(), service.listExecutions(MACHINE));
+    }
+
+    /** A role checked on an activity's key schedules nothing under another one it was made again with meanwhile. */
+    @Test
+    void aTaskIsCheckedAgainOnTheKeyOfAnActivityMadeAgainMeanwhile() {
+        String activity = createActivity(KEY);
+        doAnswer(call -> {
+            checkUnlocked(call.getArgument(2));
+            if (checked.size() == 1) {
+                service.deleteActivity(activity);
+                createActivity(OTHER_KEY);
+            }
+            return null;
+        }).when(authorizer).authorizeRole(eq(ROLE), eq(RoleUse.ACTIVITY_TASK), any());
+        service.registerPendingToken("token", ACCOUNT, activity);
+
+        service.enqueueActivityTask(activity, "token", "{}", ROLE);
+
+        assertEquals(List.of(KEY, OTHER_KEY), checked);
+        assertEquals("token", service.getActivityTask(activity, "worker").getTaskToken());
+    }
+
+    private String createActivity(String key) {
+        return service.createActivity("work", REGION, Map.of(), encryptedWith(key), checkedKey -> { })
+                .getActivityArn();
     }
 
     private void checkUnlocked(EncryptionKey key) {

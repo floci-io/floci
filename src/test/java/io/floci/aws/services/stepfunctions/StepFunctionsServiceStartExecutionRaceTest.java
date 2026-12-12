@@ -138,7 +138,8 @@ class StepFunctionsServiceStartExecutionRaceTest {
         AslExecutor executor = mock(AslExecutor.class);
         StepFunctionsService service =
                 new StepFunctionsService(factory, region, executor, JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
-                mock(StepFunctionsEventPublisher.class), mock(KmsService.class));
+                mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class));
 
         StateMachine sm = new StateMachine();
         sm.setStateMachineArn(SM_ARN);

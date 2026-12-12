@@ -1151,7 +1151,8 @@ public class AslExecutor {
                 throw e;
             } catch (Exception e) {
                 FailStateException failure = e instanceof FailStateException f ? f : null;
-                addTaskFailedEvent(chain, profile,
+                String outcome = e instanceof ActivityNotScheduledException ? "ScheduleFailed" : "Failed";
+                addTaskFailedEvent(chain, profile, outcome,
                         failure != null && failure.error != null ? failure.error : "States.Runtime",
                         failure != null ? failure.cause : e.getMessage());
                 // AWS does not prefix a cause the resource answered with.
@@ -1596,7 +1597,7 @@ public class AslExecutor {
         }
 
         if (integration == null) {
-            return invokeNonIntegrationResource(resource, input, taskToken);
+            return invokeNonIntegrationResource(resource, input, taskToken, sm.getRoleArn());
         }
 
         // AWS SDK integrations support Request Response and .waitForTaskToken only, never Run a Job,
@@ -1770,7 +1771,8 @@ public class AslExecutor {
      * A Task resource that is not a service-integration id: an activity ARN, or something this
      * emulator does not implement.
      */
-    private JsonNode invokeNonIntegrationResource(String resource, JsonNode input, String taskToken) throws Exception {
+    private JsonNode invokeNonIntegrationResource(String resource, JsonNode input, String taskToken,
+                                                  String roleArn) throws Exception {
         // Activity resource: arn:<partition>:states:{region}:{account}:activity:{name}
         if (isActivityArn(resource)) {
             if (taskToken == null) {
@@ -1778,7 +1780,11 @@ public class AslExecutor {
                         "Activity resource requires waitForTaskToken: " + resource);
             }
             String inputStr = objectMapper.writeValueAsString(input);
-            sfnService.get().enqueueActivityTask(resource, taskToken, inputStr);
+            try {
+                sfnService.get().enqueueActivityTask(resource, taskToken, inputStr, roleArn);
+            } catch (AwsException e) {
+                throw new ActivityNotScheduledException(e.getMessage());
+            }
             return NullNode.getInstance(); // caller blocks via token future
         }
 
@@ -6541,7 +6547,9 @@ public class AslExecutor {
         }
     }
 
-    private void addTaskFailedEvent(HistoryChain chain, TaskEventProfile profile, String error, String cause) {
+    /** {@code outcome} ends the event's name: {@code Failed}, or {@code ScheduleFailed} for a task no worker got. */
+    private void addTaskFailedEvent(HistoryChain chain, TaskEventProfile profile, String outcome, String error,
+                                    String cause) {
         LinkedHashMap<String, Object> details = new LinkedHashMap<>();
         if ("Task".equals(profile.prefix())) {
             details.put("resourceType", profile.resourceType());
@@ -6553,7 +6561,7 @@ public class AslExecutor {
         if (cause != null) {
             details.put("cause", cause);
         }
-        chain.publish(profile.prefix() + "Failed", details);
+        chain.publish(profile.prefix() + outcome, details);
     }
 
     /**
@@ -6805,6 +6813,18 @@ public class AslExecutor {
     static class ExecutionAbortedException extends RuntimeException {
         ExecutionAbortedException() {
             super("Execution aborted by StopExecution");
+        }
+    }
+
+    /**
+     * An activity's task its execution role may not encrypt for the activity's workers. The guide names no error for
+     * it; {@code States.Permissions} is "A Task state failed because it had insufficient privileges to run the
+     * specified code."
+     */
+    private static final class ActivityNotScheduledException extends FailStateException {
+
+        private ActivityNotScheduledException(String cause) {
+            super("States.Permissions", cause);
         }
     }
 

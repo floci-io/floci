@@ -632,7 +632,25 @@ machine encrypted with: the one it names, else the one it has. An execution reco
 keep its state machine's settings is checked on the key of the version or state machine it ran as that is now, and on
 none once it is gone, as nothing records the key it had.
 
-The permissions an execution's role needs on the key are not checked, nor is a disabled or missing key refused.
+The execution's role needs permission on the keys too, whoever starts the execution: "When an execution role calls AWS
+KMS directly, you must grant AWS KMS permissions on the execution role."
+
+| Kind | Needed by the execution role | Refused with |
+|------|------------------------------|--------------|
+| Standard and asynchronous Express executions | `kms:Decrypt` and `kms:GenerateDataKey` on the state machine's key | `KmsAccessDeniedException` from `StartExecution` |
+| Synchronous Express executions | `kms:Decrypt` on the state machine's key | `KmsAccessDeniedException` from `StartSyncExecution` |
+| Activity tasks | `kms:GenerateDataKey` and `kms:Decrypt` on the activity's key | `States.Permissions`, with an `ActivityScheduleFailed` event |
+
+These are the `executionRole` section of the same file, generated from the page's sentences on the role. They are checked
+against the role's policies and the key's with the same encryption context, and without `kms:ViaService`, which applies
+only "when AWS KMS permissions are required by the API caller". A refused start records no execution, whether a request,
+a nested execution, EventBridge, EventBridge Scheduler or EventBridge Pipes makes it, and a role that does not exist is
+refused. The guide names no error for a refused activity task: Floci fails it with `States.Permissions`, "A Task state
+failed because it had insufficient privileges to run the specified code."
+
+The role is checked when an execution starts and when it schedules an activity's task, so a permission taken away later
+does not fail a running execution. A task that calls Step Functions for another state machine's data, such as a nested
+`.sync` execution, is not checked as the caller of that operation, and a disabled or missing key is not refused.
 
 ## Lambda tasks under IAM enforcement
 

@@ -38,7 +38,8 @@ class StepFunctionsCallbackTokenTest {
     private final RegionResolver resolver = mock(RegionResolver.class);
     private final StepFunctionsService service = new StepFunctionsService(mock(StorageFactory.class),
             resolver, mock(AslExecutor.class), JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
-            mock(StepFunctionsEventPublisher.class), mock(KmsService.class));
+            mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+            mock(StepFunctionsKeyAuthorizer.class));
 
     @BeforeEach
     void defaultRegion() {
@@ -216,7 +217,8 @@ class StepFunctionsCallbackTokenTest {
         ObjectMapper mapper = mock(ObjectMapper.class);
         StepFunctionsService callbacks = new StepFunctionsService(mock(StorageFactory.class),
                 resolver, mock(AslExecutor.class), mapper, mock(SfnMockLoader.class),
-                mock(StepFunctionsEventPublisher.class), mock(KmsService.class));
+                mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class));
         CountDownLatch parsing = new CountDownLatch(1);
         CountDownLatch finishParsing = new CountDownLatch(1);
         when(mapper.readTree("{}")).thenAnswer(invocation -> {

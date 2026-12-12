@@ -96,7 +96,8 @@ public final class IamAuthorizedActions {
      * names, limits and authorizes its session with, null where the file gives none, the namespace each name a
      * client signs or is routed under that is no namespace is authorized under, the actions invoking a function URL
      * needs, what an IAM authentication token needs and carries to connect, keyed by its namespace, and what a call
-     * made with a bearer token is checked for, keyed by its namespace.
+     * made with a bearer token is checked for, keyed by its namespace, and what an execution's role needs, keyed by
+     * {@code <namespace>:<kind of execution or task>}.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
@@ -105,7 +106,7 @@ public final class IamAuthorizedActions {
                  WebIdentitySession webIdentitySession, Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
-                 Map<String, List<Forwarded>> forwarded) {
+                 Map<String, List<Forwarded>> forwarded, Map<String, List<RoleAction>> executionRole) {
     }
 
     /**
@@ -151,6 +152,15 @@ public final class IamAuthorizedActions {
         public String arn(boolean bucketKey) {
             return bucketKey ? bucketKeyArn : arn;
         }
+    }
+
+    /**
+     * An action the role a service runs as needs on another service's resource of {@code type}, its request carrying
+     * {@code context} where the file gives one. The role makes the request itself, so it carries no
+     * {@code ViaService} key: the Step Functions guide has "the kms:ViaService condition is only applicable when AWS
+     * KMS permissions are required by the API caller".
+     */
+    public record RoleAction(String action, String type, ForwardedContext context) {
     }
 
     /**
@@ -475,6 +485,14 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * What the role of an execution of {@code namespace} needs on the key its data is encrypted with, for the kind of
+     * execution or task its guide names, such as {@code Synchronous Express}; none for a kind the file does not give.
+     */
+    public static List<RoleAction> executionRole(String namespace, String kind) {
+        return Holder.TABLE.executionRole().getOrDefault(namespace + ":" + kind, List.of());
+    }
+
+    /**
      * The action {@code action}, as {@code <namespace>:<Action>}, is checked as for a request naming the parameter of
      * an operation's version choice ({@link Versioned}): {@code s3:GetObjectVersion} for {@code s3:GetObject}. The
      * action itself where no operation's choice gives it a counterpart.
@@ -668,7 +686,8 @@ public final class IamAuthorizedActions {
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")), authTokens(document.path("authTokens")),
                 bearerTokens(document.path("bearerTokens")),
-                conditionallyRequired(document.path("conditionallyRequired")), forwarded(document.path("forwarded")));
+                conditionallyRequired(document.path("conditionallyRequired")), forwarded(document.path("forwarded")),
+                executionRole(document.path("executionRole")));
     }
 
     /** A forwarded request's encryption context; null where the file gives none. */
@@ -728,6 +747,27 @@ public final class IamAuthorizedActions {
                         forwardedContext(use.path("context"))));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
+        }));
+        return Map.copyOf(found);
+    }
+
+    /** What each namespace's kinds of execution need of their role, keyed {@code <namespace>:<kind>}. */
+    private static Map<String, List<RoleAction>> executionRole(JsonNode namespaces) {
+        Map<String, List<RoleAction>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(kind -> {
+            List<RoleAction> needed = new ArrayList<>();
+            for (JsonNode use : kind.getValue()) {
+                String action = JsonNodes.asText(use.path("action"), "");
+                String type = JsonNodes.asText(use.path("type"), null);
+                if (action.indexOf(':') <= 0 || action.endsWith(":") || action.startsWith(namespace.getKey() + ":")
+                        || type == null) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives the execution role of "
+                            + namespace.getKey() + ":" + kind.getKey() + " " + use
+                            + ", which is not another service's action on a type");
+                }
+                needed.add(new RoleAction(action, type, forwardedContext(use.path("context"))));
+            }
+            found.put(namespace.getKey() + ":" + kind.getKey(), List.copyOf(needed));
         }));
         return Map.copyOf(found);
     }

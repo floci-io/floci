@@ -3009,6 +3009,81 @@
       ]
     }
   },
+  "executionRole": {
+    "states": {
+      "Activity Task": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:activityArn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:activityArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "Asynchronous Express": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "Standard": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "Synchronous Express": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ]
+    }
+  },
   "webIdentityClaims": {
     "default": [
       {
