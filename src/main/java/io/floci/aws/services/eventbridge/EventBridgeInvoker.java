@@ -931,7 +931,10 @@ public class EventBridgeInvoker {
      * Callers apply them over their own: on a conflict, the connection's value wins.
      */
     public ConnectionHttpParameters connectionHttpParameters(String connectionArn, String region) {
-        Connection connection = eventBridgeService.findConnectionByArn(connectionArn, region);
+        return connectionHttpParameters(eventBridgeService.findConnectionByArn(connectionArn, region));
+    }
+
+    public ConnectionHttpParameters connectionHttpParameters(Connection connection) {
         JsonNode authNode = readAuthParameters(connection);
         ConnectionHttpParameters parameters = invocationHttpParameters(authNode);
         applyConnectionAuth(connection, authNode, parameters.headers());
