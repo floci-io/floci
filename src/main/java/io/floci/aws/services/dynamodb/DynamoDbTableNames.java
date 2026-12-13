@@ -19,6 +19,10 @@ public final class DynamoDbTableNames {
     static final Pattern TABLE_NAME_CHARS = Pattern.compile("[a-zA-Z0-9_.\\-]+");
     private static final Pattern ACCOUNT_PATTERN = Pattern.compile("\\d{12}");
     private static final Pattern KNOWN_PARTITION = Pattern.compile(AwsArnUtils.PARTITION_REGEX);
+    static final String ARN_FORMAT = "'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', "
+            + "where Resource name must have length less than or equal to 255, "
+            + "Resource name must have length greater than or equal to 3, "
+            + "Resource name must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
 
     private DynamoDbTableNames() {}
 
@@ -62,6 +66,44 @@ public final class DynamoDbTableNames {
         }
         validateTableName(input);
         return input;
+    }
+
+    public static void requireTableCallArn(String input, String region, String callerAccount) {
+        if (input == null || !AwsArnUtils.looksLikeArn(input)) {
+            return;
+        }
+        AwsArnUtils.Arn arn;
+        try {
+            arn = AwsArnUtils.parse(input);
+        } catch (IllegalArgumentException e) {
+            throw arnFormat(input);
+        }
+        if (arn.partition().isEmpty() || arn.service().isEmpty() || arn.resource().isEmpty()) {
+            throw arnFormat(input);
+        }
+        requireSameAccount(arn.accountId(), callerAccount);
+        String resource = arn.resource();
+        int slash = resource.indexOf('/');
+        if (slash < 0 || resource.indexOf('/', slash + 1) >= 0) {
+            throw arnFormat(input);
+        }
+        String segment = !arn.partition().equals(AwsRegions.partitionFor(region)) ? "AWS partition"
+                : !"dynamodb".equals(arn.service()) ? "vendor code"
+                : !arn.region().equals(region) ? "AWS region"
+                : !"table".equals(resource.substring(0, slash)) ? "resource type"
+                : null;
+        if (segment != null) {
+            throw SmithyValidationErrors.validationException("Invalid " + segment + " in '" + input + "'");
+        }
+        String name = resource.substring(slash + 1);
+        List<String> violations = violations(input, "Table name of ARN must ", name, name.length());
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations.getFirst());
+        }
+    }
+
+    private static AwsException arnFormat(String input) {
+        return SmithyValidationErrors.validationException(violation(input, "Valid ARN format is " + ARN_FORMAT));
     }
 
     public static void requireCallerAccount(String input, String callerAccount) {
@@ -131,11 +173,7 @@ public final class DynamoDbTableNames {
 
     public static String resolveForCreate(String input, String requestRegion) {
         if (input != null && AwsArnUtils.looksLikeArn(input)) {
-            String name = resolveWithRegion(input, requestRegion).name();
-            if (!AwsArnUtils.parse(input).partition().equals(AwsRegions.partitionFor(requestRegion))) {
-                throw invalid("1 validation error detected: Invalid AWS partition in '" + input + "'");
-            }
-            return name;
+            return resolveWithRegion(input, requestRegion).name();
         }
         return requireShortName(input);
     }

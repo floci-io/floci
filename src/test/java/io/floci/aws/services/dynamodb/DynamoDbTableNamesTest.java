@@ -16,6 +16,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DynamoDbTableNamesTest {
 
+    private static final String CALLER = "000000000000";
+    private static final String REGION = "us-east-1";
+    private static final String OWN_TABLE = "arn:aws:dynamodb:us-east-1:000000000000:table/Orders";
+    static final String ARN_FORMAT_CONSTRAINT = "Valid ARN format is "
+            + "'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', "
+            + "where Resource name must have length less than or equal to 255, "
+            + "Resource name must have length greater than or equal to 3, "
+            + "Resource name must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
+
     @ParameterizedTest
     @CsvSource({
             "Orders, Orders, ",
@@ -189,12 +198,154 @@ class DynamoDbTableNamesTest {
                 "arn:aws:dynamodb:eu-west-1:000000000000:table/Orders", "us-east-1"));
         assertThrows(AwsException.class, () -> DynamoDbTableNames.resolveForCreate(
                 "arn:aws:dynamodb:us-east-1:000000000000:table/Orders/index/gsi", "us-east-1"));
-        assertThrows(AwsException.class, () -> DynamoDbTableNames.resolveForCreate(
-                "arn:aws-cn:dynamodb:us-east-1:000000000000:table/Orders", "us-east-1"));
-        assertThrows(AwsException.class, () -> DynamoDbTableNames.resolveForCreate(
-                "arn::dynamodb:us-east-1:000000000000:table/Orders", "us-east-1"));
         assertEquals("Orders", DynamoDbTableNames.resolveForCreate(
                 "arn:aws-cn:dynamodb:cn-north-1:000000000000:table/Orders", "cn-north-1"));
+    }
+
+    @Test
+    void requireTableCallArnRefusesAMalformedArnFirst() {
+        for (String input : List.of(
+                "arn:",
+                "arn:aws:dynamodb:us-east-1:000000000000",
+                "arn::dynamodb:us-east-1:111111111111:table/Orders",
+                "arn:aws::us-east-1:111111111111:table/Orders",
+                "arn:aws:dynamodb:us-east-1:111111111111:")) {
+            assertRefused(input, "ValidationException", formatMessage(input));
+        }
+    }
+
+    @Test
+    void requireTableCallArnDeniesAnotherAccount() {
+        for (String account : List.of("111111111111", "12345", "", "abc")) {
+            assertRefused("arn:aws:dynamodb:us-east-1:" + account + ":table/Orders",
+                    "AccessDeniedException", "Access is denied");
+        }
+    }
+
+    @Test
+    void requireTableCallArnRefusesAResourceWithoutExactlyOneSlash() {
+        for (String resource : List.of("table", "tableOrders", "table/Orders/x", "table/Orders/index/gsi1",
+                "table/Orders/stream/2026-01-01T00:00:00.000", "table/Orders/")) {
+            String input = "arn:aws:dynamodb:us-east-1:000000000000:" + resource;
+            assertRefused(input, "ValidationException", formatMessage(input));
+        }
+    }
+
+    @Test
+    void requireTableCallArnRefusesAnotherPartition() {
+        for (String partition : List.of("aws-nowhere", "aws-cn", "AWS", "aws-us-gov")) {
+            String input = "arn:" + partition + ":dynamodb:us-east-1:000000000000:table/Orders";
+            assertRefused(input, "ValidationException", invalidMessage("AWS partition", input));
+        }
+    }
+
+    @Test
+    void requireTableCallArnRefusesAnotherVendor() {
+        for (String vendor : List.of("s3", "DynamoDB")) {
+            String input = "arn:aws:" + vendor + ":us-east-1:000000000000:table/Orders";
+            assertRefused(input, "ValidationException", invalidMessage("vendor code", input));
+        }
+    }
+
+    @Test
+    void requireTableCallArnRefusesAnotherRegion() {
+        for (String region : List.of("us-west-2", "xx-nowhere-9", "", "US-EAST-1")) {
+            String input = "arn:aws:dynamodb:" + region + ":000000000000:table/Orders";
+            assertRefused(input, "ValidationException", invalidMessage("AWS region", input));
+        }
+    }
+
+    @Test
+    void requireTableCallArnRefusesAnotherResourceType() {
+        for (String type : List.of("dummy", "stream", "index", "Table", "")) {
+            String input = "arn:aws:dynamodb:us-east-1:000000000000:" + type + "/Orders";
+            assertRefused(input, "ValidationException", invalidMessage("resource type", input));
+        }
+    }
+
+    @Test
+    void requireTableCallArnReportsTheFirstProblemOfTheTableName() {
+        String prefix = "arn:aws:dynamodb:us-east-1:000000000000:table/";
+        String shortBound = "greater than or equal to 3";
+        String longBound = "less than or equal to 255";
+        String shortName = "Table name of ARN must have length " + shortBound;
+        assertRefused(prefix, "ValidationException", constraintMessage(prefix, shortName));
+        assertRefused(prefix + "ab", "ValidationException", constraintMessage(prefix + "ab", shortName));
+        String tooLong = prefix + "a".repeat(256);
+        assertRefused(tooLong, "ValidationException",
+                constraintMessage(tooLong, "Table name of ARN must have length " + longBound));
+        String pattern = "Table name of ARN must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
+        assertRefused(prefix + "a*b", "ValidationException", constraintMessage(prefix + "a*b", pattern));
+        assertRefused(prefix + "Orders:x", "ValidationException", constraintMessage(prefix + "Orders:x", pattern));
+    }
+
+    @Test
+    void requireTableCallArnAnswersTheFirstFaultOfMeasuredPairs() {
+        String own = "arn:aws:dynamodb:us-east-1:000000000000:";
+        String other = "arn:aws:dynamodb:us-east-1:111111111111:";
+        List<List<String>> pairs = List.of(
+                List.of("arn::dynamodb:us-east-1:111111111111:table/Orders", "format"),
+                List.of("arn:aws::us-east-1:111111111111:table/Orders", "format"),
+                List.of(other, "format"),
+                List.of(other + "table", "denied"),
+                List.of(other + "table/Orders/x", "denied"),
+                List.of("arn:aws-nowhere:dynamodb:us-east-1:111111111111:table/Orders", "denied"),
+                List.of("arn:aws:dynamodb::111111111111:table/Orders", "denied"),
+                List.of("arn:aws-nowhere:dynamodb:us-east-1:000000000000:table", "format"),
+                List.of("arn:aws-nowhere:dynamodb:us-east-1:000000000000:table/Orders/x", "format"),
+                List.of("arn:aws-nowhere:dynamodb::000000000000:table/Orders", "AWS partition"),
+                List.of("arn:aws::us-west-2:000000000000:table/Orders", "format"),
+                List.of("arn:aws:s3:us-west-2:000000000000:table/Orders", "vendor code"),
+                List.of("arn:aws:s3:us-east-1:000000000000:dummy/Orders", "vendor code"),
+                List.of("arn:aws:dynamodb::000000000000:dummy/Orders", "AWS region"),
+                List.of("arn:aws:dynamodb::000000000000:table", "format"),
+                List.of("arn:aws:dynamodb:us-west-2:000000000000:table", "format"),
+                List.of("arn:aws-nowhere:s3:us-east-1:000000000000:table/Orders", "AWS partition"),
+                List.of("arn:aws:dynamodb:us-west-2:000000000000:dummy/Orders", "AWS region"),
+                List.of("arn:aws:dynamodb:us-west-2:000000000000:table/ab", "AWS region"),
+                List.of(own + "dummy/ab", "resource type"),
+                List.of(own + "dummy/Orders/x", "format"),
+                List.of(own + "table/ab/x", "format"));
+        for (List<String> pair : pairs) {
+            String input = pair.get(0);
+            String kind = pair.get(1);
+            if ("denied".equals(kind)) {
+                assertRefused(input, "AccessDeniedException", "Access is denied");
+            } else if ("format".equals(kind)) {
+                assertRefused(input, "ValidationException", formatMessage(input));
+            } else {
+                assertRefused(input, "ValidationException", invalidMessage(kind, input));
+            }
+        }
+    }
+
+    @Test
+    void requireTableCallArnLetsNamesAndTheCallersOwnArnPass() {
+        for (String input : List.of("Orders", "ab", "", "ARN:aws:dynamodb:us-west-2:111111111111:table",
+                "arn", OWN_TABLE)) {
+            DynamoDbTableNames.requireTableCallArn(input, REGION, CALLER);
+        }
+        DynamoDbTableNames.requireTableCallArn(null, REGION, CALLER);
+    }
+
+    private static void assertRefused(String input, String code, String message) {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> DynamoDbTableNames.requireTableCallArn(input, REGION, CALLER));
+        assertEquals(code, ex.getErrorCode());
+        assertEquals(message, ex.getMessage());
+    }
+
+    private static String formatMessage(String input) {
+        return constraintMessage(input, ARN_FORMAT_CONSTRAINT);
+    }
+
+    private static String constraintMessage(String input, String constraint) {
+        return "1 validation error detected: Value '" + input + "' at 'tableName' failed to satisfy constraint: "
+                + constraint;
+    }
+
+    private static String invalidMessage(String segment, String input) {
+        return "1 validation error detected: Invalid " + segment + " in '" + input + "'";
     }
 
     @ParameterizedTest

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -263,7 +264,8 @@ class DynamoDbTableArnIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
-            .body("message", containsString("does not match request region"));
+            .body("message", equalTo("1 validation error detected: Invalid AWS region in '"
+                    + mismatchedRegionArn + "'"));
 
         given()
             .header("X-Amz-Target", "DynamoDB_20120810.DescribeTable")
@@ -276,7 +278,7 @@ class DynamoDbTableArnIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"))
-            .body("message", containsString("does not accept index or stream ARNs"));
+            .body("message", equalTo(arnFormatMessage(tableArn + "/index/by-status")));
     }
 
     @Test
@@ -469,12 +471,15 @@ class DynamoDbTableArnIntegrationTest {
     void createTableByArnRefusesAnotherRegion() {
         String tableName = tableName("create-elsewhere");
 
-        createTableRequest("arn:aws:dynamodb:eu-west-1:000000000000:table/" + tableName)
+        String elsewhere = "arn:aws:dynamodb:eu-west-1:000000000000:table/" + tableName;
+
+        createTableRequest(elsewhere)
         .when()
             .post("/")
         .then()
             .statusCode(400)
-            .body("__type", equalTo("ValidationException"));
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Invalid AWS region in '" + elsewhere + "'"));
         ddb("DescribeTable", """
                 {"TableName": "%s"}
                 """.formatted(tableName))
@@ -777,6 +782,72 @@ class DynamoDbTableArnIntegrationTest {
                 """.formatted(tableName))
             .statusCode(200)
             .body("Count", equalTo(0));
+    }
+
+    @Test
+    void controlPlaneCallsRefuseAnotherRegionsArnAndLeaveTheTable() {
+        String tableName = tableName("other-region");
+        String elsewhere = createTable(tableName).replace(":us-east-1:", ":us-west-2:");
+        String message = "1 validation error detected: Invalid AWS region in '" + elsewhere + "'";
+        Map<String, String> otherMembers = Map.of(
+                "DescribeTable", "",
+                "UpdateTable", ", \"BillingMode\": \"PAY_PER_REQUEST\"",
+                "DescribeTimeToLive", "",
+                "UpdateTimeToLive", ", \"TimeToLiveSpecification\": {\"Enabled\": true, \"AttributeName\": \"ttl\"}",
+                "DescribeContinuousBackups", "",
+                "CreateBackup", ", \"BackupName\": \"other-region\"",
+                "ListBackups", "",
+                "DeleteTable", "");
+
+        for (Map.Entry<String, String> call : otherMembers.entrySet()) {
+            ddb(call.getKey(), "{\"TableName\": \"" + elsewhere + "\"" + call.getValue() + "}")
+                .statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo(message));
+        }
+        ddb("DescribeTable", """
+                {"TableName": "%s"}
+                """.formatted(tableName))
+            .statusCode(200)
+            .body("Table.TableStatus", equalTo("ACTIVE"));
+    }
+
+    @Test
+    void tableArnChecksComeBeforeTheOtherChecksOfTheCall() {
+        String tableName = tableName("arn-first");
+        String tableArn = createTable(tableName);
+        String shortName = "arn:aws:dynamodb:us-east-1:000000000000:table/ab";
+
+        ddb("UpdateTable", "{\"TableName\": \"" + shortName + "\", \"BillingMode\": \"BAD\"}")
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value '" + shortName
+                    + "' at 'tableName' failed to satisfy constraint: "
+                    + "Table name of ARN must have length greater than or equal to 3"));
+        String elsewhere = tableArn.replace(":us-east-1:", ":us-west-2:");
+        ddb("UpdateTimeToLive", "{\"TableName\": \"" + elsewhere + "\"}")
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Invalid AWS region in '" + elsewhere + "'"));
+    }
+
+    @Test
+    void tableArnFormatIsRefusedAheadOfAnotherAccount() {
+        String malformed = "arn::dynamodb:us-east-1:111111111111:table/x";
+        ddb("DescribeTable", "{\"TableName\": \"" + malformed + "\"}")
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(arnFormatMessage(malformed)));
+
+        ddb("DescribeTable", "{\"TableName\": \"arn:aws:dynamodb:us-east-1:111111111111:tablex\"}")
+            .statusCode(400)
+            .body("__type", equalTo("AccessDeniedException"))
+            .body("message", equalTo("Access is denied"));
+    }
+
+    private static String arnFormatMessage(String arn) {
+        return "1 validation error detected: Value '" + arn + "' at 'tableName' failed to satisfy constraint: "
+                + DynamoDbTableNamesTest.ARN_FORMAT_CONSTRAINT;
     }
 
     @Test
