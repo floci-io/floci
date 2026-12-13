@@ -13,6 +13,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StarWildcard;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -96,6 +97,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private final StorageBackend<String, List<Target>> targetStore;
     private final StorageBackend<String, Archive> archiveStore;
     private final StorageBackend<String, List<ArchivedEvent>> archivedEventStore;
+    private final StripedLocks archiveLocks = new StripedLocks(256);
     private final StorageBackend<String, Replay> replayStore;
     private final StorageBackend<String, Connection> connectionStore;
     private final StorageBackend<String, ApiDestination> apiDestinationStore;
@@ -2109,10 +2111,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     public void deleteArchive(String archiveName, String region) {
         String key = archiveKey(region, archiveName);
-        Archive archive = archiveStore.get(key)
-                .orElseThrow(() -> EventBridgeErrors.archiveNotFound(archiveName));
-        archiveStore.delete(key);
-        archivedEventStore.delete(archivedEventKey(region, archiveName));
+        Archive archive;
+        synchronized (archiveLocks.lockFor(key)) {
+            archive = archiveStore.get(key)
+                    .orElseThrow(() -> EventBridgeErrors.archiveNotFound(archiveName));
+            archiveStore.delete(key);
+            archivedEventStore.delete(archivedEventKey(region, archiveName));
+        }
         resourceGroupsTaggingService.deleteResources(List.of(archive.getArchiveArn()), region);
         LOG.infov("Deleted archive: {0}", archiveName);
     }
@@ -2708,14 +2713,16 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         String busArn = bus.getArn();
         String archivePrefix = "archive:" + region + ":";
-        List<Archive> candidates = scanInAccount(archiveStore, accountId, k ->
-                k.startsWith(archivePrefix)
-                        && getInAccount(archiveStore, accountId, k).map(a ->
-                        a.getState() == ArchiveState.ENABLED
-                                && busArn.equals(a.getEventSourceArn())).orElse(false));
-
-        for (Archive archive : candidates) {
-            if (matchesPattern(entry, archive.getEventPattern())) {
+        List<Archive> candidates = scanInAccount(archiveStore, accountId, k -> k.startsWith(archivePrefix));
+        for (Archive candidate : candidates) {
+            String key = archiveKey(region, candidate.getArchiveName());
+            synchronized (archiveLocks.lockFor(key)) {
+                Archive archive = getInAccount(archiveStore, accountId, key).orElse(null);
+                if (archive == null || archive.getState() != ArchiveState.ENABLED
+                        || !busArn.equals(archive.getEventSourceArn())
+                        || !matchesPattern(entry, archive.getEventPattern())) {
+                    continue;
+                }
                 String evKey = archivedEventKey(region, archive.getArchiveName());
                 List<ArchivedEvent> stored = new ArrayList<>(
                         getInAccount(archivedEventStore, accountId, evKey).orElse(new ArrayList<>()));
@@ -2733,7 +2740,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 stored.add(ae);
                 putInAccount(archivedEventStore, accountId, evKey, stored);
                 archive.setEventCount(archive.getEventCount() + 1);
-                putInAccount(archiveStore, accountId, archiveKey(region, archive.getArchiveName()), archive);
+                putInAccount(archiveStore, accountId, key, archive);
             }
         }
     }

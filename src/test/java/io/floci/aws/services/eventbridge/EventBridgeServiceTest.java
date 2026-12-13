@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.ApiDestinationState;
 import io.floci.aws.services.eventbridge.model.Archive;
+import io.floci.aws.services.eventbridge.model.ArchivedEvent;
 import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.eventbridge.model.EventBus;
 import io.floci.aws.services.eventbridge.model.Replay;
@@ -65,6 +66,7 @@ class EventBridgeServiceTest {
     private StorageBackend<String, EventBus> busStore;
     private StorageBackend<String, Rule> ruleStore;
     private StorageBackend<String, Archive> archiveStore;
+    private StorageBackend<String, List<ArchivedEvent>> archivedEventStore;
     private StorageBackend<String, Replay> replayStore;
     private ReplayDispatcher replayDispatcherMock;
     private Instance<EventBridgeV2Service> v2Service;
@@ -77,6 +79,7 @@ class EventBridgeServiceTest {
         busStore = spy(new InMemoryStorage<>());
         ruleStore = spy(new InMemoryStorage<>());
         archiveStore = spy(new InMemoryStorage<>());
+        archivedEventStore = new InMemoryStorage<>();
         replayStore = new InMemoryStorage<>();
         replayDispatcherMock = mock(ReplayDispatcher.class);
         service = new EventBridgeService(
@@ -84,7 +87,7 @@ class EventBridgeServiceTest {
                 ruleStore,
                 new InMemoryStorage<>(),
                 archiveStore,
-                new InMemoryStorage<>(),
+                archivedEventStore,
                 replayStore,
                 new InMemoryStorage<>(),
                 new InMemoryStorage<>(),
@@ -505,6 +508,48 @@ class EventBridgeServiceTest {
     }
 
     // ──────────────────────────── Archives ────────────────────────────
+
+    @Test
+    void publishingToAnArchiveDeletedAfterTheScanLeavesItDeleted() {
+        service.createArchive("orders", DEFAULT_BUS, null, null, 0, REGION);
+        afterArchiveScan(() -> service.deleteArchive("orders", REGION));
+
+        publishOrderOnDefaultBus();
+
+        AwsException missing = assertThrows(AwsException.class, () -> service.describeArchive("orders", REGION));
+        assertEquals("ResourceNotFoundException", missing.getErrorCode());
+        assertTrue(archivedEventStore.keys().isEmpty());
+    }
+
+    @Test
+    void publishingOnTheOldBusSkipsASameNamedReplacementArchive() {
+        String replacementBus = service.createEventBus("replacement", null, null, REGION).getArn();
+        service.createArchive("orders", DEFAULT_BUS, null, null, 0, REGION);
+        afterArchiveScan(() -> {
+            service.deleteArchive("orders", REGION);
+            service.createArchive("orders", replacementBus, null, null, 0, REGION);
+        });
+
+        publishOrderOnDefaultBus();
+
+        Archive replacement = service.describeArchive("orders", REGION);
+        assertEquals(replacementBus, replacement.getEventSourceArn());
+        assertEquals(0, replacement.getEventCount());
+        assertTrue(archivedEventStore.keys().isEmpty());
+    }
+
+    private void afterArchiveScan(Runnable action) {
+        Mockito.doAnswer(invocation -> {
+            Object candidates = invocation.callRealMethod();
+            action.run();
+            return candidates;
+        }).when(archiveStore).scan(any());
+    }
+
+    private void publishOrderOnDefaultBus() {
+        Map<String, Object> event = Map.of("Source", "orders", "DetailType", "OrderPlaced", "Detail", "{}");
+        assertEquals(0, service.putEvents(List.of(event), REGION).failedCount());
+    }
 
     @Test
     void createArchiveAcceptsTheDefaultBusAndAnExistingCustomBus() {
