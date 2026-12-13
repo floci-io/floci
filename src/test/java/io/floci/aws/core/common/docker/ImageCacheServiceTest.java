@@ -11,10 +11,12 @@ import com.github.dockerjava.api.exception.DockerException;
 import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.UnauthorizedException;
+import com.github.dockerjava.api.model.AuthConfig;
 import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.PullResponseItem;
 import io.floci.aws.config.EmulatorConfig;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -789,8 +791,7 @@ class ImageCacheServiceTest {
 
         service.ensureImageExists("postgres:18.6-alpine");
 
-        org.mockito.ArgumentCaptor<com.github.dockerjava.api.model.AuthConfig> auth =
-                org.mockito.ArgumentCaptor.forClass(com.github.dockerjava.api.model.AuthConfig.class);
+        ArgumentCaptor<AuthConfig> auth = ArgumentCaptor.forClass(AuthConfig.class);
         verify(pullImage).withAuthConfig(auth.capture());
         assertEquals("user", auth.getValue().getUsername());
         assertEquals("pat", auth.getValue().getPassword());
