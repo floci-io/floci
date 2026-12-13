@@ -9,13 +9,14 @@ import pytest
 
 import fetch_glue_iceberg_rest_translations
 import fetch_iam_slr_refusals
+import fetch_resource_policy_requirements
 import fetch_s3tables_conditions
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
 import vendored_sources
 
-FETCHERS = (fetch_glue_iceberg_rest_translations, fetch_iam_slr_refusals, fetch_s3tables_conditions,
-            fetch_s3tables_iceberg_rest_members, fetch_s3tables_iceberg_rest_translations)
+FETCHERS = (fetch_glue_iceberg_rest_translations, fetch_iam_slr_refusals, fetch_resource_policy_requirements,
+            fetch_s3tables_conditions, fetch_s3tables_iceberg_rest_members, fetch_s3tables_iceberg_rest_translations)
 
 
 def unreachable(url: str) -> str:

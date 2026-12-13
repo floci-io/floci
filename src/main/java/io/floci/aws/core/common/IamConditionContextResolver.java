@@ -1198,6 +1198,37 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * Whether {@code conditions} are those of a call an AWS service makes for the principal: they hold every value
+     * {@link #putForwardedCallValues} puts, read by key whatever its case, as a condition key is.
+     */
+    public static boolean forwardedCall(Map<String, List<String>> conditions) {
+        return conditions != null && IamGlobalConditionKeys.forwardedCallValues().entrySet().stream()
+                .allMatch(value -> conditionValues(conditions, value.getKey()).contains(value.getValue()));
+    }
+
+    /** The values {@code conditions} hold under {@code key}, read whatever its case, as a condition key is. */
+    public static List<String> conditionValues(Map<String, List<String>> conditions, String key) {
+        if (conditions == null) {
+            return List.of();
+        }
+        List<String> exact = conditions.get(key);
+        if (exact != null) {
+            return exact;
+        }
+        for (Map.Entry<String, List<String>> entry : conditions.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(key) && entry.getValue() != null) {
+                return entry.getValue();
+            }
+        }
+        return List.of();
+    }
+
+    /** Whether a request for {@code action} carries the condition key {@code key} in its own members. */
+    public static boolean requestCarries(String action, String key) {
+        return RequestConditionKeys.requestKeys(action).contains(key);
+    }
+
+    /**
      * Adds the value the IAM user guide gives each key on a call the principal makes directly
      * ({@link IamGlobalConditionKeys#directCallValues}). A value the context already holds is kept, so a call a
      * service forwards keeps its own.

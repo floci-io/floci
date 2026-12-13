@@ -73,7 +73,7 @@ final class S3PublicAccessEvaluator {
                 context)) {
             case EXPLICIT_DENY -> PublicAccessDecision.DENY;
             case ALLOW, ALLOW_DIRECT_IAM_USER, ALLOW_ACCOUNT -> PublicAccessDecision.ALLOW;
-            case NEUTRAL -> PublicAccessDecision.NEUTRAL;
+            case NEUTRAL, MISSING_REQUIRED_ALLOW, GRANT -> PublicAccessDecision.NEUTRAL;
         };
     }
 

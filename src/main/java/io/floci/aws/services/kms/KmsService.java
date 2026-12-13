@@ -2732,17 +2732,41 @@ public class KmsService implements ResourceProvider {
      * over the id exactly as {@link #retireGrant} resolves the grant it deletes.
      */
     public Optional<String> findGrantKeyArn(String grantToken, String grantId, String region) {
+        return findNamedGrant(grantToken, grantId, region)
+                .map(KmsGrant::getKeyArn)
+                .filter(arn -> !arn.isBlank());
+    }
+
+    /**
+     * The grant a retirement or a revocation names, found as {@link #findGrantKeyArn} finds it: by its
+     * {@code GrantToken} when the request carries one, and otherwise by its {@code GrantId}; empty when the account
+     * holds no such grant in the region.
+     */
+    public Optional<KmsGrant> findNamedGrant(String grantToken, String grantId, String region) {
         if (grantToken != null && !grantToken.isBlank()) {
-            return findGrantByToken(grantToken, region)
-                    .map(KmsGrant::getKeyArn)
-                    .filter(arn -> !arn.isBlank());
+            return findGrantByToken(grantToken, region);
         }
         if (grantId == null || grantId.isBlank()) {
             return Optional.empty();
         }
-        return grantStore.get(region + "::" + grantId)
-                .map(KmsGrant::getKeyArn)
-                .filter(arn -> !arn.isBlank());
+        return grantStore.get(region + "::" + grantId);
+    }
+
+    /**
+     * The grants on the key {@code keyArn} names, read in the account and Region of the ARN, whoever is calling, which
+     * IAM evaluates beside the key's policy; none when that account holds no such key, or for an alias.
+     */
+    public List<KmsGrant> findKeyGrants(String keyArn) {
+        Optional<KmsKey> key = keyAt(keyArn);
+        if (key.isEmpty()) {
+            return List.of();
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+        String prefix = arn.region() + "::";
+        return AccountAwareStorageBackend.readAllInAccount(grantStore, arn.accountId(), k -> k.startsWith(prefix))
+                .stream()
+                .filter(grant -> key.get().getKeyId().equals(grant.getKeyId()))
+                .toList();
     }
 
     /** The grant a token names in a region, from the same scan the token-based retirement uses. */

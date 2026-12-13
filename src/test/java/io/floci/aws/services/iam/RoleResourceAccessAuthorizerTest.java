@@ -117,6 +117,63 @@ class RoleResourceAccessAuthorizerTest {
     }
 
     @Test
+    void aKeyWhosePolicyDoesNotDelegateTheActionRefusesARoleItsOwnPoliciesAllow() {
+        // "Without permission from the key policy, IAM policies that allow permissions have no effect."
+        String key = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"kms:*","Resource":"*"}]}""")));
+        String delegating = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},
+                "Action":"%s","Resource":"*"}]}""";
+        when(functionPolicies.getResourcePolicies("kms", "kms:Decrypt", key))
+                .thenReturn(List.of(new ResourcePolicy(delegating.formatted(ACCOUNT, "kms:DescribeKey"), ACCOUNT)));
+
+        assertThat(authorizer.refusal(ROLE, "kms:Decrypt", key, "us-east-1", Map.of()).orElseThrow(),
+                containsString("because no resource-based policy allows the kms:Decrypt action"));
+
+        when(functionPolicies.getResourcePolicies("kms", "kms:Decrypt", key))
+                .thenReturn(List.of(new ResourcePolicy(delegating.formatted(ACCOUNT, "kms:Decrypt"), ACCOUNT)));
+        assertThat(authorizer.refusal(ROLE, "kms:Decrypt", key, "us-east-1", Map.of()), equalTo(Optional.empty()));
+    }
+
+    @Test
+    void aGrantOnAKeyWhosePolicyDoesNotDelegateTheActionLetsTheRoleItNamesWithoutAPolicyOfItsOwn() {
+        // "the grant allows the grantee principal to call the specified grant operations on the KMS key"
+        String key = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of()));
+        when(functionPolicies.getResourcePolicies("kms", "kms:Decrypt", key)).thenReturn(List.of(new ResourcePolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},
+                "Action":"kms:DescribeKey","Resource":"*"}]}""".formatted(ACCOUNT), ACCOUNT)));
+        assertThat(authorizer.refusal(ROLE, "kms:Decrypt", key, "us-east-1", Map.of()).isPresent(), equalTo(true));
+
+        when(functionPolicies.grantees(eq(key), eq("kms:Decrypt"), any(), any())).thenReturn(List.of(ROLE));
+        assertThat(authorizer.refusal(ROLE, "kms:Decrypt", key, "us-east-1", Map.of()), equalTo(Optional.empty()));
+        assertThat(authorizer.refusal(ROLE, "kms:Encrypt", key, "us-east-1", Map.of()).isPresent(), equalTo(true));
+    }
+
+    @Test
+    void aRequestSentAsTheRoleReachesTheGrantsItsBodyNames() {
+        // A CreateGrant through a grant passes on only that grant's own operations, so its body must be read.
+        String key = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of()));
+        when(functionPolicies.getResourcePolicies("kms", "kms:CreateGrant", key)).thenReturn(List.of(
+                new ResourcePolicy("""
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                        "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:DescribeKey","Resource":"*"}]}"""
+                        .formatted(ACCOUNT), ACCOUNT)));
+        ObjectNode createGrant = JacksonConfig.jsonMapper().createObjectNode().put("KeyId", key)
+                .put("GranteePrincipal", "arn:aws:iam::" + ACCOUNT + ":role/child");
+        createGrant.putArray("Operations").add("Decrypt");
+        when(functionPolicies.grantees(eq(key), eq("kms:CreateGrant"), any(), eq(createGrant)))
+                .thenReturn(List.of(ROLE));
+
+        assertThat(authorizer.requestRefusal(ROLE, "kms:CreateGrant", createGrant, "aws", "us-east-1", ACCOUNT),
+                equalTo(Optional.empty()));
+        assertThat(authorizer.refusal(ROLE, "kms:CreateGrant", key, "us-east-1", Map.of()).isPresent(),
+                equalTo(true));
+    }
+
+    @Test
     void aRoleThatDoesNotExistIsRefused() {
         String missing = "arn:aws:iam::" + ACCOUNT + ":role/gone";
 

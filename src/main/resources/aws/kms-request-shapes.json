@@ -1185,6 +1185,91 @@
       }
     }
   },
+  "patterns": {
+    "CreateAlias": {
+      "AliasName": "^[a-zA-Z0-9:/_-]+$"
+    },
+    "CreateCustomKeyStore": {
+      "CloudHsmClusterId": "cluster-[2-7a-zA-Z]{11,16}",
+      "XksProxyUriEndpoint": "^https://[a-zA-Z0-9.-]+$",
+      "XksProxyUriPath": "^(/[a-zA-Z0-9\\/_-]+/kms/xks/v\\d{1,2})$|^(/kms/xks/v\\d{1,2})$",
+      "XksProxyVpcEndpointServiceName": "^(com|eu)\\.amazonaws\\.vpce\\.([a-z]+-){2,3}\\d+\\.vpce-svc-[0-9a-z]+$",
+      "XksProxyVpcEndpointServiceOwner": "[0-9]{12}"
+    },
+    "CreateGrant": {
+      "GranteePrincipal": "^[\\w+=,.@:/-]+$",
+      "GranteeServicePrincipal": "^([A-Za-z0-9\\-]+)\\.([A-Za-z0-9\\-]+)(\\.[A-Za-z0-9\\-]+)+$",
+      "Name": "^[a-zA-Z0-9:/_-]+$",
+      "RetiringPrincipal": "^[\\w+=,.@:/-]+$",
+      "RetiringServicePrincipal": "^([A-Za-z0-9\\-]+)\\.([A-Za-z0-9\\-]+)(\\.[A-Za-z0-9\\-]+)+$"
+    },
+    "CreateKey": {
+      "Policy": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+",
+      "XksKeyId": "^[a-zA-Z0-9-_.]+$"
+    },
+    "DeleteAlias": {
+      "AliasName": "^[a-zA-Z0-9:/_-]+$"
+    },
+    "DeleteImportedKeyMaterial": {
+      "KeyMaterialId": "^[a-f0-9]+$"
+    },
+    "DescribeCustomKeyStores": {
+      "Marker": "[\\u0020-\\u00FF]*"
+    },
+    "GetKeyPolicy": {
+      "PolicyName": "[\\w]+"
+    },
+    "ImportKeyMaterial": {
+      "KeyMaterialDescription": "^[a-zA-Z0-9:/_\\s.-]+$",
+      "KeyMaterialId": "^[a-f0-9]+$"
+    },
+    "ListAliases": {
+      "Marker": "[\\u0020-\\u00FF]*"
+    },
+    "ListGrants": {
+      "GranteePrincipal": "^[\\w+=,.@:/-]+$",
+      "GranteeServicePrincipal": "^([A-Za-z0-9\\-]+)\\.([A-Za-z0-9\\-]+)(\\.[A-Za-z0-9\\-]+)+$",
+      "Marker": "[\\u0020-\\u00FF]*"
+    },
+    "ListKeyPolicies": {
+      "Marker": "[\\u0020-\\u00FF]*"
+    },
+    "ListKeyRotations": {
+      "Marker": "[\\u0020-\\u00FF]*"
+    },
+    "ListKeys": {
+      "Marker": "[\\u0020-\\u00FF]*"
+    },
+    "ListResourceTags": {
+      "Marker": "[\\u0020-\\u00FF]*"
+    },
+    "ListRetirableGrants": {
+      "Marker": "[\\u0020-\\u00FF]*",
+      "RetiringPrincipal": "^[\\w+=,.@:/-]+$",
+      "RetiringServicePrincipal": "^([A-Za-z0-9\\-]+)\\.([A-Za-z0-9\\-]+)(\\.[A-Za-z0-9\\-]+)+$"
+    },
+    "PutKeyPolicy": {
+      "Policy": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+",
+      "PolicyName": "[\\w]+"
+    },
+    "ReplicateKey": {
+      "Policy": "[\\u0009\\u000A\\u000D\\u0020-\\u00FF]+",
+      "ReplicaRegion": "^([a-z]+-){2,3}\\d+$"
+    },
+    "UpdateAlias": {
+      "AliasName": "^[a-zA-Z0-9:/_-]+$"
+    },
+    "UpdateCustomKeyStore": {
+      "CloudHsmClusterId": "cluster-[2-7a-zA-Z]{11,16}",
+      "XksProxyUriEndpoint": "^https://[a-zA-Z0-9.-]+$",
+      "XksProxyUriPath": "^(/[a-zA-Z0-9\\/_-]+/kms/xks/v\\d{1,2})$|^(/kms/xks/v\\d{1,2})$",
+      "XksProxyVpcEndpointServiceName": "^(com|eu)\\.amazonaws\\.vpce\\.([a-z]+-){2,3}\\d+\\.vpce-svc-[0-9a-z]+$",
+      "XksProxyVpcEndpointServiceOwner": "[0-9]{12}"
+    },
+    "UpdatePrimaryRegion": {
+      "PrimaryRegion": "^([a-z]+-){2,3}\\d+$"
+    }
+  },
   "parameterWindows": {
     "ScheduleKeyDeletion": {
       "PendingWindowInDays": {

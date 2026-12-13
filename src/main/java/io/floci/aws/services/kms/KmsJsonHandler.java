@@ -9,6 +9,7 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.VendoredPatterns;
 import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsKey;
@@ -331,6 +332,9 @@ public class KmsJsonHandler {
         String retiringPrincipal = request.path("RetiringPrincipal").isMissingNode()
                 ? null : JsonNodes.asText(request.path("RetiringPrincipal"), null);
         String name = request.path("Name").isMissingNode() ? null : JsonNodes.asText(request.path("Name"), null);
+        // A grant allows the principals it names, so a name the model refuses, "*" among them, must not be stored.
+        validatePattern("CreateGrant", "GranteePrincipal", granteePrincipal);
+        validatePattern("CreateGrant", "RetiringPrincipal", retiringPrincipal);
         JsonNode constraintsNode = request.path("Constraints");
         if (!constraintsNode.isMissingNode() && !constraintsNode.isNull() && !constraintsNode.isObject()) {
             throw SmithyValidationErrors.validationException(
@@ -948,6 +952,19 @@ public class KmsJsonHandler {
         }
         validateRange("numberOfBytes", JsonNodes.asInt(numberOfBytes, 0), 1, 1024);
         return JsonNodes.asInt(numberOfBytes, 0);
+    }
+
+    /**
+     * Refuses a {@code value} the pattern botocore's model gives {@code operation}'s {@code member} does not match whole.
+     * An empty value is left to the operation's own check.
+     */
+    private static void validatePattern(String operation, String member, String value) {
+        String pattern = KmsRequestShapes.pattern(operation, member);
+        if (value != null && !value.isEmpty() && !VendoredPatterns.compile(pattern).matcher(value).matches()) {
+            throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
+                    + Character.toLowerCase(member.charAt(0)) + member.substring(1)
+                    + "' failed to satisfy constraint: Member must satisfy regular expression pattern: " + pattern);
+        }
     }
 
     private static void validateRange(String member, long value, long min, long max) {
