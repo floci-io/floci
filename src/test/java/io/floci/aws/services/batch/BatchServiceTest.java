@@ -53,6 +53,8 @@ class BatchServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
+    private static final List<String> COMMON_INVALID_MAX_RESULTS =
+            List.of("0", "-1", "-2147483649", "2147483648", "4294967297");
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
@@ -359,37 +361,19 @@ class BatchServiceTest {
     }
 
     @Test
-    void describeResourcesRejectOutOfRangeMaxResults() {
+    void describeResourcesRejectInvalidMaxResults() throws Exception {
         BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
         List<Executable> checks = new ArrayList<>();
+        List<String> rawValues = new ArrayList<>(COMMON_INVALID_MAX_RESULTS);
+        rawValues.addAll(List.of("101", "\"1\"", "1.5", "true"));
 
         for (String resultField : List.of("computeEnvironments", "jobQueues", "jobDefinitions")) {
-            for (int maxResults : List.of(-1, 0, 101)) {
-                ObjectNode request = objectMapper.createObjectNode();
-                request.put("maxResults", maxResults);
+            for (String rawValue : rawValues) {
+                ObjectNode request = json("{\"maxResults\":" + rawValue + "}");
                 checks.add(() -> {
                     AwsException error = assertThrows(AwsException.class,
                             () -> describeResources(service, resultField, request),
-                            resultField + " maxResults=" + maxResults);
-                    assertEquals("ClientException", error.getErrorCode());
-                });
-            }
-        }
-        assertAll(checks);
-    }
-
-    @Test
-    void describeResourcesRejectNonIntegerMaxResults() throws Exception {
-        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
-        List<Executable> checks = new ArrayList<>();
-
-        for (String resultField : List.of("computeEnvironments", "jobQueues", "jobDefinitions")) {
-            for (String value : List.of("\"1\"", "1.5", "2147483648", "true")) {
-                ObjectNode request = json("{\"maxResults\":" + value + "}");
-                checks.add(() -> {
-                    AwsException error = assertThrows(AwsException.class,
-                            () -> describeResources(service, resultField, request),
-                            resultField + " maxResults=" + value);
+                            resultField + " maxResults=" + rawValue);
                     assertEquals("ClientException", error.getErrorCode());
                 });
             }
@@ -677,14 +661,13 @@ class BatchServiceTest {
 
         for (String selector : List.of("jobQueue", "arrayJobId", "multiNodeJobId")) {
             String value = "jobQueue".equals(selector) ? queueArn : "missing-job";
-            for (long maxResults : List.of(0L, -1L, -2147483649L, 4294967297L)) {
-                ObjectNode request = objectMapper.createObjectNode();
+            for (String rawValue : COMMON_INVALID_MAX_RESULTS) {
+                ObjectNode request = json("{\"maxResults\":" + rawValue + "}");
                 request.put(selector, value);
-                request.put("maxResults", maxResults);
 
                 checks.add(() -> {
                     AwsException error = assertThrows(AwsException.class, () -> service.listJobs(request),
-                            selector + " maxResults=" + maxResults);
+                            selector + " maxResults=" + rawValue);
                     assertEquals("ClientException", error.getErrorCode());
                 });
             }
