@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.s3.PreSignedUrlFilter;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -22,7 +23,9 @@ import org.jboss.logging.Logger;
  * whose signature does not verify when {@code floci.auth.validate-signatures} is on, and before
  * {@link IamEnforcementFilter}, which decides whether the caller may act: a call the caller's policies refuse was
  * still signed with the key. A request for a resource that verifies its own signature later
- * ({@link SigV4HeaderSignatureFilter#VERIFIED_BY_RESOURCE}) is not authenticated yet here, and is not recorded.
+ * ({@link SigV4HeaderSignatureFilter#VERIFIED_BY_RESOURCE}) is not authenticated yet here, and is not recorded. Nor
+ * is a browser's CORS preflight, which no filter verifies: it carries the credential of a presigned URL, but the
+ * signature is the request's that follows it.
  *
  * <p>The request path is hot, and IAM keeps one use per key every 15 minutes, so all but one request in that span
  * cost a single read of the key: the service is worked out only for a use that is recorded.
@@ -54,7 +57,7 @@ public class AccessKeyUseFilter implements ContainerRequestFilter {
     @Override
     public void filter(ContainerRequestContext ctx) {
         String accessKeyId = requestContext.getAccessKeyId();
-        if (accessKeyId == null) {
+        if (accessKeyId == null || PreSignedUrlFilter.isCorsPreflight(ctx)) {
             return;
         }
         Class<?> resource = resourceInfo != null ? resourceInfo.getResourceClass() : null;

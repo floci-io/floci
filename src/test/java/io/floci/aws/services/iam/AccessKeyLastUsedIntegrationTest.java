@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sts.StsClient;
 
+import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -180,6 +181,21 @@ class AccessKeyLastUsedIntegrationTest {
         }
     }
 
+    @Test
+    void aBrowserPreflightToAPresignedUrlIsNoUse() {
+        String account = account();
+        try (IamClient admin = admin(account)) {
+            Key key = userWithKeys(admin, ALLOW_CALLS, 1).getFirst();
+            URI url = AccessKeyUploads.presignedPut(key.id(), key.secret(), bucket(account), "preflighted.txt");
+
+            AccessKeyUploads.preflight(url, "PUT");
+
+            AccessKeyLastUsed unused = admin.getAccessKeyLastUsed(r -> r.accessKeyId(key.id())).accessKeyLastUsed();
+            assertNull(unused.lastUsedDate());
+            assertEquals("N/A", unused.serviceName());
+        }
+    }
+
     private record Key(String user, String id, String secret) {}
 
     private static List<Key> userWithKeys(IamClient admin, String policy, int count) {
@@ -209,6 +225,14 @@ class AccessKeyLastUsedIntegrationTest {
         assertNotNull(actual);
         assertTrue(!actual.isBefore(before) && !actual.isAfter(after),
                 actual + " is not between " + before + " and " + after);
+    }
+
+    private static String bucket(String account) {
+        String bucket = "last-used-" + UUID.randomUUID().toString().substring(0, 8);
+        try (S3Client s3 = AwsTestClients.create(S3Client.builder().forcePathStyle(true), account, Region.US_EAST_1)) {
+            s3.createBucket(r -> r.bucket(bucket));
+        }
+        return bucket;
     }
 
     private static IamClient admin(String account) {

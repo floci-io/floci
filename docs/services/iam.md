@@ -811,8 +811,10 @@ the credential report documents, "When an access key is used more than once in a
 only the first use is recorded", and `GetAccessKeyLastUsed` answers the same recorded use. Temporary
 credentials, the `test` credential and an account-root key are not IAM access keys and record
 nothing; nor do the API Gateway execute and AppSync GraphQL endpoints, which verify their signatures
-after the request filters. The last use is stored with the key, and goes with it when the key is
-deleted.
+after the request filters. A browser's CORS preflight is no use either: it carries the
+`X-Amz-Credential` of the presigned URL it asks about, but is signed with nothing, and is answered
+from the bucket's CORS configuration. The last use is stored with the key, and goes with it when
+the key is deleted.
 
 `Status` takes any of the three values `statusType` publishes, `Active`, `Inactive` and `Expired`,
 which is what the reference's Valid Values line on `UpdateAccessKey` lists, and it is held to that
