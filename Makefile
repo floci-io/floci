@@ -207,7 +207,9 @@ native-image: ## Package native/$(ARCH)/ as $(NATIVE_IMAGE) with docker/Dockerfi
 
 compat-image: ## Build $(COMPAT_IMAGE), the compat image (aws CLI + boto3), on $(NATIVE_IMAGE): run `make native native-image` first
 	@docker image inspect $(NATIVE_IMAGE) >/dev/null 2>&1 || { echo "$(NATIVE_IMAGE) is missing: run 'make native native-image' first"; exit 1; }
-	docker build -f docker/Dockerfile.compat --build-arg VERSION=local --build-arg BASE_IMAGE=$(NATIVE_IMAGE) -t $(COMPAT_IMAGE) .
+	@# --builder default pins the daemon's own builder (BUILDX_BUILDER or `docker buildx use` may select a container-backed one):
+	@# only it can see $(NATIVE_IMAGE) in the image store checked above, others would look for it in a registry.
+	docker buildx build --builder default --load -f docker/Dockerfile.compat --build-arg VERSION=local --build-arg BASE_IMAGE=$(NATIVE_IMAGE) -t $(COMPAT_IMAGE) .
 
 native-up: ## Start $(NATIVE_IMAGE) with docker compose (docker/compose.native.yml overlay) and wait for health
 	$(COMPOSE_NATIVE) up -d --no-build

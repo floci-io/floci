@@ -269,7 +269,20 @@ floci:
         password: otherpassword
 ```
 
-The `server` field must match the registry hostname exactly as it appears in the image URI (e.g. `myregistry.example.com` for `myregistry.example.com/repo:tag`). Docker Hub images (e.g. `ubuntu:22.04`) have an empty hostname and are not matched by any explicit credential entry — use the Docker config mount approach for Docker Hub authentication.
+The `server` field must match the registry hostname as it appears in the image URI (e.g. `myregistry.example.com` for `myregistry.example.com/repo:tag`). The comparison ignores case.
+
+Images without a registry in their reference, such as `ubuntu:22.04` or `floci/floci-ui:0.9.0`, live on Docker Hub. Use `docker.io` as the `server` for them:
+
+```yaml
+floci:
+  docker:
+    registry-credentials:
+      - server: docker.io
+        username: myuser
+        password: my-access-token
+```
+
+`index.docker.io` and `registry-1.docker.io` are accepted as aliases for `docker.io`, and the image reference may also spell out `docker.io/` or `index.docker.io/`. Prefer a Docker Hub access token over your account password.
 
 ### Precedence
 

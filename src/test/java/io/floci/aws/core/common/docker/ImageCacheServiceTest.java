@@ -772,6 +772,7 @@ class ImageCacheServiceTest {
         assertEquals("docker.io", ImageCacheService.extractRegistryHost("index.docker.io/library/postgres:18"));
         assertEquals("registry.example:5000", ImageCacheService.extractRegistryHost(REGISTRY_IMAGE));
         assertEquals("localhost", ImageCacheService.extractRegistryHost("localhost/app:1"));
+        assertEquals("myregistry", ImageCacheService.extractRegistryHost("MyRegistry/app:1"));
         assertEquals("public.ecr.aws", ImageCacheService.extractRegistryHost(IMAGE));
     }
 
@@ -804,6 +805,22 @@ class ImageCacheServiceTest {
         when(pullImage.exec(any(PullImageResultCallback.class))).thenReturn(completed);
         stubInspectAfterPull(dockerClient, "postgres:18.6-alpine");
         ImageCacheService service = newService(dockerClient, List.of(credential("registry.example:5000", "u", "p")));
+
+        service.ensureImageExists("postgres:18.6-alpine");
+
+        verify(pullImage, never()).withAuthConfig(any());
+    }
+
+    @Test
+    void pullIgnoresCredentialsWithABlankServer() throws Exception {
+        DockerClient dockerClient = mock(DockerClient.class);
+        PullImageCmd pullImage = mock(PullImageCmd.class);
+        when(dockerClient.pullImageCmd("postgres:18.6-alpine")).thenReturn(pullImage);
+        PullImageResultCallback completed = completedPull();
+        when(pullImage.exec(any(PullImageResultCallback.class))).thenReturn(completed);
+        stubInspectAfterPull(dockerClient, "postgres:18.6-alpine");
+        ImageCacheService service = newService(dockerClient,
+                List.of(credential("  ", "blank", "x"), credential("", "empty", "x")));
 
         service.ensureImageExists("postgres:18.6-alpine");
 

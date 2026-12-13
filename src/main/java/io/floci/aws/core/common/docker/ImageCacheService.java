@@ -23,6 +23,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+import static java.util.Locale.ROOT;
 
 /**
  * Ensures each Docker image is pulled only once per platform, except for launches that ask
@@ -36,8 +39,11 @@ public class ImageCacheService implements ImageProvider {
 
     static final int MAX_PULL_ATTEMPTS = 3;
     static final long INITIAL_BACKOFF_MS = 500L;
-    private static final List<String> DOCKER_HUB_PREFIXES = List.of("docker.io/", "index.docker.io/", "library/");
-    private static final String DOCKER_HUB_HOST = "docker.io";
+    /** Every name Docker Hub is known by as a registry host; the first is the canonical one. */
+    private static final List<String> DOCKER_HUB_HOSTS = List.of("docker.io", "index.docker.io", "registry-1.docker.io");
+    private static final String DOCKER_HUB_HOST = DOCKER_HUB_HOSTS.getFirst();
+    private static final List<String> DOCKER_HUB_PREFIXES = Stream.concat(
+            DOCKER_HUB_HOSTS.stream().map(host -> host + "/"), Stream.of("library/")).toList();
     private static final Pattern IMAGE_ID = Pattern.compile("sha256:[0-9a-f]{64}");
     private static final String DIGEST_STATUS = "Digest: ";
 
@@ -410,25 +416,30 @@ public class ImageCacheService implements ImageProvider {
 
     /**
      * The registry an image reference names, following Docker's own rule: the first path
-     * component is a registry only when something follows it and it contains a dot or a colon, or is
-     * {@code localhost}. Anything else, including a bare {@code name:tag}, lives on Docker Hub,
-     * which is returned as {@code docker.io}.
+     * component is a registry only when something follows it and it contains a dot or a colon, an
+     * uppercase letter, or is {@code localhost}. Anything else, including a bare {@code name:tag},
+     * lives on Docker Hub, which is returned as {@code docker.io}.
      */
     static String extractRegistryHost(String imageUri) {
         int slash = imageUri.indexOf('/');
         if (slash > 0) {
             String firstSegment = imageUri.substring(0, slash);
-            if (firstSegment.contains(".") || firstSegment.contains(":") || firstSegment.equals("localhost")) {
+            if (firstSegment.contains(".") || firstSegment.contains(":") || firstSegment.equals("localhost")
+                    || !firstSegment.equals(firstSegment.toLowerCase(ROOT))) {
                 return normalizeRegistryHost(firstSegment);
             }
         }
         return DOCKER_HUB_HOST;
     }
 
-    /** Maps the names Docker Hub is known by to one, and lower-cases the rest. */
+    /**
+     * Maps the names Docker Hub is known by to one, and lower-cases the rest. A blank server is
+     * returned as the empty string, which no image reference resolves to, so a credential entry
+     * without a server matches nothing instead of silently standing in for Docker Hub.
+     */
     static String normalizeRegistryHost(String server) {
-        String host = server == null ? "" : server.trim().toLowerCase(java.util.Locale.ROOT);
-        if (host.isEmpty() || host.equals("index.docker.io") || host.equals("registry-1.docker.io")) {
+        String host = server == null ? "" : server.trim().toLowerCase(ROOT);
+        if (DOCKER_HUB_HOSTS.contains(host)) {
             return DOCKER_HUB_HOST;
         }
         return host;
