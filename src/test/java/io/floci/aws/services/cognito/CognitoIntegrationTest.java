@@ -2353,6 +2353,93 @@ class CognitoIntegrationTest {
     }
 
     @Test
+    @Order(63)
+    void listGroupsPagesByLimitAndNextToken() throws Exception {
+        String pagedPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "PagedGroupsPool" }
+                """).path("UserPool").path("Id").asString();
+        for (String name : List.of("gamma", "alpha", "beta")) {
+            cognitoJson("CreateGroup", """
+                    { "UserPoolId": "%s", "GroupName": "%s" }
+                    """.formatted(pagedPoolId, name));
+        }
+
+        JsonNode first = cognitoJson("ListGroups", """
+                { "UserPoolId": "%s", "Limit": 2 }
+                """.formatted(pagedPoolId));
+        assertEquals(2, first.path("Groups").size());
+        assertEquals("alpha", first.path("Groups").get(0).path("GroupName").asString());
+        assertEquals("beta", first.path("Groups").get(1).path("GroupName").asString());
+
+        JsonNode second = cognitoJson("ListGroups", """
+                { "UserPoolId": "%s", "Limit": 2, "NextToken": "%s" }
+                """.formatted(pagedPoolId, first.path("NextToken").asString()));
+        assertEquals(1, second.path("Groups").size());
+        assertEquals("gamma", second.path("Groups").get(0).path("GroupName").asString());
+        assertFalse(second.has("NextToken"));
+
+        assertEquals(3, cognitoJson("ListGroups", """
+                { "UserPoolId": "%s", "Limit": 0 }
+                """.formatted(pagedPoolId)).path("Groups").size());
+        cognitoAction("ListGroups", """
+                { "UserPoolId": "%s", "Limit": 61 }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value '61' at 'limit' failed to satisfy "
+                        + "constraint: Member must have value less than or equal to 60"));
+        cognitoAction("ListGroups", """
+                { "UserPoolId": "%s", "NextToken": "" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        cognitoAction("ListGroups", """
+                { "UserPoolId": "%s", "NextToken": "%s" }
+                """.formatted(poolId, first.path("NextToken").asString()))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    @Order(63)
+    void listUsersInGroupPagesByLimitAndNextToken() throws Exception {
+        String pagedPoolId = cognitoJson("CreateUserPool", """
+                { "PoolName": "PagedGroupMembersPool" }
+                """).path("UserPool").path("Id").asString();
+        cognitoJson("CreateGroup", """
+                { "UserPoolId": "%s", "GroupName": "members" }
+                """.formatted(pagedPoolId));
+        for (String name : List.of("carol", "alice", "bob")) {
+            cognitoJson("AdminCreateUser", """
+                    { "UserPoolId": "%s", "Username": "%s" }
+                    """.formatted(pagedPoolId, name));
+            cognitoJson("AdminAddUserToGroup", """
+                    { "UserPoolId": "%s", "GroupName": "members", "Username": "%s" }
+                    """.formatted(pagedPoolId, name));
+        }
+
+        JsonNode first = cognitoJson("ListUsersInGroup", """
+                { "UserPoolId": "%s", "GroupName": "members", "Limit": 2 }
+                """.formatted(pagedPoolId));
+        assertEquals(2, first.path("Users").size());
+        assertEquals("alice", first.path("Users").get(0).path("Username").asString());
+        assertEquals("bob", first.path("Users").get(1).path("Username").asString());
+
+        JsonNode second = cognitoJson("ListUsersInGroup", """
+                { "UserPoolId": "%s", "GroupName": "members", "Limit": 2, "NextToken": "%s" }
+                """.formatted(pagedPoolId, first.path("NextToken").asString()));
+        assertEquals(1, second.path("Users").size());
+        assertEquals("carol", second.path("Users").get(0).path("Username").asString());
+        assertFalse(second.has("NextToken"));
+
+        cognitoAction("ListUsersInGroup", """
+                { "UserPoolId": "%s", "GroupName": "members", "Limit": -1 }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        cognitoAction("ListUsersInGroup", """
+                { "UserPoolId": "%s", "GroupName": "members", "NextToken": "not-a-token" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
     @Order(64)
     void listUsersStatusFiltersFollowTheEnabledFlagAndTheUserStatus() throws Exception {
         String statusPoolId = cognitoJson("CreateUserPool", """

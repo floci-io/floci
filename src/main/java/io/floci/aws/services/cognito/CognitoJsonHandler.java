@@ -1474,10 +1474,13 @@ public class CognitoJsonHandler {
     }
 
     private Response handleListGroups(JsonNode request) {
-        List<CognitoGroup> groups = service.listGroups(JsonNodes.asText(request.path("UserPoolId")));
+        PaginatedResult<CognitoGroup> page = service.listGroups(JsonNodes.asText(request.path("UserPoolId")),
+                Pagination.parseMaxResults(request, "Limit", "SerializationException"),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Groups");
-        groups.forEach(g -> items.add(groupToNode(g)));
+        page.items().forEach(g -> items.add(groupToNode(g)));
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -1530,11 +1533,20 @@ public class CognitoJsonHandler {
     private Response handleListUsersInGroup(JsonNode request) {
         String userPoolId = JsonNodes.asText(request.path("UserPoolId"));
         String groupName = JsonNodes.asText(request.path("GroupName"));
-        List<CognitoUser> users = service.listUsersInGroup(userPoolId, groupName);
+        PaginatedResult<CognitoUser> page = service.listUsersInGroup(userPoolId, groupName,
+                Pagination.parseMaxResults(request, "Limit", "SerializationException"),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Users");
-        users.forEach(u -> items.add(userToNode(u)));
+        page.items().forEach(u -> items.add(userToNode(u)));
+        putNextToken(response, page);
         return Response.ok(response).build();
+    }
+
+    private static void putNextToken(ObjectNode response, PaginatedResult<?> page) {
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
     }
 
     private ObjectNode groupToNode(CognitoGroup g) {

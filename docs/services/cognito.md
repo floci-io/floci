@@ -752,8 +752,8 @@ value or change its verified state.
 | CreateGroup | Creates a group in a user pool. |
 | GetGroup | Returns a user-pool group. |
 | UpdateGroup | Updates a user-pool group's stored settings. |
-| ListGroups | Lists groups in a user pool. |
-| ListUsersInGroup | Lists users assigned to a group. |
+| ListGroups | Lists groups in a user pool, ordered by group name. Returns up to `Limit` groups (0 to 60; 60 when omitted or 0) and a `NextToken` while more remain. |
+| ListUsersInGroup | Lists users assigned to a group, ordered by username. Returns up to `Limit` users (0 to 60; 60 when omitted or 0) and a `NextToken` while more remain. |
 | DeleteGroup | Deletes a group from a user pool. |
 | AdminAddUserToGroup | Adds a user to a group. |
 | AdminRemoveUserFromGroup | Removes a user from a group. |
