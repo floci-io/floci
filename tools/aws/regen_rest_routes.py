@@ -66,6 +66,7 @@ from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
 
+import fetch_glue_catalog_arns
 import fetch_glue_iceberg_rest_translations
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
@@ -152,11 +153,18 @@ SHARED_ROUTES: dict[str, frozenset[str]] = {
 # of its operation into S3 Tables' (`translations`, the file tools/aws/fetch_s3tables_iceberg_rest_translations.py
 # vendors): its route locates each such member at its position, `body.` and the position's path, and its body carries
 # no other member there.
+#
+# An endpoint whose routes name the catalog they act on (`catalogIds`, the file tools/aws/fetch_glue_catalog_arns.py
+# vendors) locates the member of its operations' requests the AWS CLI's commands pass a catalog ID to
+# (`catalog_id_members`) at the label of its routes the page on the endpoint's catalog path parameter puts its example
+# catalogs at, and says how that label spells a catalog ID (`catalog_id_spelling`): the prefix of a request naming none,
+# and the character each separator of a catalog path is spelt with.
 DOCUMENTED: dict[str, dict] = {
     "glue-iceberg-rest": {
         "page": "https://docs.aws.amazon.com/glue/latest/dg/iceberg-rest-apis.html",
         "type": "Iceberg REST Catalog API",
         "translations": fetch_glue_iceberg_rest_translations.OUTPUT,
+        "catalogIds": fetch_glue_catalog_arns.OUTPUT,
     },
     "s3tables-iceberg-rest": {
         "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html",
@@ -582,15 +590,142 @@ def build_documented(spec: dict, fetch=fetch_url, inputs=None) -> dict:
     if len(refusals) != 1:
         raise SystemExit(f"error: {spec['page']} links operations answering a 403 with more than one response "
                          f"{sorted(refusals)}")
+    documented = {"page": spec["page"], "definitions": sorted(definitions), "pageDiffers": differences,
+                  "accessDenied": next(iter(refusals.values())),
+                  "translations": str(Path(spec["translations"]).relative_to(REPO_ROOT))}
+    if "catalogIds" in spec:
+        source = json.loads(Path(spec["catalogIds"]).read_text(encoding="utf-8"))
+        label, spelling = catalog_id_spelling(source, operations, spec["catalogIds"])
+        named = set(catalog_id_members(source, operations,
+                                       lambda operation: inputs(scope, operation) if inputs is not None else set(),
+                                       spec["catalogIds"]).values())
+        if len(named) != 1:
+            raise SystemExit(f"error: {spec['catalogIds']} passes a catalog ID to more than one member {sorted(named)}")
+        located_catalog(operations, label, named.pop(),
+                        lambda operation: inputs(scope, operation) if inputs is not None else set())
+        documented["catalogIds"] = str(Path(spec["catalogIds"]).relative_to(REPO_ROOT))
+        documented["spelled"] = {label: spelling}
     return {
         "credentialScope": scope,
         "apiVersion": next(iter(refs)),
-        "documented": {"page": spec["page"], "definitions": sorted(definitions), "pageDiffers": differences,
-                       "accessDenied": next(iter(refusals.values())),
-                       "translations": str(Path(spec["translations"]).relative_to(REPO_ROOT)),
-                       "retrieved": date.today().isoformat()},
+        "documented": {**documented, "retrieved": date.today().isoformat()},
         "operations": dict(sorted(operations.items())),
     }
+
+
+# A catalog ID as the page on the endpoint's catalog path parameter styles one: words, each a catalog's name or an
+# account, between colons and slashes (`accountId:catalog1/catalog2`). A row styling none is the prefix of a request
+# naming no catalog ID (`not required`).
+CATALOG_ID_STYLE_RE = re.compile(r"[A-Za-z0-9-]+(?:[:/][A-Za-z0-9-]+)*")
+CATALOG_ID_SEPARATOR_RE = re.compile(r"[:/]")
+# An account's id, as the page's example catalog IDs give one where its style names the account.
+ACCOUNT_ID_RE = re.compile(r"\d{12}")
+
+
+def catalog_id_parameters(source: dict, where: str) -> list[tuple[str, str]]:
+    """Each AWS CLI command of the source that passes a catalog ID, with the one parameter it passes it to: the one
+    whose value is styled as a catalog ID naming nested catalogs is (`accountId:catalog1/catalog2`), its words between
+    the same separators in the same order. A command passing it to more than one parameter, or a source with no command
+    passing one, is refused."""
+    styles = {tuple(CATALOG_ID_SEPARATOR_RE.findall(row["catalogId"])) for row in source["catalogIds"]
+              if CATALOG_ID_STYLE_RE.fullmatch(row["catalogId"]) and CATALOG_ID_SEPARATOR_RE.search(row["catalogId"])}
+    found = []
+    for command in source["commands"]:
+        passed = [name for name, value in command["parameters"].items() if CATALOG_ID_STYLE_RE.fullmatch(value)
+                  and tuple(CATALOG_ID_SEPARATOR_RE.findall(value)) in styles]
+        if len(passed) > 1:
+            raise SystemExit(f"error: {where} gives the command {command['command']} a catalog ID in each of {passed}")
+        found += [(command["command"], parameter) for parameter in passed]
+    if not found:
+        raise SystemExit(f"error: {where} gives no AWS CLI command passing a catalog ID styled as its rows style one")
+    return found
+
+
+def cli_named(written: str, names) -> str | None:
+    """The one of botocore's `names` an AWS CLI name is (`create-table`, `--catalog-id`): the one whose name in lower
+    case is the CLI's without its hyphens; none when no one is."""
+    found = [name for name in names if name.lower() == written.lstrip("-").replace("-", "").lower()]
+    return found[0] if len(found) == 1 else None
+
+
+def catalog_id_members(source: dict, operations, members, where: str) -> dict[str, str]:
+    """The member of botocore's request of each of `operations` that an AWS CLI command of the source passes a catalog
+    ID to (`catalog_id_parameters`), by the operation the command is: the one the CLI names as the command, its member
+    the one the CLI names as the parameter, among the request's `members`. A command of none of `operations` is left
+    out; one whose parameter is no member is refused, as is a source none of whose commands is one of them."""
+    found = {}
+    for command, parameter in catalog_id_parameters(source, where):
+        operation = cli_named(command, operations)
+        if operation is None:
+            continue
+        member = cli_named(parameter, [name for name in members(operation) if "." not in name])
+        if member is None:
+            raise SystemExit(f"error: {where} passes a catalog ID to {parameter} of {command}, which botocore's "
+                             f"request of {operation} does not take")
+        found[operation] = member
+    if not found:
+        raise SystemExit(f"error: {where} passes a catalog ID with no command of {sorted(operations)}")
+    return found
+
+
+def catalog_id_spelling(source: dict, operations: dict[str, dict], where: str) -> tuple[str, dict]:
+    """The label of the routes the source's example routes give their example catalogs at, and how a request spells a
+    catalog ID there: `absent`, the prefix of the row styling none, for a request naming none, and `path`, the
+    character a route spells each separator between two catalogs' names with, where it differs; the separator after an
+    account an ID leads with is no path's. Example routes giving their catalogs at no label of a route, or at more than
+    one, a separator spelt two ways or two alike, which no route could be read back from, or no row or more than one
+    styling none, are refused."""
+    routes = [(alternative.get("method", entry["method"]), alternative["requestUri"])
+              for entry in operations.values() for alternative in [entry, *entry.get("alternatives", [])]]
+    labels, spelled, absent = set(), {}, []
+    for row in source["catalogIds"]:
+        method, path = row["exampleRoute"].split(" ", 1)
+        example = path.strip("/").split("/")
+        at = {(segments[-len(example) + index][1:-1], given)
+              for routed, uri in routes if routed == method
+              for segments in [uri.strip("/").split("/")] if len(segments) >= len(example)
+              for index, given in enumerate(example)
+              if segments[-len(example) + index].startswith("{")
+              and all(segments[-len(example) + other] == word for other, word in enumerate(example) if other != index)}
+        if len({label for label, _ in at}) != 1:
+            raise SystemExit(f"error: {where} gives the example route {row['exampleRoute']} its catalog at "
+                             f"{sorted(at)}, not at one label of a route")
+        label, prefix = at.pop()
+        labels.add(label)
+        if not CATALOG_ID_STYLE_RE.fullmatch(row["catalogId"]):
+            absent.append(prefix)
+            continue
+        styled = CATALOG_ID_SEPARATOR_RE.findall(row["catalogId"])
+        given = CATALOG_ID_SEPARATOR_RE.findall(prefix)
+        if len(styled) != len(given):
+            raise SystemExit(f"error: {where} spells the catalog ID {row['catalogId']} as {prefix}, another number "
+                             f"of catalogs")
+        account = ACCOUNT_ID_RE.fullmatch(CATALOG_ID_SEPARATOR_RE.split(prefix)[0]) is not None
+        for separator, spelt in list(zip(styled, given))[1 if account else 0:]:
+            spelled.setdefault(separator, set()).add(spelt)
+    if len(labels) != 1 or len(absent) != 1:
+        raise SystemExit(f"error: {where} gives its example catalogs at the labels {sorted(labels)}, and {absent} as "
+                         f"a request naming none")
+    if any(len(spelt) != 1 for spelt in spelled.values()) \
+            or len({spelt for each in spelled.values() for spelt in each}) != len(spelled):
+        raise SystemExit(f"error: {where} spells a separator of a catalog's path two ways, or two alike: {spelled}")
+    path = {separator: spelt for separator, (spelt,) in sorted(spelled.items()) if spelt != separator}
+    return labels.pop(), {"absent": absent[0], "path": path}
+
+
+def located_catalog(operations: dict[str, dict], label: str, member: str, members) -> None:
+    """Locates `member` at `label` on each route of `operations` whose path has that label and whose operation's
+    request botocore gives that member, in place, its members after its path and before its alternatives."""
+    for operation, entry in operations.items():
+        if member not in members(operation):
+            continue
+        for route in [entry, *entry.get("alternatives", [])]:
+            if "{" + label + "}" in route["requestUri"]:
+                located = dict(sorted({**route.get("located", {}), member: "{" + label + "}"}.items()))
+                rest = {key: value for key, value in route.items() if key not in ("method", "requestUri", "located")}
+                kept = {key: route[key] for key in ("method", "requestUri") if key in route}
+                route.clear()
+                route.update({**kept, "located": located, **rest})
 
 
 def catalog_located(translations: dict, lines: list[str], route: tuple[str, str], uri: str, operation: str,

@@ -276,11 +276,14 @@ public class GlueCatalogService {
     }
 
     /**
-     * The catalog {@code catalogId} names: {@code [<account>:]<catalog>[/<child>]}. An account other than the
-     * caller's names a catalog the caller cannot see here.
+     * The catalog {@code catalogId} names: {@code [<account>:]<catalog>[/<child>]}, the default one for none, the
+     * account's id alone, or the account's id in front of nothing else. What follows an account's id and its colon is
+     * a catalog's path, as IAM reads it into the ARNs it checks, so an account's id there names a catalog of that name
+     * rather than the default one, and so does a blank id. An account other than the caller's names a catalog the
+     * caller cannot see here.
      */
     private CatalogPath path(String catalogId) {
-        if (catalogId == null || catalogId.isBlank()) {
+        if (catalogId == null || catalogId.isEmpty()) {
             return new CatalogPath(null, null);
         }
         String id = catalogId;
@@ -290,8 +293,10 @@ public class GlueCatalogService {
                 throw notFound(catalogId);
             }
             id = id.substring(colon + 1);
-        }
-        if (id.isEmpty() || id.equals(regionResolver.getAccountId())) {
+            if (id.isEmpty()) {
+                return new CatalogPath(null, null);
+            }
+        } else if (id.equals(regionResolver.getAccountId())) {
             return new CatalogPath(null, null);
         }
         int slash = id.indexOf('/');

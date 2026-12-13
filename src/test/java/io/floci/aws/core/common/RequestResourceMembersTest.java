@@ -149,6 +149,53 @@ class RequestResourceMembersTest {
     }
 
     /**
+     * A resource in a catalog of nested catalogs reads it from one member of one value and the variable it fills that
+     * the catalog's path goes before; one filling none is named by the catalog's account alone. Anything else is
+     * refused.
+     */
+    @Test
+    void aCatalogNamesOneMemberAndAVariableItsRowFills() throws Exception {
+        ObjectNode document = (ObjectNode) MAPPER.readTree("""
+                {
+                  "namespaces": {"example": ["example"]},
+                  "arnFormats": {"example": {
+                    "root": "arn:${Partition}:example:${Region}:${Account}:catalog",
+                    "database": "arn:${Partition}:example:${Region}:${Account}:database/${DatabaseName}"
+                  }},
+                  "operations": {"example:Read": {"resources": [
+                    {"type": "database", "fill": {"DatabaseName": "DatabaseName"},
+                     "catalog": {"member": "CatalogId", "variable": "DatabaseName"}},
+                    {"type": "root", "fill": {}, "catalog": {"member": "CatalogId"}}
+                  ]}}
+                }
+                """);
+        List<RequestResourceMembers.Resource> read = parse(document.toString()).operations().get("example:Read");
+        assertEquals(new RequestResourceMembers.Catalog(new Member("CatalogId", false), "DatabaseName"),
+                read.get(0).catalog());
+        assertEquals(new RequestResourceMembers.Catalog(new Member("CatalogId", false), null), read.get(1).catalog());
+        for (String invalid : List.of(
+                "0 {\"member\": \"CatalogId\"}",
+                "0 {\"member\": \"CatalogId\", \"variable\": \"TableName\"}",
+                "1 {\"member\": \"CatalogId\", \"variable\": \"DatabaseName\"}",
+                "0 {\"member\": \"CatalogIds[]\", \"variable\": \"DatabaseName\"}",
+                "0 {\"member\": \"CatalogId\", \"variable\": \"DatabaseName\", \"path\": \"Path\"}",
+                "0 {\"variable\": \"DatabaseName\"}",
+                "0 \"CatalogId\"")) {
+            ObjectNode changed = document.deepCopy();
+            ObjectNode resource = (ObjectNode) changed.path("operations").path("example:Read").path("resources")
+                    .get(Integer.parseInt(invalid.substring(0, 1)));
+            resource.set("catalog", MAPPER.readTree(invalid.substring(2)));
+            IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(changed.toString()));
+            assertTrue(failure.getMessage().contains("reads the catalog"), failure.getMessage());
+        }
+        // A row whose account a member of its own gives reads no catalog's.
+        ObjectNode owned = document.deepCopy();
+        ((ObjectNode) owned.path("operations").path("example:Read").path("resources").get(0)).put("account", "Owner");
+        IllegalStateException failure = assertThrows(IllegalStateException.class, () -> parse(owned.toString()));
+        assertTrue(failure.getMessage().contains("reads the catalog"), failure.getMessage());
+    }
+
+    /**
      * The types the table gives as lying within a type's format are its narrower ones, which an ARN fitting both is
      * read as; a list naming a type its namespace has no format for, the type itself, or nothing, is refused.
      */
