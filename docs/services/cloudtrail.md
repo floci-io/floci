@@ -198,7 +198,7 @@ refused.
   `DeleteConflict` as `DeleteConflictException`, with IAM's message. A call IAM enforcement refuses, on its
   policies or because a `GetSessionToken` session without MFA cannot make it, is recorded as
   `errorCode: "AccessDenied"` and `"requestParameters": null`, with the message and the request ID the refusal
-  answered with.
+  answered with, under the call the request names in `Action`, else in `Operation`.
 - `sourceIPAddress` is the address the request came from and `userAgent` its `User-Agent`; `requestID` is the one
   IAM answered with. `userIdentity` is the caller as it was before the call ran, so a key that deletes itself is
   still recorded as its user's.
