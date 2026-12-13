@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Consumer;
 import java.util.function.Function;
 
 /** Provisions {@code AWS::Kinesis::Stream}. */
@@ -42,6 +41,8 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
 
     @Override
     public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        ReplacementCleanup.endRollbackRetry(r);
+        Map<String, String> attributesBefore = new LinkedHashMap<>(r.getAttributes());
         String explicitName = ctx.resolveOptional(props, "Name");
         String priorPhysicalId = ctx.priorPhysicalId();
         String name;
@@ -143,13 +144,12 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
         } else {
             stream = kinesisService.createStream(name, shardCount, streamMode, null, tags, retention,
                     encryptionType, encryptionKeyId, ctx.region());
-            deleteRenamedResource(priorPhysicalId, name,
-                    id -> kinesisService.deleteStream(id, ctx.region()), "Kinesis stream");
         }
 
         // Ref returns the stream name; Fn::GetAtt Arn returns the stream ARN.
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", stream.getStreamArn());
+        ReplacementCleanup.record(r, ctx, attributesBefore);
     }
 
     /** aws-kinesis-stream.json: both members are required and KMS is the only EncryptionType. */
@@ -185,20 +185,6 @@ public class KinesisCfnProvisioner implements CfnResourceProvisioner {
             // caller falls back to creating it fresh under the same name.
             LOG.debugv(notFound, "No existing {0} found on file, falling back to create", name);
             return null;
-        }
-    }
-
-    /** Best-effort removal of the old resource after a rename. Copied, as above. */
-    private void deleteRenamedResource(String priorPhysicalId, String newName, Consumer<String> delete,
-                                       String resourceKind) {
-        if (priorPhysicalId == null || priorPhysicalId.equals(newName)) {
-            return;
-        }
-        try {
-            delete.accept(priorPhysicalId);
-        } catch (RuntimeException e) {
-            LOG.warnv(e, "Failed to delete renamed {0} {1} after replacement by {2}",
-                    resourceKind, priorPhysicalId, newName);
         }
     }
 

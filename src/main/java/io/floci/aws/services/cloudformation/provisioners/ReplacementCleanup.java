@@ -347,6 +347,8 @@ public final class ReplacementCleanup {
                     entryAttempts++;
                     entry.put("cleanupAttempts", entryAttempts);
                     entry.put("cleanupFailureReason", deleteFailure.getMessage());
+                    LOG.warnv(deleteFailure, "Attempt {0} to delete replaced {1} of {2} failed",
+                            entryAttempts, physicalId, r.getLogicalId());
                 }
             }
             remaining.add(entry);
