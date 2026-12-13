@@ -17,6 +17,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.services.glue.iceberg.IcebergCommits.renameTable;
 import static io.floci.aws.services.glue.iceberg.S3TablesIcebergCatalog.arnPrefix;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -253,7 +254,7 @@ class S3TablesIcebergCatalogTest {
         when(s3Tables.getTable(BUCKET, "archive", "orders_2024", "us-west-2"))
                 .thenThrow(new AwsException("NotFoundException", "The table does not exist.", 404));
 
-        catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(rename("[\"sales\"]", "orders", "archive",
+        catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(renameTable("[\"sales\"]", "orders", "archive",
                 "orders_2024")));
 
         verify(s3Tables).getNamespace(BUCKET, "archive", "us-west-2");
@@ -262,7 +263,8 @@ class S3TablesIcebergCatalogTest {
 
     @Test
     void aRenameToItsOwnNameFindsNoConflict() {
-        catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(rename("[\"sales\"]", "orders", "sales", "orders")));
+        catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(renameTable("[\"sales\"]", "orders", "sales",
+                "orders")));
 
         verify(s3Tables).renameTable(BUCKET, "sales", "orders", "sales", "orders", null, "us-west-2");
     }
@@ -270,14 +272,17 @@ class S3TablesIcebergCatalogTest {
     @Test
     void aRenameNamingNoTableIdentifierIsABadRequest() {
         for (String request : new String[] {"{}", "{\"source\":{\"namespace\":[\"sales\"],\"name\":\"orders\"}}",
-                rename("[]", "orders", "archive", "orders"), rename("\"sales\"", "orders", "archive", "orders"),
-                rename("[\"sales\"]", "", "archive", "orders"), rename("[\"sales\"]", "orders", "archive", " "),
-                rename("[\"sales\",\"eu\"]", "orders", "archive", "orders"),
-                rename("[1]", "orders", "archive", "orders"),
-                rename("{\"level\":\"sales\"}", "orders", "archive", "orders"),
-                rename("[\"sales\\u001Feu\"]", "orders", "archive", "orders"),
-                rename("[\"sales\"]", "orders", "archive\\u001Feu", "orders"),
-                rename("[\"\"]", "orders", "archive", "orders"), rename("[\"sales\"]", "orders", " ", "orders")}) {
+                renameTable("[]", "orders", "archive", "orders"),
+                renameTable("\"sales\"", "orders", "archive", "orders"),
+                renameTable("[\"sales\"]", "", "archive", "orders"),
+                renameTable("[\"sales\"]", "orders", "archive", " "),
+                renameTable("[\"sales\",\"eu\"]", "orders", "archive", "orders"),
+                renameTable("[1]", "orders", "archive", "orders"),
+                renameTable("{\"level\":\"sales\"}", "orders", "archive", "orders"),
+                renameTable("[\"sales\\u001Feu\"]", "orders", "archive", "orders"),
+                renameTable("[\"sales\"]", "orders", "archive\\u001Feu", "orders"),
+                renameTable("[\"\"]", "orders", "archive", "orders"),
+                renameTable("[\"sales\"]", "orders", " ", "orders")}) {
             IcebergRestException refused = assertThrows(IcebergRestException.class,
                     () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(request)), request);
 
@@ -296,7 +301,7 @@ class S3TablesIcebergCatalogTest {
                 .thenThrow(new AwsException("NotFoundException", "The namespace does not exist.", 404));
 
         IcebergRestException missing = assertThrows(IcebergRestException.class,
-                () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(rename("[\"sales\"]", "orders",
+                () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(renameTable("[\"sales\"]", "orders",
                         "archive", "orders"))));
 
         assertEquals(404, missing.code());
@@ -311,7 +316,7 @@ class S3TablesIcebergCatalogTest {
                 .thenThrow(new AwsException("NotFoundException", "The namespace does not exist.", 404));
 
         IcebergRestException missing = assertThrows(IcebergRestException.class,
-                () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(rename("[\"sales\"]", "orders",
+                () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(renameTable("[\"sales\"]", "orders",
                         "archive", "orders"))));
 
         assertEquals(404, missing.code());
@@ -330,7 +335,7 @@ class S3TablesIcebergCatalogTest {
                 .thenThrow(new AwsException("NotFoundException", "The namespace does not exist.", 404));
 
         IcebergRestException missing = assertThrows(IcebergRestException.class,
-                () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(rename("[\"sales\"]", "orders",
+                () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(renameTable("[\"sales\"]", "orders",
                         "archive", "orders"))));
 
         assertEquals(404, missing.code());
@@ -344,7 +349,7 @@ class S3TablesIcebergCatalogTest {
         when(s3Tables.getTable(BUCKET, "archive", "orders", "us-west-2")).thenReturn(existing);
 
         IcebergRestException conflict = assertThrows(IcebergRestException.class,
-                () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(rename("[\"sales\"]", "orders",
+                () -> catalog.renameTable(arnPrefix(BUCKET), mapper.readTree(renameTable("[\"sales\"]", "orders",
                         "archive", "orders"))));
 
         assertEquals(409, conflict.code());
@@ -365,10 +370,5 @@ class S3TablesIcebergCatalogTest {
 
         verify(glueCatalog).dropTable(any(S3TablesIcebergStore.class),
                 eq(S3TablesIcebergCatalog.SINGLE_LEVEL_NAMESPACES), eq("sales"), eq("orders"));
-    }
-
-    private static String rename(String namespace, String name, String newNamespace, String newName) {
-        return "{\"source\":{\"namespace\":" + namespace + ",\"name\":\"" + name + "\"},"
-                + "\"destination\":{\"namespace\":[\"" + newNamespace + "\"],\"name\":\"" + newName + "\"}}";
     }
 }

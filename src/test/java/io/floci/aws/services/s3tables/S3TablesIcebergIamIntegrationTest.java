@@ -15,6 +15,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
+import static io.floci.aws.services.glue.iceberg.IcebergCommits.renameTable;
 import static io.floci.aws.services.glue.iceberg.S3TablesIcebergCatalog.arnPrefix;
 import static io.floci.aws.testing.IamTestPolicies.allow;
 import static io.floci.aws.testing.SignedRestRequests.denied;
@@ -59,8 +60,8 @@ class S3TablesIcebergIamIntegrationTest {
             denied(send(signer, "POST", table, "{\"requirements\":[],\"updates\":[]}"),
                     "s3tables:UpdateTableMetadataLocation");
             denied(send(signer, "DELETE", table, null), "s3tables:DeleteTable");
-            denied(send(signer, "POST", prefix + "/tables/rename", rename("events", "archived")),
-                    "s3tables:RenameTable");
+            denied(send(signer, "POST", prefix + "/tables/rename",
+                    renameTable("[\"analytics\"]", "events", "analytics", "archived")), "s3tables:RenameTable");
         } finally {
             send(admin, "DELETE", "/buckets/" + encoded(bucket), null).then().statusCode(204);
         }
@@ -113,9 +114,10 @@ class S3TablesIcebergIamIntegrationTest {
                 send(signer, "HEAD", tables + "orders", null).then().statusCode(403);
                 denied(send(signer, "DELETE", tables + "events", null), "s3tables:DeleteTable");
                 denied(send(signer, "POST", "/iceberg/v1/" + arnPrefix(bucket) + "/tables/rename",
-                        rename("orders", "archived")), "s3tables:RenameTable");
+                        renameTable("[\"analytics\"]", "orders", "analytics", "archived")),
+                        "s3tables:RenameTable");
                 send(signer, "POST", "/iceberg/v1/" + arnPrefix(bucket) + "/tables/rename",
-                        rename("events", "archived")).then().statusCode(204);
+                        renameTable("[\"analytics\"]", "events", "analytics", "archived")).then().statusCode(204);
             }
         } finally {
             // The setup may have stopped short of either table or the namespace, so only the bucket must go.
@@ -125,12 +127,6 @@ class S3TablesIcebergIamIntegrationTest {
             send(admin, "DELETE", "/namespaces/" + encoded(bucket) + "/analytics", null);
             send(admin, "DELETE", "/buckets/" + encoded(bucket), null).then().statusCode(204);
         }
-    }
-
-    /** A rename of a table of the {@code analytics} namespace to {@code newName} in the same namespace. */
-    private static String rename(String name, String newName) {
-        return "{\"source\":{\"namespace\":[\"analytics\"],\"name\":\"" + name + "\"},"
-                + "\"destination\":{\"namespace\":[\"analytics\"],\"name\":\"" + newName + "\"}}";
     }
 
     private static void notDenied(Response response) {

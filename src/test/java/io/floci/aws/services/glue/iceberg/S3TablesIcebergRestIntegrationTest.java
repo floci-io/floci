@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.glue.iceberg.IcebergCommits.renameTable;
 import static io.floci.aws.services.glue.iceberg.S3TablesIcebergCatalog.arnPrefix;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -84,11 +85,6 @@ class S3TablesIcebergRestIntegrationTest {
 
     private S3Table s3Table(String name) {
         return RequestScopes.callAs(ACCOUNT, REGION, () -> s3Tables.getTable(bucket.getArn(), "sales", name, REGION));
-    }
-
-    private static String rename(String namespace, String name, String newNamespace, String newName) {
-        return "{\"source\":{\"namespace\":[\"" + namespace + "\"],\"name\":\"" + name + "\"},"
-                + "\"destination\":{\"namespace\":[\"" + newNamespace + "\"],\"name\":\"" + newName + "\"}}";
     }
 
     @Test
@@ -252,14 +248,14 @@ class S3TablesIcebergRestIntegrationTest {
                 "{\"name\":\"orders\",\"stage-create\":false,\"schema\":" + SCHEMA + "}").then().statusCode(200)
                 .extract().path("metadata-location");
 
-        send("POST", prefix + "/tables/rename", rename("sales", "orders", "sales", "orders_v2")).then()
+        send("POST", prefix + "/tables/rename", renameTable("[\"sales\"]", "orders", "sales", "orders_v2")).then()
                 .statusCode(204);
         send("GET", prefix + "/namespaces/sales/tables/orders", null).then().statusCode(404)
                 .body("error.type", equalTo("no_such_table"));
         send("GET", prefix + "/namespaces/sales/tables/orders_v2", null).then().statusCode(200)
                 .body("metadata-location", equalTo(created));
 
-        send("POST", prefix + "/tables/rename", rename("sales", "orders_v2", "archive", "orders")).then()
+        send("POST", prefix + "/tables/rename", renameTable("[\"sales\"]", "orders_v2", "archive", "orders")).then()
                 .statusCode(204);
         S3Table archived = RequestScopes.callAs(ACCOUNT, REGION,
                 () -> s3Tables.getTable(bucket.getArn(), "archive", "orders", REGION));
@@ -279,11 +275,13 @@ class S3TablesIcebergRestIntegrationTest {
                     .statusCode(200);
         }
 
-        send("POST", prefix + "/tables/rename", rename("sales", "missing", "sales", "other")).then().statusCode(404)
+        send("POST", prefix + "/tables/rename", renameTable("[\"sales\"]", "missing", "sales", "other")).then()
+                .statusCode(404)
                 .body("error.type", equalTo("no_such_table"));
-        send("POST", prefix + "/tables/rename", rename("sales", "orders", "missing", "orders")).then()
+        send("POST", prefix + "/tables/rename", renameTable("[\"sales\"]", "orders", "missing", "orders")).then()
                 .statusCode(404).body("error.type", equalTo("NoSuchNamespaceException"));
-        send("POST", prefix + "/tables/rename", rename("sales", "orders", "sales", "items")).then().statusCode(409)
+        send("POST", prefix + "/tables/rename", renameTable("[\"sales\"]", "orders", "sales", "items")).then()
+                .statusCode(409)
                 .body("error.type", equalTo("AlreadyExistsException"));
         send("POST", prefix + "/tables/rename", "{\"source\":{\"namespace\":[\"sales\",\"eu\"],\"name\":"
                 + "\"orders\"},\"destination\":{\"namespace\":[\"sales\"],\"name\":\"other\"}}").then()
