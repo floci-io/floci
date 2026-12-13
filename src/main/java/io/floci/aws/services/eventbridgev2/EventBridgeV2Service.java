@@ -115,8 +115,7 @@ public class EventBridgeV2Service implements Resettable {
     private final Clock clock;
     private final boolean enabled;
     private final SecureRandom random = new SecureRandom();
-    private final ConcurrentMap<String, OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>>> deliveriesByBus =
-            new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, OrderedQueue<BusDelivery>> deliveriesByBus = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, OrderedQueue<EventBridgeV2Delivery.Batch>> invocationsBySubscriber =
             new ConcurrentHashMap<>();
     private final Object invocationsLock = new Object();
@@ -470,12 +469,12 @@ public class EventBridgeV2Service implements Resettable {
         return started(storeSubscriber(request, region));
     }
 
-    private record StoredSubscriber(SubscriberV2 subscriber, OrderedQueue<EventBridgeV2Delivery.Batch> queued) {
+    private record StoredSubscriber(SubscriberV2 subscriber, OrderedQueue<BusDelivery> queued) {
     }
 
     private SubscriberV2 started(StoredSubscriber stored) {
         if (stored.queued() != null) {
-            startWorker(stored.subscriber(), stored.queued());
+            send(stored.queued());
         }
         return stored.subscriber();
     }
@@ -532,7 +531,7 @@ public class EventBridgeV2Service implements Resettable {
         subscribers.put(key, subscriber);
         return new StoredSubscriber(subscriber,
                 pointInTime && RUNNING.equals(subscriber.getState())
-                        ? enqueueRetained(subscriber, replayRange(bus, subscriber, null)) : null);
+                        ? enqueueRetained(bus, subscriber, replayRange(bus, subscriber, null)) : null);
     }
 
     /**
@@ -618,7 +617,7 @@ public class EventBridgeV2Service implements Resettable {
             changed.setResumeSequenceNumber(followingSequenceNumber(requireEventBus(subscriber.getEventBusArn(),
                     region)));
         }
-        OrderedQueue<EventBridgeV2Delivery.Batch> queued = null;
+        OrderedQueue<BusDelivery> queued = null;
         if (resuming) {
             queued = resume(changed, region, !"LATEST".equals(resumePosition));
         }
@@ -632,8 +631,7 @@ public class EventBridgeV2Service implements Resettable {
      * retained before its create. With {@code LAST_PROCESSED}, it then receives the events published while it was
      * stopped, as live events.
      */
-    private OrderedQueue<EventBridgeV2Delivery.Batch> resume(SubscriberV2 subscriber, String region,
-                                                             boolean lastProcessed) {
+    private OrderedQueue<BusDelivery> resume(SubscriberV2 subscriber, String region, boolean lastProcessed) {
         String from = subscriber.getResumeSequenceNumber();
         boolean replay = subscriber.isReplayPending();
         subscriber.setResumeSequenceNumber(null);
@@ -647,7 +645,7 @@ public class EventBridgeV2Service implements Resettable {
         if (lastProcessed && !hasEndPoint(subscriber)) {
             retained.from(bus.getArn(), from).forEach(kept -> events.add(retainedAs(kept, "LIVE")));
         }
-        return enqueueRetained(subscriber, events);
+        return enqueueRetained(bus, subscriber, events);
     }
 
     /** The subscriber {@code SubscriberArn} names. */
@@ -1145,7 +1143,7 @@ public class EventBridgeV2Service implements Resettable {
         List<PutEventsResult> results = new ArrayList<>();
         List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries = new ArrayList<>();
         List<PublishedEvent> accepted = new ArrayList<>();
-        OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered;
+        OrderedQueue<BusDelivery> ordered;
         synchronized (this) {
             EventBusV2 bus = requireEventBus(eventBusArn, region);
             List<SubscriberV2> running = takingLiveEvents(bus, region);
@@ -1193,7 +1191,7 @@ public class EventBridgeV2Service implements Resettable {
     PublishedEvent publishWebhookEvent(String eventBusArn, String region, Function<String, PublishedEvent> build) {
         List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries = new ArrayList<>();
         PublishedEvent event;
-        OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered;
+        OrderedQueue<BusDelivery> ordered;
         synchronized (this) {
             EventBusV2 bus = requireEventBus(eventBusArn, region);
             List<SubscriberV2> running = takingLiveEvents(bus, region);
@@ -1323,21 +1321,27 @@ public class EventBridgeV2Service implements Resettable {
                 .toList();
     }
 
-    private OrderedQueue<EventBridgeV2Delivery.Batch> enqueueRetained(SubscriberV2 subscriber,
-                                                                      List<PublishedEvent> events) {
-        Map<String, List<PublishedEvent>> blocks = new LinkedHashMap<>();
+    /** Queues the events behind the bus's earlier live deliveries, so a FIFO subscriber gets them in sequence order. */
+    private OrderedQueue<BusDelivery> enqueueRetained(EventBusV2 bus, SubscriberV2 subscriber,
+                                                      List<PublishedEvent> events) {
+        Map<String, BusDelivery> blocks = new LinkedHashMap<>();
         for (PublishedEvent event : events) {
             if (SubscriberFilters.matches(subscriber.getFilterConfiguration(), event)) {
                 String sequenceNumber = JsonNodes.asText(event.systemMetadata().get("aws:SequenceNumber"));
                 blocks.computeIfAbsent(sequenceNumber.substring(0, sequenceNumber.length() - 3),
-                        block -> new ArrayList<>()).add(event);
+                        block -> new BusDelivery(subscriber, new ArrayList<>(), true)).events().add(event);
             }
         }
         if (blocks.isEmpty()) {
             return null;
         }
-        return invocationsFor(subscriber, blocks.values().stream()
-                .map(batch -> delivery.waiting(subscriber, batch)).toList());
+        OrderedQueue<BusDelivery> ordered = deliveriesOf(bus);
+        ordered.addAll(blocks.values());
+        return ordered;
+    }
+
+    private OrderedQueue<BusDelivery> deliveriesOf(EventBusV2 bus) {
+        return deliveriesByBus.computeIfAbsent(bus.getArn(), arn -> new OrderedQueue<>());
     }
 
     private static PublishedEvent retainedAs(RetainedEventV2 kept, String deliveryType) {
@@ -1357,15 +1361,15 @@ public class EventBridgeV2Service implements Resettable {
         return event;
     }
 
-    private OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> enqueue(EventBusV2 bus, String region,
+    private OrderedQueue<BusDelivery> enqueue(EventBusV2 bus, String region,
             List<Map.Entry<SubscriberV2, PublishedEvent>> deliveries) {
         buses.put(storageKey(region, bus.getName()), bus);
-        OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered = deliveriesByBus.computeIfAbsent(
-                bus.getArn(), arn -> new OrderedQueue<>());
-        Map<String, Map.Entry<SubscriberV2, List<PublishedEvent>>> perSubscriber = new LinkedHashMap<>();
+        OrderedQueue<BusDelivery> ordered = deliveriesOf(bus);
+        Map<String, BusDelivery> perSubscriber = new LinkedHashMap<>();
         for (Map.Entry<SubscriberV2, PublishedEvent> delivered : deliveries) {
             perSubscriber.computeIfAbsent(delivered.getKey().getArn(),
-                    arn -> Map.entry(delivered.getKey(), new ArrayList<>())).getValue().add(delivered.getValue());
+                    arn -> new BusDelivery(delivered.getKey(), new ArrayList<>(), false)).events()
+                    .add(delivered.getValue());
         }
         ordered.addAll(perSubscriber.values());
         return ordered;
@@ -1377,17 +1381,26 @@ public class EventBridgeV2Service implements Resettable {
      * numbers never sends ahead of an earlier one. Every
      * caller drains after queueing its own deliveries, so none is left queued, and a caller returns only once its own
      * have been sent, by itself or by the caller that held the lock before it. Sending a queue's batches means its
-     * first attempt. A topic's or a function's batches are queued to be sent in the background.
+     * first attempt. A topic's or a function's batches, and the retained events a subscriber starts with, are queued
+     * to be sent in the background.
      */
-    private void send(OrderedQueue<Map.Entry<SubscriberV2, List<PublishedEvent>>> ordered) {
+    private void send(OrderedQueue<BusDelivery> ordered) {
         ordered.drain(next -> {
             try {
-                deliverBatches(next.getKey(), delivery.deliver(next.getKey(), next.getValue()));
+                if (next.retained()) {
+                    queueInvocations(next.subscriber(),
+                            List.of(EventBridgeV2Delivery.waiting(next.subscriber(), next.events())));
+                } else {
+                    deliverBatches(next.subscriber(), delivery.deliver(next.subscriber(), next.events()));
+                }
             } catch (RuntimeException e) {
-                LOG.warnv(e, "EventBridge V2 subscriber {0} failed to deliver {1} events", next.getKey().getArn(),
-                        next.getValue().size());
+                LOG.warnv(e, "EventBridge V2 subscriber {0} failed to deliver {1} events", next.subscriber().getArn(),
+                        next.events().size());
             }
         });
+    }
+
+    private record BusDelivery(SubscriberV2 subscriber, List<PublishedEvent> events, boolean retained) {
     }
 
     private void deliverBatches(SubscriberV2 subscriber, List<EventBridgeV2Delivery.Batch> batches) {

@@ -334,7 +334,8 @@ delivery resumes, and defaults to `LAST_PROCESSED`.
   before its create as `REPLAY`, then, with `LAST_PROCESSED`, those published after its create as `LIVE`. One with
   an `EndPoint` receives no event published after its create.
 - An event that expired while the subscriber was stopped is not delivered. Floci sends the stopped period's events
-  in the background, and a `FIFO` subscriber receives them before any later event.
+  in the background. A `FIFO` subscriber receives them after the events published before it stopped, and before
+  any later event.
 - `ResumePosition` on an update that does not move `State` from `STOPPED` to `RUNNING` is refused with
   `InvalidInputException`. So is `LATEST` for a `POINT_IN_TIME` subscriber created `STOPPED` and never resumed,
   with AWS's wording for a subscriber with or without an `EndPoint`. These checks come after the update's other

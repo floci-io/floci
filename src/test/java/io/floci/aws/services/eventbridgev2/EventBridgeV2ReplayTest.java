@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
@@ -49,6 +50,8 @@ class EventBridgeV2ReplayTest {
     private final List<String> bounded = new CopyOnWriteArrayList<>();
     private final List<String> deadLetters = new CopyOnWriteArrayList<>();
     private final List<String> subscribed = new CopyOnWriteArrayList<>();
+    private final CountDownLatch holding = new CountDownLatch(1);
+    private final CountDownLatch released = new CountDownLatch(1);
 
     private ManualClock clock;
     private EventBridgeV2Service service;
@@ -80,6 +83,9 @@ class EventBridgeV2ReplayTest {
                 live.add(body);
             } else if (queueUrl.endsWith("/bounded")) {
                 bounded.add(body);
+            } else if (queueUrl.endsWith("/holder")) {
+                holding.countDown();
+                assertTrue(released.await(10, TimeUnit.SECONDS));
             } else {
                 replay.add(body);
             }
@@ -655,6 +661,31 @@ class EventBridgeV2ReplayTest {
         assertEquals(2, live.size());
         assertEquals("one", body(live, 0).path("Data").path("detail").path("n").asString());
         assertEquals("two", body(live, 1).path("Data").path("detail").path("n").asString());
+    }
+
+    @Test
+    void resume_fifoSubscriber_getsTheBacklogAfterAnEventStillQueuedFromBeforeTheStop() throws Exception {
+        subscribe("holder", "");
+        Thread held = Thread.ofVirtual().start(() -> put(bus, "zero"));
+        assertTrue(holding.await(10, TimeUnit.SECONDS));
+        String arn = subscribe("live", ",\"Type\":\"FIFO\"").getArn();
+        Thread queued = Thread.ofVirtual().start(() -> put(bus, "one"));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> retained.scan(key -> true).size() == 2);
+        update(arn, ",\"State\":\"STOPPED\"");
+        Thread backlog = Thread.ofVirtual().start(() -> put(bus, "two"));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> retained.scan(key -> true).size() == 3);
+
+        Thread resumed = Thread.ofVirtual().start(() -> update(arn, ",\"State\":\"RUNNING\""));
+        await().atMost(10, TimeUnit.SECONDS)
+                .until(() -> resumed.getState() == Thread.State.WAITING || !live.isEmpty());
+        released.countDown();
+        for (Thread thread : List.of(held, queued, backlog, resumed)) {
+            assertTrue(thread.join(Duration.ofSeconds(10)));
+        }
+        settle();
+
+        assertEquals(List.of("one", "two"),
+                live.stream().map(sent -> json(sent).path("Data").path("detail").path("n").asString()).toList());
     }
 
     @Test
