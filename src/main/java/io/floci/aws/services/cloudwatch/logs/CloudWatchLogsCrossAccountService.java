@@ -2,6 +2,8 @@ package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -81,6 +83,31 @@ public class CloudWatchLogsCrossAccountService {
         }
         destinations.put(key, destination);
         return destination;
+    }
+
+    public synchronized PaginatedResult<LogDestination> describeDestinations(String namePrefix, int limit,
+                                                                           String nextToken, String region) {
+        if (namePrefix != null && !DESTINATION_NAME.matcher(namePrefix).matches()) {
+            throw invalid("DestinationNamePrefix is invalid.");
+        }
+        if (nextToken != null && nextToken.isEmpty()) {
+            throw CloudWatchLogsService.invalidNextToken();
+        }
+        String keyPrefix = destinationKey(region, namePrefix == null ? "" : namePrefix);
+        List<LogDestination> matching = destinations.scan(key -> key.startsWith(keyPrefix)).stream()
+                .sorted(Comparator.comparing(LogDestination::getDestinationName))
+                .toList();
+        return Pagination.paginate(matching, LogDestination::getDestinationName, limit, nextToken,
+                "DescribeDestinations:" + keyPrefix, token -> CloudWatchLogsService.invalidNextToken());
+    }
+
+    public synchronized void deleteDestination(String destinationName, String region) {
+        validateDestinationName(destinationName);
+        String key = destinationKey(region, destinationName);
+        if (destinations.get(key).isEmpty()) {
+            throw destinationNotFound();
+        }
+        destinations.delete(key);
     }
 
     public static boolean isCrossAccountDestinationArn(String arn) {

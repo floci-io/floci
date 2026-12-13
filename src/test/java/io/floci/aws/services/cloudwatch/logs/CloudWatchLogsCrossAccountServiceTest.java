@@ -53,6 +53,47 @@ class CloudWatchLogsCrossAccountServiceTest {
     }
 
     @Test
+    void describeDestinationsKeepsToItsRegionAndPrefix() {
+        putDestination("east-b", REGION);
+        putDestination("east-a", REGION);
+        putDestination("other", REGION);
+        putDestination("east-c", "us-west-2");
+
+        assertEquals(List.of("east-a", "east-b"), service.describeDestinations("east-", 50, null, REGION).items()
+                .stream().map(LogDestination::getDestinationName).toList());
+        assertEquals(List.of("east-a", "east-b", "other"), service.describeDestinations(null, 50, null, REGION).items()
+                .stream().map(LogDestination::getDestinationName).toList());
+    }
+
+    @Test
+    void describeDestinationsRejectsAnInvalidPrefixOrToken() {
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.describeDestinations("bad:name", 50, null, REGION)).getErrorCode());
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.describeDestinations(null, 50, "", REGION)).getErrorCode());
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.describeDestinations(null, 50, "not-a-token", REGION)).getErrorCode());
+    }
+
+    @Test
+    void deleteDestinationRemovesOnlyThatRegionsDestination() {
+        putDestination("shared", REGION);
+        putDestination("shared", "us-west-2");
+
+        service.deleteDestination("shared", REGION);
+
+        assertEquals(List.of(), service.describeDestinations(null, 50, null, REGION).items());
+        assertEquals(1, service.describeDestinations(null, 50, null, "us-west-2").items().size());
+        assertEquals("ResourceNotFoundException", assertThrows(AwsException.class,
+                () -> service.deleteDestination("shared", REGION)).getErrorCode());
+    }
+
+    private void putDestination(String name, String region) {
+        service.putDestination(name, "arn:aws:kinesis:" + region + ":000000000000:stream/logs",
+                "arn:aws:iam::000000000000:role/logs", Map.of(), region);
+    }
+
+    @Test
     void transformerGlobalAndScopedPoliciesCannotCoexist() {
         service.putAccountPolicy("global", "[{\"parseJSON\":{}}]", "TRANSFORMER_POLICY", null, "ALL", REGION);
 
