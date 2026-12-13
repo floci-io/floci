@@ -69,7 +69,7 @@ class CfnSchemaCoverageTest {
             Path.of("src/main/resources/cloudformation/writable-property-gaps.tsv");
     private static final Path ROLLBACK_POLICY =
             Path.of("src/main/resources/cloudformation/rollback-policy.tsv");
-    private static final int UNCHECKED_ROLLBACK_POLICIES = 51;
+    private static final int UNCHECKED_ROLLBACK_POLICIES = 44;
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");
     private static final Path SCHEMA_SURFACE =
