@@ -102,7 +102,7 @@ class CloudWatchLogsCrossAccountServiceTest {
                 "LogGroupNamePrefix = 'app/'", "ALL", REGION);
         service.putAccountPolicy("doomed", DOCUMENT, "DATA_PROTECTION_POLICY", null, "ALL", REGION);
 
-        service.deleteAccountPolicy("doomed", "TRANSFORMER_POLICY", REGION);
+        service.deleteAccountPolicy("doomed", "TRANSFORMER_POLICY", false, REGION);
 
         assertEquals(List.of("kept"), service.describeAccountPolicies("TRANSFORMER_POLICY", null, REGION).stream()
                 .map(AccountPolicy::getPolicyName).toList());
@@ -112,7 +112,7 @@ class CloudWatchLogsCrossAccountServiceTest {
     @Test
     void deleteAccountPolicyFreesTheTypeQuota() {
         service.putAccountPolicy("first", DOCUMENT, "SUBSCRIPTION_FILTER_POLICY", null, "ALL", REGION);
-        service.deleteAccountPolicy("first", "SUBSCRIPTION_FILTER_POLICY", REGION);
+        service.deleteAccountPolicy("first", "SUBSCRIPTION_FILTER_POLICY", false, REGION);
 
         service.putAccountPolicy("second", DOCUMENT, "SUBSCRIPTION_FILTER_POLICY", null, "ALL", REGION);
 
@@ -124,19 +124,30 @@ class CloudWatchLogsCrossAccountServiceTest {
         service.putAccountPolicy("elsewhere", DOCUMENT, "DATA_PROTECTION_POLICY", null, "ALL", "us-west-2");
 
         AwsException error = assertThrows(AwsException.class,
-                () -> service.deleteAccountPolicy("elsewhere", "DATA_PROTECTION_POLICY", REGION));
+                () -> service.deleteAccountPolicy("elsewhere", "DATA_PROTECTION_POLICY", false, REGION));
 
         assertEquals("ResourceNotFoundException", error.getErrorCode());
     }
 
     @Test
+    void deleteAccountPolicyRefusesADryRunAndKeepsThePolicy() {
+        service.putAccountPolicy("previewed", DOCUMENT, "DATA_PROTECTION_POLICY", null, "ALL", REGION);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.deleteAccountPolicy("previewed", "DATA_PROTECTION_POLICY", true, REGION));
+
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertEquals(1, service.describeAccountPolicies("DATA_PROTECTION_POLICY", null, REGION).size());
+    }
+
+    @Test
     void deleteAccountPolicyRejectsAMissingNameOrAnUnknownType() {
         assertEquals("InvalidParameterException", assertThrows(AwsException.class,
-                () -> service.deleteAccountPolicy(null, "DATA_PROTECTION_POLICY", REGION)).getErrorCode());
+                () -> service.deleteAccountPolicy(null, "DATA_PROTECTION_POLICY", false, REGION)).getErrorCode());
         assertEquals("InvalidParameterException", assertThrows(AwsException.class,
-                () -> service.deleteAccountPolicy("name", null, REGION)).getErrorCode());
+                () -> service.deleteAccountPolicy("name", null, false, REGION)).getErrorCode());
         assertEquals("InvalidParameterException", assertThrows(AwsException.class,
-                () -> service.deleteAccountPolicy("name", "UNKNOWN_POLICY", REGION)).getErrorCode());
+                () -> service.deleteAccountPolicy("name", "UNKNOWN_POLICY", false, REGION)).getErrorCode());
     }
 
     @Test

@@ -221,12 +221,16 @@ public class CloudWatchLogsCrossAccountService {
         return result;
     }
 
-    public synchronized void deleteAccountPolicy(String policyName, String policyType, String region) {
+    public synchronized void deleteAccountPolicy(String policyName, String policyType, boolean dryRun,
+                                                 String region) {
         if (policyName == null || policyName.isBlank()) {
             throw invalid("policyName is required.");
         }
         if (policyType == null || !POLICY_TYPES.contains(policyType)) {
             throw invalid("policyType is required and must be valid.");
+        }
+        if (dryRun) {
+            throw invalid("dryRun is valid only for RETENTION_POLICY.");
         }
         String key = policyKey(region, policyType, policyName);
         if (accountPolicies.get(key).isEmpty()) {

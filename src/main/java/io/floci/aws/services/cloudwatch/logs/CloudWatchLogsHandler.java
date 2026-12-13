@@ -401,7 +401,7 @@ public class CloudWatchLogsHandler {
 
     private Response handleDeleteAccountPolicy(JsonNode request, String region) {
         crossAccountService.deleteAccountPolicy(stringMember(request, "policyName"),
-                stringMember(request, "policyType"), region);
+                stringMember(request, "policyType"), request.path("dryRun").asBoolean(false), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
