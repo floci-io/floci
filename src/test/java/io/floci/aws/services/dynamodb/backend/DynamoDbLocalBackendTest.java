@@ -174,7 +174,7 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
-    void foreignAccountArnDeniedAndForeignPartitionArnNotFound() throws Exception {
+    void foreignAccountArnDeniedAndForeignPartitionArnRefused() throws Exception {
         String otherAccount = "arn:aws:dynamodb:eu-west-1:999999999999:table/orders";
         AwsException denied = assertThrows(AwsException.class,
                 () -> execute("GetItem", "{\"TableName\":\"" + otherAccount + "\",\"Key\":{}}"));
@@ -182,10 +182,11 @@ class DynamoDbLocalBackendTest {
         assertEquals("The caller is not authorized to access the specified resource.", denied.getMessage());
 
         String otherPartition = "arn:aws-cn:dynamodb:eu-west-1:123456789012:table/orders";
-        AwsException notFound = assertThrows(AwsException.class,
+        AwsException refused = assertThrows(AwsException.class,
                 () -> execute("GetItem", "{\"TableName\":\"" + otherPartition + "\",\"Key\":{}}"));
-        assertEquals("ResourceNotFoundException", notFound.getErrorCode());
-        assertEquals("Requested resource not found: Table: " + otherPartition + " not found", notFound.getMessage());
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("1 validation error detected: Value '" + otherPartition
+                + "' at 'tableName' failed to satisfy constraint: Invalid AWS partition", refused.getMessage());
         neverSent("GetItem");
     }
 
@@ -240,6 +241,21 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
+    void requireOneAccountListsTheFaultsOfEveryTransactItemBeforeTheAccountRule() throws Exception {
+        String otherRegion = "arn:aws:dynamodb:us-east-1:123456789012:table/items";
+        String otherType = PUBLIC + "dummy/items";
+        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+                json("{\"TransactItems\":[{\"Put\":{\"TableName\":\"" + ORDERS_ARN + "\"}},"
+                        + "{\"Delete\":{\"TableName\":\"" + otherRegion + "\"}},"
+                        + "{\"ConditionCheck\":{\"TableName\":\"" + otherType + "\"}}]}")));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals("2 validation errors detected: Value '" + otherRegion
+                + "' at 'transactItems.2.member.delete.tableName' failed to satisfy constraint: Invalid AWS region; "
+                + "Value '" + otherType + "' at 'transactItems.3.member.conditionCheck.tableName' "
+                + "failed to satisfy constraint: Invalid resource type", error.getMessage());
+    }
+
+    @Test
     void requestItemsNamingOneTableTwiceRejected() throws Exception {
         AwsException error = assertThrows(AwsException.class, () -> execute("BatchWriteItem",
                 "{\"RequestItems\":{\"" + ORDERS_ARN + "\":[],\"orders\":[]}}"));
@@ -254,7 +270,8 @@ class DynamoDbLocalBackendTest {
                 "{\"TableName\":\"arn:aws:dynamodb:us-east-1:123456789012:table/orders\",\"Key\":{}}"));
 
         assertEquals("ValidationException", error.getErrorCode());
-        assertEquals("Region 'us-east-1' in ARN does not match request region 'eu-west-1'", error.getMessage());
+        assertEquals("1 validation error detected: Value 'arn:aws:dynamodb:us-east-1:123456789012:table/orders' "
+                + "at 'tableName' failed to satisfy constraint: Invalid AWS region", error.getMessage());
         neverSent("GetItem");
     }
 

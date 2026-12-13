@@ -19,7 +19,6 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
-import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
@@ -28,6 +27,11 @@ class DynamoDbTableArnIntegrationTest {
     private static final String DYNAMODB_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String SINGLE_ACCOUNT =
             "Invalid request! All tables in the request must be from a single account.";
+    private static final String KEY = "{\"pk\": {\"S\": \"a\"}}";
+    private static final String CAPACITY_ENUM = "Value 'BAD' at 'returnConsumedCapacity' failed to satisfy "
+            + "constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]";
+    private static final String METRICS_ENUM = "Value 'BAD' at 'returnItemCollectionMetrics' failed to satisfy "
+            + "constraint: Member must satisfy enum value set: [SIZE, NONE]";
     private static final String KINESIS_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String AUTH_DDB_EU_WEST_2 =
             "AWS4-HMAC-SHA256 Credential=AKID/20260215/eu-west-2/dynamodb/aws4_request, "
@@ -741,7 +745,9 @@ class DynamoDbTableArnIntegrationTest {
                 "ValidationException",
                 equalTo("Invalid ProjectionExpression: Syntax error; token: \",\", near: \",,b\""));
         txAnswers("TransactWriteItems", transact(txPut(tableName, ""), txPut(malformed, "")),
-                "ValidationException", startsWith("Table ARN has invalid account id"));
+                "ValidationException", equalTo("1 validation error detected: Value '" + malformed
+                        + "' at 'transactItems.2.member.put.tableName' failed to satisfy constraint: "
+                        + "Invalid subscriber ID"));
         assertTableEmpty(tableName);
     }
 
@@ -848,6 +854,141 @@ class DynamoDbTableArnIntegrationTest {
     private static String arnFormatMessage(String arn) {
         return "1 validation error detected: Value '" + arn + "' at 'tableName' failed to satisfy constraint: "
                 + DynamoDbTableNamesTest.ARN_FORMAT_CONSTRAINT;
+    }
+
+    @Test
+    void itemCallsNameAFaultyTableArnAsAConstraintOnTableName() {
+        String tableName = tableName("item-arn-fault");
+        String elsewhere = createTable(tableName).replace(":us-east-1:", ":us-west-2:");
+        String values = ", \"ExpressionAttributeValues\": {\":v\": {\"S\": \"x\"}}";
+        Map<String, String> calls = Map.of(
+                "GetItem", ", \"Key\": " + KEY,
+                "PutItem", ", \"Item\": " + KEY,
+                "UpdateItem", ", \"Key\": " + KEY + ", \"UpdateExpression\": \"SET v = :v\"" + values,
+                "DeleteItem", ", \"Key\": " + KEY,
+                "Query", ", \"KeyConditionExpression\": \"pk = :v\"" + values,
+                "Scan", "");
+        for (Map.Entry<String, String> call : calls.entrySet()) {
+            refused(call.getKey(), "{\"TableName\": \"" + elsewhere + "\"" + call.getValue() + "}",
+                    errors(regionFault(elsewhere, "tableName")));
+        }
+
+        Map<String, String> writes = Map.of(
+                "put", txPut(elsewhere, ""),
+                "update", txOperation("Update", elsewhere, ", \"UpdateExpression\": \"SET v = :v\"" + values),
+                "delete", txOperation("Delete", elsewhere, ""),
+                "conditionCheck", txOperation("ConditionCheck", elsewhere,
+                        ", \"ConditionExpression\": \"attribute_exists(pk)\""));
+        for (Map.Entry<String, String> write : writes.entrySet()) {
+            refused("TransactWriteItems", transact(txPut(tableName, ""), write.getValue()),
+                    errors(regionFault(elsewhere, "transactItems.2.member." + write.getKey() + ".tableName")));
+        }
+        refused("TransactGetItems", transact(txGet(tableName, KEY, ""), txGet(elsewhere, KEY, "")),
+                errors(regionFault(elsewhere, "transactItems.2.member.get.tableName")));
+        assertTableEmpty(tableName);
+    }
+
+    @Test
+    void aFaultyTableArnIsListedFirstBesideAFaultOfAnEnum() {
+        String tableName = tableName("item-arn-first");
+        String elsewhere = createTable(tableName).replace(":us-east-1:", ":us-west-2:");
+        String arnFault = regionFault(elsewhere, "tableName");
+        String capacity = ", \"ReturnConsumedCapacity\": \"BAD\"";
+        Map<String, String> calls = Map.of(
+                "PutItem", ", \"Item\": " + KEY,
+                "DeleteItem", ", \"Key\": " + KEY,
+                "GetItem", ", \"Key\": " + KEY,
+                "Query", ", \"KeyConditionExpression\": \"pk = :v\", \"ExpressionAttributeValues\": "
+                        + "{\":v\": {\"S\": \"x\"}}",
+                "Scan", "");
+        for (Map.Entry<String, String> call : calls.entrySet()) {
+            refused(call.getKey(), "{\"TableName\": \"" + elsewhere + "\"" + call.getValue() + capacity + "}",
+                    errors(arnFault, CAPACITY_ENUM));
+        }
+        refused("TransactGetItems", "{\"TransactItems\": [" + txGet(elsewhere, KEY, "") + "]" + capacity + "}",
+                errors(regionFault(elsewhere, "transactItems.1.member.get.tableName"), CAPACITY_ENUM));
+        refused("TransactWriteItems", "{\"TransactItems\": [" + txPut(elsewhere, "")
+                        + "], \"ReturnItemCollectionMetrics\": \"BAD\"}",
+                errors(regionFault(elsewhere, "transactItems.1.member.put.tableName"), METRICS_ENUM));
+        refused("TransactWriteItems", transact(txPut(elsewhere, ""), txOperation("Delete", elsewhere, "")),
+                errors(regionFault(elsewhere, "transactItems.1.member.put.tableName"),
+                        regionFault(elsewhere, "transactItems.2.member.delete.tableName")));
+        refused("TransactWriteItems", transact(txPut("ab", ""), txPut(elsewhere, "")),
+                errors("Value 'ab' at 'transactItems.1.member.put.tableName' failed to satisfy constraint: "
+                                + "Member must have length greater than or equal to 3",
+                        regionFault(elsewhere, "transactItems.2.member.put.tableName")));
+        assertTableEmpty(tableName);
+    }
+
+    @Test
+    void aFaultyTableArnIsTheOnlyErrorBesideAFaultOfAnotherKind() {
+        String tableName = tableName("item-arn-alone");
+        String elsewhere = createTable(tableName).replace(":us-east-1:", ":us-west-2:");
+        String arnFault = errors(regionFault(elsewhere, "tableName"));
+        String table = "{\"TableName\": \"" + elsewhere + "\"";
+        refused("UpdateItem", table + ", \"Key\": " + KEY + ", \"UpdateExpression\": \"SET v = :v\", "
+                + "\"ExpressionAttributeValues\": {\":v\": {\"S\": \"x\"}}, "
+                + "\"ReturnConsumedCapacity\": \"BAD\"}", arnFault);
+        refused("GetItem", table + ", \"Key\": " + KEY + ", \"ProjectionExpression\": \"a,,b\"}", arnFault);
+        refused("GetItem", table + ", \"Key\": " + KEY + ", \"AttributesToGet\": [\"pk\"], "
+                + "\"ProjectionExpression\": \"pk\"}", arnFault);
+        refused("Query", table + ", \"Select\": \"BAD\"}", arnFault);
+        refused("Query", table + "}", arnFault);
+        refused("Scan", table + ", \"Select\": \"BAD\"}", arnFault);
+        refused("Scan", table + ", \"Segment\": 1}", arnFault);
+        refused("PutItem", table + ", \"Item\": " + KEY + ", \"ConditionExpression\": \"a = = b\"}", arnFault);
+        String txFault = errors(regionFault(elsewhere, "transactItems.1.member.put.tableName"));
+        refused("TransactWriteItems", transact(txPut(elsewhere, ", \"ReturnValuesOnConditionCheckFailure\": \"BAD\"")),
+                txFault);
+        refused("TransactWriteItems", transact(txPut(elsewhere, ", \"ConditionExpression\": \"a = = b\"")), txFault);
+        assertTableEmpty(tableName);
+    }
+
+    @Test
+    void anotherFaultOfTheRequestIsAnsweredAheadOfAFaultyTableArn() {
+        String tableName = tableName("item-arn-loses");
+        String elsewhere = createTable(tableName).replace(":us-east-1:", ":us-west-2:");
+        String table = "{\"TableName\": \"" + elsewhere + "\"";
+        String limit = errors("Value at 'Limit' failed to satisfy constraint: "
+                + "Member must have value greater than or equal to 1");
+        refused("Query", table + ", \"Limit\": 0}", limit);
+        refused("Scan", table + ", \"Limit\": 0}", limit);
+        refused("PutItem", table + "}",
+                errors("Value null at 'item' failed to satisfy constraint: Member must not be null"));
+        refused("TransactGetItems", "{\"TransactItems\": [{\"Get\": {\"TableName\": \"" + elsewhere + "\"}}]}",
+                errors("Value null at 'transactItems.1.member.get.key' failed to satisfy constraint: "
+                        + "Member must not be null"));
+        refused("TransactWriteItems", "{\"TransactItems\": [" + txPut(elsewhere, "") + "], "
+                        + "\"ClientRequestToken\": \"" + "t".repeat(37) + "\"}",
+                errors("Value at 'ClientRequestToken' failed to satisfy constraint: "
+                        + "Member must have length less than or equal to 36"));
+        assertTableEmpty(tableName);
+    }
+
+    @Test
+    void itemCallsRefuseAnInvalidSubscriberOfATableArn() {
+        String tableName = tableName("item-arn-subscriber");
+        String malformed = createTable(tableName).replace(":000000000000:", ":12345:");
+        refused("GetItem", "{\"TableName\": \"" + malformed + "\", \"Key\": " + KEY + "}",
+                errors("Value '" + malformed + "' at 'tableName' failed to satisfy constraint: "
+                        + "Invalid subscriber ID"));
+    }
+
+    private static void refused(String action, String body, String message) {
+        txAnswers(action, body, "ValidationException", equalTo(message));
+    }
+
+    private static String regionFault(String arn, String member) {
+        return "Value '" + arn + "' at '" + member + "' failed to satisfy constraint: Invalid AWS region";
+    }
+
+    private static String errors(String... violations) {
+        return violations.length + (violations.length == 1 ? " validation error detected: "
+                : " validation errors detected: ") + String.join("; ", violations);
+    }
+
+    private static String txOperation(String operation, String table, String extra) {
+        return "{\"" + operation + "\": {\"TableName\": \"" + table + "\", \"Key\": " + KEY + extra + "}}";
     }
 
     @Test

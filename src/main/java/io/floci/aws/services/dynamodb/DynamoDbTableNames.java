@@ -37,15 +37,16 @@ public final class DynamoDbTableNames {
         return input != null && !input.isEmpty() && !AwsArnUtils.looksLikeArn(input);
     }
 
-    /** Resolves the table of an item call, which reports only the first problem of a short name. */
-    public static String resolveForItemCall(String input) {
+    /** Checks the short name of an item call, which reports only its first problem. */
+    public static void requireItemCallName(String input) {
         if (isShortName(input)) {
             String violation = nameViolation(input);
             if (violation != null) {
                 throw SmithyValidationErrors.validationException(violation);
             }
+        } else if (input == null || input.isEmpty()) {
+            resolve(input);
         }
-        return resolve(input);
     }
 
     /**
@@ -72,38 +73,86 @@ public final class DynamoDbTableNames {
         if (input == null || !AwsArnUtils.looksLikeArn(input)) {
             return;
         }
-        AwsArnUtils.Arn arn;
-        try {
-            arn = AwsArnUtils.parse(input);
-        } catch (IllegalArgumentException e) {
-            throw arnFormat(input);
-        }
-        if (arn.partition().isEmpty() || arn.service().isEmpty() || arn.resource().isEmpty()) {
-            throw arnFormat(input);
+        AwsArnUtils.Arn arn = parseOrNull(input);
+        if (arn == null || arn.partition().isEmpty() || arn.service().isEmpty() || arn.resource().isEmpty()) {
+            throw SmithyValidationErrors.validationException(arnFormat(input, "tableName"));
         }
         requireSameAccount(arn.accountId(), callerAccount);
-        String resource = arn.resource();
-        int slash = resource.indexOf('/');
-        if (slash < 0 || resource.indexOf('/', slash + 1) >= 0) {
-            throw arnFormat(input);
+        if (!hasOneSlash(arn.resource())) {
+            throw SmithyValidationErrors.validationException(arnFormat(input, "tableName"));
         }
-        String segment = !arn.partition().equals(AwsRegions.partitionFor(region)) ? "AWS partition"
-                : !"dynamodb".equals(arn.service()) ? "vendor code"
-                : !arn.region().equals(region) ? "AWS region"
-                : !"table".equals(resource.substring(0, slash)) ? "resource type"
-                : null;
+        String segment = invalidSegment(arn, region);
         if (segment != null) {
             throw SmithyValidationErrors.validationException("Invalid " + segment + " in '" + input + "'");
         }
-        String name = resource.substring(slash + 1);
-        List<String> violations = violations(input, "Table name of ARN must ", name, name.length());
-        if (!violations.isEmpty()) {
-            throw SmithyValidationErrors.validationException(violations.getFirst());
+        String nameViolation = arnNameViolation(input, arn, "tableName");
+        if (nameViolation != null) {
+            throw SmithyValidationErrors.validationException(nameViolation);
         }
     }
 
-    private static AwsException arnFormat(String input) {
-        return SmithyValidationErrors.validationException(violation(input, "Valid ARN format is " + ARN_FORMAT));
+    public static void requireItemCallArn(String input, String region) {
+        String violation = itemCallArnViolation(input, region, "tableName");
+        if (violation != null) {
+            throw SmithyValidationErrors.validationException(violation);
+        }
+    }
+
+    /**
+     * The fault of a table ARN an item call names as a constraint on {@code member}, or {@code null}.
+     * An empty Region breaks the format here, and the account is judged last.
+     */
+    public static String itemCallArnViolation(String input, String region, String member) {
+        if (input == null || !AwsArnUtils.looksLikeArn(input)) {
+            return null;
+        }
+        AwsArnUtils.Arn arn = parseOrNull(input);
+        if (arn == null || arn.partition().isEmpty() || arn.service().isEmpty() || arn.region().isEmpty()
+                || arn.resource().isEmpty() || !hasOneSlash(arn.resource())) {
+            return arnFormat(input, member);
+        }
+        String segment = invalidSegment(arn, region);
+        if (segment != null) {
+            return violation(input, member, "Invalid " + segment);
+        }
+        String nameViolation = arnNameViolation(input, arn, member);
+        if (nameViolation != null) {
+            return nameViolation;
+        }
+        return ACCOUNT_PATTERN.matcher(arn.accountId()).matches()
+                ? null : violation(input, member, "Invalid subscriber ID");
+    }
+
+    private static AwsArnUtils.Arn parseOrNull(String input) {
+        try {
+            return AwsArnUtils.parse(input);
+        } catch (IllegalArgumentException malformed) {
+            return null;
+        }
+    }
+
+    private static boolean hasOneSlash(String resource) {
+        int slash = resource.indexOf('/');
+        return slash >= 0 && resource.indexOf('/', slash + 1) < 0;
+    }
+
+    private static String invalidSegment(AwsArnUtils.Arn arn, String region) {
+        String resource = arn.resource();
+        return !arn.partition().equals(AwsRegions.partitionFor(region)) ? "AWS partition"
+                : !"dynamodb".equals(arn.service()) ? "vendor code"
+                : !arn.region().equals(region) ? "AWS region"
+                : !"table".equals(resource.substring(0, resource.indexOf('/'))) ? "resource type"
+                : null;
+    }
+
+    private static String arnNameViolation(String input, AwsArnUtils.Arn arn, String member) {
+        String name = arn.resource().substring(arn.resource().indexOf('/') + 1);
+        List<String> violations = violations(input, member, "Table name of ARN must ", name, name.length());
+        return violations.isEmpty() ? null : violations.getFirst();
+    }
+
+    private static String arnFormat(String input, String member) {
+        return violation(input, member, "Valid ARN format is " + ARN_FORMAT);
     }
 
     public static void requireCallerAccount(String input, String callerAccount) {
@@ -240,7 +289,8 @@ public final class DynamoDbTableNames {
         }
 
         // Every call reports only the first problem of the name in a table ARN, measured in UTF-16 units.
-        List<String> violations = violations(input, "Table name of ARN must ", tableName, tableName.length());
+        List<String> violations = violations(input, "tableName", "Table name of ARN must ", tableName,
+                tableName.length());
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations.getFirst());
         }
@@ -268,7 +318,7 @@ public final class DynamoDbTableNames {
      * valid one. The length counts characters and hides a bad pattern.
      */
     static String nameViolation(String tableName) {
-        List<String> violations = violations(tableName, "Member must ", tableName,
+        List<String> violations = violations(tableName, "tableName", "Member must ", tableName,
                 tableName.codePointCount(0, tableName.length()));
         return violations.isEmpty() ? null : violations.getFirst();
     }
@@ -278,25 +328,26 @@ public final class DynamoDbTableNames {
      * report them, the length first. The length counts UTF-16 units, so an emoji counts twice.
      */
     static List<String> nameViolations(String tableName) {
-        return violations(tableName, "Member must ", tableName, tableName.length());
+        return violations(tableName, "tableName", "Member must ", tableName, tableName.length());
     }
 
     /** The length problem, then the pattern problem, of a table name the error quotes as {@code value}. */
-    private static List<String> violations(String value, String rule, String tableName, int length) {
+    private static List<String> violations(String value, String member, String rule, String tableName,
+            int length) {
         List<String> violations = new ArrayList<>();
         if (length < 3) {
-            violations.add(violation(value, rule + "have length greater than or equal to 3"));
+            violations.add(violation(value, member, rule + "have length greater than or equal to 3"));
         } else if (255 < length) {
-            violations.add(violation(value, rule + "have length less than or equal to 255"));
+            violations.add(violation(value, member, rule + "have length less than or equal to 255"));
         }
         if (!TABLE_NAME_CHARS.matcher(tableName).matches()) {
-            violations.add(violation(value, rule + "satisfy regular expression pattern: [a-zA-Z0-9_.-]+"));
+            violations.add(violation(value, member, rule + "satisfy regular expression pattern: [a-zA-Z0-9_.-]+"));
         }
         return violations;
     }
 
-    private static String violation(String value, String constraint) {
-        return SmithyValidationErrors.Violations.QUOTED.constraint("tableName", value, constraint);
+    private static String violation(String value, String member, String constraint) {
+        return SmithyValidationErrors.Violations.QUOTED.constraint(member, value, constraint);
     }
 
     private static AwsException invalid(String message) {
