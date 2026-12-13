@@ -730,14 +730,20 @@ IAM_NAMESPACES_PATHS := src/main/resources/aws/iam-service-namespaces.json \
 	tools/aws/regen_service_namespaces.py tools/aws/test_regen_service_namespaces.py
 IAM_ACTION_RESOURCES_PATHS := src/main/resources/aws/iam-action-resources.json \
 	tools/aws/regen_iam_action_resources.py tools/aws/test_regen_iam_action_resources.py
+# The generator reads botocore's models, those of the pinned botocore, through the modules it imports, so they and the
+# pin are its sources too.
 IAM_AUTHORIZED_ACTIONS_PATHS := src/main/resources/aws/iam-authorized-actions.json \
 	tools/aws/regen_iam_authorized_actions.py tools/aws/test_regen_iam_authorized_actions.py \
+	tools/aws/regen_partitions.py tools/aws/regen_query_services.py tools/aws/regen_rest_routes.py \
+	tools/aws/regen_iam_request_resources.py tools/aws/requirements.txt \
 	src/main/resources/aws/rest-routes.json tools/aws/sources/s3-required-actions.json \
 	tools/aws/fetch_s3_required_actions.py tools/aws/test_fetch_s3_required_actions.py \
 	tools/aws/sources/s3-api-permissions.json tools/aws/fetch_s3_api_permissions.py \
 	tools/aws/test_fetch_s3_api_permissions.py \
 	tools/aws/sources/s3-encryption-context.json tools/aws/fetch_s3_encryption_context.py \
 	tools/aws/test_fetch_s3_encryption_context.py \
+	tools/aws/sources/s3-conditional-requests.json tools/aws/fetch_s3_conditional_requests.py \
+	tools/aws/test_fetch_s3_conditional_requests.py \
 	tools/aws/sources/stepfunctions-kms-permissions.json tools/aws/fetch_stepfunctions_kms_permissions.py \
 	tools/aws/test_fetch_stepfunctions_kms_permissions.py \
 	tools/aws/sources/sts-source-identity.json tools/aws/fetch_sts_source_identity.py \
@@ -1098,11 +1104,8 @@ iam-authorized-actions-verify: ## CI gate (online): every vendored operation mus
 		exit 1; \
 	fi
 
-iam-authorized-actions-test: ## Run the IAM authorized-action generator's unit tests
-	$(PYTHON) -m pytest tools/aws/test_regen_iam_authorized_actions.py tools/aws/test_fetch_lambda_function_url_permissions.py \
-		tools/aws/test_fetch_iam_auth_token_permissions.py tools/aws/test_fetch_iam_bearer_token_permissions.py \
-		tools/aws/test_fetch_stepfunctions_kms_permissions.py tools/aws/test_fetch_required_together_permissions.py \
-		tools/aws/test_fetch_codeartifact_permissions.py -q
+iam-authorized-actions-test: ## Run the IAM authorized-action generator's unit tests and those of each source it vendors
+	$(PYTHON) -m pytest $(filter tools/aws/test_%.py,$(IAM_AUTHORIZED_ACTIONS_PATHS)) -q
 
 iam-passed-roles-sync: ## Regenerate src/main/resources/aws/iam-passed-roles.json from AWS and botocore (commit the result)
 	$(PYTHON) tools/aws/regen_iam_passed_roles.py

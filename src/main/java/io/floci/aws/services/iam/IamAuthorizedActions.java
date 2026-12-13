@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /**
@@ -91,19 +92,20 @@ public final class IamAuthorizedActions {
      * {@code <namespace>:<Operation>}, the action of an operation for a request of one model's route, keyed by
      * {@code <namespace>:<Operation>@<model>}, the operations whose action a request parameter chooses, and the
      * reference's spelling of an action named as its operation in another case, the actions each operation needs
-     * beside its own when it sets a value, and those it needs on each entry it reads, keyed by
-     * {@code <namespace>:<Operation>}, the condition keys a web identity token's claims are read as, the claims it
-     * names, limits and authorizes its session with, null where the file gives none, the namespace each name a
-     * client signs or is routed under that is no namespace is authorized under, the actions invoking a function URL
-     * needs, what an IAM authentication token needs and carries to connect, keyed by its namespace, and what a call
-     * made with a bearer token is checked for, keyed by its namespace, and what an execution's role needs, keyed by
-     * {@code <namespace>:<kind of execution or task>}.
+     * beside its own when it sets a value, those it needs on each entry it reads, and those it needs when its request
+     * sets a precondition, keyed by {@code <namespace>:<Operation>}, the condition keys a web identity token's
+     * claims are read as, the claims it names, limits and authorizes its session with, null where the file gives
+     * none, the namespace each name a client signs or is routed under that is no namespace is authorized under, the
+     * actions invoking a function URL needs, what an IAM authentication token needs and carries to connect, keyed by
+     * its namespace, and what a call made with a bearer token is checked for, keyed by its namespace, and what an
+     * execution's role needs, keyed by {@code <namespace>:<kind of execution or task>}.
      */
     record Table(Map<String, String> actions, Set<String> withoutResourceTypes, Set<String> byMethod,
                  Map<String, String> byModel, Map<String, Versioned> versioned, Map<String, String> spellings,
                  Map<String, List<Companion>> companions, Map<String, List<PerEntry>> perEntry,
-                 Map<String, List<ReturnedOnlyIf>> returnedOnlyIf, WebIdentityClaims webIdentityClaims,
-                 WebIdentitySession webIdentitySession, Map<String, String> scopeNamespaces,
+                 Map<String, List<Precondition>> preconditions, Map<String, List<ReturnedOnlyIf>> returnedOnlyIf,
+                 WebIdentityClaims webIdentityClaims, WebIdentitySession webIdentitySession,
+                 Map<String, String> scopeNamespaces,
                  List<UrlInvocationAction> functionUrlInvocation, Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, List<Forwarded>> forwarded, Map<String, List<RoleAction>> executionRole,
@@ -305,9 +307,63 @@ public final class IamAuthorizedActions {
      * An action an operation needs on each entry of a {@code type} it reads, which its handler checks entry by entry
      * and answers a denial of in that entry's error: a Secrets Manager batch read needs
      * {@code secretsmanager:GetSecretValue} on each secret, as the API reference's required permissions say ("you
-     * must have secretsmanager:GetSecretValue for each secret").
+     * must have secretsmanager:GetSecretValue for each secret"). An entry naming {@code versionMember}, where the file
+     * gives one, needs {@code versionAction} instead, as the S3 user guide's version choice says: a DeleteObjects entry
+     * naming a {@code VersionId} is checked as {@code s3:DeleteObjectVersion}, one naming none as
+     * {@code s3:DeleteObject}.
      */
-    public record PerEntry(String action, String type) {
+    public record PerEntry(String action, String type, String versionMember, String versionAction) {
+
+        public PerEntry(String action, String type) {
+            this(action, type, null, null);
+        }
+
+        /** The action an entry needs, by whether it names {@link #versionMember}. */
+        public String actionFor(boolean namesVersion) {
+            return namesVersion && versionAction != null ? versionAction : action;
+        }
+    }
+
+    /**
+     * An action an operation needs beside its own when its request sets a precondition S3 checks against the object it
+     * writes or deletes, as the S3 user guide's pages on conditional requests say: "To perform conditional writes with
+     * an HTTP If-Match header you must have the s3:PutObject and s3:GetObject permissions". The request carries it in
+     * {@code header}, botocore's {@code member}, or, for an operation naming several objects, in that {@code member}
+     * of each of its body's {@code entries} ({@code Delete.Objects} of a DeleteObjects). A value in {@code except}
+     * needs nothing more: "To perform conditional deletes with If-Match:*, you must have s3:DeleteObject permissions".
+     * A request is the operation's only when it carries the query parameters {@code requiredQuery} and the headers
+     * {@code requiredHeaders} botocore says its request requires, as a route several operations share is told apart:
+     * a POST naming no upload completes none.
+     */
+    public record Precondition(String action, String member, String header, String entries, List<String> except,
+                               List<String> requiredQuery, List<String> requiredHeaders) {
+
+        /**
+         * Whether {@code value}, the request's header or an entry's member, sets the precondition: any value but one
+         * {@link #except} names, read without surrounding whitespace or quotes as S3 reads an entity tag it compares.
+         */
+        public boolean setBy(String value) {
+            if (value == null) {
+                return false;
+            }
+            String read = value.trim();
+            if (read.length() >= 2 && read.startsWith("\"") && read.endsWith("\"")) {
+                read = read.substring(1, read.length() - 1);
+            }
+            return !except.contains(read);
+        }
+
+        /**
+         * Whether a request whose headers {@code header} reads, and whose query names the parameters {@code query}
+         * holds for, is the operation's: it names each of {@link #requiredQuery} and gives each of
+         * {@link #requiredHeaders} a value.
+         */
+        public boolean appliesTo(Function<String, String> header, Predicate<String> query) {
+            return requiredQuery.stream().allMatch(query) && requiredHeaders.stream().allMatch(name -> {
+                String value = header.apply(name);
+                return value != null && !value.isEmpty();
+            });
+        }
     }
 
     /**
@@ -566,6 +622,29 @@ public final class IamAuthorizedActions {
     }
 
     /**
+     * The actions {@code operation}, as {@code <namespace>:<Operation>}, needs beside its own when its request sets a
+     * precondition; none for an operation the file gives none.
+     */
+    public static List<Precondition> preconditions(String operation) {
+        return Holder.TABLE.preconditions().getOrDefault(operation, List.of());
+    }
+
+    /**
+     * The actions {@code operation}, as {@code <namespace>:<Operation>}, needs beside its own for the preconditions a
+     * request sets in its headers, which {@code header} reads, its query naming the parameters {@code query} holds
+     * for, asked only of an operation requiring one: those of each one carried in a header the request sets
+     * ({@link Precondition#setBy}), on a request that is the operation's ({@link Precondition#appliesTo}).
+     */
+    public static List<String> headerPreconditionActions(String operation, Function<String, String> header,
+                                                         Predicate<String> query) {
+        return preconditions(operation).stream()
+                .filter(precondition -> precondition.header() != null && precondition.appliesTo(header, query)
+                        && precondition.setBy(header.apply(precondition.header())))
+                .map(Precondition::action)
+                .toList();
+    }
+
+    /**
      * The members {@code operation}, as {@code <namespace>:<Operation>}, returns only to a caller allowed an action
      * beside its own; none for an operation the file gives none.
      */
@@ -765,7 +844,8 @@ public final class IamAuthorizedActions {
                 byMethod(document.path("authorizedByMethod")), byModel(document.path("authorizedByModel")),
                 versioned(document.path("versioned")), spellings(document.path("spellings")),
                 companions(document.path("companions")), perEntry(document.path("perEntry")),
-                returnedOnlyIf(document.path("returnedOnlyIf")), webIdentityClaims(document.path("webIdentityClaims")),
+                preconditions(document.path("preconditions")), returnedOnlyIf(document.path("returnedOnlyIf")),
+                webIdentityClaims(document.path("webIdentityClaims")),
                 webIdentitySession(document.path("webIdentitySession")),
                 scopeNamespaces(document.path("scopeNamespaces")),
                 functionUrlInvocation(document.path("functionUrlInvocation")), authTokens(document.path("authTokens")),
@@ -1181,11 +1261,53 @@ public final class IamAuthorizedActions {
                     throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
                             + operation.getKey() + " an action on each entry naming no resource type");
                 }
-                needed.add(new PerEntry(actionOf(namespace.getKey(), operation.getKey(), each.path("action")), type));
+                JsonNode versioned = each.path("versioned");
+                if (!versioned.isMissingNode() && JsonNodes.asText(versioned.path("member"), "").isEmpty()) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a version choice on each entry naming no member");
+                }
+                needed.add(new PerEntry(actionOf(namespace.getKey(), operation.getKey(), each.path("action")), type,
+                        versioned.isMissingNode() ? null : JsonNodes.asText(versioned.path("member")),
+                        versioned.isMissingNode() ? null
+                                : actionOf(namespace.getKey(), operation.getKey(), versioned.path("with"))));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
         }));
         return Map.copyOf(found);
+    }
+
+    /**
+     * Each namespace's operations' actions needed when a request sets a precondition, keyed
+     * {@code <namespace>:<Operation>}; each names the member carrying it and either the header it is sent in or the
+     * entries of the body holding it, and what the operation's request requires ({@code requires}).
+     */
+    private static Map<String, List<Precondition>> preconditions(JsonNode namespaces) {
+        Map<String, List<Precondition>> found = new LinkedHashMap<>();
+        namespaces.properties().forEach(namespace -> namespace.getValue().properties().forEach(operation -> {
+            List<Precondition> needed = new ArrayList<>();
+            for (JsonNode each : operation.getValue()) {
+                String member = JsonNodes.asText(each.path("member"), "");
+                String header = JsonNodes.asText(each.path("header"), null);
+                String entries = JsonNodes.asText(each.path("entries"), null);
+                if (member.isEmpty() || (header == null) == (entries == null)) {
+                    throw new IllegalStateException(RESOURCE_NAME + " gives " + namespace.getKey() + ":"
+                            + operation.getKey() + " a precondition carried in no member, or not in one header or "
+                            + "one body's entries");
+                }
+                needed.add(new Precondition(actionOf(namespace.getKey(), operation.getKey(), each.path("action")),
+                        member, header, entries, texts(each.path("except")),
+                        texts(each.path("requires").path("query")), texts(each.path("requires").path("headers"))));
+            }
+            found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(needed));
+        }));
+        return Map.copyOf(found);
+    }
+
+    /** The strings an array of the file gives, none for one it does not give. */
+    private static List<String> texts(JsonNode values) {
+        List<String> found = new ArrayList<>();
+        values.forEach(value -> found.add(JsonNodes.asText(value, "")));
+        return List.copyOf(found);
     }
 
     /** Each namespace's operations' companion actions, keyed {@code <namespace>:<Operation>}. */

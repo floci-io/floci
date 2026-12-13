@@ -1472,7 +1472,22 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     public void authorizeGetObject(String bucketName, String key, String versionId, RequestAuthorization authorization) {
-        String action = versionId != null ? "s3:GetObjectVersion" : "s3:GetObject";
+        authorizeReadOfObject(bucketName, key, versionId, IamAuthorizedActions.actionFor("s3", "GetObject"),
+                authorization);
+    }
+
+    /**
+     * Authorizes the read of the object a request setting a precondition compares against, as {@code action}, the one
+     * the S3 user guide names for it ({@link IamAuthorizedActions#preconditions}), answered as
+     * {@link #authorizeGetObject} answers its own.
+     */
+    public void authorizePreconditionRead(String bucketName, String key, String action,
+                                          RequestAuthorization authorization) {
+        authorizeReadOfObject(bucketName, key, null, action, authorization);
+    }
+
+    private void authorizeReadOfObject(String bucketName, String key, String versionId, String action,
+                                       RequestAuthorization authorization) {
         if (checksAccess(authorization) && versionId == null && isUnsignedRequest(authorization)
                 && !readableObjectExists(bucketName, key)) {
             authorizeMissingObjectRead(bucketName, authorization);
@@ -1727,8 +1742,9 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     void authorizeDeleteObject(String bucketName, String key, String versionId, RequestAuthorization authorization) {
-        String action = versionId != null ? "s3:DeleteObjectVersion" : "s3:DeleteObject";
-        authorizeObjectWrite(bucketName, key, action, authorization);
+        authorizeObjectWrite(bucketName, key,
+                S3ObjectActions.forVersion(IamAuthorizedActions.actionFor("s3", "DeleteObject"), versionId),
+                authorization);
     }
 
     void authorizeObjectWrite(String bucketName, String key, String action, RequestAuthorization authorization) {

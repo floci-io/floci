@@ -473,6 +473,116 @@ class IamAuthorizedActionsTest {
         assertFalse(IamAuthorizedActions.isVersionedAction("s3:DeleteObjectTagging"));
     }
 
+    /**
+     * A conditional request needs the action the S3 user guide names for reading the object it compares against beside
+     * its own: a write carrying If-Match in its header needs s3:GetObject, a delete too unless the value is *, and a
+     * DeleteObjects entry carrying an ETag in its element the same. If-None-Match needs nothing more. Each carries
+     * what botocore says its operation's request requires: CompleteMultipartUpload its uploadId, CopyObject its
+     * x-amz-copy-source.
+     */
+    @Test
+    void aConditionalRequestNeedsTheReadTheS3UserGuideNamesForIt() {
+        assertEquals(List.of(new IamAuthorizedActions.Precondition("s3:GetObject", "IfMatch", "If-Match", null,
+                List.of(), List.of(), List.of())), IamAuthorizedActions.preconditions("s3:PutObject"));
+        assertEquals(List.of(new IamAuthorizedActions.Precondition("s3:GetObject", "IfMatch", "If-Match", null,
+                List.of(), List.of(), List.of("x-amz-copy-source"))),
+                IamAuthorizedActions.preconditions("s3:CopyObject"));
+        assertEquals(List.of(new IamAuthorizedActions.Precondition("s3:GetObject", "IfMatch", "If-Match", null,
+                List.of(), List.of("uploadId"), List.of())),
+                IamAuthorizedActions.preconditions("s3:CompleteMultipartUpload"));
+        assertEquals(List.of(new IamAuthorizedActions.Precondition("s3:GetObject", "IfMatch", "If-Match", null,
+                List.of("*"), List.of(), List.of())), IamAuthorizedActions.preconditions("s3:DeleteObject"));
+        assertEquals(List.of(new IamAuthorizedActions.Precondition("s3:GetObject", "ETag", null, "Delete.Objects",
+                List.of("*"), List.of(), List.of())), IamAuthorizedActions.preconditions("s3:DeleteObjects"));
+        assertEquals(List.of(), IamAuthorizedActions.preconditions("s3:UploadPart"));
+        assertEquals(List.of(), IamAuthorizedActions.preconditions("s3:CreateMultipartUpload"));
+        Map<String, String> ifNoneMatch = Map.of("If-None-Match", "*", "x-amz-copy-source", "/bucket/key");
+        for (String operation : List.of("s3:PutObject", "s3:CopyObject", "s3:CompleteMultipartUpload")) {
+            assertEquals(List.of(), IamAuthorizedActions.headerPreconditionActions(operation, ifNoneMatch::get,
+                    Set.of("uploadId")::contains), operation);
+        }
+    }
+
+    /**
+     * A request needs the read only when it is its operation's, carrying what botocore says that operation's request
+     * requires: a POST naming no upload completes none, and a PUT whose x-amz-copy-source is empty copies nothing. An
+     * ETag carried in each entry of a body is not read from a header.
+     */
+    @Test
+    void aPreconditionIsReadOnlyOnARequestThatIsItsOperations() {
+        Map<String, String> ifMatch = Map.of("If-Match", "\"abc\"");
+        assertEquals(List.of("s3:GetObject"), IamAuthorizedActions.headerPreconditionActions(
+                "s3:CompleteMultipartUpload", ifMatch::get, Set.of("uploadId")::contains));
+        assertEquals(List.of(), IamAuthorizedActions.headerPreconditionActions(
+                "s3:CompleteMultipartUpload", ifMatch::get, Set.of()::contains));
+        Map<String, String> copy = Map.of("If-Match", "\"abc\"", "x-amz-copy-source", "/bucket/key");
+        assertEquals(List.of("s3:GetObject"),
+                IamAuthorizedActions.headerPreconditionActions("s3:CopyObject", copy::get, Set.of()::contains));
+        Map<String, String> emptyCopy = Map.of("If-Match", "\"abc\"", "x-amz-copy-source", "");
+        assertEquals(List.of(), IamAuthorizedActions.headerPreconditionActions("s3:CopyObject", emptyCopy::get,
+                Set.of()::contains));
+        assertEquals(List.of("s3:GetObject"),
+                IamAuthorizedActions.headerPreconditionActions("s3:PutObject", ifMatch::get, Set.of()::contains));
+        assertEquals(List.of(), IamAuthorizedActions.headerPreconditionActions("s3:DeleteObject",
+                Map.of("If-Match", "*")::get, Set.of()::contains));
+        assertEquals(List.of(), IamAuthorizedActions.headerPreconditionActions("s3:DeleteObjects",
+                Map.of("ETag", "\"abc\"")::get, Set.of()::contains));
+    }
+
+    /**
+     * A precondition is set by any value but one its row exempts, read without surrounding whitespace or quotes as S3
+     * reads an entity tag it compares: a space S3 keeps, such as an em space, leaves the value an entity tag.
+     */
+    @ParameterizedTest
+    @CsvSource(value = {"\"abc\",true", "abc,true", "'',true", "*,false", "\"*\",false", "' * ',false",
+            "' \"*\" ',false", "\"*,true", "'\u2003*\u2003',true", "NULL,false"}, nullValues = "NULL")
+    void aPreconditionIsSetByAnyValueButOneItsRowExempts(String value, boolean set) {
+        assertEquals(set, new IamAuthorizedActions.Precondition("s3:GetObject", "IfMatch", "If-Match", null,
+                List.of("*"), List.of(), List.of()).setBy(value));
+    }
+
+    /**
+     * Each DeleteObjects entry is s3:DeleteObject, or s3:DeleteObjectVersion where it names a VersionId, as the S3 user
+     * guide's version choice says; a Secrets Manager batch read's entries have no such choice.
+     */
+    @Test
+    void aDeleteObjectsEntryIsCheckedByWhetherItNamesAVersion() {
+        IamAuthorizedActions.PerEntry deletion = IamAuthorizedActions.perEntry("s3:DeleteObjects").getFirst();
+        assertEquals(new IamAuthorizedActions.PerEntry("s3:DeleteObject", "object", "VersionId",
+                "s3:DeleteObjectVersion"), deletion);
+        assertEquals("s3:DeleteObject", deletion.actionFor(false));
+        assertEquals("s3:DeleteObjectVersion", deletion.actionFor(true));
+        assertEquals("secretsmanager:GetSecretValue",
+                IamAuthorizedActions.perEntry("secretsmanager:BatchGetSecretValue").getFirst().actionFor(true));
+    }
+
+    /** A precondition carried in no member, or in both a header and a body's entries or neither, is refused. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"action\": \"s3:GetObject\", \"header\": \"If-Match\"}",
+            "{\"action\": \"s3:GetObject\", \"member\": \"IfMatch\"}",
+            "{\"action\": \"s3:GetObject\", \"member\": \"IfMatch\", \"header\": \"If-Match\", \"entries\": \"D.O\"}",
+            "{\"action\": \"sqs:SendMessage\", \"member\": \"IfMatch\", \"header\": \"If-Match\"}",
+    })
+    void aMalformedPreconditionIsRefused(String precondition) {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                + "\"preconditions\": {\"s3\": {\"PutObject\": [" + precondition + "]}}}")));
+    }
+
+    /** A per-entry version choice naming no member, or an action of another namespace, is refused. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"with\": \"s3:DeleteObjectVersion\"}",
+            "{\"member\": \"VersionId\", \"with\": \"sqs:SendMessage\"}"})
+    void aMalformedPerEntryVersionChoiceIsRefused(String versioned) {
+        String base = "\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, ";
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base
+                + "\"perEntry\": {\"s3\": {\"DeleteObjects\": [{\"action\": \"s3:DeleteObject\", \"type\": \"object\", "
+                + "\"versioned\": " + versioned + "}]}}}")));
+    }
+
     /** An action the reference spells otherwise than its operation, in case alone, is named with its spelling. */
     @Test
     void anActionIsNamedAsTheReferenceSpellsIt() {
