@@ -3572,11 +3572,11 @@ public class CloudFormationService implements ResourceProvider {
                 List<StackResource> removed = removedOrConditionFalseResources(stack, resources, conditions, region);
                 List<StackResource> retried = deleteRemovedOrConditionFalseResources(
                         stack, resources, conditions, region);
-                List<UpdateCleanupFailure> displacedFailures = finishCommittedResourceCleanup(stack, region);
-                // What a skipped rollback left owed on a resource now gone from the stack, whatever its
-                // DeletionPolicy says about its own entity. Last, as a removed resource may have used it.
+                // A resource now gone from the stack can still owe a delete a skipped rollback left,
+                // whatever its DeletionPolicy says about its own entity. It shares the rounds of the
+                // others, as what it owes can still use what they owe.
                 removed.removeAll(stack.getResources().values());
-                displacedFailures.addAll(finishCommittedResourceCleanup(stack, removed, true));
+                List<UpdateCleanupFailure> displacedFailures = finishCommittedResourceCleanup(stack, region, removed);
                 List<UpdateCleanupFailure> cleanupFailures = new ArrayList<>();
                 for (StackResource resource : retried) {
                     UpdateCleanupFailure failure = deleteRemovedResource(stack, resource, region, true);
@@ -3811,11 +3811,8 @@ public class CloudFormationService implements ResourceProvider {
                 && Objects.equals(stack.getStackId(), event.getPhysicalResourceId());
     }
 
-    private List<UpdateCleanupFailure> finishCommittedResourceCleanup(Stack stack, String region) {
-        return finishCommittedResourceCleanup(stack, region, false);
-    }
-
-    private List<UpdateCleanupFailure> finishCommittedResourceCleanup(Stack stack, String region, boolean deleting) {
+    private List<UpdateCleanupFailure> finishCommittedResourceCleanup(Stack stack, String region,
+                                                                      List<StackResource> removed) {
         // Dependents go before what they depend on, as when the stack is deleted: a displaced
         // listener has to go before the displaced target group it still forwards to, or that
         // delete fails ResourceInUse three times and leaves the group behind. The template's
@@ -3823,16 +3820,18 @@ public class CloudFormationService implements ResourceProvider {
         // depend on it, so reversing the map would delete it first.
         List<StackResource> resources = resourcesInCreationOrder(stack, region);
         Collections.reverse(resources);
-        return finishCommittedResourceCleanup(stack, resources, deleting);
+        resources.addAll(removed);
+        return finishCommittedResourceCleanup(stack, resources, removed::contains);
     }
 
     /**
      * Walks {@code resources} in the order given, one attempt per resource in each round: a delete that
      * failed is retried only after every other resource has had its attempt, so a displaced target
-     * group can go once the listener that forwarded to it is gone.
+     * group can go once the listener that forwarded to it is gone. {@code deleting} tells a resource
+     * that leaves with its stack or its template from one whose update committed.
      */
     private List<UpdateCleanupFailure> finishCommittedResourceCleanup(Stack stack, List<StackResource> resources,
-                                                                      boolean deleting) {
+                                                                      Predicate<StackResource> deleting) {
         Map<StackResource, String> announced = new HashMap<>();
         Map<StackResource, UpdateCleanupFailure> failed = new HashMap<>();
         for (StackResource resource : resources) {
@@ -3852,7 +3851,7 @@ public class CloudFormationService implements ResourceProvider {
         while (!pending.isEmpty()) {
             for (StackResource resource : List.copyOf(pending)) {
                 String cleanupPhysicalId = announced.get(resource);
-                UpdateCleanupResult result = deleting ? dispatcher.completeDeleteCleanup(resource)
+                UpdateCleanupResult result = deleting.test(resource) ? dispatcher.completeDeleteCleanup(resource)
                         : dispatcher.completeUpdate(resource);
                 if (!result.applicable()) {
                     pending.remove(resource);
@@ -3868,7 +3867,7 @@ public class CloudFormationService implements ResourceProvider {
                                 "DELETE_COMPLETE",
                                 null);
                     }
-                    if (deleting) {
+                    if (deleting.test(resource)) {
                         dispatcher.clearDeleteCleanup(resource);
                     } else {
                         dispatcher.clearUpdate(resource);
@@ -3892,7 +3891,7 @@ public class CloudFormationService implements ResourceProvider {
                         resource.getResourceType(),
                         "DELETE_FAILED",
                         reason);
-                if (deleting) {
+                if (deleting.test(resource)) {
                     dispatcher.clearDeleteCleanup(resource);
                 } else {
                     dispatcher.clearUpdate(resource);
@@ -5246,7 +5245,7 @@ public class CloudFormationService implements ResourceProvider {
             // last update left in place. An entity displaced by a replacement whose cleanup phase
             // never ended is named only by the cleanup the resource still carries, so the stack
             // deletes that one too: nothing else ever will.
-            for (UpdateCleanupFailure displacedFailure : finishCommittedResourceCleanup(stack, region, true)) {
+            for (UpdateCleanupFailure displacedFailure : finishCommittedResourceCleanup(stack, resources, resource -> true)) {
                 failedResources.add(displacedFailure.logicalId());
             }
             for (StackResource resource : resources) {

@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
@@ -12,6 +13,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.stubbing.Answer;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
 import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
@@ -28,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 
@@ -42,6 +45,9 @@ class CloudFormationReplacementRollbackIntegrationTest {
 
     @InjectSpy
     KinesisService kinesisService;
+
+    @InjectSpy
+    AutoScalingService autoScalingService;
 
     @RegisterExtension
     final CfnTestStack stack = new CfnTestStack("cfn-replace");
@@ -209,6 +215,47 @@ class CloudFormationReplacementRollbackIntegrationTest {
                     stack.client(KinesisClient.builder()).deleteStream(r -> r.streamName(name));
                 }
             }
+        }
+    }
+
+    @Test
+    void nextUpdateDeletesOwedGroupBeforeTheLaunchConfigurationItUses() {
+        Replacement group = replacements().getLast();
+        String retain = "\"DeletionPolicy\": \"Retain\",";
+        String oldGroup = stack.name() + "-old-group";
+        String owedGroup = stack.name() + "-owed-group";
+        String owedConfig = stack.name() + "-owed";
+        AtomicBoolean blocked = new AtomicBoolean(true);
+        Answer<Object> failWhileBlocked = call -> {
+            if (blocked.get() && (owedGroup.equals(call.getArgument(1)) || owedConfig.equals(call.getArgument(1)))) {
+                throw new AwsException("ResourceInUse", "Still in use", 400);
+            }
+            return call.callRealMethod();
+        };
+        doAnswer(failWhileBlocked).when(autoScalingService).deleteAutoScalingGroup(anyString(), anyString(), anyBoolean());
+        doAnswer(failWhileBlocked).when(autoScalingService).deleteLaunchConfiguration(anyString(), anyString());
+        AutoScalingClient autoscaling = stack.client(AutoScalingClient.builder());
+        stack.create(group.template(stack.name(), oldGroup, retain, ""));
+        try {
+            stack.update(group.template(owedConfig, owedGroup, retain,
+                    CfnStackWaits.failingResourceAfter("Subject")), "UPDATE_ROLLBACK_FAILED");
+            CfnStackWaits.continueUpdateRollback(stack.name(), null, "Subject", "LaunchConfig");
+            CfnStackWaits.awaitStatus(stack.name(), "UPDATE_ROLLBACK_COMPLETE");
+            blocked.set(false);
+            String kept = group.template(stack.name(), oldGroup, "", "");
+            String reason = stack.update(kept.substring(0, kept.indexOf("\"Subject\"")) + kept.substring(kept.indexOf("\"LaunchConfig\": {")),
+                    "UPDATE_COMPLETE").stackStatusReason();
+            assertAll(
+                    () -> assertNull(reason, "Update completed with a cleanup failure"),
+                    () -> assertEquals(0, stack.client(CloudFormationClient.builder()).describeStackEvents(r -> r.stackName(stack.name()))
+                            .stackEvents().stream().filter(e -> "DELETE_FAILED".equals(e.resourceStatusAsString())).count()),
+                    () -> assertNull(group.read(stack, owedGroup), "Owed group"),
+                    () -> assertEquals(0, autoscaling.describeLaunchConfigurations(r -> r.launchConfigurationNames(owedConfig))
+                            .launchConfigurations().size(), "Owed launch configuration"));
+        } finally {
+            blocked.set(false);
+            // Retained with its resource, and in the way of the stack's launch configuration.
+            autoscaling.deleteAutoScalingGroup(r -> r.autoScalingGroupName(oldGroup).forceDelete(true));
         }
     }
 
