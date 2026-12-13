@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.glue.iceberg.IcebergCommits.renameTable;
 import static io.floci.aws.services.glue.iceberg.S3TablesIcebergCatalog.arnPrefix;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -91,7 +92,9 @@ class S3TablesIcebergRestIntegrationTest {
         send("GET", "/iceberg/v1/config?warehouse=" + encoded(bucket.getArn()), null).then().statusCode(200)
                 .body("overrides.prefix", equalTo(arnPrefix(bucket.getArn())))
                 .body("endpoints", hasItem("HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}"))
-                .body("endpoints", not(hasItem("POST /v1/{prefix}/tables/rename")));
+                .body("endpoints", hasItem("HEAD /v1/{prefix}/namespaces/{namespace}"))
+                .body("endpoints", hasItem("POST /v1/{prefix}/tables/rename"))
+                .body("endpoints", not(hasItem("POST /v1/{prefix}/namespaces/{namespace}/properties")));
         send("GET", "/iceberg/v1/config?warehouse=" + encoded(bucket.getArn() + "-gone"), null).then()
                 .statusCode(404).body("error.type", equalTo("NoSuchWarehouseException"));
         send("GET", "/iceberg/v1/config?warehouse=" + ACCOUNT, null).then()
@@ -134,6 +137,9 @@ class S3TablesIcebergRestIntegrationTest {
                 .body("error.message", containsString("Amazon S3 Tables"));
         send("GET", prefix + "/namespaces/missing", null).then().statusCode(404)
                 .body("error.type", equalTo("NoSuchNamespaceException"));
+        send("HEAD", prefix + "/namespaces/sales", null).then().statusCode(204);
+        send("HEAD", prefix + "/namespaces/missing", null).then().statusCode(404);
+        send("HEAD", prefix + "/namespaces/sales%1Feu", null).then().statusCode(400);
         send("POST", prefix + "/namespaces/sales/properties", "{\"updates\":{}}").then().statusCode(404);
 
         send("DELETE", prefix + "/namespaces/sales", null).then().statusCode(204);
@@ -228,10 +234,60 @@ class S3TablesIcebergRestIntegrationTest {
         send("POST", prefix + "/namespaces", "{\"namespace\":[\"sales\"]}").then().statusCode(200);
 
         for (String path : new String[] {"/namespaces", "/namespaces/sales/tables",
-                "/namespaces/sales/tables/orders"}) {
+                "/namespaces/sales/tables/orders", "/tables/rename"}) {
             send("POST", prefix + path, "").then().statusCode(400).body("error.type", equalTo("BadRequestException"))
                     .body("error.message", equalTo("A request body is required"));
         }
+    }
+
+    @Test
+    void aRenamedTableKeepsItsMetadataWithinAndAcrossNamespaces() {
+        send("POST", prefix + "/namespaces", "{\"namespace\":[\"sales\"]}").then().statusCode(200);
+        send("POST", prefix + "/namespaces", "{\"namespace\":[\"archive\"]}").then().statusCode(200);
+        String created = send("POST", prefix + "/namespaces/sales/tables",
+                "{\"name\":\"orders\",\"stage-create\":false,\"schema\":" + SCHEMA + "}").then().statusCode(200)
+                .extract().path("metadata-location");
+
+        send("POST", prefix + "/tables/rename", renameTable("[\"sales\"]", "orders", "sales", "orders_v2")).then()
+                .statusCode(204);
+        send("GET", prefix + "/namespaces/sales/tables/orders", null).then().statusCode(404)
+                .body("error.type", equalTo("no_such_table"));
+        send("GET", prefix + "/namespaces/sales/tables/orders_v2", null).then().statusCode(200)
+                .body("metadata-location", equalTo(created));
+
+        send("POST", prefix + "/tables/rename", renameTable("[\"sales\"]", "orders_v2", "archive", "orders")).then()
+                .statusCode(204);
+        S3Table archived = RequestScopes.callAs(ACCOUNT, REGION,
+                () -> s3Tables.getTable(bucket.getArn(), "archive", "orders", REGION));
+        assertEquals(created, archived.getMetadataLocation());
+        send("GET", prefix + "/namespaces/sales/tables", null).then().statusCode(200)
+                .body("identifiers", hasSize(0));
+        send("POST", prefix + "/namespaces/archive/tables/orders", IcebergCommits.snapshotCommit(7, null, 1))
+                .then().statusCode(200).body("metadata.current-snapshot-id", equalTo(7));
+    }
+
+    @Test
+    void aRenameIsRefusedAsTheIcebergSpecNamesEachFailure() {
+        send("POST", prefix + "/namespaces", "{\"namespace\":[\"sales\"]}").then().statusCode(200);
+        for (String name : new String[] {"orders", "items"}) {
+            send("POST", prefix + "/namespaces/sales/tables",
+                    "{\"name\":\"" + name + "\",\"stage-create\":false,\"schema\":" + SCHEMA + "}").then()
+                    .statusCode(200);
+        }
+
+        send("POST", prefix + "/tables/rename", renameTable("[\"sales\"]", "missing", "sales", "other")).then()
+                .statusCode(404)
+                .body("error.type", equalTo("no_such_table"));
+        send("POST", prefix + "/tables/rename", renameTable("[\"sales\"]", "orders", "missing", "orders")).then()
+                .statusCode(404).body("error.type", equalTo("NoSuchNamespaceException"));
+        send("POST", prefix + "/tables/rename", renameTable("[\"sales\"]", "orders", "sales", "items")).then()
+                .statusCode(409)
+                .body("error.type", equalTo("AlreadyExistsException"));
+        send("POST", prefix + "/tables/rename", "{\"source\":{\"namespace\":[\"sales\",\"eu\"],\"name\":"
+                + "\"orders\"},\"destination\":{\"namespace\":[\"sales\"],\"name\":\"other\"}}").then()
+                .statusCode(400).body("error.message", containsString("Amazon S3 Tables"));
+        assertEquals("orders", s3Table("orders").getName());
+        assertEquals("items", s3Table("items").getName());
     }
 
     @Test

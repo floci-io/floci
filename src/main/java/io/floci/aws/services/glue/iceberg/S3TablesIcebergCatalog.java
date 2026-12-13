@@ -2,6 +2,7 @@ package io.floci.aws.services.glue.iceberg;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.s3tables.S3TablesService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -21,7 +22,8 @@ import java.util.function.Supplier;
  * The Iceberg REST catalog Amazon S3 Tables serves at {@code /iceberg}: the warehouse is a table bucket's ARN, and the
  * path prefix that ARN URL-encoded. The bucket's namespaces and tables are its own ({@link S3TablesIcebergStore}), in
  * the caller's account and the Region the request is signed for, as S3 Tables' API reads a table bucket ARN, and every
- * operation is {@link GlueIcebergCatalog}'s, which checks and writes commits for AWS Glue's endpoint too.
+ * operation but a rename, which AWS Glue's endpoint does not serve, is {@link GlueIcebergCatalog}'s, which checks and
+ * writes commits for AWS Glue's endpoint too.
  *
  * <p>S3 Tables decides where a table lives and deletes its data with it, so a create is never staged, a commit never
  * creates the table, and a drop always purges; a request asking otherwise is refused rather than half served. Its
@@ -39,17 +41,9 @@ public class S3TablesIcebergCatalog {
     static final String NO_STAGED_CREATE = "Amazon S3 Tables does not support staged table creation "
             + "(stage-create): create the table, then commit to it";
     /** The REST routes the endpoint answers, as {@code GetConfig}'s {@code endpoints} names them. */
-    private static final List<String> ENDPOINTS = List.of(
-            "GET /v1/{prefix}/namespaces",
-            "POST /v1/{prefix}/namespaces",
-            "GET /v1/{prefix}/namespaces/{namespace}",
-            "DELETE /v1/{prefix}/namespaces/{namespace}",
-            "GET /v1/{prefix}/namespaces/{namespace}/tables",
-            "POST /v1/{prefix}/namespaces/{namespace}/tables",
-            "GET /v1/{prefix}/namespaces/{namespace}/tables/{table}",
-            "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}",
-            "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
-            "DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}");
+    private static final List<String> ENDPOINTS = GlueIcebergCatalog.endpoints(
+            "HEAD /v1/{prefix}/namespaces/{namespace}",
+            "POST /v1/{prefix}/tables/rename");
 
     private final GlueIcebergCatalog catalog;
     private final S3TablesService s3Tables;
@@ -89,6 +83,10 @@ public class S3TablesIcebergCatalog {
 
     ObjectNode loadNamespace(String prefix, String namespace) {
         return catalog.loadNamespace(store(prefix), SINGLE_LEVEL_NAMESPACES, namespace);
+    }
+
+    void namespaceExists(String prefix, String namespace) {
+        catalog.namespaceExists(store(prefix), SINGLE_LEVEL_NAMESPACES, namespace);
     }
 
     void dropNamespace(String prefix, String namespace) {
@@ -158,6 +156,38 @@ public class S3TablesIcebergCatalog {
         s3TablesErrors(() -> catalog.dropTable(store, SINGLE_LEVEL_NAMESPACES, namespace, table));
     }
 
+    /**
+     * Renames the table a {@code RenameTableRequest}'s {@code source} names to its {@code destination}, in the same
+     * namespace or another of the bucket's, as S3 Tables' {@code RenameTable} does: the table keeps its warehouse, and
+     * so its metadata.
+     */
+    void renameTable(String prefix, JsonNode request) {
+        S3TablesIcebergStore store = store(prefix);
+        GlueIcebergCatalog.requireBody(request);
+        TableIdentifier source = identifier(request, "source");
+        TableIdentifier destination = identifier(request, "destination");
+        s3TablesErrors(() -> store.rename(source.namespace(), source.name(), destination.namespace(),
+                destination.name()));
+    }
+
+    private record TableIdentifier(String namespace, String name) {
+    }
+
+    /** The table {@code field} of a request names: a namespace of one level and a name. */
+    private static TableIdentifier identifier(JsonNode request, String field) {
+        JsonNode namespace = request.path(field).path("namespace");
+        JsonNode name = request.path(field).path("name");
+        if (namespace.isArray() && namespace.size() > 1) {
+            throw IcebergRestException.badRequest(SINGLE_LEVEL_NAMESPACES);
+        }
+        if (!namespace.isArray() || namespace.size() != 1 || !namespace.get(0).isString()
+                || JsonNodes.asText(namespace.get(0)).isBlank() || !name.isString() || JsonNodes.asText(name).isBlank()) {
+            throw IcebergRestException.badRequest("Invalid " + field + " table: a namespace and a name are required");
+        }
+        return new TableIdentifier(GlueIcebergCatalog.namespace(JsonNodes.asText(namespace.get(0)),
+                SINGLE_LEVEL_NAMESPACES), JsonNodes.asText(name));
+    }
+
     private static void s3TablesErrors(Runnable operation) {
         s3TablesErrors(() -> {
             operation.run();
@@ -178,7 +208,7 @@ public class S3TablesIcebergCatalog {
     }
 
     /** The store of the table bucket a request's {@code {prefix}}, its URL-encoded ARN, names. */
-    private IcebergCatalogStore store(String prefix) {
+    private S3TablesIcebergStore store(String prefix) {
         AwsArnUtils.Arn bucket = existingBucket(prefixArn(prefix));
         return new S3TablesIcebergStore(s3Tables, bucket.toString(), regionResolver.getRegion(), true);
     }

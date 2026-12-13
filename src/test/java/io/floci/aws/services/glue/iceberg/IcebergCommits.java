@@ -10,8 +10,8 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 
-/** The commit bodies the Iceberg catalog tests send, as an Iceberg writer builds them, and how they send them. */
-final class IcebergCommits {
+/** The request bodies the Iceberg catalog tests send, as an Iceberg writer builds them, and how they send them. */
+public final class IcebergCommits {
 
     private IcebergCommits() {
     }
@@ -49,6 +49,15 @@ final class IcebergCommits {
                  {"action":"set-properties","updates":{"format-version":"2"}},
                  {"action":"set-current-schema","schema-id":0}]}
                 """.formatted(schema, location);
+    }
+
+    /**
+     * A RenameTableRequest moving {@code name} out of {@code namespace}, given as raw JSON so a test can send a
+     * malformed one, to {@code newName} in the single-level namespace {@code newNamespace}.
+     */
+    public static String renameTable(String namespace, String name, String newNamespace, String newName) {
+        return "{\"source\":{\"namespace\":" + namespace + ",\"name\":\"" + name + "\"},"
+                + "\"destination\":{\"namespace\":[\"" + newNamespace + "\"],\"name\":\"" + newName + "\"}}";
     }
 
     /** Sends a request to the Iceberg REST endpoint at {@code path}, signed by {@code signer}. */
