@@ -327,6 +327,26 @@ class ApiGatewayVpcLinkAndCachingTest {
     }
 
     @Test
+    void aMappedKeyReadsTheValueTheMappingGivesWhateverItsSource() {
+        backendHits.set(0);
+        String apiId = createApi("cache-mapped-context",
+                ",\"requestParameters\":{\"integration.request.header.x-agent\":\"context.identity.userAgent\","
+                        + "\"integration.request.querystring.ts\":\"method.request.multivaluequerystring.tenant\"}"
+                        + ",\"cacheKeyParameters\":[\"integration.request.header.x-agent\","
+                        + "\"integration.request.querystring.ts\"]",
+                ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+
+        given().header("User-Agent", "a").when().get("/execute-api/" + apiId + "/test/widget?tenant=x").then().statusCode(200);
+        given().header("User-Agent", "a").when().get("/execute-api/" + apiId + "/test/widget?tenant=x").then().statusCode(200);
+        given().header("User-Agent", "b").when().get("/execute-api/" + apiId + "/test/widget?tenant=x").then().statusCode(200);
+        given().header("User-Agent", "a").when().get("/execute-api/" + apiId + "/test/widget?tenant=x&tenant=y")
+                .then().statusCode(200);
+
+        assertEquals(3, backendHits.get(), "a new user agent or a second tenant value should miss");
+    }
+
+    @Test
     void aGreedyPathParameterSeparatesEntries() {
         backendHits.set(0);
         String apiId = given().contentType(ContentType.JSON)

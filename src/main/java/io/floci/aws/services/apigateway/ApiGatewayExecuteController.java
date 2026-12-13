@@ -598,7 +598,7 @@ public class ApiGatewayExecuteController {
         Response vpcLinkError = validateVpcLink(scope, region, integration);
         if (vpcLinkError != null) return vpcLinkError;
 
-        String cacheKey = cacheKeyFor(stage, matched, httpMethod, path, integration, headers, uriInfo);
+        String cacheKey = cacheKeyFor(scope, stage, matched, httpMethod, path, integration, authorizerResult);
         if (cacheKey != null) {
             CachedResponse cached = responseCache.get(cacheKey);
             if (cached != null && cached.expiresAt() > System.currentTimeMillis()) {
@@ -841,7 +841,7 @@ public class ApiGatewayExecuteController {
      * caching. The key is the integration's {@code cacheNamespace} plus the values of its
      * {@code cacheKeyParameters}, so two requests differing only in an uncached parameter share an
      * entry, which is exactly the behaviour that surprises people in production. A key naming an
-     * integration request parameter takes the value of the method request parameter it maps.
+     * integration request parameter takes the value the integration's mapping gives it, whatever its source.
      *
      * <p>Nothing identifying the resource goes into the key beyond the namespace itself. AWS
      * documents {@code cacheNamespace} as shareable across resources precisely so those resources
@@ -849,8 +849,9 @@ public class ApiGatewayExecuteController {
      * resources could never share an entry, which is the setting's whole purpose. The namespace
      * defaults to the resource id, so resources that did not opt into sharing stay separate.
      */
-    private String cacheKeyFor(Stage stage, ApiGatewayResource resource, String httpMethod,
-                               String path, Integration integration, HttpHeaders headers, UriInfo uriInfo) {
+    private String cacheKeyFor(GatewayResponseScope scope, Stage stage, ApiGatewayResource resource,
+                               String httpMethod, String path, Integration integration,
+                               AuthorizerResult authorizerResult) {
         if (stage == null || !stage.isCacheClusterEnabled()) return null;
         MethodSetting setting = methodSettingFor(stage, resource.getPath(), httpMethod);
         if (setting == null || !setting.isCachingEnabled()) return null;
@@ -860,9 +861,16 @@ public class ApiGatewayExecuteController {
                 ? integration.getCacheNamespace() : resource.getId());
         Map<String, String> mappings = integration.getRequestParameters();
         for (String param : integration.getCacheKeyParameters()) {
-            String source = mappings == null ? param : mappings.getOrDefault(param, param);
-            key.append('|').append(param).append('=')
-                    .append(cacheKeyParameterValue(source, headers, uriInfo, resource.getPath(), path));
+            String source = mappings == null ? null : mappings.get(param);
+            String value;
+            if (source == null) {
+                value = cacheKeyParameterValue(param, scope.headers(), scope.uriInfo(), resource.getPath(), path);
+            } else {
+                List<String> values = resolveRequestParameter(source, scope, gatewayRequestPathParams(scope),
+                        httpRequestMappingContext(scope, routeContext.requestId(scope.headers()), authorizerResult));
+                value = values == null ? null : String.join(",", values);
+            }
+            key.append('|').append(param).append('=').append(value);
         }
         return key.toString();
     }
