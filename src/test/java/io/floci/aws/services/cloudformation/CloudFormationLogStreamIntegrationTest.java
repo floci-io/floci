@@ -24,8 +24,6 @@ import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -118,6 +116,10 @@ class CloudFormationLogStreamIntegrationTest {
         assertEquals(List.of(generated), streams(group));
     }
 
+    /**
+     * AWS documents both property constraints. The expected messages come from Floci's provisioner.
+     * The exact wording returned by AWS is unverified.
+     */
     @Test
     void conditionalEmptyNameAndOmittedRequiredGroupStillFailValidation() throws Exception {
         String group = createGroup();
@@ -125,15 +127,14 @@ class CloudFormationLogStreamIntegrationTest {
         emptyName.withObject("/Resources/Stream/Properties").set("LogStreamName",
                 MAPPER.valueToTree(Map.of("Fn::If", List.of("UseName", "", Map.of("Ref", "AWS::NoValue")))));
         String emptyNameStack = createStack(emptyName.toString(), "ROLLBACK_COMPLETE");
-        assertThat(CfnStackWaits.failedResourceReason(emptyNameStack, CFN_AUTH),
-                containsString("LogStreamName must be a string between 1 and 512 characters"));
+        assertEquals("LogStreamName must be a string between 1 and 512 characters",
+                CfnStackWaits.failedResourceReason(emptyNameStack, CFN_AUTH));
 
         ObjectNode missingGroup = (ObjectNode) MAPPER.readTree(conditionalTemplate(group, false, null));
         missingGroup.withObject("/Resources/Stream/Properties").set("LogGroupName",
                 MAPPER.valueToTree(Map.of("Fn::If", List.of("UseName", group, Map.of("Ref", "AWS::NoValue")))));
         String missingGroupStack = createStack(missingGroup.toString(), "ROLLBACK_COMPLETE");
-        assertThat(CfnStackWaits.failedResourceReason(missingGroupStack, CFN_AUTH),
-                containsString("LogGroupName is required"));
+        assertEquals("LogGroupName is required", CfnStackWaits.failedResourceReason(missingGroupStack, CFN_AUTH));
         assertTrue(streams(group).isEmpty());
     }
 
