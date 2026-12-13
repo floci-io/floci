@@ -494,9 +494,9 @@ public class CfnResourceDispatcher {
     }
 
     public boolean rollsBackByPreviousProperties(StackResource previous) {
-        return !isStub(previous.getPhysicalId(), previous.getAttributes()) && registry.forType(previous.getResourceType())
-                .map(owner -> owner.rollsBackByPreviousProperties(previous.getResourceType()))
-                .orElse(false);
+        return !isStub(previous.getPhysicalId(), previous.getAttributes())
+                && registry.forType(previous.getResourceType()).isPresent()
+                && CfnRollbackPolicy.replays(previous.getResourceType());
     }
 
     /**

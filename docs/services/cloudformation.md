@@ -1349,6 +1349,15 @@ UPDATE_ROLLBACK_FAILED state and can not be updated.`). Two ways out remain:
   `UPDATE_ROLLBACK_COMPLETE` with the template, parameters and outputs from before the failed
   update, and takes updates again.
 
+`src/main/resources/cloudformation/rollback-policy.tsv` records for each supported type how an update made in
+place is rolled back. `replay`: when the type's own rollback does not restore the resource, Floci provisions
+the previous template's properties again, unless they read a value that can have changed since
+(`Fn::ImportValue`, `Fn::GetStackOutput` or a dynamic reference). `own`: only the type's own rollback
+restores it, for the changes that rollback covers. `none:<reason>`: an in-place update is not rolled back, and
+the resource is left `UPDATE_FAILED`. `unchecked:<reason>`: the same, for a type that may move to `replay` once
+its update is checked to clear every property the template omits. A new type needs a row, and
+`CfnSchemaCoverageTest` fails without it.
+
 An `AWS::Route53::RecordSetGroup` whose zone-change rollback cannot delete the records it wrote into
 the new zone first points back at its old records, so the group already matches the template the
 stack rolls back to. `ContinueUpdateRollback` retries that delete, and `DeleteStack` deletes those

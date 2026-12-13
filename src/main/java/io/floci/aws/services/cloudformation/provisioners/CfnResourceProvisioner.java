@@ -85,7 +85,7 @@ public interface CfnResourceProvisioner {
      * Puts the physical entity back to the configuration it had before the failed stack update
      * that is now rolling back, and returns whether it did. Only a provisioner that snapshots
      * that configuration before it mutates can answer true; {@code CloudFormationService} reports
-     * "Rollback is not implemented" on false unless {@link #rollsBackByPreviousProperties} applies.
+     * "Rollback is not implemented" on false unless the type has a {@code replay} row in {@link CfnRollbackPolicy}.
      */
     default boolean rollbackUpdate(StackResource resource) {
         return false;
@@ -93,15 +93,6 @@ public interface CfnResourceProvisioner {
 
     default boolean rollbackUpdate(StackResource resource, Consumer<StackEvent> progress) {
         return rollbackUpdate(resource);
-    }
-
-    /**
-     * True if an update writes every property it applies in one call and clears omitted properties.
-     * On a ContinueUpdateRollback retry, the provisioner receives no prior properties, no prior engine,
-     * and changes that list every previous property as added.
-     */
-    default boolean rollsBackByPreviousProperties(String resourceType) {
-        return false;
     }
 
     /**
