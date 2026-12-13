@@ -21,9 +21,9 @@ import java.util.Set;
 
 /**
  * Tag reconciliation shared by the EC2 provisioners ({@code Ec2InstanceCfnProvisioner},
- * {@code Ec2SecurityGroupCfnProvisioner}, {@code Ec2VpcCfnProvisioner} and
- * {@code Ec2FlowLogCfnProvisioner}) and by the EKS, KMS, IAM role, CodeDeploy, Verified Permissions,
- * EMR and SES ones. They drive it from the desired tags they resolved, most via
+ * {@code Ec2SecurityGroupCfnProvisioner}, {@code Ec2VpcCfnProvisioner}, {@code Ec2FlowLogCfnProvisioner}
+ * and, for the ownership record, {@code Ec2NetworkCfnProvisioner}) and by the EKS, KMS, IAM role,
+ * CodeDeploy, Verified Permissions, EMR and SES ones. They drive it from the desired tags they resolved, most via
  * {@link ProvisionContext#resolveTags}; the reconcile itself is identical: an update changes only
  * the keys the stack owns, recorded by {@link #recordKeys}, and keeps a tag added outside the stack,
  * as AWS does.

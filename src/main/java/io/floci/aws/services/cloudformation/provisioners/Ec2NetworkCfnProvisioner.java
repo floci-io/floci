@@ -77,6 +77,8 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      * Internal, like the other {@code __Floci} attributes.
      */
     static final String IN_PLACE_PRIOR_ATTR = "__FlociEc2NetworkPrior";
+    /** The tag keys the last deployment wrote: the ones an update may remove. */
+    static final String TAG_KEYS_ATTR = "__FlociEc2NetworkTagKeys";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final Ec2Service ec2Service;
@@ -187,6 +189,9 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             }
             if (!priorTags.isEmpty()) {
                 ec2Service.createTags(region, List.of(entityId), toTagList(priorTags));
+            }
+            if (prior.has("tagKeys")) {
+                Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, prior);
             }
         }
         if (prior.has("natSecondaries")) {
@@ -322,9 +327,11 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * Reconciles the template's {@code Tags} onto an entity: keys the template dropped are removed,
-     * the rest written. A template without a Tags property clears them when the previous template
-     * declared Tags, and leaves whatever the entity carries when no template ever did.
+     * Reconciles the template's {@code Tags} onto an entity: the keys the stack wrote and the
+     * template no longer declares are removed, the declared ones written. A tag added outside the
+     * stack stays, as AWS keeps it. A template without a Tags property clears the stack's keys when
+     * the previous template declared Tags, and leaves whatever the entity carries when no template
+     * ever did.
      */
     private void applyTags(StackResource r, boolean reused, String resourceId, List<Tag> current, JsonNode props, ProvisionContext ctx) {
         boolean declared = props != null && props.has("Tags");
@@ -338,15 +345,19 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                 currentTags.put(tag.getKey(), tag.getValue());
             }
         }
-        List<String> stale = ProvisionContext.staleTagKeys(currentTags, desired);
-        if (reused && ctx.isUpdate() && (!stale.isEmpty() || !desired.equals(currentTags))) {
+        Set<String> owned = reused && ctx.isUpdate() ? Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx) : Set.of();
+        List<String> stale = owned.stream()
+                .filter(key -> !desired.containsKey(key) && currentTags.containsKey(key)).toList();
+        if (reused && ctx.isUpdate() && Ec2Tags.changesOwned(owned, desired, currentTags)) {
             ObjectNode prior = inPlacePrior(r, resourceId, ctx);
             ObjectNode tags = prior.putObject("tags");
-            currentTags.forEach(tags::put);
+            CfnRollback.valuesOf(currentTags, Ec2Tags.touched(owned, desired)).forEach(tags::put);
             ArrayNode applied = prior.putArray("appliedKeys");
             desired.keySet().forEach(applied::add);
+            prior.put("tagKeys", r.getAttributes().get(TAG_KEYS_ATTR));
             writeInPlacePrior(r, prior);
         }
+        Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desired);
         if (!stale.isEmpty()) {
             ec2Service.deleteTags(ctx.region(), List.of(resourceId),
                     stale.stream().map(key -> new Tag(key, null)).toList());
