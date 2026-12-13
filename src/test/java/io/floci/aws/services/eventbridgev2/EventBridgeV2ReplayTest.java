@@ -25,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.awaitility.Awaitility.await;
@@ -32,7 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 class EventBridgeV2ReplayTest {
@@ -49,10 +53,13 @@ class EventBridgeV2ReplayTest {
     private final List<String> bounded = new CopyOnWriteArrayList<>();
     private final List<String> deadLetters = new CopyOnWriteArrayList<>();
     private final List<String> subscribed = new CopyOnWriteArrayList<>();
+    private final CountDownLatch holding = new CountDownLatch(1);
+    private final CountDownLatch released = new CountDownLatch(1);
 
     private ManualClock clock;
     private EventBridgeV2Service service;
     private AccountAwareStorageBackend<RetainedEventV2> retained;
+    private AccountAwareStorageBackend<SubscriberV2> subscribers;
     private String bus;
 
     @BeforeEach
@@ -66,8 +73,9 @@ class EventBridgeV2ReplayTest {
                     clock.advance(duration);
                     return false;
                 }, () -> service);
-        retained = AccountAwareStorageBackend.inMemory(ACCOUNT);
-        service = EventBridgeV2DeliveryFixture.service(delivery, clock, retained);
+        retained = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
+        subscribers = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
+        service = EventBridgeV2DeliveryFixture.service(delivery, clock, subscribers, retained);
         when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
             String queueUrl = call.getArgument(0);
             String body = call.getArgument(1);
@@ -80,6 +88,9 @@ class EventBridgeV2ReplayTest {
                 live.add(body);
             } else if (queueUrl.endsWith("/bounded")) {
                 bounded.add(body);
+            } else if (queueUrl.endsWith("/holder")) {
+                holding.countDown();
+                assertTrue(released.await(10, TimeUnit.SECONDS));
             } else {
                 replay.add(body);
             }
@@ -519,6 +530,367 @@ class EventBridgeV2ReplayTest {
                 + "retention window", refused.getMessage());
     }
 
+    @Test
+    void resume_defaultPosition_deliversTheEventsPublishedWhileStoppedAsLive() {
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        put(bus, "one", "two");
+        assertEquals(0, live.size());
+
+        resume(arn, "");
+        put(bus, "three");
+        settle();
+
+        assertEquals(3, live.size());
+        for (int i = 0; i < 3; i++) {
+            assertEquals("LIVE", body(live, i).path("SystemMetadata").path("aws:DeliveryType").asString());
+        }
+        assertEquals("one", body(live, 0).path("Data").path("detail").path("n").asString());
+        assertEquals("two", body(live, 1).path("Data").path("detail").path("n").asString());
+        assertEquals("three", body(live, 2).path("Data").path("detail").path("n").asString());
+        assertEquals("RUNNING", service.findSubscriber(arn, REGION).orElseThrow().getState());
+    }
+
+    @Test
+    void resume_lastProcessed_deliversTheEventsPublishedWhileStopped() {
+        String arn = subscribe("live", "").getArn();
+        update(arn, ",\"State\":\"STOPPED\"");
+        put(bus, "one");
+
+        resume(arn, ",\"ResumePosition\":\"LAST_PROCESSED\"");
+
+        assertEquals(1, live.size());
+        assertEquals("one", body(live, 0).path("Data").path("detail").path("n").asString());
+    }
+
+    @Test
+    void resume_latest_skipsTheEventsPublishedWhileStopped() {
+        String arn = subscribe("live", "").getArn();
+        update(arn, ",\"State\":\"STOPPED\"");
+        put(bus, "one");
+
+        resume(arn, ",\"ResumePosition\":\"LATEST\"");
+        assertEquals(0, live.size());
+        put(bus, "two");
+        settle();
+
+        assertEquals(1, live.size());
+        assertEquals("two", body(live, 0).path("Data").path("detail").path("n").asString());
+        assertEquals("LIVE", body(live, 0).path("SystemMetadata").path("aws:DeliveryType").asString());
+    }
+
+    @Test
+    void resume_lastProcessed_appliesTheFilterAsItIsAtResumeTime() {
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        put(bus, "one");
+        ObjectNode other = entry("two");
+        other.put("Source", "other");
+        putEntries(bus, other);
+        update(arn, ",\"FilterConfiguration\":{\"Filters\":[{\"Scope\":\"DATA\","
+                + "\"Pattern\":\"{\\\"source\\\":[\\\"other\\\"]}\"}]}");
+        assertEquals("STOPPED", service.findSubscriber(arn, REGION).orElseThrow().getState());
+
+        resume(arn, "");
+
+        assertEquals(1, live.size());
+        assertEquals("two", body(live, 0).path("Data").path("detail").path("n").asString());
+    }
+
+    @Test
+    void resume_latestStartSubscriberCreatedStopped_getsOnlyTheEventsSinceItsCreate() {
+        put(bus, "before");
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        put(bus, "after");
+
+        resume(arn, "");
+
+        assertEquals(1, live.size());
+        assertEquals("after", body(live, 0).path("Data").path("detail").path("n").asString());
+        assertEquals("LIVE", body(live, 0).path("SystemMetadata").path("aws:DeliveryType").asString());
+    }
+
+    @Test
+    void resume_pointInTimeCreatedStopped_replaysNothingUntilResumed() {
+        put(bus, "one");
+        String arn = subscribe("replayer", pit(HORIZON) + ",\"State\":\"STOPPED\"").getArn();
+        put(bus, "two");
+        assertEquals(0, replay.size());
+
+        resume(arn, "");
+
+        assertEquals(2, replay.size());
+        assertEquals("REPLAY", body(replay, 0).path("SystemMetadata").path("aws:DeliveryType").asString());
+        assertEquals("one", body(replay, 0).path("Data").path("detail").path("n").asString());
+        assertEquals("LIVE", body(replay, 1).path("SystemMetadata").path("aws:DeliveryType").asString());
+        assertEquals("two", body(replay, 1).path("Data").path("detail").path("n").asString());
+    }
+
+    @Test
+    void resume_boundedPointInTime_replaysItsRangeAndTakesNoLiveBacklog() {
+        put(bus, "one");
+        clock.advance(Duration.ofMinutes(10));
+        String arn = subscribe("bounded", pit(timestamp(START, clock.instant())) + ",\"State\":\"STOPPED\"")
+                .getArn();
+        put(bus, "two");
+
+        resume(arn, "");
+        put(bus, "three");
+        settle();
+
+        assertEquals(1, bounded.size());
+        assertEquals("REPLAY", body(bounded, 0).path("SystemMetadata").path("aws:DeliveryType").asString());
+        assertEquals("one", body(bounded, 0).path("Data").path("detail").path("n").asString());
+    }
+
+    @Test
+    void resume_eventsOlderThanTheRetentionPeriod_notDelivered() {
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        put(bus, "one");
+        clock.advance(Duration.ofHours(25));
+        put(bus, "two");
+
+        resume(arn, "");
+
+        assertEquals(1, live.size());
+        assertEquals("two", body(live, 0).path("Data").path("detail").path("n").asString());
+    }
+
+    @Test
+    void resume_fifoSubscriber_getsTheBacklogBeforeAnEventPublishedRightAfterTheResume() {
+        String arn = createSubscriber("live", bus, ",\"Type\":\"FIFO\",\"State\":\"STOPPED\"").getArn();
+        put(bus, "one");
+
+        update(arn, ",\"State\":\"RUNNING\"");
+        put(bus, "two");
+        settle();
+
+        assertEquals(2, live.size());
+        assertEquals("one", body(live, 0).path("Data").path("detail").path("n").asString());
+        assertEquals("two", body(live, 1).path("Data").path("detail").path("n").asString());
+    }
+
+    @Test
+    void resume_fifoSubscriber_getsTheBacklogAfterAnEventStillQueuedFromBeforeTheStop() throws Exception {
+        subscribe("holder", "");
+        Thread held = Thread.ofVirtual().start(() -> put(bus, "zero"));
+        assertTrue(holding.await(10, TimeUnit.SECONDS));
+        String arn = subscribe("live", ",\"Type\":\"FIFO\"").getArn();
+        Thread queued = Thread.ofVirtual().start(() -> put(bus, "one"));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> retained.scan(key -> true).size() == 2);
+        update(arn, ",\"State\":\"STOPPED\"");
+        Thread backlog = Thread.ofVirtual().start(() -> put(bus, "two"));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> retained.scan(key -> true).size() == 3);
+
+        Thread resumed = Thread.ofVirtual().start(() -> update(arn, ",\"State\":\"RUNNING\""));
+        await().atMost(10, TimeUnit.SECONDS)
+                .until(() -> resumed.getState() == Thread.State.WAITING || !live.isEmpty());
+        released.countDown();
+        for (Thread thread : List.of(held, queued, backlog, resumed)) {
+            assertTrue(thread.join(Duration.ofSeconds(10)));
+        }
+        settle();
+
+        assertEquals(List.of("one", "two"), markers(live));
+    }
+
+    @Test
+    void resume_subscriberDeletedWhileItsBacklogWaitsOnTheBus_sendsNothing() throws Exception {
+        subscribe("holder", "");
+        Thread held = Thread.ofVirtual().start(() -> put(bus, "zero"));
+        assertTrue(holding.await(10, TimeUnit.SECONDS));
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        Thread published = Thread.ofVirtual().start(() -> put(bus, "one"));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> retained.scan(key -> true).size() == 2);
+        Thread resumed = Thread.ofVirtual().start(() -> update(arn, ",\"State\":\"RUNNING\""));
+        await().atMost(10, TimeUnit.SECONDS)
+                .until(() -> resumed.getState() == Thread.State.WAITING || !resumed.isAlive());
+
+        service.deleteSubscriber(arn, REGION);
+        released.countDown();
+        for (Thread thread : List.of(held, published, resumed)) {
+            assertTrue(thread.join(Duration.ofSeconds(10)));
+        }
+        settle();
+
+        assertEquals(List.of(), live);
+    }
+
+    @Test
+    void resume_backlogNotRead_leavesTheSubscriberStoppedAndALaterResumeDeliversIt() {
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        put(bus, "one");
+        doThrow(new IllegalStateException("store unavailable")).when(retained).get(any());
+
+        assertThrows(IllegalStateException.class, () -> update(arn, ",\"State\":\"RUNNING\""));
+        doCallRealMethod().when(retained).get(any());
+        assertEquals("STOPPED", service.findSubscriber(arn, REGION).orElseThrow().getState());
+
+        resume(arn, "");
+        assertEquals(List.of("one"), markers(live));
+    }
+
+    @Test
+    void resume_notStored_queuesNothingAndALaterResumeDeliversTheBacklogOnce() {
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        put(bus, "one");
+        doThrow(new IllegalStateException("store unavailable")).when(subscribers).put(any(), any());
+
+        assertThrows(IllegalStateException.class, () -> update(arn, ",\"State\":\"RUNNING\""));
+        doCallRealMethod().when(subscribers).put(any(), any());
+        put(bus, "two");
+        settle();
+        assertEquals(List.of(), live);
+
+        resume(arn, "");
+        assertEquals(List.of("one", "two"), markers(live));
+    }
+
+    @Test
+    void resumedEvent_countsItsMaxEventAgeFromTheResume() {
+        String arn = createSubscriber("failing", bus, ",\"State\":\"STOPPED\",\"RetryPolicy\":"
+                + "{\"MaxRetryAttempts\":185,\"MaxEventAgeInSeconds\":60},"
+                + "\"OnFailureConfiguration\":{\"Arn\":\"arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":dead\"}").getArn();
+        put(bus, "one");
+        clock.advance(Duration.ofSeconds(91));
+
+        update(arn, ",\"State\":\"RUNNING\"");
+
+        await().atMost(10, TimeUnit.SECONDS).until(() -> !deadLetters.isEmpty());
+        JsonNode record = json(deadLetters.getFirst());
+        assertEquals("MaximumEventAgeInSeconds", record.path("exhaustedRetryCondition").asString());
+        assertEquals(4, record.path("retryAttempts").asInt(), record.toString());
+    }
+
+    @Test
+    void replaceSubscriberSettings_stoppedToRunning_resumesWithLastProcessed() {
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        put(bus, "one");
+
+        replace(arn, ",\"State\":\"RUNNING\"");
+
+        assertEquals(1, live.size());
+        assertEquals("LIVE", body(live, 0).path("SystemMetadata").path("aws:DeliveryType").asString());
+    }
+
+    @Test
+    void replaceSubscriberSettings_stoppedToRunningWithLatest_skipsTheStoppedPeriod() {
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        put(bus, "one");
+
+        replace(arn, ",\"ResumePosition\":\"LATEST\"");
+        put(bus, "two");
+        settle();
+
+        assertEquals(List.of("two"), markers(live));
+    }
+
+    @Test
+    void replaceSubscriberSettings_resumePositionOutsideAStoppedToRunningUpdate_ignored() {
+        String arn = subscribe("live", "").getArn();
+
+        replace(arn, ",\"State\":\"STOPPED\",\"ResumePosition\":\"LATEST\"");
+        put(bus, "one");
+        replace(arn, ",\"State\":\"STOPPED\",\"ResumePosition\":\"LAST_PROCESSED\"");
+        replace(arn, ",\"ResumePosition\":\"LAST_PROCESSED\"");
+        replace(arn, ",\"ResumePosition\":\"LATEST\"");
+
+        assertEquals("RUNNING", service.findSubscriber(arn, REGION).orElseThrow().getState());
+        assertEquals(List.of("one"), markers(live));
+    }
+
+    @Test
+    void resumePosition_outsideAStoppedToRunningUpdate_refusedAndNothingChanges() {
+        String message = "ResumePosition may only be provided on an UpdateSubscriber call that transitions State from "
+                + "STOPPED to RUNNING";
+        String running = subscribe("live", "").getArn();
+        assertUpdateRefused(message, running, ",\"ResumePosition\":\"LAST_PROCESSED\"");
+        assertUpdateRefused(message, running, ",\"State\":\"RUNNING\",\"ResumePosition\":\"LATEST\"");
+        assertUpdateRefused(message, running, ",\"State\":\"STOPPED\",\"ResumePosition\":\"LATEST\"");
+        assertEquals("RUNNING", service.findSubscriber(running, REGION).orElseThrow().getState());
+
+        String stopped = subscribe("replayer", ",\"State\":\"STOPPED\"").getArn();
+        assertUpdateRefused(message, stopped, ",\"ResumePosition\":\"LAST_PROCESSED\"");
+        assertUpdateRefused(message, stopped, ",\"State\":\"STOPPED\",\"ResumePosition\":\"LATEST\"");
+        assertEquals("STOPPED", service.findSubscriber(stopped, REGION).orElseThrow().getState());
+    }
+
+    @Test
+    void resumePosition_latestOnAPointInTimeSubscriberNeverResumed_refusedWithoutAnEndPoint() {
+        String arn = subscribe("replayer", pit(HORIZON) + ",\"State\":\"STOPPED\"").getArn();
+
+        assertUpdateRefused("ResumePosition LATEST is not allowed while the subscriber is still catching up to the "
+                + "latest events. Use LAST_PROCESSED to resume delivery, or use LATEST once the subscriber has caught "
+                + "up.", arn, ",\"State\":\"RUNNING\",\"ResumePosition\":\"LATEST\"");
+        assertEquals("STOPPED", service.findSubscriber(arn, REGION).orElseThrow().getState());
+    }
+
+    @Test
+    void resumePosition_latestOnABoundedPointInTimeSubscriberNeverResumed_refusedWithTheShortMessage() {
+        clock.advance(Duration.ofMinutes(10));
+        String arn = subscribe("bounded", pit(timestamp(START, clock.instant())) + ",\"State\":\"STOPPED\"")
+                .getArn();
+
+        assertUpdateRefused("ResumePosition LATEST is not allowed while the subscriber is still catching up to the "
+                + "latest events. Use LAST_PROCESSED to resume delivery.", arn,
+                ",\"State\":\"RUNNING\",\"ResumePosition\":\"LATEST\"");
+        assertEquals("STOPPED", service.findSubscriber(arn, REGION).orElseThrow().getState());
+    }
+
+    @Test
+    void resumePosition_latestAfterThePointInTimeSubscriberWasResumedOnce_accepted() {
+        String arn = subscribe("replayer", pit(HORIZON) + ",\"State\":\"STOPPED\"").getArn();
+        resume(arn, ",\"ResumePosition\":\"LAST_PROCESSED\"");
+        update(arn, ",\"State\":\"STOPPED\"");
+
+        resume(arn, ",\"ResumePosition\":\"LATEST\"");
+
+        assertEquals("RUNNING", service.findSubscriber(arn, REGION).orElseThrow().getState());
+    }
+
+    @Test
+    void resumePosition_unknownValue_refusedBeforeTheSubscriberLookup() {
+        String message = "1 validation error detected: Value 'FOO' at 'resumePosition' failed to satisfy constraint: "
+                + "Member must satisfy enum value set: [LAST_PROCESSED, LATEST]";
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        assertUpdateRefused(message, arn, ",\"State\":\"RUNNING\",\"ResumePosition\":\"FOO\"");
+        assertEquals("STOPPED", service.findSubscriber(arn, REGION).orElseThrow().getState());
+
+        String missing = "arn:aws:events:" + REGION + ":" + ACCOUNT + ":subscriber/orders/missing";
+        assertUpdateRefused(message, missing, ",\"ResumePosition\":\"FOO\"");
+    }
+
+    @Test
+    void resumePosition_otherSettingChecksComeFirst() {
+        String arn = subscribe("live", "").getArn();
+
+        assertUpdateRefused("BatchConfiguration.MaxBatchSize must be between 1 and 10 for this target", arn,
+                ",\"ResumePosition\":\"LATEST\",\"BatchConfiguration\":{\"MaxBatchSize\":11}");
+        assertUpdateRefused("Filter pattern is not valid JSON.", arn, ",\"ResumePosition\":\"LATEST\","
+                + "\"FilterConfiguration\":{\"Filters\":[{\"Scope\":\"DATA\",\"Pattern\":\"not json\"}]}");
+    }
+
+    private void assertUpdateRefused(String message, String arn, String extra) {
+        AwsException refused = assertThrows(AwsException.class, () -> update(arn, extra));
+        assertEquals("InvalidInputException", refused.getErrorCode());
+        assertEquals(400, refused.getHttpStatus());
+        assertEquals(message, refused.getMessage());
+    }
+
+    private void update(String arn, String extra) {
+        service.updateSubscriber(json("{\"SubscriberArn\":\"" + arn + "\"" + extra + "}"), REGION);
+    }
+
+    private void replace(String arn, String extra) {
+        service.replaceSubscriberSettings(arn, json("{\"InvokeConfiguration\":{\"TargetArn\":\"arn:aws:sqs:" + REGION
+                + ":" + ACCOUNT + ":live\",\"RoleArn\":\"" + ROLE + "\"},\"Transformer\":"
+                + "{\"Type\":\"WITH_METADATA\"}" + extra + "}"), REGION);
+        settle();
+    }
+
+    private void resume(String arn, String extra) {
+        update(arn, ",\"State\":\"RUNNING\"" + extra);
+        settle();
+    }
+
     private void assertRefused(String message, String extra) {
         AwsException refused = assertThrows(AwsException.class,
                 () -> service.createSubscriber(json(request("s", bus, extra)), REGION));
@@ -605,6 +977,10 @@ class EventBridgeV2ReplayTest {
 
     private static JsonNode body(List<String> bodies, int index) {
         return json(bodies.get(index));
+    }
+
+    private static List<String> markers(List<String> bodies) {
+        return bodies.stream().map(sent -> json(sent).path("Data").path("detail").path("n").asString()).toList();
     }
 
     private static JsonNode json(String value) {

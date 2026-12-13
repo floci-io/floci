@@ -9,9 +9,9 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 
 final class RetainedEvents {
 
@@ -38,16 +38,22 @@ final class RetainedEvents {
         }
     }
 
-    synchronized List<RetainedEventV2> range(String busArn, Instant start, Instant end) {
+    synchronized List<RetainedEventV2> range(String busArn, Instant start, Instant end, String beforeSequenceNumber) {
+        return collect(busArn, entry -> (start == null || !entry.ingestionTime().isBefore(start))
+                && (end == null || entry.ingestionTime().isBefore(end))
+                && (beforeSequenceNumber == null || entry.sequenceNumber().compareTo(beforeSequenceNumber) < 0));
+    }
+
+    synchronized List<RetainedEventV2> from(String busArn, String sequenceNumber) {
+        return collect(busArn, entry -> entry.sequenceNumber().compareTo(sequenceNumber) >= 0);
+    }
+
+    private List<RetainedEventV2> collect(String busArn, Predicate<Indexed> keep) {
         List<RetainedEventV2> found = new ArrayList<>();
-        Iterator<Indexed> entries = indexOf(busArn).iterator();
-        while (entries.hasNext()) {
-            Indexed entry = entries.next();
-            if (start != null && entry.ingestionTime().isBefore(start)
-                    || end != null && !entry.ingestionTime().isBefore(end)) {
-                continue;
+        for (Indexed entry : indexOf(busArn)) {
+            if (keep.test(entry)) {
+                store.get(key(busArn, entry.sequenceNumber())).ifPresent(found::add);
             }
-            store.get(key(busArn, entry.sequenceNumber())).ifPresent(found::add);
         }
         return found;
     }

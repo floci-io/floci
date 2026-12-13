@@ -243,7 +243,7 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
   restart or deleting the subscriber drops them.
 - The `OnFailureConfiguration` queue must be in the caller's Region and account, or `CreateSubscriber` and
   `UpdateSubscriber` answer `InvalidInputException`. A FIFO queue is accepted, and so is a queue that does not exist.
-- A `STOPPED` subscriber receives nothing.
+- A `STOPPED` subscriber receives nothing until it is resumed.
 - With IAM enforcement on, each delivery and each dead-letter send is made as the `RoleArn` role. The role must
   trust `events.amazonaws.com`, and `aws:SourceArn` is the subscriber's ARN. A delivery is checked as the same
   `SendMessageBatch`, `PublishBatch`, `Invoke` or `PutRawEvents` request made directly, the target's tags included, and a
@@ -297,7 +297,7 @@ events published after it was created.
 - `PointType` `HORIZON` starts at `RetentionWindowStartTime`. `TIMESTAMP` starts at `StartingPoint`. An event
   ingested exactly at `StartingPoint` is included.
 - With `EndPoint`, the subscriber receives the retained events ingested before `EndPoint` and nothing after them.
-  Its `State` stays `RUNNING`. A subscriber created `STOPPED` replays nothing.
+  Its `State` stays `RUNNING`. A subscriber created `STOPPED` starts its replay when it is resumed.
 - The subscriber's filters, transformer and target parameters apply as they do to live events. A replayed event
   keeps its `aws:EventId`, `aws:SequenceNumber`, `aws:IngestionTime`, `EventGroupId` and `DeduplicationId`, and its
   `aws:DeliveryType` is `REPLAY`. The events published after the subscriber was created are `LIVE`. AWS starts a
@@ -320,8 +320,29 @@ events published after it was created.
 
 `UpdateSubscriber` changes only the settings the request gives. Its `InvokeConfiguration` replaces the role and
 the target parameters but has no `TargetArn`: a subscriber keeps its target. An update is checked as a whole, so a
-request with one invalid setting changes nothing. `ResumePosition` is accepted and has no effect: a resumed
-subscriber receives the events published from then on. `DescribeSubscriber` and `ListSubscribers` return `Revoked` once the subscriber is revoked, and leave it out before.
+request with one invalid setting changes nothing. `DescribeSubscriber` and `ListSubscribers` return `Revoked` once the subscriber is revoked, and leave it out before.
+
+### Stopping and resuming a subscriber
+
+An update that moves `State` from `STOPPED` to `RUNNING` resumes the subscriber. Its `ResumePosition` says where
+delivery resumes, and defaults to `LAST_PROCESSED`.
+
+- With `LAST_PROCESSED`, the subscriber receives the retained events published while it was stopped, as `LIVE`
+  events. Its filters as they are at the resume apply, so a filter changed while it was stopped applies to them.
+  With `LATEST`, it skips them. A subscriber created `STOPPED` has been stopped since its create.
+- A `POINT_IN_TIME` subscriber created `STOPPED` starts its replay when it is resumed. It receives the events from
+  before its create as `REPLAY`, then, with `LAST_PROCESSED`, those published after its create as `LIVE`. One with
+  an `EndPoint` receives no event published after its create.
+- An event that expired while the subscriber was stopped is not delivered. Floci sends the stopped period's events
+  in the background. A `FIFO` subscriber receives them after the events published before it stopped, and before
+  any later event. Their `MaxEventAgeInSeconds` counts from the resume, as on AWS.
+- `ResumePosition` on an update that does not move `State` from `STOPPED` to `RUNNING` is refused with
+  `InvalidInputException`. So is `LATEST` for a `POINT_IN_TIME` subscriber created `STOPPED` and never resumed,
+  with AWS's wording for a subscriber with or without an `EndPoint`. These checks come after the update's other
+  settings. An unknown `ResumePosition` gets AWS's model wording before the subscriber is looked up.
+- AWS also refuses `LATEST` while a replay is still catching up to the latest events. It refused it 36 seconds after
+  a replay started and accepted it 48 seconds after. Floci queues the whole replay when the subscriber starts, so a
+  subscriber that has started has caught up.
 
 ## Revoking a resource
 
@@ -493,6 +514,10 @@ then created again, the `delete_then_create` replacement its schema declares. If
 or the new subscriber cannot be created, the old subscriber is recreated with its original ARN and
 settings; a rollback that cannot recreate it fails rather than reporting success. An update rolled back after
 changing a bus or subscriber in place puts back the settings it had.
+
+A subscriber's [`ResumePosition`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-eventsv2-subscriber.html#cfn-eventsv2-subscriber-resumeposition)
+applies to an in-place update that moves `State` from `STOPPED` to `RUNNING`, as it does on `UpdateSubscriber`. It
+is ignored on create and on any other update, as AWS documents.
 
 With `aws-cdk-lib` 2.272 to 2.273, `CfnSubscriber` lacks its `invokeConfiguration` prop
 ([aws/aws-cdk#38996](https://github.com/aws/aws-cdk/issues/38996)); set it with

@@ -648,7 +648,7 @@ class EventBridgeV2BusDeliveryTest {
         system.put("aws:Source", "aws.ssm");
         system.put("aws:DetailType", "Parameter Store Change");
         system.put("aws:SequenceNumber", "10000000000000003000");
-        return new PublishedEvent(data, MAPPER.createObjectNode(), system, null, List.of(), true);
+        return new PublishedEvent(data, MAPPER.createObjectNode(), system, null, List.of(), true, false);
     }
 
     /** How many calls a RAW subscriber makes to forward two octet-stream events of {@code bytes} each. */
