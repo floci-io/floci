@@ -19,7 +19,7 @@ class DynamoDbTableNamesTest {
     private static final String CALLER = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String OWN_TABLE = "arn:aws:dynamodb:us-east-1:000000000000:table/Orders";
-    private static final String ARN_FORMAT_CONSTRAINT = "Valid ARN format is "
+    static final String ARN_FORMAT_CONSTRAINT = "Valid ARN format is "
             + "'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', "
             + "where Resource name must have length less than or equal to 255, "
             + "Resource name must have length greater than or equal to 3, "

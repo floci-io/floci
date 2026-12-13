@@ -847,10 +847,7 @@ class DynamoDbTableArnIntegrationTest {
 
     private static String arnFormatMessage(String arn) {
         return "1 validation error detected: Value '" + arn + "' at 'tableName' failed to satisfy constraint: "
-                + "Valid ARN format is 'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', "
-                + "where Resource name must have length less than or equal to 255, "
-                + "Resource name must have length greater than or equal to 3, "
-                + "Resource name must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
+                + DynamoDbTableNamesTest.ARN_FORMAT_CONSTRAINT;
     }
 
     @Test
