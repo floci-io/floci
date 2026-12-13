@@ -9,6 +9,8 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
@@ -127,6 +129,22 @@ class CloudWatchLogsCrossAccountServiceTest {
                 () -> service.deleteAccountPolicy("elsewhere", "DATA_PROTECTION_POLICY", false, REGION));
 
         assertEquals("ResourceNotFoundException", error.getErrorCode());
+        assertEquals("Specified resource does not exists!", error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "DATA_PROTECTION_POLICY | Specified resource does not exists!",
+            "FIELD_INDEX_POLICY | Specified resource does not exist!",
+            "SUBSCRIPTION_FILTER_POLICY | The specified account policy does not exist.",
+            "TRANSFORMER_POLICY | The specified account policy does not exist.",
+            "METRIC_EXTRACTION_POLICY | The specified account policy does not exist."})
+    void deleteAccountPolicyNotFoundMessageFollowsThePolicyType(String policyType, String message) {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.deleteAccountPolicy("missing", policyType, false, REGION));
+
+        assertEquals("ResourceNotFoundException", error.getErrorCode());
+        assertEquals(message, error.getMessage());
     }
 
     @Test

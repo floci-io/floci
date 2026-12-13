@@ -4162,10 +4162,6 @@ iam:PassRole permission."
 `logs:GetDataProtectionPolicy`, `logs:DescribeSubscriptionFilters`, `logs:GetTransformer` or
 `logs:DescribeIndexPolicies`. Its reference names none for `METRIC_EXTRACTION_POLICY`, which needs only
 `logs:DescribeAccountPolicies`.
-`DeleteAccountPolicy` needs the delete action for the type it deletes: `logs:DeleteDataProtectionPolicy`,
-`logs:DeleteSubscriptionFilter`, `logs:DeleteTransformer` or `logs:DeleteIndexPolicy`. Without it the
-request is refused with `AccessDeniedException` and the policy stays. Its reference names none for
-`METRIC_EXTRACTION_POLICY`, which needs only `logs:DeleteAccountPolicy`.
 
 **Secrets Manager secrets.** Secrets Manager is read from the generated request resources. A request
 that names a secret by its name, or by a partial ARN without the random suffix, is evaluated against

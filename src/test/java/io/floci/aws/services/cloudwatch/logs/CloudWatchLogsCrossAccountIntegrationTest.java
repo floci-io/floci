@@ -212,6 +212,7 @@ class CloudWatchLogsCrossAccountIntegrationTest {
                     () -> client.deleteAccountPolicy(request -> request.policyName(name)
                             .policyType(PolicyType.DATA_PROTECTION_POLICY)));
             assertEquals("ResourceNotFoundException", missing.awsErrorDetails().errorCode());
+            assertEquals("Specified resource does not exists!", missing.awsErrorDetails().errorMessage());
         }
     }
 

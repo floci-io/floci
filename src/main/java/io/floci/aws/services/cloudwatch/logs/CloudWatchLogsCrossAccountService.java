@@ -234,9 +234,18 @@ public class CloudWatchLogsCrossAccountService {
         }
         String key = policyKey(region, policyType, policyName);
         if (accountPolicies.get(key).isEmpty()) {
-            throw new AwsException("ResourceNotFoundException", "The specified account policy does not exist.", 400);
+            throw new AwsException("ResourceNotFoundException", deleteNotFoundMessage(policyType), 400);
         }
         accountPolicies.delete(key);
+    }
+
+    private static String deleteNotFoundMessage(String policyType) {
+        // AWS answers these two types with its own wording, the data protection one misspelled as sent.
+        return switch (policyType) {
+            case "FIELD_INDEX_POLICY" -> "Specified resource does not exist!";
+            case "DATA_PROTECTION_POLICY" -> "Specified resource does not exists!";
+            default -> "The specified account policy does not exist.";
+        };
     }
 
     private void validatePolicyQuota(String region, String type, String policyName, String selectionCriteria) {
