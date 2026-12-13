@@ -17,7 +17,9 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.DescribeDestinationsResponse;
 import software.amazon.awssdk.services.cloudwatchlogs.model.Destination;
+import software.amazon.awssdk.services.cloudwatchlogs.model.PolicyType;
 import software.amazon.awssdk.services.cloudwatchlogs.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.cloudwatchlogs.model.Scope;
 import tools.jackson.core.type.TypeReference;
 
 import java.util.List;
@@ -191,6 +193,33 @@ class CloudWatchLogsCrossAccountIntegrationTest {
                     () -> client.deleteDestination(request -> request.destinationName(prefix + "b")));
             assertEquals("ResourceNotFoundException", missing.awsErrorDetails().errorCode());
         }
+    }
+
+    @Test
+    void accountPolicyIsDeletedThroughAwsSdk() {
+        String name = "sdk-deleted-" + UUID.randomUUID().toString().substring(0, 8);
+        try (CloudWatchLogsClient client = AwsTestClients.create(
+                CloudWatchLogsClient.builder(), "AKID", Region.AP_SOUTHEAST_2)) {
+            client.putAccountPolicy(request -> request.policyName(name).policyDocument("{}")
+                    .policyType(PolicyType.DATA_PROTECTION_POLICY).scope(Scope.ALL));
+
+            client.deleteAccountPolicy(request -> request.policyName(name)
+                    .policyType(PolicyType.DATA_PROTECTION_POLICY));
+
+            assertEquals(List.of(), client.describeAccountPolicies(request -> request
+                    .policyType(PolicyType.DATA_PROTECTION_POLICY)).accountPolicies());
+            ResourceNotFoundException missing = assertThrows(ResourceNotFoundException.class,
+                    () -> client.deleteAccountPolicy(request -> request.policyName(name)
+                            .policyType(PolicyType.DATA_PROTECTION_POLICY)));
+            assertEquals("ResourceNotFoundException", missing.awsErrorDetails().errorCode());
+            assertEquals("Specified resource does not exists!", missing.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void deleteAccountPolicyRequiresAKnownPolicyType() {
+        json("Logs_20140328.DeleteAccountPolicy", "{\"policyName\":\"any\",\"policyType\":\"UNKNOWN_POLICY\"}")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
     }
 
     @Test
