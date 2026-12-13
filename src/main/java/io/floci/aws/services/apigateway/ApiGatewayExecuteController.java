@@ -17,6 +17,7 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CookieHeaders;
+import io.floci.aws.core.common.HttpHeaderFields;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
@@ -1888,9 +1889,9 @@ public class ApiGatewayExecuteController {
             if (bodyNode != null && !bodyNode.isNull()) {
                 String bodyStr = JsonNodes.asText(bodyNode);
                 byte[] bytes = base64 ? Base64.getDecoder().decode(bodyStr) : bodyStr.getBytes();
-                String ct = findHeaderIgnoreCase(multiHeaders, "Content-Type")
-                        .or(() -> findHeaderIgnoreCase(respHeaders, "Content-Type"))
-                        .orElse(httpApi ? HTTP_API_DEFAULT_CONTENT_TYPE : MediaType.APPLICATION_JSON);
+                String ct = responseContentType(findHeaderIgnoreCase(multiHeaders, "Content-Type").orElse(null),
+                        findHeaderIgnoreCase(respHeaders, "Content-Type").orElse(null),
+                        httpApi ? HTTP_API_DEFAULT_CONTENT_TYPE : MediaType.APPLICATION_JSON);
                 builder.entity(bytes).type(ct);
             }
             return builder.build();
@@ -1943,6 +1944,25 @@ public class ApiGatewayExecuteController {
         }
         int code = Integer.parseInt(text);
         return code >= 100 && code <= 599 ? code : null;
+    }
+
+    /**
+     * The first of {@code candidates}, given in order of precedence, that is set and holds no control
+     * character, or {@code application/json} when none does. A Content-Type holding one is left out
+     * of the response by {@code ResponseHeaderFieldFilter}, which would leave the response with no
+     * Content-Type at all. The warning names no value, since the one skipped may hold a line break.
+     */
+    static String responseContentType(String... candidates) {
+        for (String candidate : candidates) {
+            if (candidate == null) {
+                continue;
+            }
+            if (HttpHeaderFields.isValidValue(candidate)) {
+                return candidate;
+            }
+            LOG.warn("execute-api: passing over a Content-Type that holds a control character");
+        }
+        return MediaType.APPLICATION_JSON;
     }
 
     /**
@@ -2398,7 +2418,7 @@ public class ApiGatewayExecuteController {
             }
         }
 
-        rb.type(contentType != null ? contentType : defaultContentType);
+        rb.type(responseContentType(contentType, defaultContentType));
         return rb.build();
     }
 
@@ -4482,7 +4502,7 @@ public class ApiGatewayExecuteController {
         Map<String, String> templates = configured.getResponseTemplates();
         if (!templates.isEmpty()) {
             String selected = selectGatewayResponseTemplate(templates, scope.headers());
-            contentType = selected;
+            contentType = responseContentType(selected);
             VtlTemplateEngine.VtlContext vtlCtx = new VtlTemplateEngine.VtlContext(
                     scope.body() != null && scope.body().length > 0
                             ? new String(scope.body(), StandardCharsets.UTF_8) : null,
@@ -4511,7 +4531,7 @@ public class ApiGatewayExecuteController {
                 continue;
             }
             if (HttpHeaders.CONTENT_TYPE.equalsIgnoreCase(headerName)) {
-                contentType = headerValue;
+                contentType = responseContentType(headerValue, contentType);
             } else {
                 rb.header(headerName, headerValue);
             }
