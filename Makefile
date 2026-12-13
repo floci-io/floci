@@ -120,6 +120,7 @@ ARCH := $(shell uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
 NATIVE_BUILDER ?= quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25
 NATIVE_ARGS ?= -Ob,-H:-AOTSingleCallsiteInline
 NATIVE_IMAGE ?= floci:local-native
+COMPAT_IMAGE ?= floci:local-compat
 COMPOSE_NATIVE := docker compose -f docker-compose.yml -f docker/compose.native.yml
 SUITES ?= sdk-test-java
 
@@ -134,7 +135,7 @@ NATIVE_BIN = $(firstword $(wildcard target/*-runner))
 PREFIX ?= $(HOME)/.local
 
 .DEFAULT_GOAL := help
-.PHONY: help dev build test native native-host run-native native-install native-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
+.PHONY: help dev build test native native-host run-native native-install native-image compat-image native-up native-down native-logs clean-sidecars clean-volumes compat docker-tests \
         docs-sync docs-check docs-test partition-check partition-baseline partition-audit partition-test rename-test \
         slr-check slr-table slr-fetch slr-verify slr-docs-fetch slr-docs-verify slr-refusals-fetch slr-refusals-verify resource-policy-requirements-fetch resource-policy-requirements-verify slr-audit slr-test snapshot-mine snapshot-mine-test \
         aws-data-sync aws-data-sync-botocore aws-data-check aws-data-check-botocore aws-data-test botocore-bump eks-addons-sync \
@@ -203,6 +204,12 @@ native-install: ## Copy the host binary to $(PREFIX)/bin/floci-aws (PREFIX defau
 native-image: ## Package native/$(ARCH)/ as $(NATIVE_IMAGE) with docker/Dockerfile.native-package
 	@test -f native/$(ARCH)/application || { echo "native/$(ARCH)/application is missing: run 'make native' first"; exit 1; }
 	docker build -f docker/Dockerfile.native-package --build-arg VERSION=local -t $(NATIVE_IMAGE) .
+
+compat-image: ## Build $(COMPAT_IMAGE), the compat image (aws CLI + boto3), on $(NATIVE_IMAGE): run `make native native-image` first
+	@docker image inspect $(NATIVE_IMAGE) >/dev/null 2>&1 || { echo "$(NATIVE_IMAGE) is missing: run 'make native native-image' first"; exit 1; }
+	@# --builder default pins the daemon's own builder (BUILDX_BUILDER or `docker buildx use` may select a container-backed one):
+	@# only it can see $(NATIVE_IMAGE) in the image store checked above, others would look for it in a registry.
+	docker buildx build --builder default --load -f docker/Dockerfile.compat --build-arg VERSION=local --build-arg BASE_IMAGE=$(NATIVE_IMAGE) -t $(COMPAT_IMAGE) .
 
 native-up: ## Start $(NATIVE_IMAGE) with docker compose (docker/compose.native.yml overlay) and wait for health
 	$(COMPOSE_NATIVE) up -d --no-build
