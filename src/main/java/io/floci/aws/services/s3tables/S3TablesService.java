@@ -37,6 +37,8 @@ public class S3TablesService {
     private static final String TABLE_INFIX = "/table/";
     private static final String NAMESPACE_INFIX = "/namespace/";
     private static final int LIST_PAGE_SIZE = 1000;
+    private static final String SSE_AES256 = "AES256";
+    private static final String SSE_KMS = "aws:kms";
     private static final int MAX_TAGS = 50;
     private static final int TAG_KEY_MAX = 128;
     private static final int TAG_VALUE_MAX = 256;
@@ -93,9 +95,61 @@ public class S3TablesService {
         return bucketEncryption(getTableBucket(tableBucketArn, region));
     }
 
+    public synchronized void putTableBucketEncryption(String tableBucketArn, Object encryptionConfiguration,
+                                                      String region) {
+        validateEncryption(encryptionConfiguration);
+        setBucketEncryption(getTableBucket(tableBucketArn, region), encryptionConfiguration, region);
+    }
+
+    public synchronized void deleteTableBucketEncryption(String tableBucketArn, String region) {
+        setBucketEncryption(getTableBucket(tableBucketArn, region), null, region);
+    }
+
+    private void validateEncryption(Object encryptionConfiguration) {
+        if (!(encryptionConfiguration instanceof Map<?, ?> configuration)) {
+            throw badRequest("encryptionConfiguration is required.");
+        }
+        Object algorithm = configuration.get("sseAlgorithm");
+        if (!SSE_AES256.equals(algorithm) && !SSE_KMS.equals(algorithm)) {
+            throw badRequest("sseAlgorithm must be AES256 or aws:kms.");
+        }
+        if (SSE_KMS.equals(algorithm)
+                && !(configuration.get("kmsKeyArn") instanceof String keyArn && !keyArn.isBlank())) {
+            throw badRequest("kmsKeyArn is required when sseAlgorithm is aws:kms.");
+        }
+    }
+
+    /**
+     * Changes a bucket's default for new tables, first pinning the default its existing tables were created under,
+     * and leaves the bucket as it was when the change cannot be saved.
+     */
+    private void setBucketEncryption(TableBucket bucket, Object encryptionConfiguration, String region) {
+        Object previous = bucket.getEncryptionConfiguration();
+        Object inherited = bucketEncryption(bucket);
+        List<S3Table> pinned = new ArrayList<>();
+        for (Namespace namespace : bucket.getNamespaces().values()) {
+            for (S3Table table : namespace.getTables().values()) {
+                if (table.getEncryptionConfiguration() == null) {
+                    table.setEncryptionConfiguration(inherited);
+                    pinned.add(table);
+                }
+            }
+        }
+        bucket.setEncryptionConfiguration(encryptionConfiguration);
+        try {
+            persist(bucket, region);
+        } catch (RuntimeException e) {
+            bucket.setEncryptionConfiguration(previous);
+            for (S3Table table : pinned) {
+                table.setEncryptionConfiguration(null);
+            }
+            throw e;
+        }
+    }
+
     private static Object bucketEncryption(TableBucket bucket) {
         Object configuration = bucket.getEncryptionConfiguration();
-        return configuration == null ? Map.of("sseAlgorithm", "AES256") : configuration;
+        return configuration == null ? Map.of("sseAlgorithm", SSE_AES256) : configuration;
     }
 
     /** A table's own encryption, or the default of the table bucket it was created in when it set none. */
