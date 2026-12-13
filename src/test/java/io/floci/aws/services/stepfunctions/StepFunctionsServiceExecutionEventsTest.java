@@ -18,6 +18,7 @@ import java.util.function.BiConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -62,7 +63,7 @@ class StepFunctionsServiceExecutionEventsTest {
         executor = mock(AslExecutor.class);
         publisher = mock(StepFunctionsEventPublisher.class);
         doAnswer(i -> publishedStatuses.add(i.<Execution>getArgument(0).getStatus()))
-                .when(publisher).emitStatusChange(any());
+                .when(publisher).emitStatusChange(any(), anyBoolean());
         StepFunctionsService service = new StepFunctionsService(factory, region, executor, JacksonConfig.jsonMapper(),
                 mock(SfnMockLoader.class), publisher, mock(KmsService.class),
                 mock(StepFunctionsKeyAuthorizer.class));

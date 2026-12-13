@@ -602,7 +602,9 @@ another key later leaves the data on the key it was encrypted with. `DescribeAct
 activity created with one. An execution keeps the key its state machine had when it started.
 
 `includedData: METADATA_ONLY` leaves `input`, `output`, `error` and `cause` out of what `DescribeExecution` and
-`StartSyncExecution` return, and `IncludedData` does the same for an `aws-sdk:sfn:startSyncExecution` task.
+`StartSyncExecution` return, and `IncludedData` does the same for an `aws-sdk:sfn:startSyncExecution` task. An
+execution under a customer managed key leaves the same four out of its
+[status change events](#execution-status-change-events).
 
 ### Keys KMS does not use
 
@@ -1410,7 +1412,11 @@ milliseconds, `stopDate` null while `RUNNING`), `input`, `inputDetails`, `output
 `outputDetails` (set only on `SUCCEEDED`), `stateMachineVersionArn` and `stateMachineAliasArn`
 (null unless the execution was started through one), `error`, `cause`, and the redrive fields.
 
-- A `TIMED_OUT` event names `States.Timeout` as its `error`.
+- A `TIMED_OUT` event names `States.Timeout` as its `error`, except under a customer managed key (below).
+- An execution whose data a [customer managed key](#customer-managed-keys) encrypts sends its events without `input`,
+  `output`, `error` and `cause`, with `inputDetails.included` (and `outputDetails.included` on `SUCCEEDED`) `false`.
+  The guide: "Execution Input, Output, Error, and Cause will not be included for execution status change events for
+  workflows that are encrypted using your customer managed AWS KMS key."
 - `FAILED` and `TIMED_OUT` report `redriveStatus` `REDRIVABLE` with the reason
   `Execution is <status> and is redrivable`. Every other status reports `NOT_REDRIVABLE` with
   `Execution is <status> and cannot be redriven`.
