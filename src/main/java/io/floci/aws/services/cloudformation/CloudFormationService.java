@@ -522,8 +522,12 @@ public class CloudFormationService implements ResourceProvider {
         return "DELETE_IN_PROGRESS".equals(status) || "DELETE_COMPLETE".equals(status);
     }
 
+    private static boolean deletionPreventsUpdate(String status) {
+        return isBeingDeleted(status) || "DELETE_FAILED".equals(status);
+    }
+
     /**
-     * Whether a stack in this status refuses an update, on the two grounds AWS refuses one.
+     * Whether the stack status prevents starting an update.
      *
      * <p>A status ending in {@code _IN_PROGRESS} says an operation owns the stack: a create, an
      * update, a rollback or the cleanup phase of a committed update. AWS refuses to start a second
@@ -542,11 +546,12 @@ public class CloudFormationService implements ResourceProvider {
      * <p>{@code UPDATE_ROLLBACK_FAILED} is refused because the rollback of the last update left
      * resources in an unknown state, and an update would build on them. ContinueUpdateRollback
      * finishes that rollback, and DeleteStack removes the stack; both stay allowed.
+     * A stack in {@code DELETE_FAILED} can retry deletion, including with retained resources.
      */
     static boolean refusesUpdate(String status) {
         return status != null
                 && (status.endsWith("_IN_PROGRESS") || "ROLLBACK_COMPLETE".equals(status)
-                        || "UPDATE_ROLLBACK_FAILED".equals(status));
+                        || "UPDATE_ROLLBACK_FAILED".equals(status) || "DELETE_FAILED".equals(status));
     }
 
     /**
@@ -837,7 +842,7 @@ public class CloudFormationService implements ResourceProvider {
                         && checked.equals(DeployedState.of(existing));
             }
 
-            // The stack can become eligible while preflight runs, for example if a deferred delete fails.
+            // A stack can finish creating while preflight reads the template.
             requireNoMissingParameters(missingParameters);
             if (existing == null && explicitChangeSet) {
                 // SAM reads the placeholder event as soon as CreateChangeSet returns.
@@ -2172,7 +2177,7 @@ public class CloudFormationService implements ResourceProvider {
             }
             ChangeSet cs = getChangeSetOrThrow(existing, changeSetName, region, accountId);
             String deletingStatus = reportedStackStatus(existing);
-            if (isBeingDeleted(deletingStatus)) {
+            if (deletionPreventsUpdate(deletingStatus)) {
                 throw new AwsException("InvalidChangeSetStatus", "ChangeSet [" + cs.getChangeSetId()
                         + "] cannot be executed while its stack is in status [" + deletingStatus + "]", 400);
             }
@@ -5843,12 +5848,7 @@ public class CloudFormationService implements ResourceProvider {
             if (childCreate) {
                 throw e;
             }
-            StackResource failedResource = copyResource(previousResource);
-            // The read failed before any child mutation, so its deployment needs no undo.
-            failedResource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
-            failedResource.setStatus("CREATE_FAILED");
-            failedResource.setStatusReason(e.getMessage());
-            return failedResource;
+            return unappliedNestedUpdate(previousResource, e);
         }
         // CloudFormation creates or updates the child with these values, so the call fails as a
         // CreateStack or UpdateStack would, before the child is created or changed: a parameter
@@ -5871,7 +5871,11 @@ public class CloudFormationService implements ResourceProvider {
             childStack.setStatus("CREATE_IN_PROGRESS");
             stacks.put(stackKey(accountId, childStackName, region), childStack);
         } else {
-            childStack.setStatus("UPDATE_IN_PROGRESS");
+            try {
+                claimNestedUpdate(childStack, accountId, region);
+            } catch (AwsException e) {
+                return unappliedNestedUpdate(previousResource, e);
+            }
         }
         addEvent(childStack, childStack.getStackName(), childStack.getStackId(),
                 STACK_TYPE, childCreate ? "CREATE_IN_PROGRESS" : "UPDATE_IN_PROGRESS", null);
@@ -5912,6 +5916,29 @@ public class CloudFormationService implements ResourceProvider {
             resource.setStatusReason(reason);
         }
 
+        return resource;
+    }
+
+    private void claimNestedUpdate(Stack child, String accountId, String region) {
+        stacks.compute(stackKey(accountId, child.getStackName(), region), (key, current) -> {
+            if (current != child) {
+                throw new AwsException("ValidationError", CONTINUE_STACK_MISSING.formatted(child.getStackId()), 400);
+            }
+            String status = reportedStackStatus(current);
+            if (deletionPreventsUpdate(status)) {
+                throw cannotBeUpdated(child.getStackId(), status);
+            }
+            current.setStatus("UPDATE_IN_PROGRESS");
+            return current;
+        });
+    }
+
+    /** The parent still owns the previous child, whose deployment needs no undo. */
+    private StackResource unappliedNestedUpdate(StackResource previousResource, RuntimeException failure) {
+        StackResource resource = copyResource(previousResource);
+        resource.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
+        resource.setStatus("CREATE_FAILED");
+        resource.setStatusReason(failure.getMessage());
         return resource;
     }
 
