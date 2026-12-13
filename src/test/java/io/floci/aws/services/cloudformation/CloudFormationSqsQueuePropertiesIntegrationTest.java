@@ -6,11 +6,9 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 
-import java.time.Duration;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -92,9 +90,7 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
 
         CfnStackWaits.deleteStack(STACK, CFN_AUTH);
 
-        Response missingQueue = await("SQS to stop resolving " + queueName).atMost(Duration.ofMinutes(1))
-                .until(() -> getQueueUrl(queueName), response -> response.statusCode() != 200);
-        missingQueue.then().statusCode(400)
+        getQueueUrl(queueName).then().statusCode(400)
                 .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
     }
 
