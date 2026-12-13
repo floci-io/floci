@@ -316,9 +316,15 @@ public class SsoOidcController {
         return false;
     }
 
+    /**
+     * Whether the assertion's signature verifies with a key {@code issuer} publishes: the one its {@code kid} names, or
+     * for an assertion naming none the issuer's key when its set holds only one. The trusted token issuer
+     * requirements name no {@code kid}, so this follows OpenID Connect Core 1.0, which asks for one only where the key
+     * set holds several.
+     */
     private boolean signedBy(String issuer, String assertion) {
         try {
-            jwtSignatureVerifier.verify(assertion, issuer);
+            jwtSignatureVerifier.verifyAllowingNoKid(assertion, issuer);
             return true;
         } catch (JwtSignatureVerifier.JwtVerificationException e) {
             LOG.debugv("A JWT Bearer assertion of issuer {0} does not verify: {1}", issuer, e.getMessage());
