@@ -117,11 +117,11 @@ class StepFunctionsServicePersistenceTest {
             history.add(succeeded);
             execution.setStatus("SUCCEEDED");
             execution.setOutput("{\"result\":true}");
-            invocation.<BiConsumer<Execution, List<HistoryEvent>>>getArgument(4)
+            invocation.<BiConsumer<Execution, List<HistoryEvent>>>getArgument(5)
                     .accept(execution, history);
             return null;
         }).when(aslExecutor).executeAsync(any(StateMachine.class), any(Execution.class), anyList(),
-                isNull(), any());
+                isNull(), any(DataKeyRenewal.class), any());
 
         StepFunctionsService beforeRestart = serviceWithStorage(storage);
         Execution started = beforeRestart.startExecution(STATE_MACHINE_ARN, "completed", "{}", "us-east-1");
@@ -428,9 +428,9 @@ class StepFunctionsServicePersistenceTest {
 
         @Override
         public void executeAsync(StateMachine stateMachine, Execution execution,
-                                 List<HistoryEvent> history, MockedTestCase mockedTestCase,
+                                 List<HistoryEvent> history, MockedTestCase mockedTestCase, DataKeyRenewal dataKey,
                                  BiConsumer<Execution, List<HistoryEvent>> onUpdate) {
-            super.executeAsync(stateMachine, execution, history, mockedTestCase,
+            super.executeAsync(stateMachine, execution, history, mockedTestCase, dataKey,
                     (updatedExecution, updatedHistory) -> {
                         try {
                             onUpdate.accept(updatedExecution, updatedHistory);

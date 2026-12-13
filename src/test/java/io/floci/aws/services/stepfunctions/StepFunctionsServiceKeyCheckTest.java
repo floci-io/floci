@@ -16,8 +16,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +37,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -46,6 +50,7 @@ class StepFunctionsServiceKeyCheckTest {
     private static final String NEW_DEFINITION =
             "{\"StartAt\":\"New\",\"States\":{\"New\":{\"Type\":\"Succeed\"}}}";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/sfn";
+    private static final String OTHER_ROLE = "arn:aws:iam::" + ACCOUNT + ":role/other";
     private static final String MACHINE = "arn:aws:states:us-east-1:" + ACCOUNT + ":stateMachine:orders";
     private static final String KEY_ID = "5d8f2c1e-0000-4000-8000-000000000001";
     private static final String KEY = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/" + KEY_ID;
@@ -57,6 +62,7 @@ class StepFunctionsServiceKeyCheckTest {
     private final AccountAwareStorageBackend<Activity> activities = AccountAwareStorageBackend.inMemory(ACCOUNT);
     private final KmsService kms = mock(KmsService.class);
     private final StepFunctionsKeyAuthorizer authorizer = mock(StepFunctionsKeyAuthorizer.class);
+    private final AslExecutor executor = mock(AslExecutor.class);
     private final List<String> checked = new ArrayList<>();
     private StepFunctionsService service;
 
@@ -72,7 +78,7 @@ class StepFunctionsServiceKeyCheckTest {
         for (String name : List.of(KEY_ID, "alias/orders")) {
             when(kms.findKeyArnOfAccount(name, ACCOUNT, REGION)).thenReturn(Optional.of(KEY));
         }
-        service = new StepFunctionsService(factory, new RegionResolver(REGION, ACCOUNT), mock(AslExecutor.class),
+        service = new StepFunctionsService(factory, new RegionResolver(REGION, ACCOUNT), executor,
                 JacksonConfig.jsonMapper(), mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), kms,
                 authorizer);
     }
@@ -181,6 +187,59 @@ class StepFunctionsServiceKeyCheckTest {
         assertEquals("checked", service.getActivityTask(activity, "worker").getTaskToken());
     }
 
+    /**
+     * A running execution asks for its data key again as it started: as the same role, on the same key, once each reuse
+     * period of that key, whatever the state machine is updated to meanwhile.
+     */
+    @Test
+    void aRunningExecutionAsksForItsDataKeyAgainAsItStarted() {
+        service.createStateMachine("orders", DEFINITION, ROLE, "STANDARD", REGION, Map.of(), null, null,
+                encryptedWith(KEY).put("kmsDataKeyReusePeriodSeconds", 120), false, null, key -> { });
+        service.startExecution(MACHINE, "first", "{}", REGION);
+        DataKeyRenewal dataKey = startedDataKey();
+        service.updateStateMachine(MACHINE, new StepFunctionsService.UpdateStateMachineRequest(null, OTHER_ROLE, null,
+                false, null, false, encryptedWith(OTHER_KEY), true, false, null));
+
+        dataKey.request().run();
+
+        assertEquals(Duration.ofSeconds(120), dataKey.reusePeriod());
+        EncryptionKey started = new EncryptionKey(KEY, MACHINE);
+        verify(authorizer, times(2)).authorizeRole(ROLE, RoleUse.STANDARD, started);
+        verify(authorizer, times(2)).requireUsable("StartExecution", started);
+    }
+
+    /** The guide: "The value can range from 60-900 seconds. Default is 300 seconds." */
+    @Test
+    void aKeyNamingNoReusePeriodIsAskedForAgainAfterFiveMinutes() {
+        create(KEY, key -> { });
+        service.startExecution(MACHINE, "first", "{}", REGION);
+
+        assertEquals(Duration.ofSeconds(300), startedDataKey().reusePeriod());
+    }
+
+    @Test
+    void anExecutionUnderAnAwsOwnedKeyAsksForNoDataKey() {
+        service.createStateMachine("orders", DEFINITION, ROLE, "STANDARD", REGION, Map.of(), null, null, null, false,
+                null, key -> { });
+        service.startExecution(MACHINE, "first", "{}", REGION);
+
+        assertEquals(DataKeyRenewal.NONE, startedDataKey());
+    }
+
+    /** KMS refusing an activity's key schedules nothing, as the role refusing it does. */
+    @Test
+    void aTaskUnderAKeyKmsRefusesIsNotScheduled() {
+        String activity = createActivity(KEY);
+        EncryptionKey activityKey = new EncryptionKey(KEY, activity);
+        AwsException disabled = new AwsException("KmsInvalidStateException", "disabled", 400);
+        doThrow(disabled).when(authorizer).requireUsable("ScheduleActivityTask", activityKey);
+        service.registerPendingToken("token", ACCOUNT, activity);
+
+        assertEquals(disabled, assertThrows(AwsException.class,
+                () -> service.enqueueActivityTask(activity, "token", "{}", ROLE)));
+        verify(authorizer).authorizeRole(ROLE, RoleUse.ACTIVITY_TASK, activityKey);
+    }
+
     /** A repeated start returns the running execution, and a conflicting one is told so, whatever the role may do. */
     @Test
     void aRepeatedStartIsAnsweredThoughTheRoleLostTheKey() {
@@ -223,7 +282,13 @@ class StepFunctionsServiceKeyCheckTest {
                 null, false, null, false, key == null ? null : encryptedWith(key), key != null, false, null);
     }
 
-    private static JsonNode encryptedWith(String key) {
+    private DataKeyRenewal startedDataKey() {
+        ArgumentCaptor<DataKeyRenewal> dataKey = ArgumentCaptor.forClass(DataKeyRenewal.class);
+        verify(executor).executeAsync(any(), any(), any(), any(), dataKey.capture(), any());
+        return dataKey.getValue();
+    }
+
+    private static ObjectNode encryptedWith(String key) {
         return JacksonConfig.jsonMapper().createObjectNode().put("type", "CUSTOMER_MANAGED_KMS_KEY")
                 .put("kmsKeyId", key);
     }

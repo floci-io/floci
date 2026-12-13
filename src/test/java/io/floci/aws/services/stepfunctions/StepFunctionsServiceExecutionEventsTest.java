@@ -86,7 +86,7 @@ class StepFunctionsServiceExecutionEventsTest {
     @SuppressWarnings("unchecked")
     private BiConsumer<Execution, List<HistoryEvent>> completionCallback() {
         ArgumentCaptor<BiConsumer<Execution, List<HistoryEvent>>> callback = ArgumentCaptor.forClass(BiConsumer.class);
-        verify(executor).executeAsync(any(), any(), any(), any(), callback.capture());
+        verify(executor).executeAsync(any(), any(), any(), any(), any(), callback.capture());
         return callback.getValue();
     }
 

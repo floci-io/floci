@@ -191,7 +191,7 @@ class StepFunctionsServiceStartExecutionRaceTest {
         assertEquals(N, arns.size());
         assertEquals(1, arns.stream().distinct().count(), "all resolve to one execution");
         // The lock's teeth: without serialization every thread would create + launch.
-        verify(fx.executor(), times(1)).executeAsync(any(), any(), any(), any(), any());
+        verify(fx.executor(), times(1)).executeAsync(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -217,6 +217,6 @@ class StepFunctionsServiceStartExecutionRaceTest {
         assertTrue(unexpected.isEmpty(), "only ExecutionAlreadyExists expected: " + unexpected);
         assertEquals(1, successes.get(), "exactly one distinct-input start wins");
         assertEquals(N - 1, conflicts.get(), "the rest conflict");
-        verify(fx.executor(), times(1)).executeAsync(any(), any(), any(), any(), any());
+        verify(fx.executor(), times(1)).executeAsync(any(), any(), any(), any(), any(), any());
     }
 }
