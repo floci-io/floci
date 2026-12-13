@@ -73,7 +73,7 @@ class EventBridgeV2ReplayTest {
                     clock.advance(duration);
                     return false;
                 }, () -> service);
-        retained = AccountAwareStorageBackend.inMemory(ACCOUNT);
+        retained = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
         subscribers = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
         service = EventBridgeV2DeliveryFixture.service(delivery, clock, subscribers, retained);
         when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
@@ -712,6 +712,20 @@ class EventBridgeV2ReplayTest {
         settle();
 
         assertEquals(List.of(), live);
+    }
+
+    @Test
+    void resume_backlogNotRead_leavesTheSubscriberStoppedAndALaterResumeDeliversIt() {
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        put(bus, "one");
+        doThrow(new IllegalStateException("store unavailable")).when(retained).get(any());
+
+        assertThrows(IllegalStateException.class, () -> update(arn, ",\"State\":\"RUNNING\""));
+        doCallRealMethod().when(retained).get(any());
+        assertEquals("STOPPED", service.findSubscriber(arn, REGION).orElseThrow().getState());
+
+        resume(arn, "");
+        assertEquals(List.of("one"), markers(live));
     }
 
     @Test

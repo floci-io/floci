@@ -528,10 +528,10 @@ public class EventBridgeV2Service implements Resettable {
             subscriber.setResumeSequenceNumber(followingSequenceNumber(bus));
             subscriber.setReplayPending(pointInTime);
         }
+        List<PublishedEvent> replay = pointInTime && RUNNING.equals(subscriber.getState())
+                ? replayRange(bus, subscriber, null) : List.of();
         subscribers.put(key, subscriber);
-        return new StoredSubscriber(subscriber,
-                pointInTime && RUNNING.equals(subscriber.getState())
-                        ? enqueueRetained(bus, subscriber, replayRange(bus, subscriber, null)) : null);
+        return new StoredSubscriber(subscriber, enqueueRetained(bus, subscriber, replay));
     }
 
     /**
@@ -619,35 +619,37 @@ public class EventBridgeV2Service implements Resettable {
             changed.setResumeSequenceNumber(followingSequenceNumber(requireEventBus(subscriber.getEventBusArn(),
                     region)));
         }
+        EventBusV2 bus = null;
+        List<PublishedEvent> backlog = List.of();
         if (resuming) {
+            bus = requireEventBus(subscriber.getEventBusArn(), region);
+            backlog = backlog(subscriber, changed, bus, !"LATEST".equals(resumePosition));
             changed.setResumeSequenceNumber(null);
             changed.setReplayPending(false);
         }
         changed.setLastModifiedTime(clock.instant());
         subscribers.put(keyOf(subscriber, region), changed);
-        return new StoredSubscriber(changed,
-                resuming ? resume(subscriber, changed, region, !"LATEST".equals(resumePosition)) : null);
+        return new StoredSubscriber(changed, backlog.isEmpty() ? null : enqueueRetained(bus, changed, backlog));
     }
 
     /**
-     * Starts a stopped subscriber again. One created {@code STOPPED} at a point in time first replays the events
-     * retained before its create. With {@code LAST_PROCESSED}, it then receives the events published while it was
-     * stopped, as live events.
+     * The events a stopped subscriber receives when it resumes. One created {@code STOPPED} at a point in time first
+     * replays the events retained before its create. With {@code LAST_PROCESSED}, it then receives the events
+     * published while it was stopped, as live events.
      */
-    private OrderedQueue<BusDelivery> resume(SubscriberV2 stopped, SubscriberV2 resumed, String region,
-                                             boolean lastProcessed) {
+    private List<PublishedEvent> backlog(SubscriberV2 stopped, SubscriberV2 resumed, EventBusV2 bus,
+                                         boolean lastProcessed) {
         String from = stopped.getResumeSequenceNumber();
         if (from == null) {
-            return null;
+            return List.of();
         }
-        EventBusV2 bus = requireEventBus(resumed.getEventBusArn(), region);
         retained.expire(bus.getArn(), retentionCutoff(bus));
         List<PublishedEvent> events = new ArrayList<>(
                 stopped.isReplayPending() ? replayRange(bus, resumed, from) : List.of());
         if (lastProcessed && !hasEndPoint(resumed)) {
             retained.from(bus.getArn(), from).forEach(kept -> events.add(retainedAs(kept, "LIVE")));
         }
-        return enqueueRetained(bus, resumed, events);
+        return events;
     }
 
     /** The subscriber {@code SubscriberArn} names. */
@@ -1325,20 +1327,20 @@ public class EventBridgeV2Service implements Resettable {
     /** Queues the events behind the bus's earlier live deliveries, so a FIFO subscriber gets them in sequence order. */
     private OrderedQueue<BusDelivery> enqueueRetained(EventBusV2 bus, SubscriberV2 subscriber,
                                                       List<PublishedEvent> events) {
-        OrderedQueue<EventBridgeV2Delivery.Batch> invocations = invocationsOf(subscriber);
-        Map<String, BusDelivery> blocks = new LinkedHashMap<>();
+        Map<String, List<PublishedEvent>> blocks = new LinkedHashMap<>();
         for (PublishedEvent event : events) {
             if (SubscriberFilters.matches(subscriber.getFilterConfiguration(), event)) {
                 String sequenceNumber = JsonNodes.asText(event.systemMetadata().get("aws:SequenceNumber"));
                 blocks.computeIfAbsent(sequenceNumber.substring(0, sequenceNumber.length() - 3),
-                        block -> new BusDelivery(subscriber, new ArrayList<>(), invocations)).events().add(event);
+                        block -> new ArrayList<>()).add(event);
             }
         }
         if (blocks.isEmpty()) {
             return null;
         }
+        OrderedQueue<EventBridgeV2Delivery.Batch> invocations = invocationsOf(subscriber);
         OrderedQueue<BusDelivery> ordered = deliveriesOf(bus);
-        ordered.addAll(blocks.values());
+        ordered.addAll(blocks.values().stream().map(block -> new BusDelivery(subscriber, block, invocations)).toList());
         return ordered;
     }
 
