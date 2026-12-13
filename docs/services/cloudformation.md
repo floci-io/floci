@@ -1354,7 +1354,9 @@ stays. As on AWS, `UpdateStack` and an `UPDATE` change set are then refused with
 `src/main/resources/cloudformation/rollback-policy.tsv` records for each type with a provisioner whether Floci
 may restore an update made in place by provisioning the previous template's properties again. `replay`: it does
 when the type's own rollback did not restore the resource, unless those properties read a value that can have
-changed since (`Fn::ImportValue`, `Fn::GetStackOutput` or a dynamic reference). `own`: the type's own rollback
+changed since (`Fn::ImportValue`, `Fn::GetStackOutput` or a dynamic reference). When the original was deleted
+outside the stack and this would create another one under a new id, that one is deleted again and the resource's
+rollback fails. `own`: the type's own rollback
 restores it, for the changes that rollback covers. `none:<reason>`: the previous properties would not restore
 it, for that reason. `unchecked:<reason>`: not decided yet, so they are not provisioned again. A resource that
 nothing restores is left `UPDATE_FAILED`. A nested stack is not in the table. A new type needs a row, and

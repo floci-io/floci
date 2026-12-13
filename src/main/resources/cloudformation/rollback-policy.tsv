@@ -52,16 +52,16 @@ AWS::CloudFormation::CustomResource	own
 AWS::CloudFormation::StackSet	own
 AWS::CloudFormation::WaitCondition	own
 AWS::CloudFormation::WaitConditionHandle	own
-AWS::CloudFront::CachePolicy	unchecked:replaying the previous properties is not checked yet
+AWS::CloudFront::CachePolicy	replay
 AWS::CloudFront::ConnectionGroup	none:the update cannot clear every property
-AWS::CloudFront::Distribution	unchecked:replaying the previous properties is not checked yet
+AWS::CloudFront::Distribution	replay
 AWS::CloudFront::DistributionTenant	unchecked:replaying the previous properties is not checked yet
 AWS::CloudFront::Function	unchecked:replaying the previous properties is not checked yet
-AWS::CloudFront::KeyGroup	unchecked:replaying the previous properties is not checked yet
-AWS::CloudFront::OriginAccessControl	unchecked:replaying the previous properties is not checked yet
-AWS::CloudFront::OriginRequestPolicy	unchecked:replaying the previous properties is not checked yet
-AWS::CloudFront::PublicKey	unchecked:replaying the previous properties is not checked yet
-AWS::CloudFront::ResponseHeadersPolicy	unchecked:replaying the previous properties is not checked yet
+AWS::CloudFront::KeyGroup	replay
+AWS::CloudFront::OriginAccessControl	replay
+AWS::CloudFront::OriginRequestPolicy	replay
+AWS::CloudFront::PublicKey	replay
+AWS::CloudFront::ResponseHeadersPolicy	replay
 AWS::CloudTrail::Trail	none:the update keeps a property the template drops
 AWS::CloudWatch::Alarm	replay
 AWS::CloudWatch::CompositeAlarm	own
