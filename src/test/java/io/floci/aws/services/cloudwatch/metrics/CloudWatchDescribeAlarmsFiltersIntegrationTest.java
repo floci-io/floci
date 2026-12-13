@@ -189,6 +189,31 @@ class CloudWatchDescribeAlarmsFiltersIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void aTokenResumesAfterTheAlarmThatEndedItsPageIsDeleted(boolean json) throws Exception {
+        String prefix = unique("paged-deleted");
+        putMetricAlarm(json, prefix + "-a", Map.of());
+        putMetricAlarm(json, prefix + "-b", Map.of());
+        putMetricAlarm(json, prefix + "-c", Map.of());
+        Response first = describe(json, Map.of("AlarmNamePrefix", prefix, "MaxRecords", 2));
+        assertEquals(listed(List.of(prefix + "-a", prefix + "-b"), List.of()), names(json, first));
+        call(json, "DeleteAlarms", Map.of("AlarmNames", List.of(prefix + "-b"))).then().statusCode(200);
+
+        Response second = describe(json, Map.of("AlarmNamePrefix", prefix, "MaxRecords", 2,
+                "NextToken", nextToken(json, first)));
+        assertEquals(listed(List.of(prefix + "-c"), List.of()), names(json, second));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void maxRecordsThatIsNotANumberIsMalformed(boolean json) throws Exception {
+        Response malformed = describe(json, Map.of("MaxRecords", "abc"));
+        assertEquals(400, malformed.statusCode(), malformed.asString());
+        assertEquals("MaxRecords must be an integer.", json ? malformed.jsonPath().getString("message")
+                : malformed.xmlPath().getString("ErrorResponse.Error.Message"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void aTokenFromAnotherAlarmNamesListIsRefused(boolean json) throws Exception {
         String prefix = unique("paged-names");
         putMetricAlarm(json, prefix + "-a", Map.of());

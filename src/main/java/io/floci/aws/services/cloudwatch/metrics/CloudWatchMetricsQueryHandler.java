@@ -369,7 +369,7 @@ public class CloudWatchMetricsQueryHandler {
                 new CloudWatchMetricsService.AlarmFilter(alarmNames, params.getFirst("AlarmNamePrefix"),
                         memberValues(params, params.keySet(), "AlarmTypes"), params.getFirst("StateValue"),
                         params.getFirst("ActionPrefix"), childrenOf, parentsOf),
-                Pagination.parseMaxResults(params.getFirst("MaxRecords"), "MalformedInput"),
+                Pagination.parseMaxResults(params.getFirst("MaxRecords"), "MaxRecords", "MalformedInput"),
                 params.getFirst("NextToken"), region);
         boolean related = childrenOf != null || parentsOf != null;
 
