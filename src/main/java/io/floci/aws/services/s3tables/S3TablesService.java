@@ -93,6 +93,33 @@ public class S3TablesService {
         return bucketEncryption(getTableBucket(tableBucketArn, region));
     }
 
+    public synchronized void putTableBucketEncryption(String tableBucketArn, Object encryptionConfiguration,
+                                                      String region) {
+        if (!(encryptionConfiguration instanceof Map<?, ?> configuration)
+                || configuration.get("sseAlgorithm") == null) {
+            throw badRequest("encryptionConfiguration with an sseAlgorithm is required.");
+        }
+        setBucketEncryption(getTableBucket(tableBucketArn, region), encryptionConfiguration, region);
+    }
+
+    public synchronized void deleteTableBucketEncryption(String tableBucketArn, String region) {
+        setBucketEncryption(getTableBucket(tableBucketArn, region), null, region);
+    }
+
+    /** Changes a bucket's default for new tables, first pinning the default its existing tables were created under. */
+    private void setBucketEncryption(TableBucket bucket, Object encryptionConfiguration, String region) {
+        Object previous = bucketEncryption(bucket);
+        for (Namespace namespace : bucket.getNamespaces().values()) {
+            for (S3Table table : namespace.getTables().values()) {
+                if (table.getEncryptionConfiguration() == null) {
+                    table.setEncryptionConfiguration(previous);
+                }
+            }
+        }
+        bucket.setEncryptionConfiguration(encryptionConfiguration);
+        persist(bucket, region);
+    }
+
     private static Object bucketEncryption(TableBucket bucket) {
         Object configuration = bucket.getEncryptionConfiguration();
         return configuration == null ? Map.of("sseAlgorithm", "AES256") : configuration;

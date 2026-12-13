@@ -343,6 +343,27 @@ class S3TablesIamIntegrationTest {
     }
 
     @Test
+    void bucketEncryptionWritesAreCheckedOnTheBucketTheirPathNames() throws Exception {
+        String bucket = createBucket();
+        String other = createBucket();
+        String body = "{\"encryptionConfiguration\":{\"sseAlgorithm\":\"AES256\"}}";
+        try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "s3t-enc-", "write",
+                allow("[\"s3tables:PutTableBucketEncryption\",\"s3tables:DeleteTableBucketEncryption\"]", bucket))) {
+            send(user.signer("s3tables"), "PUT", "/buckets/" + encoded(bucket) + "/encryption", body).then()
+                    .statusCode(200);
+            send(user.signer("s3tables"), "DELETE", "/buckets/" + encoded(bucket) + "/encryption", null).then()
+                    .statusCode(204);
+            denied(send(user.signer("s3tables"), "PUT", "/buckets/" + encoded(other) + "/encryption", body),
+                    "s3tables:PutTableBucketEncryption");
+            denied(send(user.signer("s3tables"), "DELETE", "/buckets/" + encoded(other) + "/encryption", null),
+                    "s3tables:DeleteTableBucketEncryption");
+        } finally {
+            send(admin, "DELETE", "/buckets/" + encoded(other), null).then().statusCode(204);
+            send(admin, "DELETE", "/buckets/" + encoded(bucket), null).then().statusCode(204);
+        }
+    }
+
+    @Test
     void tableEncryptionReadbackIsCheckedOnTheTableItsPathNames() throws Exception {
         String bucket = createBucket();
         String events = createTable(bucket, "analytics", "events");

@@ -56,7 +56,7 @@ after a restart too.
 | Area | Operations |
 |---|---|
 | Table buckets | CreateTableBucket, GetTableBucket, ListTableBuckets, DeleteTableBucket |
-| Bucket encryption | GetTableBucketEncryption |
+| Bucket encryption | PutTableBucketEncryption, GetTableBucketEncryption, DeleteTableBucketEncryption |
 | Bucket policy | PutTableBucketPolicy, GetTableBucketPolicy, DeleteTableBucketPolicy |
 | Bucket storage class | GetTableBucketStorageClass |
 | Bucket maintenance | PutTableBucketMaintenanceConfiguration, GetTableBucketMaintenanceConfiguration |
@@ -84,8 +84,11 @@ token returns `ConflictException`.
 `CreateTableBucket`, including a configured KMS key ARN. Buckets created
 without an explicit configuration, including those loaded from older
 snapshots, report `AES256`. This is configuration readback; Floci does not
-encrypt table data or perform KMS cryptographic operations. Updating or
-deleting a bucket's encryption configuration is not implemented.
+encrypt table data or perform KMS cryptographic operations.
+`PutTableBucketEncryption` replaces the bucket's configuration, and
+`DeleteTableBucketEncryption` removes it so the bucket reports `AES256` again.
+Either change applies to tables created afterwards: a table that already exists
+keeps the encryption it was created with.
 
 `GetTableEncryption` returns the encryption configuration supplied to
 `CreateTable`. A table created without one reports its table bucket's
