@@ -11,10 +11,11 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectReader;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -22,6 +23,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /** Reads schemas by id from a Confluent schema registry, with the headers of an EventBridge connection. */
 @ApplicationScoped
@@ -29,9 +34,12 @@ public class ConfluentSchemaRegistry {
     static final int MAX_ANSWER_BYTES = 4 * 1024 * 1024;
     private static final Logger LOG = Logger.getLogger(ConfluentSchemaRegistry.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
+    private static final ObjectReader READER = JacksonConfig.jsonMapper().reader()
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private final EventBridgeInvoker invoker;
     private final HttpClient client;
+    private final Duration timeout;
 
     @Inject
     public ConfluentSchemaRegistry(EventBridgeInvoker invoker, EmulatorConfig config) {
@@ -40,8 +48,13 @@ public class ConfluentSchemaRegistry {
     }
 
     ConfluentSchemaRegistry(EventBridgeInvoker invoker, HttpClient client) {
+        this(invoker, client, TIMEOUT);
+    }
+
+    ConfluentSchemaRegistry(EventBridgeInvoker invoker, HttpClient client, Duration timeout) {
         this.invoker = invoker;
         this.client = client;
+        this.timeout = timeout;
     }
 
     enum Status {
@@ -67,23 +80,33 @@ public class ConfluentSchemaRegistry {
         try {
             URI uri = URI.create(registryUri + "/schemas/ids/" + schemaId);
             SsrfProtection.rejectMetadataAddresses(InetAddress.getAllByName(uri.getHost()), uri.getHost());
-            HttpRequest.Builder request = HttpRequest.newBuilder().uri(uri).timeout(TIMEOUT).GET();
+            HttpRequest.Builder request = HttpRequest.newBuilder().uri(uri).timeout(timeout).GET();
             headers.forEach((name, value) -> addHeader(request, name, value));
-            HttpResponse<InputStream> response = client.send(request.build(),
-                    HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream body = response.body()) {
-                return switch (response.statusCode()) {
-                    case 200 -> found(body);
-                    case 401, 403 -> Result.ACCESS_DENIED;
-                    case 404 -> Result.NOT_FOUND;
-                    default -> throw new IOException("The registry answered " + response.statusCode());
-                };
-            }
+            HttpResponse<byte[]> response = answer(request.build());
+            return switch (response.statusCode()) {
+                case 200 -> found(response.body());
+                case 401, 403 -> Result.ACCESS_DENIED;
+                case 404 -> Result.NOT_FOUND;
+                default -> throw new IOException("The registry answered " + response.statusCode());
+            };
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw failed(schemaId, e);
-        } catch (IOException | IllegalArgumentException | JacksonException e) {
+        } catch (IOException | IllegalArgumentException | JacksonException | ExecutionException
+                 | TimeoutException e) {
             throw failed(schemaId, e);
+        }
+    }
+
+    // The request's own timeout ends at the headers, so the whole answer gets the deadline here
+    private HttpResponse<byte[]> answer(HttpRequest request)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        CompletableFuture<HttpResponse<byte[]>> pending = client.sendAsync(request,
+                HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), MAX_ANSWER_BYTES));
+        try {
+            return pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } finally {
+            pending.cancel(true);
         }
     }
 
@@ -95,12 +118,8 @@ public class ConfluentSchemaRegistry {
         }
     }
 
-    private static Result found(InputStream body) throws IOException {
-        byte[] bytes = body.readNBytes(MAX_ANSWER_BYTES + 1);
-        if (bytes.length > MAX_ANSWER_BYTES) {
-            throw new IOException("The registry's answer is over " + MAX_ANSWER_BYTES + " bytes");
-        }
-        JsonNode answer = JacksonConfig.jsonMapper().readTree(bytes);
+    private static Result found(byte[] body) {
+        JsonNode answer = READER.readTree(body);
         if (!answer.isObject() || !answer.path("schema").isString()) {
             throw new IllegalArgumentException("The registry's answer has no schema");
         }

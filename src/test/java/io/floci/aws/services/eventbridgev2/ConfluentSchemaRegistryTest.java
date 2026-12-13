@@ -26,9 +26,12 @@ import java.net.ServerSocket;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -48,6 +51,9 @@ class ConfluentSchemaRegistryTest {
     private final List<Map<String, List<String>>> headers = new CopyOnWriteArrayList<>();
     private volatile int status;
     private volatile String body;
+    private volatile boolean stall;
+    private final CountDownLatch released = new CountDownLatch(1);
+    private HttpClient client;
     private HttpsServer server;
     private EventBridgeInvoker invoker;
     private ConfluentSchemaRegistry registry;
@@ -61,8 +67,7 @@ class ConfluentSchemaRegistryTest {
         server.createContext("/", exchange -> answer(exchange));
         server.start();
         uri = "https://localhost:" + server.getAddress().getPort();
-        HttpClient client = ContainerCaBundle.httpClientBuilder(ContainerCaBundle.sslContext(ca.certificatePath()))
-                .build();
+        client = ContainerCaBundle.httpClientBuilder(ContainerCaBundle.sslContext(ca.certificatePath())).build();
         invoker = mock(EventBridgeInvoker.class);
         connection = new Connection();
         when(invoker.connectionHttpParameters(connection)).thenReturn(new ConnectionHttpParameters(
@@ -72,12 +77,25 @@ class ConfluentSchemaRegistryTest {
 
     @AfterEach
     void tearDown() {
+        released.countDown();
         server.stop(0);
     }
 
     private void answer(HttpExchange exchange) throws IOException {
         requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI());
         headers.add(Map.copyOf(exchange.getRequestHeaders()));
+        if (stall) {
+            exchange.sendResponseHeaders(200, 0);
+            exchange.getResponseBody().write('{');
+            exchange.getResponseBody().flush();
+            try {
+                released.await(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            exchange.close();
+            return;
+        }
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length);
         if (bytes.length > 0) {
@@ -153,7 +171,9 @@ class ConfluentSchemaRegistryTest {
                 Arguments.of(200, "{\"schema\":1}"),
                 Arguments.of(200, "{\"schema\":\"x\",\"schemaType\":\"XML\"}"),
                 Arguments.of(200, "{\"schema\":\"x\",\"schemaType\":null}"),
-                Arguments.of(200, "{\"schema\":\"x\",\"schemaType\":1}"));
+                Arguments.of(200, "{\"schema\":\"x\",\"schemaType\":1}"),
+                Arguments.of(200, "{\"schema\":\"x\"} garbage"),
+                Arguments.of(200, "{\"schema\":\"x\"} {}"));
     }
 
     @ParameterizedTest
@@ -179,6 +199,18 @@ class ConfluentSchemaRegistryTest {
         reply(200, "{\"schema\":\"" + "x".repeat(fill + 1) + "\"}");
         AwsException thrown = assertThrows(AwsException.class, () -> registry.fetch(uri, connection, 1));
         assertEquals("InternalException", thrown.getErrorCode());
+    }
+
+    @Test
+    void anAnswerThatStopsAfterItsHeadersFailsTheWholeRequestAtTheDeadline() {
+        stall = true;
+        ConfluentSchemaRegistry impatient = new ConfluentSchemaRegistry(invoker, client, Duration.ofMillis(500));
+        long started = System.nanoTime();
+
+        AwsException thrown = assertThrows(AwsException.class, () -> impatient.fetch(uri, connection, 1));
+
+        assertEquals("InternalException", thrown.getErrorCode());
+        assertTrue(Duration.ofNanos(System.nanoTime() - started).compareTo(Duration.ofSeconds(10)) < 0);
     }
 
     @Test
