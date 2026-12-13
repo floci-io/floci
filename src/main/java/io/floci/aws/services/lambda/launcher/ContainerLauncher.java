@@ -640,6 +640,14 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 throw new IllegalArgumentException("Invalid Lambda Docker volume mode: " + volume);
             }
         }
+        for (String mount : flags.tmpfs()) {
+            String[] parts = mount.split(":", 2);
+            if (parts[0].isBlank()) {
+                throw new IllegalArgumentException("Invalid Lambda Docker tmpfs target: " + mount);
+            }
+            builder.withTmpfs(parts[0], parts.length == 2 ? parts[1] : "");
+        }
+        flags.storageOpts().forEach(builder::withStorageOpt);
         for (String publishedPort : flags.publishedPorts()) {
             String[] parts = publishedPort.split(":", -1);
             String hostIp = parts.length == 3 ? parts[0] : null;
