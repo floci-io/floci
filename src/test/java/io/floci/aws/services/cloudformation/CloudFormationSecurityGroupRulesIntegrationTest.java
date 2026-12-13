@@ -17,6 +17,7 @@ import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -154,6 +155,7 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
             .formParam("Action", "DeleteStack")
             .formParam("StackName", stackName)
         .when().post("/").then().statusCode(200);
+        // DescribeStacks requires the unique stack ID once deletion completes.
         CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE", CFN_AUTH);
     }
 
@@ -298,8 +300,8 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
                 .formParam("Filter.1.Value.1", vpcId)
             .when().post("/").then().statusCode(200).body(containsString("<vpcId>" + vpcId + "</vpcId>"));
             createStack(callerStack, standaloneIngressTemplate(groupId, "10.2.0.0/16"));
-            updateStack(stackName, template.replace("10.1.0.0/16", "10.3.0.0/16"));
-            CfnStackWaits.awaitStatus(stackId, "UPDATE_COMPLETE", CFN_AUTH);
+            String updatedId = updateStack(stackName, template.replace("10.1.0.0/16", "10.3.0.0/16"));
+            assertEquals(stackId, updatedId);
             assertEquals(groupId, output(stackName, "RefId"));
             assertEquals(groupId, output(stackName, "GroupId"));
             String group = describeGroup(groupId);
@@ -386,15 +388,19 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
         return between(created, "<StackId>", "</StackId>");
     }
 
-    private static void updateStack(String stackName, String template) {
-        given()
+    private static String updateStack(String stackName, String template) {
+        String stackIdPath = "UpdateStackResponse.UpdateStackResult.StackId";
+        String stackId = given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)
             .formParam("Action", "UpdateStack")
             .formParam("StackName", stackName)
             .formParam("TemplateBody", template)
-        .when().post("/").then().statusCode(200);
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        .when().post("/").then().statusCode(200)
+            .body(stackIdPath, not(emptyOrNullString()))
+            .extract().xmlPath().getString(stackIdPath);
+        CfnStackWaits.awaitStatus(stackId, "UPDATE_COMPLETE", CFN_AUTH);
+        return stackId;
     }
 
     private static String output(String stackName, String key) {
