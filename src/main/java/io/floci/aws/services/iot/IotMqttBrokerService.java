@@ -413,7 +413,7 @@ public class IotMqttBrokerService implements Resettable {
         // Fails closed: a message without an owner counts in the default account and region, never in all of them.
         String owner = accountId != null ? accountId : config.defaultAccountId();
         String ownerRegion = region != null ? region : config.defaultRegion();
-        fanOut(topic, payload, 0, MqttProperties.NO_PROPERTIES,
+        fanOut(topic, payload, 0, MqttProperties.NO_PROPERTIES, nanoTime.getAsLong(),
                 session -> owner.equals(session.accountId()) && ownerRegion.equals(session.region()));
     }
 
@@ -678,12 +678,11 @@ public class IotMqttBrokerService implements Resettable {
                     resumed = stored == null ? List.of() : stored.queued();
                 }
             }
-            long resumedNanos = nanoTime.getAsLong();
             for (QueuedMessage message : resumed) {
-                if (resumedNanos - message.queuedNanos() >= message.expiryNanos()) {
+                if (!isAllowed(session, "iot:Receive", "topic/" + message.topic())) {
                     continue;
                 }
-                if (!isAllowed(session, "iot:Receive", "topic/" + message.topic())) {
+                if (nanoTime.getAsLong() - message.receivedNanos() >= message.expiryNanos()) {
                     continue;
                 }
                 endpoint.publish(message.topic(), Buffer.buffer(message.payload()), MqttQoS.AT_LEAST_ONCE, false, false,
@@ -851,7 +850,7 @@ public class IotMqttBrokerService implements Resettable {
     }
 
     private void handlePublish(ClientSession session, MqttPublishMessage message) {
-        received(session);
+        long receivedNanos = received(session);
         if (message.payload().length() > MAX_PAYLOAD_SIZE) {
             LOG.debugv("IoT MQTT client {0} disconnected: {1} byte payload on {2} exceeds the AWS limit",
                     session.clientId(), Integer.toString(message.payload().length()), message.topicName());
@@ -882,7 +881,7 @@ public class IotMqttBrokerService implements Resettable {
 
         iotService.get().publish(topic, payload, message.isRetain(), message.qosLevel().value(), null,
                 session.clientId(), rules -> evaluateRulesOnWorker(topic, rules));
-        fanOut(topic, payload, message.qosLevel().value(), message.properties());
+        fanOut(topic, payload, message.qosLevel().value(), message.properties(), receivedNanos, ignored -> true);
     }
 
     private void refusePublish(ClientSession session, MqttPublishMessage message) {
@@ -984,15 +983,14 @@ public class IotMqttBrokerService implements Resettable {
      * connected member gets nothing.
      */
     private void fanOut(String topic, byte[] payload, int qos, MqttProperties properties) {
-        fanOut(topic, payload, qos, properties, session -> true);
+        fanOut(topic, payload, qos, properties, nanoTime.getAsLong(), session -> true);
     }
 
     private void fanOut(String topic, byte[] payload, int qos, MqttProperties properties,
-                        Predicate<ClientSession> audience) {
+                        long receivedNanos, Predicate<ClientSession> audience) {
         byte[] safePayload = payload == null ? new byte[0] : payload.clone();
         MqttProperties forwarded = userProperties(properties);
         if (qos > 0) {
-            long queuedNanos = nanoTime.getAsLong();
             long expiryNanos = messageExpiryNanos(properties);
             storedSessions.forEach((key, stored) -> {
                 if (grantedQos(stored.subscriptions().values(), topic) < 1) {
@@ -1000,7 +998,7 @@ public class IotMqttBrokerService implements Resettable {
                 }
                 synchronized (sessionLock) {
                     if (storedSessions.get(key) == stored) {
-                        stored.queued().add(new QueuedMessage(topic, safePayload, forwarded, queuedNanos, expiryNanos));
+                        stored.queued().add(new QueuedMessage(topic, safePayload, forwarded, receivedNanos, expiryNanos));
                     }
                 }
             });
@@ -1233,8 +1231,10 @@ public class IotMqttBrokerService implements Resettable {
         return filterLevels.length == topicLevels.length;
     }
 
-    private void received(ClientSession session) {
-        session.lastPacketNanos().set(nanoTime.getAsLong());
+    private long received(ClientSession session) {
+        long receivedNanos = nanoTime.getAsLong();
+        session.lastPacketNanos().set(receivedNanos);
+        return receivedNanos;
     }
 
     private boolean keepAliveExpired(ClientSession session) {
@@ -1315,7 +1315,7 @@ public class IotMqttBrokerService implements Resettable {
                                  long expiryTimer) {
     }
 
-    private record QueuedMessage(String topic, byte[] payload, MqttProperties properties, long queuedNanos,
+    private record QueuedMessage(String topic, byte[] payload, MqttProperties properties, long receivedNanos,
                                  long expiryNanos) {
     }
 
