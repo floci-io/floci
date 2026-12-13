@@ -65,6 +65,8 @@ class CognitoIntegrationTest {
     private static String clientId;
     private static final String USERNAME = "alice+" + UUID.randomUUID() + "@example.com";
     private static final String PASSWORD = "Perm1234!";
+    private static final String INVALID_LIST_GROUPS_TOKEN =
+            "Provided pagination token is invalid. Check the token and try your request again.";
 
     @BeforeAll
     static void configureRestAssured() {
@@ -2394,7 +2396,13 @@ class CognitoIntegrationTest {
         cognitoAction("ListGroups", """
                 { "UserPoolId": "%s", "NextToken": "%s" }
                 """.formatted(poolId, first.path("NextToken").asString()))
-                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo(INVALID_LIST_GROUPS_TOKEN));
+        cognitoAction("ListGroups", """
+                { "UserPoolId": "%s", "NextToken": "not-a-token" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo(INVALID_LIST_GROUPS_TOKEN));
     }
 
     @Test
@@ -2436,7 +2444,8 @@ class CognitoIntegrationTest {
         cognitoAction("ListUsersInGroup", """
                 { "UserPoolId": "%s", "GroupName": "members", "NextToken": "not-a-token" }
                 """.formatted(pagedPoolId))
-                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Invalid NextToken"));
 
         cognitoJson("CreateGroup", """
                 { "UserPoolId": "%s", "GroupName": "members:extra" }
@@ -2452,7 +2461,8 @@ class CognitoIntegrationTest {
         cognitoAction("ListUsersInGroup", """
                 { "UserPoolId": "%s", "GroupName": "members", "NextToken": "%s" }
                 """.formatted(pagedPoolId, otherGroupPage.path("NextToken").asString()))
-                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Invalid NextToken"));
     }
 
     @Test

@@ -3577,7 +3577,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public PaginatedResult<CognitoGroup> listGroups(String userPoolId, Integer limit, String nextToken) {
         int pageSize = queryLimitPageSize(limit, "nextToken", nextToken);
         return Pagination.paginate(listGroups(userPoolId), CognitoGroup::getGroupName, pageSize, nextToken,
-                "ListGroups:" + userPoolId, CognitoService::invalidNextToken);
+                "ListGroups:" + userPoolId, invalid -> new AwsException("InvalidParameterException",
+                        "Provided pagination token is invalid. Check the token and try your request again.", 400));
     }
 
     public void deleteGroup(String userPoolId, String groupName) {
