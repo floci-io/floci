@@ -710,9 +710,12 @@ public class S3VectorsService implements StoredResourceArns {
      * matching the ListVectors input contract.
      */
     public ListVectorsResult listVectors(String bucketName, String indexName, String indexArn,
-                                          int maxResults, String nextToken, String region) {
+                                          Integer maxResults, String nextToken, String region) {
+        if (maxResults != null && (maxResults < 1 || maxResults > 1000)) {
+            throw new AwsException("ValidationException", "maxResults must be between 1 and 1000", 400);
+        }
         VectorIndex index = resolveIndex(bucketName, indexName, indexArn, region);
-        int limit = maxResults > 0 ? Math.min(maxResults, 1000) : 500;
+        int limit = maxResults == null ? 500 : maxResults;
         String lastKey = decodeToken(nextToken);
 
         List<VectorData> allVectors = index.getVectors().values().stream()

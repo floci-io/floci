@@ -52,6 +52,18 @@ class S3VectorsServiceTest {
     }
 
     @ParameterizedTest
+    @ValueSource(ints = {0, -1, 1001})
+    void listVectorsRejectsOutOfRangeMaxResults(int maxResults) {
+        service.createVectorBucket("bucket", null, REGION);
+        service.createIndex("bucket", "index", 2, "float32", "euclidean", List.of(), REGION);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.listVectors("bucket", "index", null, maxResults, null, REGION));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void invalidTagsAreRejectedBeforeCreatingOrReplacingResources(boolean index) {
         VectorBucket bucket = service.createVectorBucket("bucket", null, Map.of("original", "value"), REGION);
