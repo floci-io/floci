@@ -166,7 +166,8 @@ public class EventBridgeHandler {
     private Response handleListEventBuses(JsonNode request, String region) {
         String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
         PaginatedResult<EventBus> page = eventBridgeService.listEventBuses(namePrefix,
-                readLimit(request.path("Limit")), JsonNodes.asText(request.path("NextToken"), null), region);
+                readLimit(request.path("Limit")),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode busesArray = response.putArray("EventBuses");
         for (EventBus bus : page.items()) {
@@ -380,7 +381,8 @@ public class EventBridgeHandler {
         String ruleName = JsonNodes.asText(request.path("Rule"), null);
         String busName = JsonNodes.asText(request.path("EventBusName"), null);
         PaginatedResult<Target> page = eventBridgeService.listTargetsByRule(ruleName, busName,
-                readLimit(request.path("Limit")), JsonNodes.asText(request.path("NextToken"), null), region);
+                readLimit(request.path("Limit")),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode targetsArray = response.putArray("Targets");
         for (Target t : page.items()) {

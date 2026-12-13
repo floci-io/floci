@@ -1,10 +1,14 @@
 package io.floci.aws.services.eventbridge;
 
+import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -21,6 +25,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -35,6 +41,11 @@ class EventBridgeListTargetsAndBusesPaginationIntegrationTest {
     private final List<String> buses = new ArrayList<>();
     private final List<String> rules = new ArrayList<>();
     private EventBridgeClient client;
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
 
     @BeforeEach
     void openClient() {
@@ -119,6 +130,20 @@ class EventBridgeListTargetsAndBusesPaginationIntegrationTest {
         EventBridgeException limit = assertThrows(EventBridgeException.class,
                 () -> client.listTargetsByRule(request -> request.rule(first).limit(101)));
         assertEquals("ValidationException", limit.awsErrorDetails().errorCode());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+        "ListEventBuses|{'NextToken':true}",
+        "ListEventBuses|{'NextToken':[]}",
+        "ListTargetsByRule|{'Rule':'any','NextToken':7}"})
+    void aNonStringNextTokenIsASerializationError(String operation, String body) {
+        given().contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "AWSEvents." + operation)
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260101/"
+                        + REGION.id() + "/events/aws4_request")
+                .body(body.replace('\'', '"')).post("/")
+                .then().statusCode(400).body("__type", equalTo("SerializationException"));
     }
 
     private static Target target(String id) {

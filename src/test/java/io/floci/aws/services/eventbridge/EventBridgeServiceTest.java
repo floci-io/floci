@@ -522,6 +522,18 @@ class EventBridgeServiceTest {
         assertNull(second.nextToken());
     }
 
+    @Test
+    void listEventBusesRejectsATokenMintedForAnotherNamePrefix() {
+        for (String name : List.of("orders-a", "orders-b", "payments-a", "payments-b")) {
+            service.createEventBus(name, null, null, REGION);
+        }
+        String token = service.listEventBuses("orders-", 1, null, REGION).nextToken();
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.listEventBuses("payments-", 1, token, REGION));
+        assertEquals("InvalidToken", ex.getErrorCode());
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {0, 101})
     void listEventBusesRejectsOutOfRangeLimit(int limit) {
@@ -1143,16 +1155,7 @@ class EventBridgeServiceTest {
 
     @Test
     void listTargetsByRulePagesEachTargetExactlyOnceInIdOrder() {
-        service.putRule("paged-rule", null, null, "rate(1 minute)", RuleState.ENABLED,
-                null, null, null, REGION);
-        List<Target> targets = new ArrayList<>();
-        for (String id : List.of("t3", "t1", "t2")) {
-            Target target = new Target();
-            target.setId(id);
-            target.setArn("arn:aws:sqs:us-east-1:000000000000:" + id);
-            targets.add(target);
-        }
-        service.putTargets("paged-rule", null, targets, REGION);
+        putScheduledRuleWithTargets("paged-rule", "t3", "t1", "t2");
 
         PaginatedResult<Target> first = service.listTargetsByRule("paged-rule", null, 2, null, REGION);
         assertEquals(List.of("t1", "t2"), first.items().stream().map(Target::getId).toList());
@@ -1165,17 +1168,8 @@ class EventBridgeServiceTest {
 
     @Test
     void listTargetsByRuleRejectsATokenFromAnotherRule() {
-        for (String rule : List.of("rule-a", "rule-b")) {
-            service.putRule(rule, null, null, "rate(1 minute)", RuleState.ENABLED, null, null, null, REGION);
-            List<Target> targets = new ArrayList<>();
-            for (String id : List.of("t1", "t2")) {
-                Target target = new Target();
-                target.setId(id);
-                target.setArn("arn:aws:sqs:us-east-1:000000000000:" + id);
-                targets.add(target);
-            }
-            service.putTargets(rule, null, targets, REGION);
-        }
+        putScheduledRuleWithTargets("rule-a", "t1", "t2");
+        putScheduledRuleWithTargets("rule-b", "t1", "t2");
         String token = service.listTargetsByRule("rule-a", null, 1, null, REGION).nextToken();
 
         AwsException ex = assertThrows(AwsException.class,
@@ -1188,6 +1182,32 @@ class EventBridgeServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> service.listTargetsByRule("missing", null, 101, null, REGION));
         assertEquals("ValidationException", ex.getErrorCode());
+    }
+
+    @Test
+    void listTargetsByRuleStillListsATargetStoredWithoutAnId() {
+        putScheduledRuleWithTargets("legacy-rule", "t1");
+        Target withoutId = new Target();
+        withoutId.setArn("arn:aws:sqs:us-east-1:000000000000:no-id");
+        service.putTargets("legacy-rule", null, List.of(withoutId), REGION);
+
+        PaginatedResult<Target> first = service.listTargetsByRule("legacy-rule", null, 1, null, REGION);
+        assertNull(first.items().getFirst().getId());
+        PaginatedResult<Target> second = service.listTargetsByRule("legacy-rule", null, 1, first.nextToken(), REGION);
+        assertEquals("t1", second.items().getFirst().getId());
+        assertNull(second.nextToken());
+    }
+
+    private void putScheduledRuleWithTargets(String rule, String... ids) {
+        service.putRule(rule, null, null, "rate(1 minute)", RuleState.ENABLED, null, null, null, REGION);
+        List<Target> targets = new ArrayList<>();
+        for (String id : ids) {
+            Target target = new Target();
+            target.setId(id);
+            target.setArn("arn:aws:sqs:us-east-1:000000000000:" + id);
+            targets.add(target);
+        }
+        service.putTargets(rule, null, targets, REGION);
     }
 
     @Test

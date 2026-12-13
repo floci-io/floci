@@ -66,6 +66,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -421,7 +422,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public PaginatedResult<EventBus> listEventBuses(String namePrefix, Integer limit, String nextToken,
                                                     String region) {
         validatePageRequest(limit, nextToken);
-        return paginate(listEventBuses(namePrefix, region), EventBus::getName, limit, nextToken, "bus");
+        String filter = namePrefix == null || namePrefix.isBlank() ? "" : namePrefix;
+        String scope = "buses:" + Digests.sha256Hex(regionResolver.getAccountId() + ":" + region + ":" + filter);
+        return paginate(listEventBuses(namePrefix, region), EventBus::getName, limit, nextToken, scope);
     }
 
     // ──────────────────────────── Rules ────────────────────────────
@@ -925,7 +928,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         validatePageRequest(limit, nextToken);
         List<Target> targets = listTargetsByRule(ruleName, busName, region);
         String scope = "targets:" + Digests.sha256Hex(buildRuleArn(region, resolvedBusName(busName), ruleName));
-        return paginate(targets, Target::getId, limit, nextToken, scope);
+        return paginate(targets, target -> Objects.requireNonNullElse(target.getId(), ""), limit, nextToken, scope);
     }
 
     // ──────────────────────────── Tags ────────────────────────────
