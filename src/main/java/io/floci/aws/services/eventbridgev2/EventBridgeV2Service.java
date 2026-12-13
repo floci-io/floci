@@ -486,9 +486,6 @@ public class EventBridgeV2Service implements Resettable {
         String clientToken = optionalClientToken(request);
         refuseReservedTagKeys(tags.keySet());
         JsonNode filterConfiguration = optionalStructure(request, "FilterConfiguration");
-        if (filterConfiguration != null) {
-            SubscriberFilters.validate(filterConfiguration);
-        }
         requirePointType(request);
         String createRequest = withoutClientToken(request);
         List<SubscriberV2> inRegion = clientToken == null ? List.of()
@@ -517,8 +514,10 @@ public class EventBridgeV2Service implements Resettable {
                 "LATEST"));
         subscriber.setPointInTimeConfiguration(pointInTimeConfiguration(request));
         applySettings(subscriber, request, filterConfiguration, region);
+        requireFilters(filterConfiguration);
         requirePointInTime(request, subscriber, bus);
         requireStoredTagLimit(tags.size());
+        requireDeliverable(subscriber);
         subscriber.setCreationTime(now);
         subscriber.setLastModifiedTime(now);
         subscriber.setClientToken(clientToken);
@@ -596,11 +595,9 @@ public class EventBridgeV2Service implements Resettable {
     private StoredSubscriber changeSettings(SubscriberV2 subscriber, JsonNode settings, String region,
                                             String resumePosition) {
         JsonNode filterConfiguration = optionalStructure(settings, "FilterConfiguration");
-        if (filterConfiguration != null) {
-            SubscriberFilters.validate(filterConfiguration);
-        }
         SubscriberV2 changed = copyOf(subscriber);
         applySettings(changed, settings, filterConfiguration, region);
+        requireFilters(filterConfiguration);
         if (subscriber.isRevoked()) {
             throw new AwsException("InvalidStateException", "Subscriber is revoked and cannot be updated", 409);
         }
@@ -615,6 +612,7 @@ public class EventBridgeV2Service implements Resettable {
                     + "latest events. Use LAST_PROCESSED to resume delivery"
                     + (hasEndPoint(subscriber) ? "." : ", or use LATEST once the subscriber has caught up."));
         }
+        requireDeliverable(changed);
         if (!stopped && !RUNNING.equals(changed.getState())) {
             changed.setResumeSequenceNumber(followingSequenceNumber(requireEventBus(subscriber.getEventBusArn(),
                     region)));
@@ -1451,6 +1449,7 @@ public class EventBridgeV2Service implements Resettable {
             case QUEUE -> "eventbridgev2-queue-delivery";
             case TOPIC -> "eventbridgev2-topic-delivery";
             case BUS -> "eventbridgev2-bus-delivery";
+            case UNIVERSAL -> "eventbridgev2-universal-delivery";
         };
         invocations.drainInBackground(batch -> delivery.invoke(batch, invocations), name);
     }
@@ -1637,16 +1636,42 @@ public class EventBridgeV2Service implements Resettable {
         return settings;
     }
 
+    private static void requireFilters(JsonNode filterConfiguration) {
+        if (filterConfiguration != null) {
+            SubscriberFilters.validate(filterConfiguration);
+        }
+    }
+
+    private static void requireDeliverable(SubscriberV2 subscriber) {
+        String targetArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn"));
+        if (TargetType.of(subscriber) == TargetType.UNIVERSAL
+                && !UniversalTargets.requireAction(AwsArnUtils.parse(targetArn)).isSqsSendMessage()) {
+            throw invalidInput("Floci delivers EventBridge V2 events to a universal target only through "
+                    + UniversalTargets.SQS_SEND_MESSAGE_ARN + "; " + targetArn + " is not one.");
+        }
+    }
+
     private void applySettings(SubscriberV2 subscriber, JsonNode request, JsonNode filterConfiguration,
                                String region) {
         subscriber.setDescription(optionalDescription(request));
         subscriber.setInvokeConfiguration(invokeConfiguration(request, region, subscriber.getEventBusArn()));
         subscriber.setFilterConfiguration(filterConfiguration);
         subscriber.setTransformer(transformer(request));
+        boolean universal = TargetType.of(subscriber) == TargetType.UNIVERSAL;
+        if (universal && subscriber.getTransformer() != null) {
+            throw invalidInput("Transformer can't be set for a Universal target. Specify input transformation in "
+                    + "UniversalTargetParameters.Input instead. JSONata expressions are supported using {% ... %} "
+                    + "syntax.");
+        }
         JsonNode batchConfiguration = boundedIntegers(request, "BatchConfiguration",
                 Map.of("MaxBatchSize", new int[] {1, 500}, "MaxBatchWindowInSeconds", new int[] {0, 300}));
         if (batchConfiguration != null && !batchConfiguration.equals(subscriber.getBatchConfiguration())) {
             requireTargetMaxBatchSize(TargetType.of(subscriber), batchConfiguration.get("MaxBatchSize"));
+        }
+        if (universal) {
+            requireUniversalBatch(batchConfiguration);
+            requireInvocationTimeout(text(subscriber.getInvokeConfiguration().path(UniversalTargets.BLOCK),
+                    "InvocationTimeoutSeconds"));
         }
         subscriber.setBatchConfiguration(batchConfiguration);
         JsonNode retryPolicy = boundedIntegers(request, "RetryPolicy",
@@ -1666,16 +1691,28 @@ public class EventBridgeV2Service implements Resettable {
         subscriber.setTags(readTags(request.get("Tags")));
     }
 
+    private static void requireUniversalBatch(JsonNode batchConfiguration) {
+        if (batchConfiguration == null || !batchConfiguration.hasNonNull("MaxBatchSize")
+                || !batchConfiguration.hasNonNull("MaxBatchWindowInSeconds")) {
+            throw invalidInput("BatchConfiguration must be provided with valid MaxBatchSize and MaxBatchWindow "
+                    + "values for USI targets");
+        }
+    }
+
     /**
      * The target and its parameters. Floci delivers to an Amazon SQS queue, an Amazon SNS topic or an AWS Lambda
-     * function in the caller's account and Region, or to an EventBridge V2 event bus in the caller's account, so a
-     * target of another service is refused, and a parameter block must be the one of the target's service. A
-     * parameter is a literal or a JSONata expression.
+     * function in the caller's account and Region, to an EventBridge V2 event bus in the caller's account, or to a
+     * universal target, so a target of another service is refused, and a parameter block must be the one of the
+     * target's service. A parameter is a literal or a JSONata expression.
      */
     private JsonNode invokeConfiguration(JsonNode request, String region, String ownBusArn) {
         JsonNode configuration = optionalStructure(request, "InvokeConfiguration");
         if (configuration == null) {
             throw invalidInput("InvokeConfiguration is required.");
+        }
+        JsonNode universalParameters = optionalStructure(configuration, UniversalTargets.BLOCK);
+        if (universalParameters != null) {
+            UniversalTargets.requireInputShape(text(universalParameters, "Input"));
         }
         String roleArn = requireText(configuration, "RoleArn");
         if (roleArn.length() > 1600 || !ROLE_ARN.matcher(roleArn).matches()) {
@@ -1686,9 +1723,12 @@ public class EventBridgeV2Service implements Resettable {
         if (target == null) {
             throw invalidInput("InvokeConfiguration.TargetArn must be an ARN.");
         }
+        UniversalTargets.Action universalAction = UniversalTargets.isCandidate(target)
+                ? UniversalTargets.requireAction(target) : null;
         TargetType type = TargetType.of(target).orElseThrow(() -> invalidInput("Floci delivers EventBridge V2 "
-                + "events only to Amazon SQS queues, Amazon SNS topics, AWS Lambda functions and EventBridge V2 "
-                + "event buses; " + targetArn + " is not one."));
+                + "events only to Amazon SQS queues, Amazon SNS topics, AWS Lambda functions, EventBridge V2 "
+                + "event buses and the universal target " + UniversalTargets.SQS_SEND_MESSAGE_ARN + "; " + targetArn
+                + " is not one."));
         if (type == TargetType.FUNCTION && !LAMBDA_FUNCTION_RESOURCE.matcher(target.resource()).matches()) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
                     + "function:{name}[:{qualifier}]");
@@ -1697,17 +1737,17 @@ public class EventBridgeV2Service implements Resettable {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form "
                     + "event-busv2/{name}/{id}");
         }
-        if (type != TargetType.FUNCTION && type != TargetType.BUS
+        if ((type == TargetType.QUEUE || type == TargetType.TOPIC)
                 && (target.resource().indexOf(':') >= 0 || target.resource().indexOf('/') >= 0)) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn resource must be of the form {"
                     + (type == TargetType.TOPIC ? "topicName" : "queueName") + "}");
         }
         requireCallerPartition(target.partition(), region,
                 (given, partition) -> "InvokeConfiguration.TargetArn: TargetArn must be in partition " + partition);
-        if (type != TargetType.BUS && !region.equals(target.region())) {
+        if (type != TargetType.BUS && type != TargetType.UNIVERSAL && !region.equals(target.region())) {
             throw invalidInput("InvokeConfiguration.TargetArn: TargetArn must be in region " + region);
         }
-        if (!regionResolver.getAccountId().equals(target.accountId())) {
+        if (type != TargetType.UNIVERSAL && !regionResolver.getAccountId().equals(target.accountId())) {
             throw invalidInput("Target resource account (" + target.accountId() + ") must match the subscriber "
                     + "account (" + regionResolver.getAccountId() + ")");
         }
@@ -1724,6 +1764,7 @@ public class EventBridgeV2Service implements Resettable {
         JsonNode parameters = optionalStructure(configuration, expectedBlock);
         switch (type) {
             case BUS -> requireBusParameters(parameters);
+            case UNIVERSAL -> requireUniversalParameters(parameters, universalAction);
             case FUNCTION -> requireLambdaParameters(parameters);
             case QUEUE -> requireMessageParameters(parameters, expectedBlock,
                     List.of("MessageGroupId", "MessageDeduplicationId", "DelaySeconds"),
@@ -1733,6 +1774,13 @@ public class EventBridgeV2Service implements Resettable {
                     List.of("MessageAttributes"));
         }
         return configuration;
+    }
+
+    private static void requireUniversalParameters(JsonNode parameters, UniversalTargets.Action action) {
+        if (parameters == null) {
+            throw invalidInput("UniversalTargetParameters is required when TargetArn is a USI target");
+        }
+        UniversalTargets.requireInput(action, text(parameters, "Input"));
     }
 
     /** {@code EventBusV2Parameters.Metadata} in the order AWS walks it, that of a hash map sized to it. */
@@ -1798,17 +1846,20 @@ public class EventBridgeV2Service implements Resettable {
         }
     }
 
+    static void requireExpression(String value) {
+        requireTrimmedExpression(value);
+        Optional<String> error = JsonataEvaluator.syntaxError(value.strip());
+        if (error.isPresent()) {
+            throw invalidInput("Invalid JSONata syntax: " + error.get());
+        }
+    }
+
     private static void requireInvocationTimeout(String timeout) {
         if (timeout == null) {
             return;
         }
-        String stripped = timeout.strip();
-        if (EventExpressions.isExpression(stripped)) {
-            requireTrimmedExpression(timeout);
-            Optional<String> error = JsonataEvaluator.syntaxError(stripped);
-            if (error.isPresent()) {
-                throw invalidInput("Invalid JSONata syntax: " + error.get());
-            }
+        if (EventExpressions.isExpression(timeout.strip())) {
+            requireExpression(timeout);
             return;
         }
         int seconds;

@@ -102,6 +102,7 @@ event bus** of your account in any Region. The `TargetArn` of a function may car
 type is refused with `InvalidInputException`, as is a parameter block that does not belong to the target:
 `SqsParameters` for a queue, `SnsParameters` for a topic, `LambdaParameters` for a function and
 `EventBusV2Parameters` for a bus. AWS also accepts an EventBridge bus (`event-bus/<name>`), which Floci refuses.
+Floci also accepts the universal target `aws-sdk:sqs:sendMessage`, described below.
 `BatchConfiguration.MaxBatchSize` is at most 10 for a queue or a topic and 100 for a function or a bus.
 
 A subscriber name is unique on its bus. Creating one that exists fails with
@@ -375,6 +376,30 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
   `aws:RequestedRegion` of the check is the target bus's Region.
 - An event that already passed through the target bus, or whose original did, is dropped without a dead-letter
   record. This stops loops such as a bus forwarding back to the bus it got the event from.
+
+### Universal targets
+
+- The `TargetArn` is `arn:aws:events:::aws-sdk:<service>:<apiAction>`, with `UniversalTargetParameters.Input`
+  and a `BatchConfiguration` that sets both `MaxBatchSize` and `MaxBatchWindowInSeconds`. A `Transformer` is
+  refused. Floci checks the target, the `Input` and the batch settings as AWS does, for every action in AWS's
+  index of services and actions. An action AWS blocks, such as `getItem` or `eventbridge:putEvents`, is refused
+  with AWS's message.
+- `Input` is one JSON value or one `{% %}` expression. A JSON `Input` must hold every required member of the
+  action. `{% %}` strings inside a JSON `Input` are not checked.
+- Floci delivers only `aws-sdk:sqs:sendMessage`. A valid subscriber for any other action is refused with
+  `InvalidInputException` and a message that names it.
+- One call is made for a batch of up to `MaxBatchSize` events. `MaxBatchWindowInSeconds` is not applied. An
+  `Input` expression is evaluated once for the batch, with `$events` as an array of the events in the
+  `WITH_METADATA` form, also for a batch of one. A result that is not an object is an empty request. A `{% %}`
+  string inside a JSON `Input` is sent as its own text.
+- The request members are read as the AWS SDK for Java reads a `SendMessageRequest`. The first member that does
+  not read, or a missing `QueueUrl` or `MessageBody`, fails the batch.
+- Every failure is `CUSTOMER_VALIDATION`, as on AWS, and is retried and dead-lettered like any other. An error of
+  SQS carries its request id as the `targetRequestId`, also for a queue that does not exist. With IAM enforcement
+  on, a role that may not send the message is `CUSTOMER_VALIDATION` too.
+- Known differences: the access denied message has no console link and no authorization id. A role that
+  EventBridge cannot assume leaves an `ACCESS_DENIED` record, where AWS leaves none. `InvocationTimeoutSeconds`
+  is checked when the subscriber is created and not applied.
 
 ### Replaying retained events
 

@@ -32,6 +32,11 @@ public class EventBridgeV2DeliveryRole {
         this.roleAccess = roleAccess;
     }
 
+    /** Whether the role may make a call, and when it may not, whether EventBridge may assume it at all. */
+    enum Access {
+        ALLOWED, ROLE_NOT_TRUSTED, REQUEST_REFUSED
+    }
+
     /**
      * Whether the subscriber's delivery role may send {@code request}, the JSON request for {@code operation} as
      * {@code <namespace>:<Operation>}: the role trusts EventBridge for the subscriber, and the same request made
@@ -44,19 +49,30 @@ public class EventBridgeV2DeliveryRole {
 
     /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, with the request made in {@code region}. */
     boolean mayCall(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
+        return access(subscriber, operation, request, region) == Access.ALLOWED;
+    }
+
+    /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, telling a role EventBridge may not assume from a refused request. */
+    Access access(SubscriberV2 subscriber, String operation, JsonNode request) {
+        return access(subscriber, operation, request, AwsArnUtils.parse(subscriber.getArn()).region());
+    }
+
+    private Access access(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
         if (!config.services().iam().enforcementEnabled()) {
-            return true;
+            return Access.ALLOWED;
         }
         String roleArn = JsonNodes.asText(subscriber.getInvokeConfiguration().path("RoleArn"));
         AwsArnUtils.Arn owner = AwsArnUtils.parse(subscriber.getArn());
         Optional<String> refusal = serviceRoles.refusal(roleArn, owner.accountId(), ServicePrincipals.of("events"),
                 subscriber.getArn(), List.of());
+        Access access = refusal.isPresent() ? Access.ROLE_NOT_TRUSTED : Access.ALLOWED;
         if (refusal.isEmpty()) {
             refusal = roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
                     owner.accountId());
+            access = refusal.isPresent() ? Access.REQUEST_REFUSED : Access.ALLOWED;
         }
         refusal.ifPresent(reason -> LOG.infov("EventBridge V2 subscriber {0} may not call {1}: {2}",
                 subscriber.getArn(), operation, reason));
-        return refusal.isEmpty();
+        return access;
     }
 }
