@@ -471,6 +471,41 @@ class CognitoFeaturesTest {
     }
 
     @Test
+    @Order(58)
+    void listGroupsAndListUsersInGroupPageWithLimitAndNextToken() {
+        String pagedPoolId = cognito.createUserPool(b -> b.poolName("compat-paged-groups")).userPool().id();
+        try {
+            for (int i = 0; i < 3; i++) {
+                String name = "paged-" + i;
+                cognito.createGroup(b -> b.userPoolId(pagedPoolId).groupName(name));
+                cognito.adminCreateUser(b -> b
+                        .userPoolId(pagedPoolId)
+                        .username(name)
+                        .messageAction(MessageActionType.SUPPRESS));
+                cognito.adminAddUserToGroup(b -> b.userPoolId(pagedPoolId).groupName("paged-0").username(name));
+            }
+
+            ListGroupsResponse firstGroups = cognito.listGroups(b -> b.userPoolId(pagedPoolId).limit(2));
+            assertThat(firstGroups.groups()).extracting(GroupType::groupName).containsExactly("paged-0", "paged-1");
+            assertThat(firstGroups.nextToken()).isNotNull();
+            assertThat(cognito.listGroupsPaginator(b -> b.userPoolId(pagedPoolId).limit(1)).groups())
+                    .extracting(GroupType::groupName)
+                    .containsExactly("paged-0", "paged-1", "paged-2");
+
+            ListUsersInGroupResponse firstMembers = cognito.listUsersInGroup(b -> b
+                    .userPoolId(pagedPoolId).groupName("paged-0").limit(2));
+            assertThat(firstMembers.users()).extracting(UserType::username).containsExactly("paged-0", "paged-1");
+            assertThat(firstMembers.nextToken()).isNotNull();
+            assertThat(cognito.listUsersInGroupPaginator(b -> b
+                    .userPoolId(pagedPoolId).groupName("paged-0").limit(1)).users())
+                    .extracting(UserType::username)
+                    .containsExactly("paged-0", "paged-1", "paged-2");
+        } finally {
+            cognito.deleteUserPool(b -> b.userPoolId(pagedPoolId));
+        }
+    }
+
+    @Test
     @Order(55)
     void describeUserPoolReturnsAllTwentyStandardAttributes() {
         DescribeUserPoolResponse resp = cognito.describeUserPool(b -> b.userPoolId(poolId));

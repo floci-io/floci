@@ -134,7 +134,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             Pattern.compile("[^\\s\\p{Cntrl}@<>,;]+@[^\\s\\p{Cntrl}@<>,;]+");
     private static final int EMAIL_ATTRIBUTE_MAX_LENGTH = 2048;
     private static final int MAX_AUTH_EVENTS_PAGE = 60;
-    private static final int MAX_LIST_USERS_LIMIT = 60;
+    private static final int MAX_QUERY_LIMIT = 60;
     private static final Duration LIST_USERS_TOKEN_LIFETIME = Duration.ofHours(1);
     private static final Pattern EVENT_ID_PATTERN = Pattern.compile("[\\w+-]+");
     private static final int EVENT_ID_MAX_LENGTH = 50;
@@ -3296,19 +3296,27 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      */
     public PaginatedResult<CognitoUser> listUsers(String userPoolId, String filter, Integer limit,
                                                   String paginationToken) {
+        int pageSize = queryLimitPageSize(limit, "paginationToken", paginationToken);
+        return Pagination.paginateExpiring(listUsers(userPoolId, filter), CognitoUser::getUsername, pageSize,
+                paginationToken, "ListUsers:" + userPoolId, clock, LIST_USERS_TOKEN_LIFETIME, listUsersTokens,
+                invalid -> new AwsException("InvalidParameterException", "Invalid PaginationToken", 400));
+    }
+
+    /**
+     * The page size of a {@code QueryLimitType} limit, 0 to 60, where 0 and an omitted limit both mean
+     * 60. Refuses the empty token too, which the model gives a minimum length of 1.
+     */
+    private static int queryLimitPageSize(Integer limit, String tokenName, String token) {
         if (limit != null) {
-            String violation = SmithyValidationErrors.outOfRange("limit", limit, 0, MAX_LIST_USERS_LIMIT);
+            String violation = SmithyValidationErrors.outOfRange("limit", limit, 0, MAX_QUERY_LIMIT);
             if (violation != null) {
                 throw validationError(violation);
             }
         }
-        if (paginationToken != null && paginationToken.isEmpty()) {
-            throw validationError(SmithyValidationErrors.lengthTooShort("paginationToken", paginationToken, 1));
+        if (token != null && token.isEmpty()) {
+            throw validationError(SmithyValidationErrors.lengthTooShort(tokenName, token, 1));
         }
-        int pageSize = limit == null || limit == 0 ? MAX_LIST_USERS_LIMIT : limit;
-        return Pagination.paginateExpiring(listUsers(userPoolId, filter), CognitoUser::getUsername, pageSize,
-                paginationToken, "ListUsers:" + userPoolId, clock, LIST_USERS_TOKEN_LIFETIME, listUsersTokens,
-                invalid -> new AwsException("InvalidParameterException", "Invalid PaginationToken", 400));
+        return limit == null || limit == 0 ? MAX_QUERY_LIMIT : limit;
     }
 
     private boolean matchesUserFilter(CognitoUser user, String filter) {
@@ -3565,6 +3573,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return groups;
     }
 
+    /** One ListGroups page, ordered by group name. The token is a cursor on the last group listed. */
+    public PaginatedResult<CognitoGroup> listGroups(String userPoolId, Integer limit, String nextToken) {
+        int pageSize = queryLimitPageSize(limit, "nextToken", nextToken);
+        return Pagination.paginate(listGroups(userPoolId), CognitoGroup::getGroupName, pageSize, nextToken,
+                "ListGroups:" + userPoolId, invalid -> new AwsException("InvalidParameterException",
+                        "Provided pagination token is invalid. Check the token and try your request again.", 400));
+    }
+
     public void deleteGroup(String userPoolId, String groupName) {
         CognitoGroup group = getGroup(userPoolId, groupName);
         long now = System.currentTimeMillis() / 1000L;
@@ -3621,6 +3637,23 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return group.getUserNames().stream()
                 .flatMap(username -> userStore.get(userKey(userPoolId, username)).stream())
                 .toList();
+    }
+
+    /**
+     * One ListUsersInGroup page, ordered by username. The token is a cursor on the last member listed.
+     * The group name is encoded in the token's scope because it may contain the scope's {@code :}
+     * separator, which would let group {@code team} accept a token minted for {@code team:blue}.
+     */
+    public PaginatedResult<CognitoUser> listUsersInGroup(String userPoolId, String groupName, Integer limit,
+                                                         String nextToken) {
+        int pageSize = queryLimitPageSize(limit, "nextToken", nextToken);
+        return Pagination.paginate(listUsersInGroup(userPoolId, groupName), CognitoUser::getUsername, pageSize,
+                nextToken, "ListUsersInGroup:" + userPoolId + ":" + Base64Url.encode(groupName),
+                CognitoService::invalidNextToken);
+    }
+
+    private static AwsException invalidNextToken(String token) {
+        return new AwsException("InvalidParameterException", "Invalid NextToken", 400);
     }
 
     public void adminAddUserToGroup(String userPoolId, String groupName, String username) {
