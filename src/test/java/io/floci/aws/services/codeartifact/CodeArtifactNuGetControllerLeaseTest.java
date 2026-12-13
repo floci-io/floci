@@ -1,8 +1,10 @@
 package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MultipartFormParser;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.PublishedBodies;
 import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
@@ -27,14 +29,17 @@ import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -169,18 +174,7 @@ class CodeArtifactNuGetControllerLeaseTest {
             throws Exception {
         when(headers.getHeaderString(HttpHeaders.CONTENT_TYPE))
                 .thenReturn("multipart/form-data; boundary=boundary123");
-        AtomicReference<Path> stagedWholeBody = new AtomicReference<>();
-        when(service.stageAssetBody(any())).thenAnswer(invocation -> {
-            InputStream in = invocation.getArgument(0);
-            Path staged = Files.createTempFile("nuget-controller-test-", ".bin");
-            Files.copy(in, staged, StandardCopyOption.REPLACE_EXISTING);
-            stagedWholeBody.set(staged);
-            return staged;
-        });
-        doAnswer(invocation -> {
-            Files.deleteIfExists(invocation.getArgument(0));
-            return null;
-        }).when(service).deleteStagedAssetBody(any());
+        AtomicReference<Path> stagedWholeBody = stageBodiesOnDisk();
         // No closing "--boundary123--": extractFilePart has already created the destination file
         // and started writing into it by the time copyUntilDelimiter runs off the end of the
         // staged body and throws, so this exercises the 400 response's own cleanup path.
@@ -206,34 +200,14 @@ class CodeArtifactNuGetControllerLeaseTest {
     void pushTheTokensCallerMayNotPublishIsRefusedFirst() throws Exception {
         when(headers.getHeaderString(HttpHeaders.CONTENT_TYPE))
                 .thenReturn("multipart/form-data; boundary=boundary123");
-        AtomicReference<Path> stagedWholeBody = new AtomicReference<>();
-        when(service.stageAssetBody(any())).thenAnswer(invocation -> {
-            InputStream in = invocation.getArgument(0);
-            Path staged = Files.createTempFile("nuget-controller-test-", ".bin");
-            Files.copy(in, staged, StandardCopyOption.REPLACE_EXISTING);
-            stagedWholeBody.set(staged);
-            return staged;
-        });
-        doAnswer(invocation -> {
-            Files.deleteIfExists(invocation.getArgument(0));
-            return null;
-        }).when(service).deleteStagedAssetBody(any());
+        AtomicReference<Path> stagedWholeBody = stageBodiesOnDisk();
         doThrow(new ForbiddenException()).when(packageAuthorizer).requirePublish(any(), eq(DOMAIN), eq(REPOSITORY),
                 eq("nuget"), eq(new CodeArtifactPackageAuthorizer.PackageName(null, "demo.package")));
-        ByteArrayOutputStream nupkg = new ByteArrayOutputStream();
-        try (ZipOutputStream zip = new ZipOutputStream(nupkg)) {
-            zip.putNextEntry(new ZipEntry("Demo.Package.nuspec"));
-            zip.write(("<?xml version=\"1.0\"?><package xmlns=\"http://schemas.microsoft.com/packaging/2013/05/"
-                    + "nuspec.xsd\"><metadata><id>Demo.Package</id><version>1.0.0</version><authors>me</authors>"
-                    + "<description>A description.</description></metadata></package>")
-                    .getBytes(StandardCharsets.UTF_8));
-            zip.closeEntry();
-        }
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         body.write(("--boundary123\r\n"
                 + "Content-Disposition: form-data; name=\"package\"; filename=\"demo.package.1.0.0.nupkg\"\r\n"
                 + "Content-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-        body.write(nupkg.toByteArray());
+        body.write(nupkg("Demo.Package"));
         body.write("\r\n--boundary123--\r\n".getBytes(StandardCharsets.UTF_8));
 
         assertThrows(ForbiddenException.class, () -> controller.push(headers, DOMAIN, REPOSITORY,
@@ -245,6 +219,71 @@ class CodeArtifactNuGetControllerLeaseTest {
         Path stagedNupkg = stagedWholeBody.get().resolveSibling(stagedWholeBody.get().getFileName() + ".nupkg");
         assertFalse(Files.exists(stagedWholeBody.get()), "the staged body must not leak");
         assertFalse(Files.exists(stagedNupkg), "the staged nupkg must not leak: " + stagedNupkg);
+    }
+
+    /**
+     * nuget.org's server and BaGetter read a push from its first file part, so that package is the one checked, and
+     * BaGetter is handed a body holding it alone: the later part, which its own form parser could read, never
+     * reaches it.
+     */
+    @Test
+    void pushChecksTheFirstPackageAndPassesOnOnlyIt() throws Exception {
+        HttpClient http = mock(HttpClient.class);
+        controller = new CodeArtifactNuGetController(service, bagetter,
+                mock(CodeArtifactNuGetExternalConnectionImporter.class),
+                mock(CodeArtifactNuGetUpstreamRepositoryImporter.class), http, packageAuthorizer);
+        when(headers.getHeaderString(HttpHeaders.CONTENT_TYPE))
+                .thenReturn("multipart/form-data; boundary=boundary123");
+        stageBodiesOnDisk();
+        when(bagetter.lockFor(REPO_ID)).thenReturn(new Object());
+        @SuppressWarnings("unchecked")
+        HttpResponse<Object> notFound = mock(HttpResponse.class);
+        when(notFound.statusCode()).thenReturn(404);
+        @SuppressWarnings("unchecked")
+        HttpResponse<Object> created = mock(HttpResponse.class);
+        when(created.statusCode()).thenReturn(201);
+        AtomicReference<String> forwardedType = new AtomicReference<>();
+        AtomicReference<byte[]> forwarded = new AtomicReference<>();
+        when(http.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class))).thenAnswer(invocation -> {
+            HttpRequest request = invocation.getArgument(0);
+            if (!request.method().equals("PUT")) {
+                return notFound;
+            }
+            forwardedType.set(request.headers().firstValue("Content-Type").orElseThrow());
+            forwarded.set(PublishedBodies.bytesOf(request.bodyPublisher().orElseThrow()));
+            return created;
+        });
+        byte[] checked = nupkg("Demo.Package");
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(("--boundary123\r\n"
+                + "Content-Disposition: form-data; name=\"package\"; filename=\"demo.package.1.0.0.nupkg\"\r\n"
+                + "\r\n").getBytes(StandardCharsets.UTF_8));
+        body.write(checked);
+        body.write(("\r\n--boundary123\r\n"
+                + "Content-Disposition: form-data; name=\"package\"; filename=\"other.package.1.0.0.nupkg\"\r\n"
+                + "\r\n").getBytes(StandardCharsets.UTF_8));
+        body.write(nupkg("Other.Package"));
+        body.write("\r\n--boundary123--\r\n".getBytes(StandardCharsets.UTF_8));
+
+        Response response = controller.push(headers, DOMAIN, REPOSITORY, new ByteArrayInputStream(body.toByteArray()));
+
+        assertEquals(201, response.getStatus());
+        verify(packageAuthorizer).requirePublish(any(), eq(DOMAIN), eq(REPOSITORY), eq("nuget"),
+                eq(new CodeArtifactPackageAuthorizer.PackageName(null, "demo.package")));
+        String passedOn = new String(forwarded.get(), StandardCharsets.ISO_8859_1);
+        assertEquals(1, passedOn.split("Content-Disposition", -1).length - 1, "one part reaches BaGetter");
+        Path passedOnBody = Files.write(Files.createTempFile("nuget-forwarded-", ".bin"), forwarded.get());
+        Path passedOnPackage = passedOnBody.resolveSibling(passedOnBody.getFileName() + ".nupkg");
+        try {
+            MultipartFormParser.ExtractedForm read = MultipartFormParser.extractFilePart(passedOnBody,
+                    MultipartFormParser.extractBoundary(forwardedType.get()).orElseThrow(), passedOnPackage,
+                    MultipartFormParser.FileChoice.lastOf("package", Set.of()));
+            assertTrue(read.fields().isEmpty());
+            assertArrayEquals(checked, Files.readAllBytes(passedOnPackage));
+        } finally {
+            Files.deleteIfExists(passedOnBody);
+            Files.deleteIfExists(passedOnPackage);
+        }
     }
 
     @Test
@@ -263,5 +302,35 @@ class CodeArtifactNuGetControllerLeaseTest {
         assertSame(invalidLease,
                 assertThrows(IllegalStateException.class, () -> controller.serviceIndex(headers, DOMAIN, REPOSITORY)));
         verify(bagetter).endUse(REPO_ID);
+    }
+
+    /** Stages each request body to a real temporary file, as the service does, and deletes it when asked. */
+    private AtomicReference<Path> stageBodiesOnDisk() throws IOException {
+        AtomicReference<Path> stagedWholeBody = new AtomicReference<>();
+        when(service.stageAssetBody(any())).thenAnswer(invocation -> {
+            InputStream in = invocation.getArgument(0);
+            Path staged = Files.createTempFile("nuget-controller-test-", ".bin");
+            Files.copy(in, staged, StandardCopyOption.REPLACE_EXISTING);
+            stagedWholeBody.set(staged);
+            return staged;
+        });
+        doAnswer(invocation -> {
+            Files.deleteIfExists(invocation.getArgument(0));
+            return null;
+        }).when(service).deleteStagedAssetBody(any());
+        return stagedWholeBody;
+    }
+
+    private static byte[] nupkg(String id) throws IOException {
+        ByteArrayOutputStream nupkg = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(nupkg)) {
+            zip.putNextEntry(new ZipEntry(id + ".nuspec"));
+            zip.write(("<?xml version=\"1.0\"?><package xmlns=\"http://schemas.microsoft.com/packaging/2013/05/"
+                    + "nuspec.xsd\"><metadata><id>" + id + "</id><version>1.0.0</version><authors>me</authors>"
+                    + "<description>A description.</description></metadata></package>")
+                    .getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        return nupkg.toByteArray();
     }
 }

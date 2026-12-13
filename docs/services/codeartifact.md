@@ -225,8 +225,12 @@ checks the target repository's own simple index for the exact filename being upl
 filename doesn't exist yet, the upload proceeds, if it exists with byte-identical content the
 upload succeeds without touching pypiserver again (idempotent, so a client's retry after a dropped
 response is never a spurious conflict), and only a name collision with genuinely different content
-gets rejected with 409. One config knob, `FLOCI_SERVICES_CODEARTIFACT_PYPI_IMAGE`, pins the image
-version.
+gets rejected with 409. The package Floci reads and checks is the form's last `content` file part,
+the one pypiserver keeps, and pypiserver is handed a `file_upload` of that part alone, with the
+`gpg_signature` part twine sends beside a signed file: no other part of the client's form reaches
+it. A form whose `:action` is not twine's `file_upload` is refused with `400`, in pypiserver's own
+words, since pypiserver would act on it instead (`remove_pkg` removes a version). One config
+knob, `FLOCI_SERVICES_CODEARTIFACT_PYPI_IMAGE`, pins the image version.
 
 ## The nuget repository endpoint
 
@@ -253,7 +257,8 @@ immediately, the same as npm and pypi.
 A `nuget push`/`dotnet nuget push` has no separate `name`/`version` form field the way twine's
 upload does; Floci reads both from the uploaded `.nupkg`'s own embedded `.nuspec` manifest (a
 `.nupkg` is a plain ZIP, parsed with the JDK's own `java.util.zip`, matching the same no-new-
-dependency approach already used elsewhere here). BaGetter's own `AllowPackageOverwrites: false`
+dependency approach already used elsewhere here). Floci reads the push's first file part, as
+nuget.org's own server does, and hands BaGetter a body holding that package alone. BaGetter's own `AllowPackageOverwrites: false`
 default rejects even a byte-identical re-push, so Floci's proxy applies the same idempotent-retry
 check as the pypi proxy: a re-push with content identical to what BaGetter already holds succeeds
 without forwarding anything, and only a genuine content mismatch is rejected with `409`. One
