@@ -740,7 +740,7 @@ class EventBridgeV2BusDeliveryTest {
         for (ObjectNode entry : entries) {
             array.add(entry);
         }
-        service.putRawEvents(request, REGION);
+        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT);
         settle();
     }
 

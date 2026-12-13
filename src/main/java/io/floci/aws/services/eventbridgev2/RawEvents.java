@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -35,21 +36,26 @@ final class RawEvents {
      * refused, and otherwise {@code data} is the element filters read and {@code rawData} the text a {@code RAW}
      * delivery passes on.
      */
-    record Entry(String refusal, JsonNode data, String rawData) {
+    record Entry(String refusal, JsonNode data, String rawData, String schemaId, String registryType) {
 
         static Entry refused(String message) {
-            return new Entry(message, null, null);
+            return new Entry(message, null, null, null, null);
         }
     }
 
-    static Entry read(JsonNode request, JsonNode entry) {
+    @FunctionalInterface
+    interface OpenFormat {
+        Entry read(JsonNode registry, String contentType, byte[] data);
+    }
+
+    static Entry read(JsonNode request, JsonNode entry, OpenFormat openFormat) {
         String contentType = JsonNodes.asText(entry.path("SystemMetadata").path("ContentType"));
         byte[] bytes = entry.get("Data").binaryValue();
         return switch (contentType) {
             case JSON -> readJson(bytes);
             case PublishedEvent.OCTET_STREAM -> readBytes(bytes);
-            case AVRO, PROTOBUF -> Entry.refused(openFormatRefusal(request.path("SchemaRegistryConfiguration"),
-                    contentType));
+            case AVRO, PROTOBUF -> openFormat.read(request.path("SchemaRegistryConfiguration"),
+                    contentType, bytes);
             default -> Entry.refused("Unsupported contentType: " + contentType + ". Supported types: " + JSON + ", "
                     + AVRO + ", " + PROTOBUF + ", " + PublishedEvent.OCTET_STREAM + ".");
         };
@@ -60,20 +66,10 @@ final class RawEvents {
         return PublishedEvent.OCTET_STREAM.equals(contentType) ? readBytes(bytes) : readJson(bytes);
     }
 
-    private static String openFormatRefusal(JsonNode registry, String contentType) {
-        if (registry.isMissingNode() || registry.isNull()) {
-            return "SchemaRegistryConfiguration is required for open-format events";
-        }
-        if (JsonNodes.asText(registry.path("RegistryUri")).startsWith("https://")
-                && !registry.hasNonNull("ConfluentPublicRegistryConfiguration")) {
-            return "ConfluentPublicRegistryConfiguration is required when RegistryUri is a URL";
-        }
-        return "Floci does not deserialize " + contentType + " events.";
-    }
-
     private static Entry readBytes(byte[] bytes) {
         String text = Base64.getEncoder().encodeToString(bytes);
-        return new Entry(null, bytes.length == 0 ? NullNode.getInstance() : StringNode.valueOf(text), text);
+        return new Entry(null, bytes.length == 0 ? NullNode.getInstance() : StringNode.valueOf(text), text,
+                null, null);
     }
 
     private static Entry readJson(byte[] bytes) {
@@ -88,7 +84,7 @@ final class RawEvents {
         if (value.isEmpty()) {
             return Entry.refused("Data is not valid JSON but contentType is " + JSON);
         }
-        return new Entry(null, value.get(), text.get());
+        return new Entry(null, value.get(), text.get(), null, null);
     }
 
     /**
@@ -150,8 +146,13 @@ final class RawEvents {
 
     static PublishedEvent event(Entry read, JsonNode entry, EventIds ids, Instant ingested, String eventId,
                                 String sequenceNumber) {
+        Map<String, String> afterIngestion = new LinkedHashMap<>();
+        if (read.schemaId() != null) {
+            afterIngestion.put("aws:SchemaId", read.schemaId());
+            afterIngestion.put("aws:RegistryType", read.registryType());
+        }
         return WebhookEvents.event(read.data(), read.rawData(), metadata(entry), ids,
-                JsonNodes.asText(entry.path("SystemMetadata").path("ContentType")), ingested, eventId,
-                sequenceNumber);
+                JsonNodes.asText(entry.path("SystemMetadata").path("ContentType")), afterIngestion, ingested,
+                eventId, sequenceNumber);
     }
 }

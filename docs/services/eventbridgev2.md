@@ -114,7 +114,7 @@ match every filter. A subscriber without a `FilterConfiguration` receives every 
 | --- | --- |
 | `DATA` | The event data. For `PutEvents`, the EventBridge envelope, with your `Detail` under `detail` |
 | `METADATA` | The producer's metadata. Exact values only. A `PutEvents` event has none, a `PutRawEvents` event has the entry's `Metadata` |
-| `SYSTEM_METADATA` | The fields EventBridge sets: `ContentType` (`application/eventbridge+json` for `PutEvents`, the entry's own for `PutRawEvents`), `EventGroupId`, `DeduplicationId`, `aws:EventId`, `aws:IngestionTime`, `aws:SequenceNumber`, `aws:DeliveryType`, `aws:Source`, `aws:DetailType` |
+| `SYSTEM_METADATA` | The fields EventBridge sets: `ContentType` (`application/eventbridge+json` for `PutEvents`, the entry's own for `PutRawEvents`), `EventGroupId`, `DeduplicationId`, `aws:EventId`, `aws:IngestionTime`, `aws:SequenceNumber`, `aws:DeliveryType`, `aws:Source`, `aws:DetailType`, `aws:SchemaId`, `aws:RegistryType` |
 
 For `PutEvents`, `EventGroupId` and `DeduplicationId` come from the entry's `SystemMetadata`. A missing
 `DeduplicationId` is a random UUID, and a missing `EventGroupId` takes the `DeduplicationId`.
@@ -156,8 +156,10 @@ which is one of `application/json`, `application/octet-stream`, `application/avr
 - JSON data must be one valid JSON value of any type, in UTF-8 without a byte order mark, with no duplicate
   keys and no more than 999 levels of nesting. Anything else fails that entry alone with `ValidationError`.
 - Octet-stream data is any bytes.
-- Avro and Protobuf are not deserialized. The registry checks run first, then the entry fails with
-  `Floci does not deserialize <content type> events.`
+- Avro and Protobuf data is read as JSON, as AWS
+  [documents](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-open-formats.html), against
+  the AWS Glue registry that `SchemaRegistryConfiguration.RegistryUri` names. A Confluent registry URL is not
+  read yet: such an entry fails with `Floci does not deserialize <content type> events from a Confluent registry.`
 - The size of all `Data` bytes and all `Metadata` keys and values together may be at most 1,048,576 bytes.
   Entries that fail count too. A request over the limit is refused with `InvalidInputException`.
 - `SystemMetadata.EventGroupId` and `DeduplicationId` work as for `PutEvents`, and both operations share one
@@ -169,6 +171,38 @@ JSON string. A `WITH_METADATA` delivery holds the parsed JSON, so `1.50` becomes
 996,147 bytes, or a topic batch over 249,036 bytes, go in the next batch. Message attributes do not count here,
 so a batch that they take over the limit of SQS or SNS fails with `CUSTOMER_VALIDATION`. A queue refuses an empty
 body with `EmptyValue`, and a topic with `InvalidParameter`.
+
+#### Avro and Protobuf
+
+The data must be in the wire format of the AWS Glue Schema Registry serializers: an 18-byte header that names the
+schema version, then the record, compressed with zlib or not. A Protobuf record starts with the index of its
+message type among all message types of the schema, nested ones included, sorted by full name.
+
+- The version is found by its id alone, in the caller's account and the endpoint's Region, as on AWS. The
+  account and the name of the registry ARN are not compared, but its Region must be the endpoint's.
+- Avro becomes the text Avro's `GenericData.toString` writes, with a space after each `,` and `:`. Logical types
+  are not applied, `bytes` is a string of ISO-8859-1 characters and `fixed` an array of signed bytes, as on AWS.
+- Protobuf becomes protobuf-java's JSON form with the schema's field names and with fields at their default value.
+  64-bit integers are strings, as on AWS.
+- `RAW` sends that text. Filters, `WITH_METADATA` and JSONata read it as JSON.
+- `SystemMetadata` gains `aws:SchemaId`, the version id, and `aws:RegistryType`, `Glue`.
+- With `CONTENT_BASED`, the hash still covers the bytes as sent.
+- With IAM enforcement on, the caller needs `glue:GetSchemaVersion` on both the registry and the schema, as AWS
+  [documents](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-open-formats.html#eb-custom-bus-open-formats-glue).
+  An unknown version id needs it on every resource.
+
+An entry that cannot be read fails alone with `ValidationError` and AWS's message, checked in this order:
+
+| Message | When |
+|---|---|
+| `Cross-region registry ARN not supported. Expected region: <region>` | The registry ARN names another Region |
+| `Malformed Glue wire format` | The header is shorter than 18 bytes or its first two bytes are unknown |
+| `Malformed payload` | A compressed record does not inflate |
+| `Access denied to schema registry for schema: <id>` | The caller may not read the version |
+| `Schema not found in registry: <id>` | No schema version has the id |
+| `Content type <content type> does not match the registered schema format` | The schema is of the other format |
+| `Avro payload does not conform to schema` | The Avro record does not read with the schema |
+| `Protobuf payload does not conform to schema` | The message index or the Protobuf record does not read with the schema |
 
 ### Delivery
 

@@ -564,7 +564,8 @@ public class AwsJsonCborController {
             case "marketplace" -> descriptor.cborSdkServiceIds().contains(serviceId)
                     ? marketplaceEntitlementController.handle(operation, request, region)
                     : dispatchJson(serviceId, operation, request, region, headers, uriInfo);
-            case "eventsv2" -> eventBridgeV2Handler.handle(operation, request, region);
+            case "eventsv2" -> eventBridgeV2Handler.handle(operation, request, region,
+                    AwsJson11Controller.requestAuthorization(headers, uriInfo));
             case "translate" -> translateJsonHandler.handleCbor(operation, request, region);
             default -> dispatchJson(serviceId, operation, request, region, headers, uriInfo);
         };

@@ -1034,7 +1034,7 @@ public class EventBridgeV2Service implements Resettable {
     }
 
     /** Publishes each entry's JSON or bytes as an event of its own shape. An invalid entry is refused on its own. */
-    public List<PutEventsResult> putRawEvents(JsonNode request, String region) {
+    public List<PutEventsResult> putRawEvents(JsonNode request, String region, RawEvents.OpenFormat openFormat) {
         EventBridgeV2RequestShapes.check("PutRawEvents", request);
         String eventBusArn = text(request, "EventBusArn");
         checkOwnBus(eventBusArn, region);
@@ -1047,7 +1047,7 @@ public class EventBridgeV2Service implements Resettable {
         boolean contentBased = contentBasedDeduplication(request);
         List<Draft> drafts = new ArrayList<>();
         for (JsonNode entry : entries) {
-            RawEvents.Entry read = RawEvents.read(request, entry);
+            RawEvents.Entry read = RawEvents.read(request, entry, openFormat);
             if (read.refusal() != null) {
                 drafts.add(Draft.refused("ValidationError", read.refusal()));
                 continue;
@@ -1085,8 +1085,15 @@ public class EventBridgeV2Service implements Resettable {
             EventIds ids = new EventIds(forwarded.groupId() == null ? deduplicationId : forwarded.groupId(),
                     deduplicationId);
             drafts.add(new Draft(null, ids, (bus, sequenceNumber) -> {
+                Map<String, String> afterIngestion = new LinkedHashMap<>();
+                if (forwarded.source() != null) {
+                    afterIngestion.put("aws:Source", forwarded.source());
+                }
+                if (forwarded.detailType() != null) {
+                    afterIngestion.put("aws:DetailType", forwarded.detailType());
+                }
                 PublishedEvent event = WebhookEvents.event(read.data(), read.rawData(), forwarded.metadata(), ids,
-                        forwarded.contentType(), forwarded.source(), forwarded.detailType(), clock.instant(),
+                        forwarded.contentType(), afterIngestion, clock.instant(),
                         UUID.randomUUID().toString(), sequenceNumber);
                 return new PublishedEvent(event.data(), event.metadata(), event.systemMetadata(), event.rawData(),
                         forwarded.forwardedFrom(), forwarded.awsService(), false);
