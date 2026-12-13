@@ -26,19 +26,25 @@ final class ResourcePaths {
     }
 
     /**
-     * The variables of a resource path in order, a greedy {@code {proxy+}} as {@code proxy}. Neither
-     * CreateResource nor the import refuses a {@code {}} or {@code {+}} path part: the first names no
-     * variable and the second the empty one.
+     * The variables of a resource path in order, a greedy {@code {proxy+}} as {@code proxy}. Routing fills a
+     * greedy variable only where it ends the path, the one place AWS allows one, so a {@code {name+}}
+     * part anywhere else names no variable; nor do a {@code {}} or {@code {+}} part, which neither
+     * CreateResource nor the import refuses.
      *
      * @param resourcePath the resource's full path, such as {@code /items/{id}/{proxy+}}
      * @return the variable names, empty when the path has none
      */
     static List<String> variables(String resourcePath) {
         List<String> variables = new ArrayList<>();
-        for (String segment : resourcePath.split("/")) {
-            if (segment.length() > 2 && isPathParameter(segment)) {
-                String name = segment.substring(1, segment.length() - 1);
-                variables.add(name.endsWith("+") ? name.substring(0, name.length() - 1) : name);
+        String[] segments = resourcePath.split("/");
+        for (int i = 0; i < segments.length; i++) {
+            String segment = segments[i];
+            if (isGreedySegment(segment)) {
+                if (i == segments.length - 1) {
+                    variables.add(segment.substring(1, segment.length() - 2));
+                }
+            } else if (segment.length() > 2 && isPathParameter(segment) && !"{+}".equals(segment)) {
+                variables.add(segment.substring(1, segment.length() - 1));
             }
         }
         return variables;

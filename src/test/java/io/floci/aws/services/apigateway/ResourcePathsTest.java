@@ -20,9 +20,15 @@ class ResourcePathsTest {
     }
 
     @Test
-    void anEmptyBraceNamesNoVariableAndALoneGreedyMarkerTheEmptyOne() {
+    void anEmptyBraceOrALoneGreedyMarkerNamesNoVariable() {
         // Neither CreateResource nor the import refuses these path parts.
         assertEquals(List.of(), ResourcePaths.variables("/items/{}"));
-        assertEquals(List.of(""), ResourcePaths.variables("/items/{+}"));
+        assertEquals(List.of(), ResourcePaths.variables("/items/{+}"));
+    }
+
+    @Test
+    void aGreedyPartNamesAVariableOnlyWhereItEndsThePath() {
+        assertEquals(List.of("rest"), ResourcePaths.variables("/files/{rest+}"));
+        assertEquals(List.of("id"), ResourcePaths.variables("/files/{rest+}/{id}"));
     }
 }
