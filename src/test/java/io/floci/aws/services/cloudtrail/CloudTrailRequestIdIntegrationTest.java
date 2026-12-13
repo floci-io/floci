@@ -163,6 +163,24 @@ class CloudTrailRequestIdIntegrationTest {
         assertThat(record.path("requestID").asString(), equalTo(missingId));
     }
 
+    @Test
+    void anStsCallIsRecordedWithTheRequestIdItAnsweredWith() {
+        String account = newAccount();
+
+        Response identity = given().header("Authorization", auth(account, "sts"))
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "GetCallerIdentity")
+                .formParam("Version", "2011-06-15")
+                .when().post("/");
+        identity.then().statusCode(200);
+
+        String id = identity.header("x-amzn-RequestId");
+        assertThat(id, matchesPattern(UUID_REQUEST_ID));
+        assertThat(XmlPath.from(identity.asString())
+                .getString("GetCallerIdentityResponse.ResponseMetadata.RequestId"), equalTo(id));
+        assertThat(requestId(lookup(account, "GetCallerIdentity")), equalTo(id));
+    }
+
     private RequestSpecification s3(String account) {
         return given().header("Authorization", auth(account, "s3"));
     }
