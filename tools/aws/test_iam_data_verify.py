@@ -99,12 +99,13 @@ class IamDataVerifyTest(unittest.TestCase):
             self.assertEqual(["iam-global-condition-keys-verify"], calls, path)
 
     def assert_covers_every_source_vendored(self, generator_name, check, fetcher_expected):
-        """Each module the generator imports to vendor an AWS source, with its vendored file and its tests, selects the
-        generator's check and is a path the workflow runs on, and its tests run with the generator's."""
+        """Each module the generator imports to vendor an AWS source, at its top or where it reads the source, with its
+        vendored file and its tests, selects the generator's check and is a path the workflow runs on, and its tests
+        run with the generator's."""
         root = Path(__file__).resolve().parents[2]
         generator = (root / f"tools/aws/{generator_name}.py").read_text(encoding="utf-8")
         workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
-        fetchers = re.findall(r"^import (fetch_\w+)$", generator, re.M)
+        fetchers = sorted(set(re.findall(r"^\s*import (fetch_\w+)$", generator, re.M)))
         self.assertIn(fetcher_expected, fetchers)
         tests = subprocess.run(["make", "--no-print-directory", "-n", f"{check}-test"], cwd=root,
                                text=True, capture_output=True, check=True).stdout.split()
@@ -123,21 +124,22 @@ class IamDataVerifyTest(unittest.TestCase):
         self.assert_covers_every_source_vendored("regen_iam_request_resources", "iam-request-resources",
                                                  "fetch_dms_tag_keys")
 
-    def test_the_authorized_actions_check_covers_the_codeartifact_guide_pages_its_generator_reads(self):
+    def test_the_authorized_actions_check_covers_every_page_its_generator_vendors(self):
+        self.assert_covers_every_source_vendored("regen_iam_authorized_actions", "iam-authorized-actions",
+                                                 "fetch_s3_conditional_requests")
+
+    def test_the_authorized_actions_check_covers_the_botocore_its_generator_reads(self):
+        """Each module the generator reads botocore's models through, and the pin naming that botocore, selects its
+        check."""
         root = Path(__file__).resolve().parents[2]
-        workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
-        tests = subprocess.run(["make", "--no-print-directory", "-n", "iam-authorized-actions-test"], cwd=root,
-                               text=True, capture_output=True, check=True).stdout.split()
-        for source, fetcher in (("required-together-permissions", "fetch_required_together_permissions"),
-                                ("codeartifact-permissions", "fetch_codeartifact_permissions")):
-            self.assertIn(f"tools/aws/test_{fetcher}.py", tests)
-            for path in (f"tools/aws/sources/{source}.json", f"tools/aws/{fetcher}.py",
-                         f"tools/aws/test_{fetcher}.py"):
-                self.calls.unlink(missing_ok=True)
-                result, calls = self.run_gate(self.changed_file(path + "\n"))
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertIn("iam-authorized-actions-verify", calls, path)
-                self.assertIn(f"      - '{path}'\n", workflow, path)
+        generator = (root / "tools/aws/regen_iam_authorized_actions.py").read_text(encoding="utf-8")
+        modules = sorted(set(re.findall(r"^\s*(?:from|import) (regen_\w+)", generator, re.M)))
+        self.assertIn("regen_rest_routes", modules)
+        for path in [f"tools/aws/{module}.py" for module in modules] + ["tools/aws/requirements.txt"]:
+            self.calls.unlink(missing_ok=True)
+            result, calls = self.run_gate(self.changed_file(path + "\n"))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("iam-authorized-actions-verify", calls, path)
 
     def test_the_kms_request_shapes_check_covers_the_page_its_generator_vendors(self):
         self.assert_covers_every_source_vendored("regen_kms_shapes", "kms-request-shapes",
@@ -194,14 +196,20 @@ class IamDataVerifyTest(unittest.TestCase):
     def test_the_service_linked_role_refusals_check_covers_its_fetcher(self):
         root = Path(__file__).resolve().parents[2]
         workflow = (root / ".github/workflows/iam-data-drift.yml").read_text(encoding="utf-8")
-        # The pin names the botocore whose IAM model gives each code its status.
         for path in ("src/main/resources/iam/service-linked-role-refusals.json", "tools/aws/fetch_iam_slr_refusals.py",
-                     "tools/aws/test_fetch_iam_slr_refusals.py", "tools/aws/requirements.txt"):
+                     "tools/aws/test_fetch_iam_slr_refusals.py"):
             self.calls.unlink(missing_ok=True)
             result, calls = self.run_gate(self.changed_file(path + "\n"))
             self.assertEqual(0, result.returncode, result.stderr)
             self.assertEqual(["slr-refusals-verify"], calls, path)
             self.assertIn(f"      - '{path}'\n", workflow, path)
+        # The pin names the botocore whose IAM model gives each code its status, and is the source of the other
+        # generators reading a model of it too.
+        self.calls.unlink(missing_ok=True)
+        result, calls = self.run_gate(self.changed_file("tools/aws/requirements.txt\n"))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("slr-refusals-verify", calls)
+        self.assertIn("      - 'tools/aws/requirements.txt'\n", workflow)
 
     def test_the_resource_policy_requirements_check_covers_its_fetcher(self):
         root = Path(__file__).resolve().parents[2]

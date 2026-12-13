@@ -2593,11 +2593,78 @@
     }
   },
   "perEntry": {
+    "s3": {
+      "DeleteObjects": [
+        {
+          "action": "s3:DeleteObject",
+          "type": "object",
+          "versioned": {
+            "member": "VersionId",
+            "with": "s3:DeleteObjectVersion"
+          }
+        }
+      ]
+    },
     "secretsmanager": {
       "BatchGetSecretValue": [
         {
           "action": "secretsmanager:GetSecretValue",
           "type": "Secret"
+        }
+      ]
+    }
+  },
+  "preconditions": {
+    "s3": {
+      "CompleteMultipartUpload": [
+        {
+          "action": "s3:GetObject",
+          "member": "IfMatch",
+          "header": "If-Match",
+          "requires": {
+            "query": [
+              "uploadId"
+            ]
+          }
+        }
+      ],
+      "CopyObject": [
+        {
+          "action": "s3:GetObject",
+          "member": "IfMatch",
+          "header": "If-Match",
+          "requires": {
+            "headers": [
+              "x-amz-copy-source"
+            ]
+          }
+        }
+      ],
+      "DeleteObject": [
+        {
+          "action": "s3:GetObject",
+          "member": "IfMatch",
+          "header": "If-Match",
+          "except": [
+            "*"
+          ]
+        }
+      ],
+      "DeleteObjects": [
+        {
+          "action": "s3:GetObject",
+          "member": "ETag",
+          "entries": "Delete.Objects",
+          "except": [
+            "*"
+          ]
+        }
+      ],
+      "PutObject": [
+        {
+          "action": "s3:GetObject",
+          "member": "IfMatch",
+          "header": "If-Match"
         }
       ]
     }
