@@ -27,6 +27,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ExecInput;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.testing.ParallelLocks;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -43,6 +44,7 @@ import org.mockito.Mockito;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -67,6 +69,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -369,7 +372,7 @@ class RdsContainerManagerTest {
     void postgresMasterInitSqlCreatesTheMasterAsAnOrdinaryRoleThatOwnsItsDatabases() {
         String sql = RdsContainerManager.postgresMasterInitSql("ad\"min", "it's", "appdb");
 
-        assertTrue(sql.startsWith("CREATE ROLE \"ad\"\"min\" WITH LOGIN PASSWORD 'it''s';\n"));
+        assertTrue(sql.startsWith("CREATE ROLE \"ad\"\"min\" WITH LOGIN PASSWORD E'it''s';\n"));
         assertTrue(sql.contains("ALTER ROLE \"ad\"\"min\" WITH LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE"
                 + " NOREPLICATION NOBYPASSRLS VALID UNTIL 'infinity';"));
         assertTrue(sql.contains("GRANT rds_superuser TO \"ad\"\"min\" WITH ADMIN OPTION;"));
@@ -646,27 +649,72 @@ class RdsContainerManagerTest {
 
     @Test
     void passwordRotationCommandRunsAsTheMasterUserWithTheOldPassword() {
-        String[] mysql = RdsContainerManager.passwordRotationCommand(
+        RdsContainerManager.ExecCommand mysql = RdsContainerManager.passwordRotationCommand(
                 DatabaseEngine.MYSQL, "admin", "old-pass", "new-pass");
-        assertEquals("mysql", mysql[0]);
-        assertEquals("-uadmin", mysql[1]);
-        assertEquals("-pold-pass", mysql[2]);
-        assertEquals("SET PASSWORD = 'new-pass';", mysql[4]);
+        assertEquals(List.of("mysql", "-uadmin"), client(mysql));
+        assertEquals(List.of("MYSQL_PWD=old-pass", ExecInput.environment("SET PASSWORD = 'new-pass';")),
+                mysql.env());
 
-        assertEquals("mariadb", RdsContainerManager.passwordRotationCommand(
-                DatabaseEngine.MARIADB, "admin", "old-pass", "new-pass")[0]);
+        assertEquals(List.of("mariadb", "-uadmin"), client(RdsContainerManager.passwordRotationCommand(
+                DatabaseEngine.MARIADB, "admin", "old-pass", "new-pass")));
 
         // PostgreSQL: local socket connections are trusted, so no old password appears at all.
-        String[] postgres = RdsContainerManager.passwordRotationCommand(
+        RdsContainerManager.ExecCommand postgres = RdsContainerManager.passwordRotationCommand(
                 DatabaseEngine.POSTGRES, "admin", "old-pass", "new-pass");
-        assertEquals("psql", postgres[0]);
-        assertEquals("ALTER ROLE \"admin\" WITH PASSWORD 'new-pass';", postgres[postgres.length - 1]);
+        assertEquals(List.of("psql", "-X", "-q", "-1", "-v", "ON_ERROR_STOP=1", "-U", "admin", "-d", "postgres",
+                "-f", "-"), client(postgres));
+        assertEquals(List.of(ExecInput.environment("ALTER ROLE \"admin\" WITH PASSWORD E'new-pass';")),
+                postgres.env());
 
-        String[] sqlServer = RdsContainerManager.passwordRotationCommand(
+        RdsContainerManager.ExecCommand sqlServer = RdsContainerManager.passwordRotationCommand(
                 DatabaseEngine.SQLSERVER, "admin", "old-pass", "new-pass");
-        assertEquals("admin", sqlServer[5]);
-        assertEquals("old-pass", sqlServer[7]);
-        assertTrue(sqlServer[9].contains("ALTER LOGIN [admin]"));
+        assertEquals(List.of("/opt/mssql-tools18/bin/sqlcmd", "-S", "127.0.0.1", "-C", "-U", "admin",
+                "-i", "/dev/stdin"), client(sqlServer));
+        assertEquals(List.of("SQLCMDPASSWORD=old-pass", ExecInput.environment(
+                "ALTER LOGIN [admin] WITH PASSWORD = N'new-pass' OLD_PASSWORD = N'old-pass';\nGO")),
+                sqlServer.env());
+    }
+
+    @Test
+    void aPostgresBackendsPasswordsStayOffEveryExecCommandLine() {
+        ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+        RdsContainerManager manager = managerOn(recordingDockerClient(execs, "rdsadmin\n"), 5432);
+
+        RdsContainerHandle handle = manager.start("db1", "vol1", DatabaseEngine.POSTGRES, "postgres:16-alpine",
+                "admin", "Master-Secret-1", "db");
+        manager.restorePostgresSnapshot("container-id", "admin", "-- dump\n");
+
+        String generated = handle.getPostgresSuperuser().password();
+        assertEquals("rdsadmin", handle.getPostgresSuperuser().user());
+        assertNoCommandLineNames(execs, generated, "Master-Secret-1");
+        assertEquals(2, execEnvironments(execs).stream().filter(env -> env.contains(generated)).count(),
+                "the start and the restore each set the generated password");
+    }
+
+    @Test
+    void aSqlServerMastersPasswordStaysOffEveryExecCommandLine() {
+        ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+        RdsContainerManager manager = managerOn(recordingDockerClient(execs, ""), 1433);
+
+        manager.start("db1", "vol1", DatabaseEngine.SQLSERVER,
+                "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04", "admin", "Master-Secret-1", null);
+
+        assertOnlyInTheEnvironment(execs, "Master-Secret-1");
+    }
+
+    @Test
+    void aRotationsPasswordsStayOffEveryExecCommandLine() {
+        for (DatabaseEngine engine : List.of(DatabaseEngine.POSTGRES, DatabaseEngine.MYSQL, DatabaseEngine.MARIADB,
+                DatabaseEngine.SQLSERVER)) {
+            ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+            RdsContainerManager manager = managerOn(recordingDockerClient(execs, ""), 5432);
+
+            manager.rotateMasterPassword("db1", "container-id", engine, "admin", "Old-Secret-1", "New-Secret-2");
+
+            List<String> secrets = engine == DatabaseEngine.POSTGRES
+                    ? List.of("New-Secret-2") : List.of("Old-Secret-1", "New-Secret-2");
+            assertOnlyInTheEnvironment(execs, secrets.toArray(String[]::new));
+        }
     }
 
     @Test
@@ -676,8 +724,11 @@ class RdsContainerManagerTest {
         // MariaDB only accepts the PASSWORD() form.
         assertEquals("SET PASSWORD = PASSWORD('a\\'b');",
                 RdsContainerManager.mysqlPasswordRotationSql(DatabaseEngine.MARIADB, "a'b"));
-        assertEquals("ALTER ROLE \"we\"\"ird\" WITH PASSWORD 'a''b';",
+        assertEquals("ALTER ROLE \"we\"\"ird\" WITH PASSWORD E'a''b';",
                 RdsContainerManager.postgresPasswordRotationSql("we\"ird", "a'b"));
+        // An escape string, so a backslash before the quote cannot end it with standard_conforming_strings off.
+        assertEquals("ALTER ROLE \"admin\" WITH PASSWORD E'a\\\\'';\\\\! id';",
+                RdsContainerManager.postgresPasswordRotationSql("admin", "a\\';\\! id"));
     }
 
     @Test
@@ -2055,6 +2106,103 @@ class RdsContainerManagerTest {
         when(inspectExec.exec()).thenReturn(inspected);
         when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
         return dockerClient;
+    }
+
+    /** A manager whose backend, {@code container-id}, listens on {@code port} and runs on {@code dockerClient}. */
+    private RdsContainerManager managerOn(DockerClient dockerClient, int port) {
+        EmulatorConfig config = config(tempDir.resolve("host-root"));
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        stubStarts(lifecycleManager, new ContainerLifecycleManager.ContainerInfo(
+                "container-id", Map.of(port, new ContainerLifecycleManager.EndpointInfo("db1", port))));
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        lenient().when(logStreamer.generateLogStreamName(any())).thenReturn("log-stream");
+        return new RdsContainerManager(
+                new ContainerBuilder(config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class)),
+                lifecycleManager, logStreamer, mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class));
+    }
+
+    /**
+     * A Docker client on which every exec prints {@code stdout} and succeeds and every copy into a container is
+     * read in full, which leaves each exec it creates on {@code execs}.
+     */
+    private static DockerClient recordingDockerClient(ExecCreateCmd execs, String stdout) {
+        DockerClient dockerClient = mock(DockerClient.class);
+        ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);
+        when(created.getId()).thenReturn("exec");
+        when(execs.exec()).thenReturn(created);
+        when(dockerClient.execCreateCmd(anyString())).thenReturn(execs);
+        ExecStartCmd startCmd = mock(ExecStartCmd.class);
+        when(startCmd.exec(any())).thenAnswer(invocation -> {
+            ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
+            if (!stdout.isEmpty()) {
+                callback.onNext(new Frame(StreamType.STDOUT, stdout.getBytes(StandardCharsets.UTF_8)));
+            }
+            callback.onComplete();
+            return callback;
+        });
+        when(dockerClient.execStartCmd(anyString())).thenReturn(startCmd);
+        InspectExecCmd inspectExec = mock(InspectExecCmd.class);
+        InspectExecResponse inspected = mock(InspectExecResponse.class);
+        when(inspected.getExitCodeLong()).thenReturn(0L);
+        when(inspectExec.exec()).thenReturn(inspected);
+        when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
+        CopyArchiveToContainerCmd copyCmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        List<InputStream> archives = new ArrayList<>();
+        when(copyCmd.withTarInputStream(any())).thenAnswer(invocation -> {
+            archives.add(invocation.getArgument(0));
+            return copyCmd;
+        });
+        when(copyCmd.exec()).thenAnswer(invocation -> {
+            archives.getLast().transferTo(OutputStream.nullOutputStream());
+            return null;
+        });
+        when(dockerClient.copyArchiveToContainerCmd(any())).thenReturn(copyCmd);
+        return dockerClient;
+    }
+
+    /** No exec created on {@code execs} names any of {@code secrets} on its command line. */
+    private static void assertNoCommandLineNames(ExecCreateCmd execs, String... secrets) {
+        List<String> commandLines = execCommandLines(execs);
+        assertFalse(commandLines.isEmpty(), "no exec was created");
+        for (String secret : secrets) {
+            assertNotNull(secret);
+            for (String commandLine : commandLines) {
+                assertFalse(commandLine.contains(secret), commandLine);
+            }
+        }
+    }
+
+    /** As {@link #assertNoCommandLineNames}, each of {@code secrets} reaching an exec through its environment. */
+    private static void assertOnlyInTheEnvironment(ExecCreateCmd execs, String... secrets) {
+        assertNoCommandLineNames(execs, secrets);
+        List<String> environments = execEnvironments(execs);
+        for (String secret : secrets) {
+            assertTrue(environments.stream().anyMatch(environment -> environment.contains(secret)),
+                    secret + " reached no exec");
+        }
+    }
+
+    private static List<String> execCommandLines(ExecCreateCmd execs) {
+        return Mockito.mockingDetails(execs).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("withCmd"))
+                .map(invocation -> String.join(" ", (String[]) invocation.getRawArguments()[0]))
+                .toList();
+    }
+
+    private static List<String> execEnvironments(ExecCreateCmd execs) {
+        return Mockito.mockingDetails(execs).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("withEnv"))
+                .map(invocation -> String.join("\n", invocation.<List<String>>getArgument(0)))
+                .toList();
+    }
+
+    /** The client {@code command} pipes its input into, once it is checked to run through {@link ExecInput}. */
+    private static List<String> client(RdsContainerManager.ExecCommand command) {
+        List<String> cmd = List.of(command.cmd());
+        assertEquals(List.of(ExecInput.command()), cmd.subList(0, 4));
+        return cmd.subList(4, cmd.size());
     }
 
     /** {@code containerId} has stopped after writing {@code log}. */
