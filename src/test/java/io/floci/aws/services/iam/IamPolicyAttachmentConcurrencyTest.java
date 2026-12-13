@@ -10,15 +10,12 @@ import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Callable;
-import java.util.concurrent.FutureTask;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
-import static io.floci.aws.testing.ThreadStates.awaitBlockedOrTerminated;
+import static io.floci.aws.testing.ParkingStoreAssertions.assertOperationWaitsForParkedStore;
 import static org.junit.jupiter.api.Assertions.*;
 
 class IamPolicyAttachmentConcurrencyTest {
@@ -36,10 +33,7 @@ class IamPolicyAttachmentConcurrencyTest {
     @EnumSource(Kind.class)
     void detachCannotFinishBeforeAttachmentCountIsStored(Kind kind) throws Exception {
         create(kind);
-        overlapAttachment(kind, () -> {
-            detach(kind);
-            return null;
-        });
+        overlapAttachment(kind, () -> detach(kind));
         assertEquals(List.of(), attachments(kind));
         assertEquals(0, iam.getPolicy(arn).getAttachmentCount());
         iam.deletePolicy(arn);
@@ -50,16 +44,16 @@ class IamPolicyAttachmentConcurrencyTest {
     @EnumSource(Kind.class)
     void deletionCannotRemoveAPolicyWhileAttachmentIsBeingStored(Kind kind) throws Exception {
         create(kind);
-        AwsException failure = overlapAttachment(kind, () -> {
+        AtomicReference<AwsException> failure = new AtomicReference<>();
+        overlapAttachment(kind, () -> {
             try {
                 iam.deletePolicy(arn);
-                return null;
             } catch (AwsException expected) {
-                return expected;
+                failure.set(expected);
             }
         });
-        assertNotNull(failure, "deletion must observe the completed attachment");
-        assertEquals("DeleteConflict", failure.getErrorCode());
+        assertNotNull(failure.get(), "deletion must observe the completed attachment");
+        assertEquals("DeleteConflict", failure.get().getErrorCode());
         assertEquals(List.of(arn), attachments(kind));
         assertEquals(1, iam.getPolicy(arn).getAttachmentCount());
         attach(kind);
@@ -75,36 +69,14 @@ class IamPolicyAttachmentConcurrencyTest {
         arn = iam.createPolicy("policy", "/", null, EMPTY_POLICY_DOCUMENT, Map.of()).getArn();
     }
 
-    private <T> T overlapAttachment(Kind kind, Callable<T> operation) throws Exception {
+    private void overlapAttachment(Kind kind, Runnable operation) throws Exception {
         ParkingStore<?> store = switch (kind) {
             case USER -> users;
             case GROUP -> groups;
             case ROLE -> roles;
         };
         store.parkNextWrite();
-        FutureTask<Void> attach = new FutureTask<>(() -> {
-            attach(kind);
-            return null;
-        });
-        FutureTask<T> other = new FutureTask<>(operation);
-        Thread attaching = new Thread(attach, "iam-attaching");
-        Thread competing = new Thread(other, "iam-attachment-competitor");
-        try {
-            attaching.start();
-            assertTrue(store.awaitParked(), "attachment reached the principal write before its count update");
-            competing.start();
-            awaitBlockedOrTerminated(competing, Duration.ofSeconds(5), "competing IAM mutation");
-            store.release();
-            attach.get(5, TimeUnit.SECONDS);
-            return other.get(5, TimeUnit.SECONDS);
-        } finally {
-            store.release();
-            attaching.interrupt();
-            competing.interrupt();
-            attaching.join(5000);
-            competing.join(5000);
-            assertFalse(attaching.isAlive() || competing.isAlive(), "owned mutation threads stopped");
-        }
+        assertOperationWaitsForParkedStore(store, () -> attach(kind), operation);
     }
 
     private void attach(Kind kind) {
