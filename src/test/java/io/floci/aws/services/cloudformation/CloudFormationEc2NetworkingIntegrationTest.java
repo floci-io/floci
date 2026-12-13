@@ -123,6 +123,7 @@ class CloudFormationEc2NetworkingIntegrationTest {
         Map<String, String> out = XmlParser.extractPairs(describeStacks(REMOVAL_STACK, "CREATE_COMPLETE"),
                 "Outputs", "OutputKey", "OutputValue");
         ec2("CreateTags", Map.of("ResourceId.1", out.get("PlainId"), "Tag.1.Key", "owner", "Tag.1.Value", "outside-owner"));
+        ec2("CreateTags", Map.of("ResourceId.1", out.get("SubnetId"), "Tag.1.Key", "cost-center", "Tag.1.Value", "outside-subnet"));
         assertTrue(subnetXml(out.get("SubnetId")).contains("<value>subnet-net</value>"));
         assertTrue(subnetXml(out.get("SubnetId")).contains("<mapPublicIpOnLaunch>true</mapPublicIpOnLaunch>"));
 
@@ -131,6 +132,8 @@ class CloudFormationEc2NetworkingIntegrationTest {
         describeStacks(REMOVAL_STACK, "UPDATE_COMPLETE");
         String subnet = subnetXml(out.get("SubnetId"));
         assertFalse(subnet.contains("subnet-net"), "the subnet's dropped tag must be gone: " + subnet);
+        assertTrue(subnet.contains("<value>outside-subnet</value>"),
+                "a tag added outside the stack stays when the template drops its Tags: " + subnet);
         assertTrue(subnet.contains("<mapPublicIpOnLaunch>false</mapPublicIpOnLaunch>"), "the dropped flag goes back to false");
         String routeTables = ec2("DescribeRouteTables");
         assertFalse(routeTables.contains("rt-marker"), "the route table's dropped tag must be gone");
