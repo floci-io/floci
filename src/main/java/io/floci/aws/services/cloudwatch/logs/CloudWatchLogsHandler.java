@@ -116,6 +116,8 @@ public class CloudWatchLogsHandler {
             case "DeleteResourcePolicy" -> handleDeleteResourcePolicy(request, region);
             case "PutDestination" -> handlePutDestination(request, region);
             case "PutDestinationPolicy" -> handlePutDestinationPolicy(request, region);
+            case "DescribeDestinations" -> handleDescribeDestinations(request, region);
+            case "DeleteDestination" -> handleDeleteDestination(request, region);
             case "PutAccountPolicy" -> handlePutAccountPolicy(request, region);
             case "DescribeAccountPolicies" -> handleDescribeAccountPolicies(request, region);
             case "GetDataProtectionPolicy" -> handleGetDataProtectionPolicy(request, region);
@@ -197,13 +199,17 @@ public class CloudWatchLogsHandler {
         return limit;
     }
 
-    private Response handleDescribeLogGroups(JsonNode request, String region) {
-        String prefix = JsonNodes.asText(request.path("logGroupNamePrefix"), null);
-        int limit = describeLimit(request, 50);
-        String nextToken = JsonNodes.asText(request.path("nextToken"), null);
+    private static String describeNextToken(JsonNode request) {
         if (request.hasNonNull("nextToken") && !request.get("nextToken").isString()) {
             throw CloudWatchLogsService.invalidNextToken();
         }
+        return JsonNodes.asText(request.path("nextToken"), null);
+    }
+
+    private Response handleDescribeLogGroups(JsonNode request, String region) {
+        String prefix = JsonNodes.asText(request.path("logGroupNamePrefix"), null);
+        int limit = describeLimit(request, 50);
+        String nextToken = describeNextToken(request);
         PaginatedResult<LogGroup> page = logsService.describeLogGroups(prefix, logGroupClass(request), region, limit, nextToken);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -235,12 +241,16 @@ public class CloudWatchLogsHandler {
     }
 
     private static String logGroupClass(JsonNode request) {
-        JsonNode value = request.get("logGroupClass");
+        return stringMember(request, "logGroupClass");
+    }
+
+    private static String stringMember(JsonNode request, String member) {
+        JsonNode value = request.get(member);
         if (value == null || value.isNull()) {
             return null;
         }
         if (!value.isString()) {
-            throw new AwsException("InvalidParameterException", "logGroupClass must be a string.", 400);
+            throw new AwsException("InvalidParameterException", member + " must be a string.", 400);
         }
         return value.stringValue(null);
     }
@@ -342,6 +352,26 @@ public class CloudWatchLogsHandler {
         crossAccountService.putDestinationPolicy(
                 JsonNodes.asText(request.path("destinationName"), null),
                 JsonNodes.asText(request.path("accessPolicy"), null), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    private Response handleDescribeDestinations(JsonNode request, String region) {
+        PaginatedResult<LogDestination> page = crossAccountService.describeDestinations(
+                stringMember(request, "DestinationNamePrefix"),
+                describeLimit(request, 50), describeNextToken(request), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode destinations = response.putArray("destinations");
+        for (LogDestination destination : page.items()) {
+            destinations.add(buildDestination(destination));
+        }
+        if (page.nextToken() != null) {
+            response.put("nextToken", page.nextToken());
+        }
+        return Response.ok(response).build();
+    }
+
+    private Response handleDeleteDestination(JsonNode request, String region) {
+        crossAccountService.deleteDestination(stringMember(request, "destinationName"), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
