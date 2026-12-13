@@ -1001,7 +1001,7 @@ exits more than 3 times within 10 minutes is left stopped, with an error in Floc
 
 #### Clusters survive a restart
 
-With a persistent [storage mode](../configuration/storage.md) (the default), clusters recorded in
+With a [storage mode](../configuration/storage.md) other than the default `memory`, clusters recorded in
 `eks-clusters.json` are **re-latched to their k3s containers when Floci starts**:
 
 - A surviving container (for example after a Docker Desktop / daemon reboot) is adopted and
@@ -1177,7 +1177,10 @@ still run. The image and bootstrap configuration remain responsible for starting
 and authenticating kubelet and providing worker networking.
 
 The capability is opt-in per image, including its aliases. A systemd runtime alone
-does not enable it; omitted or false values keep the simulated behavior.
+does not enable it; omitted or false values keep the simulated behavior. Such an image
+launches only when the operator sets `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES=true`,
+since its kubelet needs a privileged instance container (see
+[EC2: Instance Execution Model](ec2.md#instance-execution-model)).
 
 ### Differences and limitations
 

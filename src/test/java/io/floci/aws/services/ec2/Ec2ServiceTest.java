@@ -7034,6 +7034,72 @@ class Ec2ServiceTest {
         verifyNoInteractions(manager);
     }
 
+    // Catches: a systemd image launched without the opt-in, as an unprivileged container that cannot boot it, or one
+    // that hands the guest the host's cgroup tree.
+    @Test
+    void runInstancesRefusesASystemdImageUnlessPrivilegedInstancesAreAllowed() {
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        EmulatorConfig config = mockConfig(false);
+        Ec2ImageCatalog catalog = new Ec2ImageCatalog();
+        Ec2Service service = new Ec2Service(config, containerManager, mock(Ec2PortForwardManager.class),
+                new AmiImageResolver(catalog), catalog, new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+
+        for (boolean dryRun : List.of(true, false)) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.runInstances("us-east-1", "ami-ubuntu2404-cloud", "t4g.medium", 1, 1,
+                            null, List.of(), null, null, List.of(), null, null,
+                            null, null, 0, null, null, null, null, dryRun));
+            assertEquals("UnsupportedOperation", error.getErrorCode());
+            assertEquals(400, error.getHttpStatus());
+            assertTrue(error.getMessage().contains("FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES"), error.getMessage());
+        }
+        assertTrue(service.describeInstances("us-east-1", List.of(), Map.of()).isEmpty());
+        verifyNoInteractions(containerManager);
+
+        when(config.services().ec2().allowPrivilegedInstances()).thenReturn(true);
+        Reservation reservation = service.runInstances("us-east-1", "ami-ubuntu2404-cloud", "t4g.medium", 1, 1,
+                null, List.of(), null, null, List.of(), null, null);
+
+        assertEquals(1, reservation.getInstances().size());
+        verify(containerManager).launch(any(Instance.class), any(ResolvedAmiImage.class), any(), anyString(), any(),
+                any(), any(), any());
+    }
+
+    // Catches: an image that registers a kubelet without booting systemd launched without the opt-in, since only
+    // the systemd half of the check would then reach RunInstances.
+    @Test
+    void runInstancesRefusesAKubeletImageUnlessPrivilegedInstancesAreAllowed(@TempDir Path directory)
+            throws Exception {
+        Path catalogFile = directory.resolve("kubelet-only.yaml");
+        Files.writeString(catalogFile, """
+                defaultDockerImage: example/base:1
+                images:
+                  - imageId: ami-kubelet-only
+                    dockerImage: example/kubelet:1
+                    name: kubelet-only
+                    description: kubelet without systemd
+                    architecture: x86_64
+                    creationDate: '2026-01-01T00:00:00.000Z'
+                    kubeletRegistersNode: true
+                """);
+        Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);
+        EmulatorConfig config = mockConfig(false);
+        Ec2ImageCatalog catalog = new Ec2ImageCatalog(catalogFile);
+        Ec2Service service = new Ec2Service(config, containerManager, mock(Ec2PortForwardManager.class),
+                new AmiImageResolver(catalog), catalog, new Ec2InstanceTypeCatalog(), new InMemoryStorageFactory());
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.runInstances("us-east-1", "ami-kubelet-only", "t3.micro", 1, 1,
+                        null, List.of(), null, null, List.of(), null, null));
+        assertEquals("UnsupportedOperation", error.getErrorCode());
+        assertTrue(service.describeInstances("us-east-1", List.of(), Map.of()).isEmpty());
+        verifyNoInteractions(containerManager);
+
+        when(config.services().ec2().allowPrivilegedInstances()).thenReturn(true);
+        assertEquals(1, service.runInstances("us-east-1", "ami-kubelet-only", "t3.micro", 1, 1,
+                null, List.of(), null, null, List.of(), null, null).getInstances().size());
+    }
+
     @Test
     void runInstancesRejectsUnsupportedImageBeforeCreatingInstance() {
         Ec2ContainerManager containerManager = mock(Ec2ContainerManager.class);

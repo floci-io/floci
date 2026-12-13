@@ -3,11 +3,17 @@ package io.floci.aws.services.iam;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -75,6 +81,56 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json("{" + base + "\"companions\": "
                 + "{\"cloudwatch\": {\"QueryMetrics\": [{\"action\": \"cloudwatch:ListMetrics\", \"always\": true, "
                 + "\"member\": \"Query\"}]}}}")));
+    }
+
+    /**
+     * CodeArtifact's GetAuthorizationToken needs sts:GetServiceBearerToken, as its user guide says ("Both the
+     * sts:GetServiceBearerToken and the codeartifact:GetAuthorizationToken permissions are required to call the
+     * CodeArtifact GetAuthorizationToken API"), checked on * with the service's name and the request's duration.
+     */
+    @Test
+    void getAuthorizationTokenNeedsTheBearerTokenActionOnAnyResourceWithItsKeys() {
+        assertEquals(List.of(IamAuthorizedActions.Companion.onEveryRequestAnywhere("sts:GetServiceBearerToken", Map.of(
+                        "sts:AWSServiceName", new IamAuthorizedActions.CompanionKey(null, "codeartifact.amazonaws.com"),
+                        "sts:DurationSeconds", new IamAuthorizedActions.CompanionKey("?duration", null)))),
+                IamAuthorizedActions.companions("codeartifact:GetAuthorizationToken"));
+    }
+
+    @Test
+    void onlyACompanionEveryRequestNeedsIsCheckedOnAnyResourceOfAnyNamespaceAndEachKeyHasOneSource()
+            throws IOException {
+        String base = "{\"authorizedActions\": {\"sqs\": {\"A\": \"sqs:B\"}}, \"actionsWithoutResourceTypes\": {}, "
+                + "\"authorizedByMethod\": {}, \"companions\": {\"codeartifact\": {\"GetAuthorizationToken\": [";
+        IamAuthorizedActions.Companion parsed = IamAuthorizedActions.parse(json(base + "{\"action\": "
+                + "\"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": "
+                + "{\"sts:DurationSeconds\": {\"member\": \"?duration\"}}}]}}}"))
+                .companions().get("codeartifact:GetAuthorizationToken").getFirst();
+        assertTrue(parsed.anyResource());
+        assertEquals(Map.of("sts:DurationSeconds", new IamAuthorizedActions.CompanionKey("?duration", null)),
+                parsed.keys());
+        for (String companion : List.of(
+                // Another namespace's action, not on any resource, or keys for a companion checked where it is.
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true}",
+                "{\"action\": \"codeartifact:ReadFromRepository\", \"always\": true, \"keys\": {}}",
+                // On any resource or with keys, though not every request needs it.
+                "{\"action\": \"codeartifact:ReadFromRepository\", \"member\": \"domain\", \"anyResource\": true}",
+                "{\"action\": \"codeartifact:ReadFromRepository\", \"member\": \"domain\", \"keys\": {}}",
+                // No keys, a key with two sources or none, a blank one, or no action.
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true}",
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": "
+                        + "{\"sts:DurationSeconds\": {\"member\": \"?duration\", \"value\": \"1\"}}}",
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": "
+                        + "{\"sts:DurationSeconds\": {}}}",
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": "
+                        + "{\"sts:DurationSeconds\": {\"value\": \" \"}}}",
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": "
+                        + "{\":DurationSeconds\": {\"member\": \"?duration\"}}}",
+                "{\"action\": \"sts:GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": "
+                        + "{\"sts:\": {\"member\": \"?duration\"}}}",
+                "{\"action\": \"GetServiceBearerToken\", \"always\": true, \"anyResource\": true, \"keys\": {}}")) {
+            assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(json(base + companion + "]}}}")),
+                    companion);
+        }
     }
 
     @Test
@@ -294,6 +350,86 @@ class IamAuthorizedActionsTest {
         // "If you use SSE-KMS and enable an S3 Bucket Key, the bucket ARN is used as the encryption context."
         assertEquals("bucket", decrypt.context().arn(true));
         assertEquals("object", decrypt.context().arn(false));
+    }
+
+    /**
+     * The Step Functions guide's two tables: what each operation needs on a state machine's key and an activity's, in
+     * their order, with the encryption context the page gives each and the option that needs no KMS permission.
+     */
+    @Test
+    void aStepFunctionsOperationNeedsTheKeyActionsOfTheGuidesTables() {
+        List<IamAuthorizedActions.Forwarded> create = IamAuthorizedActions.forwarded("states:CreateStateMachine");
+        assertEquals(List.of("kms:DescribeKey", "kms:GenerateDataKey"),
+                create.stream().map(IamAuthorizedActions.Forwarded::action).toList());
+        assertNull(create.get(0).context());
+        assertEquals(new IamAuthorizedActions.ForwardedContext("EncryptionContext", "aws:states:stateMachineArn",
+                "resource", null, false), create.get(1).context());
+        assertEquals("aws:states:activityArn",
+                IamAuthorizedActions.forwarded("states:GetActivityTask").get(0).context().key());
+        assertEquals(List.of(), IamAuthorizedActions.forwarded("states:DeleteStateMachine"));
+
+        IamAuthorizedActions.Forwarded describe = IamAuthorizedActions.forwarded("states:DescribeExecution").get(0);
+        assertFalse(describe.madeFor(includedData("METADATA_ONLY")));
+        assertTrue(describe.madeFor(includedData("ALL_DATA")));
+        assertTrue(describe.madeFor(JsonNodeFactory.instance.objectNode()));
+        assertTrue(IamAuthorizedActions.forwarded("states:GetExecutionHistory").get(0)
+                .madeFor(includedData("METADATA_ONLY")));
+    }
+
+    /** Step Functions names each kind of execution and task as the guide does, so each has to be in the table. */
+    @ParameterizedTest
+    @CsvSource({
+            "Standard,kms:Decrypt kms:GenerateDataKey,aws:states:stateMachineArn",
+            "Asynchronous Express,kms:Decrypt kms:GenerateDataKey,aws:states:stateMachineArn",
+            "Synchronous Express,kms:Decrypt,aws:states:stateMachineArn",
+            "Activity Task,kms:GenerateDataKey kms:Decrypt,aws:states:activityArn"
+    })
+    void anExecutionRoleNeedsTheKeyActionsOfTheGuidesSentences(String kind, String actions, String contextKey) {
+        assertEquals(Arrays.stream(actions.split(" ")).map(action -> new IamAuthorizedActions.RoleAction(action, "key",
+                new IamAuthorizedActions.ForwardedContext("EncryptionContext", contextKey, "resource", null, false)))
+                .toList(), IamAuthorizedActions.executionRole("states", kind));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"action\": \"states:StartExecution\", \"type\": \"key\"}", "{\"action\": \"kms:Decrypt\"}",
+            "{\"action\": \"kms:\", \"type\": \"key\"}",
+            "{\"action\": \"kms:Decrypt\", \"type\": \"key\", \"context\": {\"member\": \"EncryptionContext\"}}"
+    })
+    void anExecutionRolesActionThatIsNotAnotherServicesIsRefused(String use) {
+        InputStream file = json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "executionRole": {"states": {"Standard": [%s]}}}
+                """.formatted(use));
+
+        assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.parse(file));
+    }
+
+    private static JsonNode includedData(String value) {
+        return JsonNodeFactory.instance.objectNode().put("includedData", value);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"unless\": {\"member\": \"includedData\"}", "\"unless\": {\"value\": \"METADATA_ONLY\"}",
+            "\"unless\": \"METADATA_ONLY\"",
+            "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"arn\": \"object\"}",
+            "\"context\": {\"member\": \"EncryptionContext\", \"key\": \"aws:x\", \"arn\": \"resource\", "
+                    + "\"bucketKeyArn\": \"bucket\"}"
+    })
+    void aForwardedRequestWithHalfAnOptionOrContextIsRefused(String part) {
+        InputStream file = json("""
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "forwarded": {"states": {"DescribeExecution": [{"action": "kms:Decrypt", "type": "key",
+                   "viaService": "kms:ViaService", "endpoint": "states", %s}]}}}
+                """.formatted(part));
+
+        IllegalStateException refused = assertThrows(IllegalStateException.class,
+                () -> IamAuthorizedActions.parse(file));
+
+        assertTrue(refused.getMessage().contains("forwarded request"), refused.getMessage());
     }
 
     @Test

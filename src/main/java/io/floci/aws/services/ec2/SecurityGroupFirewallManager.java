@@ -19,6 +19,7 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.ec2.model.SecurityGroup;
@@ -277,10 +278,14 @@ public class SecurityGroupFirewallManager {
      */
     public ContainerExec.Result runInNamespace(String containerId, String script, int timeoutSeconds) {
         ensureHelperImage();
+        // The image registry base and a pull when it is missing apply here as they do to the long-lived helpers.
+        String image = lifecycleManager.resolveImageForLaunch(
+                containerBuilder.resolveImage(config.network().securityGroupEnforcement().helperImage()),
+                ImagePullPolicy.PREFER_CACHED, null).imageId();
         HostConfig hostConfig = HostConfig.newHostConfig()
                 .withNetworkMode("container:" + containerId)
                 .withCapAdd(Capability.NET_ADMIN);
-        String runnerId = dockerClient.createContainerCmd(config.network().securityGroupEnforcement().helperImage())
+        String runnerId = dockerClient.createContainerCmd(image)
                 .withHostConfig(hostConfig)
                 .withLabels(runnerLabels())
                 .withEntrypoint("sh", "-c")

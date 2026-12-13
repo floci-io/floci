@@ -8,13 +8,14 @@ import json
 import pytest
 
 import fetch_glue_iceberg_rest_translations
+import fetch_iam_slr_refusals
 import fetch_s3tables_conditions
 import fetch_s3tables_iceberg_rest_members
 import fetch_s3tables_iceberg_rest_translations
 import vendored_sources
 
-FETCHERS = (fetch_glue_iceberg_rest_translations, fetch_s3tables_conditions, fetch_s3tables_iceberg_rest_members,
-            fetch_s3tables_iceberg_rest_translations)
+FETCHERS = (fetch_glue_iceberg_rest_translations, fetch_iam_slr_refusals, fetch_s3tables_conditions,
+            fetch_s3tables_iceberg_rest_members, fetch_s3tables_iceberg_rest_translations)
 
 
 def unreachable(url: str) -> str:
@@ -52,3 +53,13 @@ def test_the_file_is_written_from_every_source_read_and_then_verified_against_th
     assert run(["--verify"]) == 1
     assert "vendored.json no longer matches the pages: run tools/aws/fetch_ab.py and then make ab-sync" in (
         capsys.readouterr().err)
+
+
+def test_a_file_the_code_reads_names_no_make_target_to_run_after(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(vendored_sources, "REPO_ROOT", tmp_path)
+    output = tmp_path / "vendored.json"
+    output.write_text(json.dumps({"sum": 0}))
+    assert vendored_sources.run(["--verify"], "Vendor a.", "/x/fetch_a.py", output, ("a",), ("sum",),
+                                {"a": "1"}.__getitem__, lambda fetch: {"sum": int(fetch("a"))}, "the pages", None,
+                                lambda built: "") == 1
+    assert capsys.readouterr().err.rstrip().endswith("no longer matches the pages: run tools/aws/fetch_a.py")

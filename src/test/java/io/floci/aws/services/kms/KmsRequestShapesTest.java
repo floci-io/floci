@@ -6,11 +6,13 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The vendored {@code aws/kms-request-shapes.json} gives what botocore's KMS model does: the operations taking
- * {@code DryRun}, the key identifier members each requires, and the members KMS refuses an alias in.
+ * {@code DryRun}, the key identifier members each requires, the members KMS refuses an alias in, the key policy names
+ * and the integer ranges; and the waiting period KMS's API reference gives ScheduleKeyDeletion.
  */
 class KmsRequestShapesTest {
 
@@ -40,5 +42,24 @@ class KmsRequestShapesTest {
         assertEquals(List.of(), KmsRequestShapes.aliasRefused("Encrypt"));
         // CreateAlias names its target the same way, but botocore gives it no InvalidArnException.
         assertEquals(List.of(), KmsRequestShapes.aliasRefused("CreateAlias"));
+    }
+
+    @Test
+    void theKeyPolicyNamesAreTheModelsWithTheOnesPutKeyPolicyCanSet() {
+        KmsRequestShapes.PolicyNames get = KmsRequestShapes.policyNames("GetKeyPolicy");
+        assertEquals(new KmsRequestShapes.PolicyNames("PolicyName", List.of("default", "AWS_RAM"), "default",
+                List.of("default", "AWS_RAM")), get);
+        assertEquals(List.of("default"), KmsRequestShapes.policyNames("PutKeyPolicy").settable());
+        assertThrows(IllegalStateException.class, () -> KmsRequestShapes.policyNames("Encrypt"));
+    }
+
+    @Test
+    void theModelsRangeAndTheApiReferencesWindowAreRead() {
+        assertEquals(new KmsRequestShapes.Range(1, 365),
+                KmsRequestShapes.range("ScheduleKeyDeletion", "PendingWindowInDays"));
+        assertEquals(new KmsRequestShapes.Range(1, 1000), KmsRequestShapes.range("ListAliases", "Limit"));
+        assertEquals(new KmsRequestShapes.Window(7, 30, 30),
+                KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays"));
+        assertThrows(IllegalStateException.class, () -> KmsRequestShapes.window("ListAliases", "Limit"));
     }
 }

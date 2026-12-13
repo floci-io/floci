@@ -64,6 +64,8 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `DeleteFunctionConcurrency` | Clear reserved concurrent executions |
 | `PutFunctionRecursionConfig` | Set the function's `RecursiveLoop` setting (`Allow` lifts the destination chain bound) |
 | `GetFunctionRecursionConfig` | Get the function's `RecursiveLoop` setting, `Terminate` by default |
+| `PutRuntimeManagementConfig` | Set the runtime update mode of `$LATEST` or a published version |
+| `GetRuntimeManagementConfig` | Get the runtime update mode, `Auto` by default |
 | `PutProvisionedConcurrencyConfig` | Initialize Docker environments for a published version or simple alias |
 | `GetProvisionedConcurrencyConfig` | Read the allocation's actual initialization status and capacity |
 | `ListProvisionedConcurrencyConfigs` | List configured versions and aliases with their current capacity |
@@ -228,6 +230,15 @@ template declares it, a stack update preserves the setting from `PutFunctionRecu
 Under `Terminate`, a chain of Lambda destinations stops at 16 hops (see Asynchronous Invocation
 Destinations below). Under `Allow`, the function is not stopped at that bound, as on AWS, so a
 function that continues itself through a destination runs on until it stops invoking itself.
+
+### Runtime Management Config
+
+`PutRuntimeManagementConfig` stores `UpdateRuntimeOn` (`Auto`, `FunctionUpdate` or `Manual`) on
+`$LATEST`, or on the published version its `Qualifier` names, and `GetRuntimeManagementConfig`
+reads it back, `Auto` until one is put. `Manual` requires a `RuntimeVersionArn`, which Get returns;
+the other modes return none. `PublishVersion` copies the setting of `$LATEST` into the new version,
+which then keeps its own. Floci stores the setting only: every function runs on the image its
+`Runtime` names, whatever the mode.
 
 ### Asynchronous Invocation Retries and Dead-Letter Queues
 

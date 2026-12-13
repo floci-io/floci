@@ -37,6 +37,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
+import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
@@ -434,7 +435,7 @@ class Ec2ContainerManagerTest {
                 docker, mock(PortAllocator.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                 mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), mock(RegionResolver.class),
                 mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
-                mock(ContainerReachableEndpoint.class), executor, Duration.ofSeconds(5));
+                mock(ContainerReachableEndpoint.class), namespaceHelper(), executor, Duration.ofSeconds(5));
         Instance instance = new Instance();
         instance.setInstanceId("i-stop-restart");
         instance.setDockerContainerId(TEST_CONTAINER_ID);
@@ -502,7 +503,7 @@ class Ec2ContainerManagerTest {
                         + "from an address nothing knows about");
         // The restarted container's namespace is new: the link-local IMDS endpoint is set up again.
         awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd,
-                Ec2ContainerManager.metadataProxyInstallCommand())), Duration.ofSeconds(2));
+                Ec2ContainerManager.metadataRelayInstallCommand())), Duration.ofSeconds(2));
     }
 
     /** A minimal guest has no init to start sshd again after its container restarts, as the AMI's would on EC2. */
@@ -538,7 +539,7 @@ class Ec2ContainerManagerTest {
 
         // The IMDS setup runs first on the same thread; the slot is released only once the sshd decision is made.
         awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd,
-                Ec2ContainerManager.metadataProxyInstallCommand())), Duration.ofSeconds(3));
+                Ec2ContainerManager.metadataRelayInstallCommand())), Duration.ofSeconds(3));
         awaitUntil(() -> started.manager().freeGuestSetupSlots() == 16, Duration.ofSeconds(3));
         assertFalse(execs.stream().anyMatch(cmd -> Arrays.equals(cmd, Ec2ContainerManager.sshdInstallProbeCommand())),
                 "sshd was started outside the systemd guest's own unit");
@@ -683,7 +684,7 @@ class Ec2ContainerManagerTest {
                     docker, mock(PortAllocator.class), mock(EmulatorConfig.class, RETURNS_DEEP_STUBS),
                     mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), mock(RegionResolver.class),
                     mock(ContainerNetworkReachability.class), mock(VpcNetworkManager.class),
-                    mock(ContainerReachableEndpoint.class), executor, Duration.ofSeconds(5));
+                    mock(ContainerReachableEndpoint.class), namespaceHelper(), executor, Duration.ofSeconds(5));
             Instance instance = new Instance();
             instance.setInstanceId("i-full-launch-queue");
             instance.setDockerContainerId(TEST_CONTAINER_ID);
@@ -707,7 +708,7 @@ class Ec2ContainerManagerTest {
             assertTrue(queuedWorkRan.await(3, TimeUnit.SECONDS),
                     "the launch worker running the start never came back to drain its queue");
             awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd,
-                    Ec2ContainerManager.metadataProxyInstallCommand())), Duration.ofSeconds(3));
+                    Ec2ContainerManager.metadataRelayInstallCommand())), Duration.ofSeconds(3));
         } finally {
             executor.shutdownNow();
         }
@@ -735,7 +736,8 @@ class Ec2ContainerManagerTest {
         awaitUntil(() -> workloadExecs.stream().anyMatch(cmd -> Arrays.equals(cmd,
                 Ec2ContainerManager.sshdInstallProbeCommand())), Duration.ofSeconds(5));
         assertFalse(workloadExecs.stream().anyMatch(cmd -> Arrays.equals(cmd,
-                Ec2ContainerManager.metadataProxyInstallCommand())));
+                Ec2ContainerManager.metadataProxyInstallCommand())
+                || Arrays.equals(cmd, Ec2ContainerManager.metadataRelayInstallCommand())));
     }
 
     @Test
@@ -843,7 +845,7 @@ class Ec2ContainerManagerTest {
         List<String[]> execs = startWithImdsDependenciesInstalled(hostResolver, mock(VpcNetworkManager.class),
                 instanceToRestart(null), true);
 
-        String[] proxyStart = Ec2ContainerManager.metadataProxyStartCommand("floci-imds-host", 9169);
+        String[] proxyStart = Ec2ContainerManager.metadataRelayStartCommand("floci-imds-host", 9169, true);
         awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd, proxyStart)), Duration.ofSeconds(5));
     }
 
@@ -864,7 +866,7 @@ class Ec2ContainerManagerTest {
         List<String[]> execs = startWithImdsDependenciesInstalled(hostResolver, vpcNetworkManager,
                 instanceToRestart("vpc-1"), true);
 
-        String[] proxyStart = Ec2ContainerManager.metadataProxyStartCommand("10.0.0.2", 9169);
+        String[] proxyStart = Ec2ContainerManager.metadataRelayStartCommand("10.0.0.2", 9169, true);
         awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd, proxyStart)), Duration.ofSeconds(5));
     }
 
@@ -881,7 +883,7 @@ class Ec2ContainerManagerTest {
         List<String[]> execs = startWithImdsDependenciesInstalled(hostResolver, vpcNetworkManager,
                 instanceToRestart("vpc-1"), false);
 
-        String[] proxyStart = Ec2ContainerManager.metadataProxyStartCommand("floci-imds-host", 9169);
+        String[] proxyStart = Ec2ContainerManager.metadataRelayStartCommand("floci-imds-host", 9169, true);
         awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd, proxyStart)), Duration.ofSeconds(5));
     }
 
@@ -902,10 +904,26 @@ class Ec2ContainerManagerTest {
      */
     private static List<String[]> startWithImdsDependenciesInstalled(DockerHostResolver hostResolver,
             VpcNetworkManager vpcNetworkManager, Instance instance, boolean onVpcNetwork) throws Exception {
+        return startWithImdsDependenciesInstalled(hostResolver, vpcNetworkManager, instance, onVpcNetwork,
+                namespaceHelper(), () -> { });
+    }
+
+    /** As above, with {@code firewall} as the manager's network helper (none when null), and {@code onExec} per exec. */
+    private static List<String[]> startWithImdsDependenciesInstalled(DockerHostResolver hostResolver,
+            VpcNetworkManager vpcNetworkManager, Instance instance, boolean onVpcNetwork,
+            SecurityGroupFirewallManager firewall, Runnable onExec) throws Exception {
+        return startWithImdsDependenciesInstalled(hostResolver, vpcNetworkManager, instance, onVpcNetwork, firewall,
+                onExec, false);
+    }
+
+    /** As above, for a container Docker created {@code privileged} or not. */
+    private static List<String[]> startWithImdsDependenciesInstalled(DockerHostResolver hostResolver,
+            VpcNetworkManager vpcNetworkManager, Instance instance, boolean onVpcNetwork,
+            SecurityGroupFirewallManager firewall, Runnable onExec, boolean privileged) throws Exception {
         ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
         when(lifecycleManager.isContainerRunning(TEST_CONTAINER_ID)).thenReturn(true);
         DockerClient dockerClient = mock(DockerClient.class);
-        List<String[]> execs = recordExecs(dockerClient);
+        List<String[]> execs = recordExecs(dockerClient, onExec);
         // Unlike recordExecs alone, every exec here completes with exit 0, so the install
         // succeeds and the setup goes on to start the proxy.
         ExecCreateCmd execCreate = dockerClient.execCreateCmd(TEST_CONTAINER_ID);
@@ -930,15 +948,23 @@ class Ec2ContainerManagerTest {
         when(dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
         InspectContainerResponse response = onVpcNetwork ? vpcAttachedInspectResponse("10.0.1.10", "172.17.0.9")
                 : inspectResponse("172.17.0.9");
+        when(response.getHostConfig()).thenReturn(HostConfig.newHostConfig().withPrivileged(privileged));
         when(inspect.exec()).thenReturn(response);
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.services().ec2().imdsPort()).thenReturn(9169);
-        Ec2ContainerManager manager = new Ec2ContainerManager(
-                mock(ContainerBuilder.class), lifecycleManager, mock(ContainerLogStreamer.class),
-                mock(ContainerDetector.class), hostResolver, dockerClient, mock(PortAllocator.class), config,
-                mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), mock(RegionResolver.class),
-                mock(ContainerNetworkReachability.class), vpcNetworkManager,
-                mock(ContainerReachableEndpoint.class));
+        Ec2ContainerManager manager = firewall == null
+                ? new Ec2ContainerManager(
+                        mock(ContainerBuilder.class), lifecycleManager, mock(ContainerLogStreamer.class),
+                        mock(ContainerDetector.class), hostResolver, dockerClient, mock(PortAllocator.class), config,
+                        mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), mock(RegionResolver.class),
+                        mock(ContainerNetworkReachability.class), vpcNetworkManager,
+                        mock(ContainerReachableEndpoint.class))
+                : new Ec2ContainerManager(
+                        mock(ContainerBuilder.class), lifecycleManager, mock(ContainerLogStreamer.class),
+                        mock(ContainerDetector.class), hostResolver, dockerClient, mock(PortAllocator.class), config,
+                        mock(Ec2MetadataServer.class), mock(Ec2PortForwardManager.class), mock(RegionResolver.class),
+                        mock(ContainerNetworkReachability.class), vpcNetworkManager,
+                        mock(ContainerReachableEndpoint.class), firewall);
 
         manager.start(instance);
         return execs;
@@ -1246,7 +1272,19 @@ class Ec2ContainerManagerTest {
                 mock(RegionResolver.class),
                 mock(ContainerNetworkReachability.class),
                 mock(VpcNetworkManager.class),
-                mock(ContainerReachableEndpoint.class));
+                mock(ContainerReachableEndpoint.class),
+                namespaceHelper());
+    }
+
+    /**
+     * A network helper that sets the link-local IMDS address up in any namespace, as Floci's own does, with security
+     * groups not enforced: what an unprivileged instance needs before its guest relay can start.
+     */
+    private static SecurityGroupFirewallManager namespaceHelper() {
+        SecurityGroupFirewallManager helper = mock(SecurityGroupFirewallManager.class);
+        when(helper.runInNamespace(anyString(), anyString(), anyInt()))
+                .thenReturn(new ContainerExec.Result(0, "", "", false));
+        return helper;
     }
 
     /** A container on both its VPC network and the default bridge, which is what launch leaves. */
@@ -1952,7 +1990,7 @@ class Ec2ContainerManagerTest {
 
         harness.manager.launch(leasedInstance("i-imds-vpc"), "ubuntu:24.04", null, "us-west-2");
 
-        String[] proxyStart = Ec2ContainerManager.metadataProxyStartCommand("10.0.1.2", 9169);
+        String[] proxyStart = Ec2ContainerManager.metadataRelayStartCommand("10.0.1.2", 9169, true);
         awaitUntil(() -> harness.executedCommands.stream().anyMatch(cmd -> Arrays.equals(cmd, proxyStart)),
                 Duration.ofSeconds(5));
     }
@@ -2127,7 +2165,7 @@ class Ec2ContainerManagerTest {
 
     private static long imdsSetups(List<String[]> commands) {
         return commands.stream()
-                .filter(cmd -> Arrays.equals(cmd, Ec2ContainerManager.metadataProxyInstallCommand())).count();
+                .filter(cmd -> Arrays.equals(cmd, Ec2ContainerManager.metadataRelayInstallCommand())).count();
     }
 
     private static long sshdStarts(List<String[]> commands) {
@@ -2475,6 +2513,7 @@ class Ec2ContainerManagerTest {
         when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
         when(inspect.exec()).thenReturn(withIp);
         harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        when(harness.config.services().ec2().allowPrivilegedInstances()).thenReturn(true);
         Instance instance = instance("i-systemd");
         instance.setUserData("#!/bin/sh\necho ready\n");
 
@@ -2553,6 +2592,8 @@ class Ec2ContainerManagerTest {
         InspectContainerResponse response = inspectResponse("172.18.0.11");
         when(inspect.exec()).thenReturn(response);
         harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        // A systemd guest launches only with the opt-in; the other images here don't need it.
+        when(harness.config.services().ec2().allowPrivilegedInstances()).thenReturn(true);
         Instance instance = instance("i-console-settings");
 
         try {
@@ -2565,6 +2606,182 @@ class Ec2ContainerManagerTest {
         } finally {
             harness.manager.stop();
         }
+    }
+
+    // Catches: an instance container that is privileged without the operator's opt-in.
+    @Test
+    void instanceContainersAreUnprivilegedByDefault() throws Exception {
+        LaunchHarness harness = launchHarness();
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        InspectContainerResponse response = inspectResponse("172.18.0.11");
+        when(inspect.exec()).thenReturn(response);
+        Instance instance = instance("i-unprivileged");
+        try {
+            harness.manager.launch(instance, ResolvedAmiImage.minimal("ubuntu:24.04"), null, "us-west-2");
+
+            awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+            verify(harness.builder).withPrivileged(false);
+            verify(harness.builder, never()).withPrivileged(true);
+            awaitUntil(() -> harness.executedCommands.stream().anyMatch(cmd -> Arrays.equals(cmd,
+                    Ec2ContainerManager.metadataRelayInstallCommand())), Duration.ofSeconds(2));
+            assertFalse(harness.executedCommands.stream().anyMatch(cmd -> Arrays.equals(cmd,
+                    Ec2ContainerManager.metadataProxyInstallCommand())), "an unprivileged guest got the full proxy");
+        } finally {
+            harness.manager.stop();
+        }
+    }
+
+    // Catches: an opt-in that is ignored, which would break the images and guest scripts that need privilege.
+    @Test
+    void instanceContainersArePrivilegedWhenTheOperatorAllowsIt() throws Exception {
+        LaunchHarness harness = launchHarness();
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        when(harness.config.services().ec2().allowPrivilegedInstances()).thenReturn(true);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(harness.dockerClient.inspectContainerCmd(TEST_CONTAINER_ID)).thenReturn(inspect);
+        InspectContainerResponse response = inspectResponse("172.18.0.11");
+        when(inspect.exec()).thenReturn(response);
+        Instance instance = instance("i-privileged");
+        try {
+            harness.manager.launch(instance, ResolvedAmiImage.minimal("ubuntu:24.04"), null, "us-west-2");
+
+            awaitUntil(() -> "running".equals(instance.getState().getName()), Duration.ofSeconds(2));
+            verify(harness.builder).withPrivileged(true);
+            // A privileged guest sets its IMDS endpoint up itself, as it did before the opt-in existed.
+            awaitUntil(() -> harness.executedCommands.stream().anyMatch(cmd -> Arrays.equals(cmd,
+                    Ec2ContainerManager.metadataProxyInstallCommand())), Duration.ofSeconds(2));
+            assertFalse(harness.executedCommands.stream().anyMatch(cmd -> Arrays.equals(cmd,
+                    Ec2ContainerManager.metadataRelayInstallCommand())), "a privileged guest got only the relay");
+        } finally {
+            harness.manager.stop();
+        }
+    }
+
+    // Catches: a systemd guest reaching the container manager without the opt-in, where it would be given the
+    // host, through privilege or, under security-group enforcement, the host's cgroup tree.
+    @Test
+    void aSystemdGuestIsNotCreatedWithoutTheOptIn() throws Exception {
+        LaunchHarness harness = launchHarness();
+        harness.stubSuccessfulExecs(new CountDownLatch(0), new CountDownLatch(0));
+        Instance instance = instance("i-systemd-refused");
+        try {
+            harness.manager.launch(instance,
+                    new ResolvedAmiImage("floci/ami-ubuntu:24.04", ResolvedAmiImage.SYSTEMD_RUNTIME, true, null),
+                    null, "us-west-2");
+
+            awaitUntil(() -> "terminated".equals(instance.getState().getName()), Duration.ofSeconds(2));
+            verify(harness.lifecycleManager, never()).create(any(ContainerSpec.class));
+            verify(harness.builder, never()).withCgroupnsMode(anyString());
+        } finally {
+            harness.manager.stop();
+        }
+    }
+
+    // Catches: the IMDS address or redirect left to the guest, which has no CAP_NET_ADMIN to add them, or the relay
+    // started before the address it binds exists.
+    @Test
+    void theImdsAddressComesFromANetworkHelperBeforeTheGuestRelayStarts() throws Exception {
+        DockerHostResolver hostResolver = mock(DockerHostResolver.class);
+        when(hostResolver.resolve()).thenReturn("floci-imds-host");
+        when(hostResolver.attachedAddressOn(any())).thenReturn(Optional.empty());
+        SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
+        List<String> steps = new CopyOnWriteArrayList<>();
+        when(firewall.runInNamespace(TEST_CONTAINER_ID, Ec2MetadataProxy.metadataAddressScript(), 60))
+                .thenAnswer(invocation -> {
+                    steps.add("address");
+                    return new ContainerExec.Result(0, "", "", false);
+                });
+
+        List<String[]> execs = startWithImdsDependenciesInstalled(hostResolver, mock(VpcNetworkManager.class),
+                instanceToRestart(null), false, firewall, () -> steps.add("guest"));
+
+        String[] relayStart = Ec2ContainerManager.metadataRelayStartCommand("floci-imds-host", 9169, true);
+        awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd, relayStart)), Duration.ofSeconds(5));
+        assertEquals("address", steps.getFirst(), "the guest ran a step before the helper added the address");
+        assertFalse(execs.stream().anyMatch(cmd -> Arrays.equals(cmd, Ec2ContainerManager.metadataProxyInstallCommand())
+                        || Arrays.equals(cmd, Ec2ContainerManager.metadataProxyStartCommand("floci-imds-host", 9169))),
+                "the guest was asked to set the address up itself");
+    }
+
+    // Catches: a relay started in a guest whose namespace never got the address, which it cannot bind.
+    @Test
+    void theGuestRelayIsNotStartedWhenTheHelperCannotAddTheAddress() throws Exception {
+        DockerHostResolver hostResolver = mock(DockerHostResolver.class);
+        when(hostResolver.resolve()).thenReturn("floci-imds-host");
+        when(hostResolver.attachedAddressOn(any())).thenReturn(Optional.empty());
+        SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
+        CountDownLatch helperRan = new CountDownLatch(1);
+        when(firewall.runInNamespace(TEST_CONTAINER_ID, Ec2MetadataProxy.metadataAddressScript(), 60))
+                .thenAnswer(invocation -> {
+                    helperRan.countDown();
+                    return new ContainerExec.Result(1, "", "nft: Operation not permitted", false);
+                });
+
+        List<String[]> execs = startWithImdsDependenciesInstalled(hostResolver, mock(VpcNetworkManager.class),
+                instanceToRestart(null), false, firewall, () -> { });
+
+        assertTrue(helperRan.await(5, TimeUnit.SECONDS), "the network helper never ran");
+        // sshd setup follows the IMDS step on the same thread, so once it shows up the IMDS step is over.
+        awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd, Ec2ContainerManager.sshdInstallProbeCommand())),
+                Duration.ofSeconds(5));
+        assertFalse(execs.stream().anyMatch(cmd -> Arrays.equals(cmd, Ec2ContainerManager.metadataRelayInstallCommand())));
+    }
+
+    // Catches: a namespace whose redirect could not be added left without IMDS, where a relay on port 80 itself still
+    // serves it, as the pre-redirect relay did.
+    @Test
+    void theGuestRelayListensOnPort80WhenTheHelperCouldNotAddTheRedirect() throws Exception {
+        DockerHostResolver hostResolver = mock(DockerHostResolver.class);
+        when(hostResolver.resolve()).thenReturn("floci-imds-host");
+        when(hostResolver.attachedAddressOn(any())).thenReturn(Optional.empty());
+        SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
+        when(firewall.runInNamespace(TEST_CONTAINER_ID, Ec2MetadataProxy.metadataAddressScript(), 60))
+                .thenReturn(new ContainerExec.Result(Ec2MetadataProxy.ADDRESS_WITHOUT_REDIRECT, "", "", false));
+
+        List<String[]> execs = startWithImdsDependenciesInstalled(hostResolver, mock(VpcNetworkManager.class),
+                instanceToRestart(null), false, firewall, () -> { });
+
+        String[] port80 = Ec2ContainerManager.metadataRelayStartCommand("floci-imds-host", 9169, false);
+        awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd, port80)), Duration.ofSeconds(5));
+        assertFalse(execs.stream().anyMatch(cmd -> Arrays.equals(cmd,
+                Ec2ContainerManager.metadataRelayStartCommand("floci-imds-host", 9169, true))));
+    }
+
+    // Catches: an operator's privileged instance made to depend on the network helper image, which it never needed,
+    // and losing the in-guest fallbacks it had.
+    @Test
+    void aPrivilegedContainerSetsItsImdsEndpointUpItselfAsBefore() throws Exception {
+        DockerHostResolver hostResolver = mock(DockerHostResolver.class);
+        when(hostResolver.resolve()).thenReturn("floci-imds-host");
+        when(hostResolver.attachedAddressOn(any())).thenReturn(Optional.empty());
+        SecurityGroupFirewallManager firewall = mock(SecurityGroupFirewallManager.class);
+
+        List<String[]> execs = startWithImdsDependenciesInstalled(hostResolver, mock(VpcNetworkManager.class),
+                instanceToRestart(null), false, firewall, () -> { }, true);
+
+        String[] proxyStart = Ec2ContainerManager.metadataProxyStartCommand("floci-imds-host", 9169);
+        awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd, proxyStart)), Duration.ofSeconds(5));
+        verify(firewall, never()).runInNamespace(anyString(), anyString(), anyInt());
+        assertFalse(execs.stream().anyMatch(cmd -> Arrays.equals(cmd, Ec2ContainerManager.metadataRelayInstallCommand())));
+    }
+
+    // Catches: a guest relay started where no network helper could add the address it binds.
+    @Test
+    void noGuestRelayStartsWithoutANetworkHelper() throws Exception {
+        DockerHostResolver hostResolver = mock(DockerHostResolver.class);
+        when(hostResolver.resolve()).thenReturn("floci-imds-host");
+        when(hostResolver.attachedAddressOn(any())).thenReturn(Optional.empty());
+
+        List<String[]> execs = startWithImdsDependenciesInstalled(hostResolver, mock(VpcNetworkManager.class),
+                instanceToRestart(null), false, null, () -> { });
+
+        // sshd setup follows the IMDS step on the same thread, so once it shows up the IMDS step is over.
+        awaitUntil(() -> execs.stream().anyMatch(cmd -> Arrays.equals(cmd, Ec2ContainerManager.sshdInstallProbeCommand())),
+                Duration.ofSeconds(5));
+        assertFalse(execs.stream().anyMatch(cmd -> Arrays.equals(cmd, Ec2ContainerManager.metadataRelayInstallCommand())
+                || Arrays.equals(cmd, Ec2ContainerManager.metadataProxyInstallCommand())));
     }
 
     @Test
@@ -3345,7 +3562,8 @@ class Ec2ContainerManagerTest {
                         regionResolver,
                         mock(ContainerNetworkReachability.class),
                         vpcNetworkManager,
-                        reachableEndpoint)
+                        reachableEndpoint,
+                        namespaceHelper())
                 : new Ec2ContainerManager(
                         containerBuilder,
                         lifecycleManager,
@@ -3361,6 +3579,7 @@ class Ec2ContainerManagerTest {
                         mock(ContainerNetworkReachability.class),
                         vpcNetworkManager,
                         reachableEndpoint,
+                        namespaceHelper(),
                         executor,
                         userDataTimeout);
         return new LaunchHarness(manager, lifecycleManager, dockerClient, streamingDockerClient, metadataServer,

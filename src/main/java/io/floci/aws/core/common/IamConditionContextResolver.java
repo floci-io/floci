@@ -650,6 +650,39 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * The values the request gives the member at {@code member}, spelled as the request condition key table spells it:
+     * {@code ?name} a query parameter, {@code ^Name} a header, {@code /label} the label of the route the request
+     * matches, and a bare name a Query form's parameter or a JSON body's member. A query parameter or a header gives
+     * the one value a handler binding it reads, the first of a repeated parameter, and none when it is blank, as a
+     * handler takes a blank one for none (CodeArtifact's {@code duration}). Empty when the request names none.
+     */
+    public static List<String> requestValues(String credentialScope, String member, ContainerRequestContext ctx) {
+        String name = member.startsWith("?") || member.startsWith("^") || member.startsWith("/")
+                ? member.substring(1) : member;
+        if (member.startsWith("?")) {
+            return bound(ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters().getFirst(name));
+        }
+        if (member.startsWith("^")) {
+            return bound(RequestResources.headerValue(ctx, name));
+        }
+        if (member.startsWith("/")) {
+            return Optional.ofNullable(IamActionRegistry.pathLabels(credentialScope, ctx).get(name)).map(List::of)
+                    .orElse(List.of());
+        }
+        String form = formParameters(ctx).get(name);
+        if (form != null) {
+            return List.of(form);
+        }
+        JsonNode body = PassedRoles.jsonBody(ctx);
+        return body == null ? List.of() : memberValues(body, name, false);
+    }
+
+    /** The value a handler binding a parameter reads: none for one absent or blank. */
+    private static List<String> bound(String value) {
+        return value == null || value.isBlank() ? List.of() : List.of(value);
+    }
+
+    /**
      * {@code context} with each key the request condition key table reads for {@code action} from {@code member}
      * taking {@code value} where the context has none of its own, for a value the request does not name but its caller
      * carries: a chained AssumeRole's source identity, for which "both the aws:SourceIdentity and sts:SourceIdentity

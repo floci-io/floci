@@ -11,6 +11,8 @@ import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfigur
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Dimension;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,6 +36,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 class ApplicationAutoScalingServiceTest {
 
@@ -43,6 +49,7 @@ class ApplicationAutoScalingServiceTest {
     private static final String DIMENSION = "ecs:service:DesiredCount";
 
     private ApplicationAutoScalingService service;
+    private final IamService iamService = mock(IamService.class);
     private CloudWatchMetricsService cloudWatch;
 
     /** Alarm names currently registered in the stubbed CloudWatch. */
@@ -72,12 +79,35 @@ class ApplicationAutoScalingServiceTest {
 
         service = new ApplicationAutoScalingService(
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), regionResolver, cloudWatch, mock(EcsCapacityAdjuster.class));
+                new InMemoryStorage<>(), regionResolver, cloudWatch, mock(EcsCapacityAdjuster.class), iamService);
     }
 
     private ScalableTarget register() {
         return service.registerScalableTarget(NAMESPACE, RESOURCE_ID, DIMENSION, 1, 10,
                 null, null, Map.of("Environment", "dev"), REGION);
+    }
+
+    /**
+     * A new target needs both bounds: with neither it is refused naming the minimum, with only the minimum naming
+     * the maximum, and a refused registration stores nothing.
+     */
+    @Test
+    void aNewTargetWithoutItsBoundsIsRefusedNamingTheMissingOne() {
+        AwsException neither = assertThrows(AwsException.class, () -> service.registerScalableTarget(
+                NAMESPACE, RESOURCE_ID, DIMENSION, null, null, null, null, null, REGION));
+        assertEquals("ValidationException", neither.getErrorCode());
+        assertEquals("Minimum capacity must be specified", neither.getMessage());
+
+        AwsException minOnly = assertThrows(AwsException.class, () -> service.registerScalableTarget(
+                NAMESPACE, RESOURCE_ID, DIMENSION, 1, null, null, null, null, REGION));
+        assertEquals("ValidationException", minOnly.getErrorCode());
+        assertEquals("Maximum capacity must be specified", minOnly.getMessage());
+        assertTrue(service.describeScalableTargets(NAMESPACE, null, null, REGION).isEmpty());
+
+        service.registerScalableTarget(NAMESPACE, RESOURCE_ID, DIMENSION, 1, 6, null, null, null, REGION);
+        ScalableTarget stored = service.describeScalableTargets(NAMESPACE, null, null, REGION).get(0);
+        assertEquals(1, stored.getMinCapacity());
+        assertEquals(6, stored.getMaxCapacity());
     }
 
     /**
@@ -106,7 +136,7 @@ class ApplicationAutoScalingServiceTest {
         ApplicationAutoScalingService legacy = new ApplicationAutoScalingService(
                 new AccountAwareStorageBackend<>(raw, null, "000000000000"), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
-                cloudWatch, mock(EcsCapacityAdjuster.class));
+                cloudWatch, mock(EcsCapacityAdjuster.class), mock(IamService.class));
         String arn = "arn:aws:application-autoscaling:" + REGION + ":000000000000:scalable-target/0123456789abcdef";
         ScalableTarget target = new ScalableTarget();
         target.setServiceNamespace(NAMESPACE);
@@ -133,16 +163,27 @@ class ApplicationAutoScalingServiceTest {
     }
 
     /**
-     * Application Auto Scaling has one service-linked role per scalable dimension, and AWS names
-     * five of them in evidence the role table carries. Those must come from the table rather than
-     * from the switch below it, which has no arm for sagemaker and would fall to CustomResource.
-     *
-     * <p>The case above covers the other direction, ecs, which no recording names: it keeps the
-     * switch's own dimension. Without a covered namespace tested here, preferring the table was
-     * not pinned by anything.
+     * Every namespace but Amazon EMR's is scaled through a service-linked role of its own, and the
+     * role table names each one from Application Auto Scaling's ARN reference, its principal the
+     * namespace in front of Application Auto Scaling's. A namespace AWS adds a role for and the
+     * table misses would leave its targets with no role at all, so the table is held to every
+     * namespace the service takes.
      */
     @Test
-    void aDimensionAwsNamesComesFromTheRoleTableRatherThanTheLocalSwitch() {
+    void everyNamespaceButEmrsHasItsServiceLinkedRoleInTheRoleTable() {
+        List<String> missing = new ArrayList<>();
+        for (String namespace : ApplicationAutoScalingService.SERVICE_NAMESPACES) {
+            Optional<ServiceLinkedRoles.Entry> entry =
+                    ServiceLinkedRoles.find(namespace + ".application-autoscaling.amazonaws.com");
+            if (entry.isEmpty() != "elasticmapreduce".equals(namespace)) {
+                missing.add(namespace + " -> " + entry.map(ServiceLinkedRoles.Entry::roleName).orElse("none"));
+            }
+        }
+        assertTrue(missing.isEmpty(), String.join("\n", missing));
+    }
+
+    @Test
+    void aTargetReportsItsNamespacesServiceLinkedRoleFromTheRoleTable() {
         ScalableTarget target = service.registerScalableTarget("sagemaker",
                 "endpoint/my-endpoint/variant/my-variant",
                 "sagemaker:variant:DesiredInstanceCount", 1, 10, null, null, Map.of(), REGION);
@@ -151,15 +192,90 @@ class ApplicationAutoScalingServiceTest {
                 + "sagemaker.application-autoscaling.amazonaws.com/"
                 + "AWSServiceRoleForApplicationAutoScaling_SageMakerEndpoint",
                 target.getRoleArn());
+    }
 
-        // dynamodb is the one namespace the switch used to name itself. Its arm is gone, so this
-        // is what proves the table serves it: without the case, nothing else would.
-        ScalableTarget fromTable = service.registerScalableTarget("dynamodb", "table/my-table",
-                "dynamodb:table:WriteCapacityUnits", 1, 10, null, null, Map.of(), REGION);
-        assertEquals("arn:aws:iam::000000000000:role/aws-service-role/"
-                + "dynamodb.application-autoscaling.amazonaws.com/"
-                + "AWSServiceRoleForApplicationAutoScaling_DynamoDBTable",
-                fromTable.getRoleArn());
+    /**
+     * AWS scales a namespace that has a service-linked role through that role whatever RoleARN the
+     * request names: a DynamoDB target registered with a customer role, or with a role that does
+     * not exist, reports the DynamoDB service-linked role. An update naming another role leaves it
+     * too.
+     */
+    @Test
+    void aRoleTheRequestNamesIsIgnoredWhereTheNamespaceHasAServiceLinkedRole() {
+        String linked = "arn:aws:iam::000000000000:role/aws-service-role/"
+                + "dynamodb.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_DynamoDBTable";
+        ScalableTarget target = service.registerScalableTarget("dynamodb", "table/my-table",
+                "dynamodb:table:ReadCapacityUnits", 1, 10, "arn:aws:iam::000000000000:role/custom", null, Map.of(),
+                REGION);
+        assertEquals(linked, target.getRoleArn());
+
+        ScalableTarget updated = service.registerScalableTarget("dynamodb", "table/my-table",
+                "dynamodb:table:ReadCapacityUnits", null, null, "arn:aws:iam::000000000000:role/absent", null, null,
+                REGION);
+        assertEquals(linked, updated.getRoleArn());
+    }
+
+    /**
+     * Amazon EMR has no service-linked role here, so its target takes the role the request names,
+     * which the API Reference says is "required for services that do not support service-linked
+     * roles (such as Amazon EMR)", and an update naming another role takes that one.
+     */
+    @Test
+    void anEmrTargetTakesTheRoleTheRequestNamesAndRequiresOne() {
+        String resource = "instancegroup/j-2EEZNYKUA1NTV/ig-1791Y4E1L8YI0";
+        String dimension = "elasticmapreduce:instancegroup:InstanceCount";
+        AwsException missing = assertThrows(AwsException.class, () -> service.registerScalableTarget(
+                "elasticmapreduce", resource, dimension, 1, 10, null, null, Map.of(), REGION));
+        assertEquals("ValidationException", missing.getErrorCode());
+        assertEquals(400, missing.getHttpStatus());
+        assertTrue(service.describeScalableTargets("elasticmapreduce", null, null, REGION).isEmpty());
+
+        String role = "arn:aws:iam::000000000000:role/EMR_AutoScaling_DefaultRole";
+        assertEquals(role, service.registerScalableTarget("elasticmapreduce", resource, dimension, 1, 10, role,
+                null, Map.of(), REGION).getRoleArn());
+        String other = "arn:aws:iam::000000000000:role/MyEMRAutoScalingRole";
+        assertEquals(other, service.registerScalableTarget("elasticmapreduce", resource, dimension, null, null,
+                other, null, null, REGION).getRoleArn());
+    }
+
+    @Test
+    void anEmrTargetRefusesABlankRoleAndKeepsTheOneItHas() {
+        String resource = "instancegroup/j-2EEZNYKUA1NTV/ig-1791Y4E1L8YI0";
+        String dimension = "elasticmapreduce:instancegroup:InstanceCount";
+        assertThrows(AwsException.class, () -> service.registerScalableTarget(
+                "elasticmapreduce", resource, dimension, 1, 10, " ", null, Map.of(), REGION));
+        assertTrue(service.describeScalableTargets("elasticmapreduce", null, null, REGION).isEmpty());
+
+        String role = "arn:aws:iam::000000000000:role/EMR_AutoScaling_DefaultRole";
+        service.registerScalableTarget("elasticmapreduce", resource, dimension, 1, 10, role, null, Map.of(), REGION);
+        AwsException blank = assertThrows(AwsException.class, () -> service.registerScalableTarget(
+                "elasticmapreduce", resource, dimension, 2, null, "", null, null, REGION));
+        assertEquals("Role ARN must be specified", blank.getMessage());
+        ScalableTarget kept = service.describeScalableTargets("elasticmapreduce", null, null, REGION).get(0);
+        assertEquals(role, kept.getRoleArn());
+        assertEquals(1, kept.getMinCapacity());
+    }
+
+    @Test
+    void everyRegisterOfALinkedNamespaceMakesItsRoleAndEmrsMakesNone() {
+        String table = "dynamodb.application-autoscaling.amazonaws.com";
+        service.registerScalableTarget("dynamodb", "table/role", "dynamodb:table:ReadCapacityUnits", 1, 10,
+                null, null, Map.of(), REGION);
+        service.registerScalableTarget("dynamodb", "table/role", "dynamodb:table:ReadCapacityUnits", null, 12,
+                null, null, null, REGION);
+        verify(iamService, times(2)).ensureServiceLinkedRole(table, null, null);
+
+        service.registerScalableTarget("elasticmapreduce", "instancegroup/j-2EEZNYKUA1NTV/ig-1791Y4E1L8YI0",
+                "elasticmapreduce:instancegroup:InstanceCount", 1, 10,
+                "arn:aws:iam::000000000000:role/EMR_AutoScaling_DefaultRole", null, Map.of(), REGION);
+        verifyNoMoreInteractions(iamService);
+    }
+
+    @Test
+    void aRefusedRegisterMakesNoRole() {
+        assertThrows(AwsException.class, () -> service.registerScalableTarget("dynamodb", "table/refused",
+                "dynamodb:table:ReadCapacityUnits", 1, null, null, null, Map.of(), REGION));
+        verifyNoInteractions(iamService);
     }
 
     @Test

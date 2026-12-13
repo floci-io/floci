@@ -695,11 +695,20 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         // A member sent in a header is read from it, to one of the companion's values where it names any
         // (Companion#setIn): an S3 CreateBucket with x-amz-bucket-object-lock-enabled true needs
         // s3:PutBucketObjectLockConfiguration. One needed on a copy's source is checked where the source's read is,
-        // and one needed for what a copy carries over from its source where the copy reads the source.
+        // and one needed for what a copy carries over from its source where the copy reads the source. One checked on
+        // * (Companion#anyResource) is so checked whatever the operation acts on, with the keys the request carries
+        // for it: a CodeArtifact GetAuthorizationToken needs sts:GetServiceBearerToken.
         boolean roleSession = callerArns.map(arns -> CallerArns.TYPE_ASSUMED_ROLE.equals(arns.principalType()))
                 .orElse(false);
         for (Companion companion : companions) {
             if (companion.member() == null && !companion.always() || companion.source() || companion.copied()) {
+                continue;
+            }
+            if (companion.anyResource()) {
+                if (abortIfAnywhereDenied(ctx, caller, principal, callerArns.orElse(null), companion, action,
+                        credentialScope, region, accountId, akid)) {
+                    return;
+                }
                 continue;
             }
             boolean sets = companion.always() || (companion.header() != null ? companion.setIn(ctx::getHeaderString)
@@ -1275,16 +1284,48 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         if (bearer.isEmpty()) {
             return false;
         }
-        Map<String, List<String>> resolved = conditionContextResolver.resolve(credentialScope, bearer.get().action(),
-                ctx);
-        Map<String, List<String>> context = resolved == null ? new HashMap<>() : new HashMap<>(resolved);
-        if (callerArns != null) {
-            callerArns.putPrincipalKeys(context);
-        }
+        Map<String, List<String>> context = anyResourceContext(credentialScope, bearer.get().action(), callerArns, ctx);
         context.put(bearer.get().conditionKey(),
                 List.of(apiKey.shortTerm() ? bearer.get().shortTerm() : bearer.get().longTerm()));
         return abortIfDenied(ctx, caller, principal, bearer.get().action(), operationAction, credentialScope,
                 List.of("*"), List.of(context), region, accountId, akid);
+    }
+
+    /**
+     * Checks a companion the operation's every request needs on {@code *} ({@link Companion#anyResource}), as
+     * {@link #abortIfApiKeyDenied} checks the action controlling an API key's use: with the request's own keys for it,
+     * the caller's, and each key the table says the request carries for it ({@link Companion#keys}), from the request's
+     * member or as its one value. CodeArtifact's GetAuthorizationToken so needs {@code sts:GetServiceBearerToken} with
+     * {@code sts:AWSServiceName} {@code codeartifact.amazonaws.com} and, where the request gives a duration,
+     * {@code sts:DurationSeconds}. Returns true when the request was aborted.
+     */
+    private boolean abortIfAnywhereDenied(ContainerRequestContext ctx, CallerContext caller, RequestPrincipal principal,
+                                          CallerArns callerArns, Companion companion, String operationAction,
+                                          String credentialScope, String region, String accountId, String akid) {
+        Map<String, List<String>> context = anyResourceContext(credentialScope, companion.action(), callerArns, ctx);
+        companion.keys().forEach((key, given) -> {
+            List<String> values = given.value() != null ? List.of(given.value())
+                    : IamConditionContextResolver.requestValues(credentialScope, given.member(), ctx);
+            if (!values.isEmpty()) {
+                context.put(key, values);
+            }
+        });
+        return abortIfDenied(ctx, caller, principal, companion.action(), operationAction, credentialScope,
+                List.of("*"), List.of(context), region, accountId, akid);
+    }
+
+    /**
+     * The context an action checked on {@code *} beside the operation's own starts from: the keys the request carries
+     * for it and the caller's principal keys.
+     */
+    private Map<String, List<String>> anyResourceContext(String credentialScope, String action, CallerArns callerArns,
+                                                         ContainerRequestContext ctx) {
+        Map<String, List<String>> resolved = conditionContextResolver.resolve(credentialScope, action, ctx);
+        Map<String, List<String>> context = resolved == null ? new HashMap<>() : new HashMap<>(resolved);
+        if (callerArns != null) {
+            callerArns.putPrincipalKeys(context);
+        }
+        return context;
     }
 
     /**
@@ -1768,25 +1809,62 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      */
     public void authorizeForwarded(String authorizationHeader, IamAuthorizedActions.Forwarded use, String name,
                                    String account, String region, JsonNode request) {
-        if (!enforces() || authorizationHeader == null || name == null || name.isBlank()) {
+        Optional<String> target = forwardedTarget(authorizationHeader, use, name, account, region);
+        if (target.isEmpty()) {
             return;
         }
-        StoredResourceArns service = arnBuilder.storedResourceArns(
-                use.action().substring(0, use.action().indexOf(':')));
-        String akid = accountResolver.extractAccessKeyId(authorizationHeader);
-        if (service == null || akid == null) {
-            return;
-        }
-        Optional<String> target = service.findInAccount(use.type(), List.of(name),
-                account != null ? account : resolveCredentialAccountId(akid, authorizationHeader), region);
-        if (target.isEmpty() || service.grantsItsAccountThroughServices(target.get())) {
-            return;
-        }
-        if (!service.usable(target.get())) {
+        if (!forwardedService(use).usable(target.get())) {
             LOG.infov("IAM enforcement DENY: action={0} resource={1}, which its service does not act on",
                     use.action(), loggable(target.get()));
             throw new AwsException("AccessDenied", "Access Denied", 403);
         }
+        authorizeAdditionalResource(authorizationHeader, use.action(), target.get(), null, null, null,
+                forwardedContext(use, target.get(), region, request), false, null);
+    }
+
+    /**
+     * As {@link #authorizeForwarded}, with the policies' refusal returned rather than thrown, in the words the action's
+     * service refuses its own caller with, for a handler whose service relays them under an error of its own: Step
+     * Functions answers a caller KMS refuses with {@code KmsAccessDeniedException} and KMS's message. Empty when the
+     * policies allow the request or nothing is checked. Only the policies are read: whether the action's service still
+     * acts on the resource, which it answers with another error, is left to the handler.
+     */
+    public Optional<String> forwardedRefusal(String authorizationHeader, IamAuthorizedActions.Forwarded use,
+                                             String name, String account, String region, JsonNode request) {
+        return forwardedTarget(authorizationHeader, use, name, account, region).flatMap(target ->
+                additionalResourceRefusal(authorizationHeader, use.action(), target, null, null, null,
+                        forwardedContext(use, target, region, request), false, null)
+                        .map(refusal -> AccessDeniedMessages.notAuthorized(refusal.callerArn(), use.action(), target,
+                                refusal.reason())));
+    }
+
+    /** The service a forwarded request goes to, as it holds its resources; null for one holding none by name. */
+    private StoredResourceArns forwardedService(IamAuthorizedActions.Forwarded use) {
+        return arnBuilder.storedResourceArns(use.action().substring(0, use.action().indexOf(':')));
+    }
+
+    /**
+     * The ARN of the resource a forwarded request's policies are checked on ({@link #authorizeForwarded}); empty when
+     * nothing is checked.
+     */
+    private Optional<String> forwardedTarget(String authorizationHeader, IamAuthorizedActions.Forwarded use,
+                                             String name, String account, String region) {
+        if (!enforces() || authorizationHeader == null || name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        StoredResourceArns service = forwardedService(use);
+        String akid = accountResolver.extractAccessKeyId(authorizationHeader);
+        if (service == null || akid == null) {
+            return Optional.empty();
+        }
+        return service.findInAccount(use.type(), List.of(name),
+                        account != null ? account : resolveCredentialAccountId(akid, authorizationHeader), region)
+                .filter(target -> !service.grantsItsAccountThroughServices(target));
+    }
+
+    /** The condition keys a forwarded request on {@code target} carries ({@link #authorizeForwarded}). */
+    private Map<String, List<String>> forwardedContext(IamAuthorizedActions.Forwarded use, String target,
+                                                       String region, JsonNode request) {
         Map<String, List<String>> context = new HashMap<>();
         Map<String, List<String>> carried = request == null ? null
                 : conditionContextResolver.jsonRequestConditions(use.action(), request);
@@ -1799,8 +1877,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     .orElseGet(() -> AwsPartitions.forRegionOrCommercial(region));
             context.put(use.viaService(), List.of(partition.regionalHostname(use.endpoint(), region)));
         }
-        authorizeAdditionalResource(authorizationHeader, use.action(), target.get(), null, null, null,
-                conditionContextResolver.withResourceContext(context, use.action(), target.get()), false, null);
+        return conditionContextResolver.withResourceContext(context, use.action(), target);
     }
 
     /**

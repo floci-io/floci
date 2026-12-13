@@ -7,10 +7,8 @@ import io.restassured.specification.RequestSpecification;
 import org.awaitility.core.ConditionTimeoutException;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudformation.model.DeleteStackRequest;
-import software.amazon.awssdk.services.cloudformation.model.DescribeStackEventsRequest;
 import software.amazon.awssdk.services.cloudformation.model.DescribeStacksRequest;
 import software.amazon.awssdk.services.cloudformation.model.Stack;
-import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 
 import java.time.Duration;
 import java.util.List;
@@ -181,43 +179,7 @@ public final class CfnStackWaits {
         String stackId = stack.stackId();
         String token = UUID.randomUUID().toString();
         client.deleteStack(DeleteStackRequest.builder().stackName(stackId).clientRequestToken(token).build());
-        awaitDeletion(client, stackId, stateOf(stack), token);
-    }
-
-    private static void awaitDeletion(CloudFormationClient client, String stackId, StackState before, String token) {
-        DescribeStacksRequest request = DescribeStacksRequest.builder().stackName(stackId).build();
-        AtomicReference<StackState> last = new AtomicReference<>(before);
-        try {
-            await("Stack " + stackId + " to reach DELETE_COMPLETE")
-                    .atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(50))
-                    .until(() -> {
-                        StackState current = stateOf(describeStack(client, request));
-                        StackState previous = last.getAndSet(current);
-                        if (before.equals(previous) && before.equals(current)) {
-                            // A retry can finish before the first poll and repeat the previous failure exactly.
-                            if ("DELETE_FAILED".equals(current.status())) {
-                                checkRetryEvents(client, stackId, token);
-                            }
-                            return false;
-                        }
-                        return hasExpectedStatus(stackId, "DELETE_COMPLETE", current);
-                    });
-        } catch (ConditionTimeoutException timeout) {
-            throw new AssertionError("Stack " + stackId + " did not reach DELETE_COMPLETE, last: " + last.get(), timeout);
-        }
-    }
-
-    private static void checkRetryEvents(CloudFormationClient client, String stackId, String token) {
-        DescribeStackEventsRequest request = DescribeStackEventsRequest.builder().stackName(stackId).build();
-        for (StackEvent event : client.describeStackEventsPaginator(request).stackEvents()) {
-            if (token.equals(event.clientRequestToken()) && stackId.equals(event.physicalResourceId())
-                    && "AWS::CloudFormation::Stack".equals(event.resourceType())) {
-                // Events are newest first. Only the retry's most recent stack event can establish its outcome.
-                hasExpectedStatus(stackId, "DELETE_COMPLETE",
-                        new StackState(event.resourceStatusAsString(), event.resourceStatusReason()));
-                return;
-            }
-        }
+        awaitStatus(client, stackId, "DELETE_COMPLETE");
     }
 
     private static Stack describeStack(CloudFormationClient client, DescribeStacksRequest request) {
@@ -321,6 +283,11 @@ public final class CfnStackWaits {
     }
 
     public static void deleteStack(String stackName, String authorization) {
+        deleteStack(stackName, authorization, Duration.ofSeconds(10));
+    }
+
+    /** Deletes in the caller's account and waits up to the specified duration for the stack name to disappear. */
+    public static void deleteStack(String stackName, String authorization, Duration deadline) {
         RequestSpecification request = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DeleteStack")
@@ -329,7 +296,7 @@ public final class CfnStackWaits {
             request.header("Authorization", authorization);
         }
         request.when().post("/").then().statusCode(200);
-        awaitStackDeleted(stackName, authorization);
+        awaitStackDeleted(stackName, authorization, deadline);
     }
 
     /**

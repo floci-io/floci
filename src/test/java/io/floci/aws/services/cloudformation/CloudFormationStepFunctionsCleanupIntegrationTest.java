@@ -1,18 +1,24 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
+import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.Mockito;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -26,6 +32,12 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
 
     @InjectSpy
     StepFunctionsService stepFunctionsService;
+
+    @Inject
+    KmsService kmsService;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -109,6 +121,36 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
                 .deleteStateMachineIfRevisionMatches(eq(oldArn), anyString());
         deleteStack(stackName);
         stepFunctionsService.deleteStateMachine(oldArn);
+    }
+
+    /**
+     * A state machine is stored with its key's ARN, so a template naming the key by an alias matches what the stack
+     * made, and an update changing only the resource's tags makes no new revision.
+     */
+    @Test
+    void anUnchangedKeyNamedByAnAliasMakesNoRevision() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "sfn-key-alias-" + suffix;
+        String name = "sfn-key-alias-" + suffix;
+        String alias = "alias/sfn-key-" + suffix;
+        String key = kmsService.createKey("state machine key", "us-east-1").getArn();
+        cleanup.register(() -> kmsService.scheduleKeyDeletion(key, 7, "us-east-1"));
+        kmsService.createAlias(alias, key, "us-east-1");
+        cleanup.register(() -> kmsService.deleteAlias(alias, "us-east-1"));
+        String encrypted = template(name, "encrypted", "first", "sfn-key-export-" + suffix).replace(
+                "\"StateMachineName\":", "\"EncryptionConfiguration\": {\"Type\": \"CUSTOMER_MANAGED_KMS_KEY\","
+                        + " \"KmsKeyId\": \"" + alias + "\"}, \"StateMachineName\":");
+        createStack(stackName, encrypted);
+        cleanup.register(() -> deleteStack(stackName));
+        StateMachine created = stepFunctionsService.describeStateMachine(stateMachineArn(name));
+        assertEquals(key, created.getEncryptionConfiguration().path("kmsKeyId").asString());
+
+        updateStack(stackName, encrypted.replace("\"StateMachineName\":",
+                "\"Tags\": [{\"Key\": \"team\", \"Value\": \"orders\"}], \"StateMachineName\":"));
+
+        StateMachine updated = stepFunctionsService.describeStateMachine(stateMachineArn(name));
+        assertEquals("orders", updated.getTags().get("team"));
+        assertEquals(created.getRevisionId(), updated.getRevisionId());
     }
 
     @Test
