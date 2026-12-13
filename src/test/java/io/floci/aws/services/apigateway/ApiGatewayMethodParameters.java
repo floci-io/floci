@@ -1,7 +1,10 @@
 package io.floci.aws.services.apigateway;
 
+import io.restassured.path.json.JsonPath;
+
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -34,5 +37,11 @@ final class ApiGatewayMethodParameters {
     static Map<String, Object> methodDeclaring(String authorizationType, Collection<?> mappingSources) {
         return Map.of("authorizationType", authorizationType,
                 "requestParameters", declaredParameters(mappingSources));
+    }
+
+    /** A PutMethod body declaring the parameters an integration's {@code requestParameters} JSON reads, if any. */
+    static Map<String, Object> methodDeclaringSourcesOf(String authorizationType, String requestParametersJson) {
+        return methodDeclaring(authorizationType, requestParametersJson == null ? List.of()
+                : JsonPath.from(requestParametersJson).<String, String>getMap("$").values());
     }
 }

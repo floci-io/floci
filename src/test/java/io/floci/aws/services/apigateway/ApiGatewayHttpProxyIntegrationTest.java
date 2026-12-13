@@ -7,7 +7,6 @@ import io.floci.aws.testutil.FreePorts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
-import io.restassured.path.json.JsonPath;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -21,14 +20,13 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static io.floci.aws.services.apigateway.ApiGatewayMethodParameters.methodDeclaring;
+import static io.floci.aws.services.apigateway.ApiGatewayMethodParameters.methodDeclaringSourcesOf;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -158,10 +156,8 @@ class ApiGatewayHttpProxyIntegrationTest {
                     .then().statusCode(201).extract().path("id");
         }
 
-        Collection<String> mappingSources = requestParametersJson == null ? List.of()
-                : JsonPath.from(requestParametersJson).<String, String>getMap("$").values();
         given().contentType(ContentType.JSON)
-                .body(methodDeclaring(authorizationType, mappingSources))
+                .body(methodDeclaringSourcesOf(authorizationType, requestParametersJson))
                 .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/" + httpMethod)
                 .then().statusCode(201);
 

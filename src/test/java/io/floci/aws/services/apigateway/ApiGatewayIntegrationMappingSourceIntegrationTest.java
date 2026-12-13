@@ -6,26 +6,33 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.core.SdkBytes;
+import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigateway.ApiGatewayClient;
 import software.amazon.awssdk.services.apigateway.model.BadRequestException;
+import software.amazon.awssdk.services.apigateway.model.GetIntegrationResponse;
 import software.amazon.awssdk.services.apigateway.model.GetMethodResponse;
 import software.amazon.awssdk.services.apigateway.model.IntegrationType;
+import software.amazon.awssdk.services.apigateway.model.Op;
 import software.amazon.awssdk.services.apigateway.model.PutMode;
+import software.amazon.awssdk.services.apigateway.model.PutRestApiResponse;
 import software.amazon.awssdk.services.apigateway.model.Resource;
 
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * An integration maps only method request parameters its method declares, and keys its cache only
- * on them. PutIntegration and an import refuse an undeclared source, compared with its case, and an
- * unparseable one, with the messages measured against real AWS; the body, context and stage
- * variables and a static value need no declaration. An imported method may map what the import
- * declares on it: its path's variables and the path's own parameters.
+ * on them or on the integration request parameters it maps. PutIntegration and an import refuse an
+ * undeclared source, compared with its case, and an unparseable one, with the messages measured
+ * against real AWS; the body, context and stage variables and a static value need no declaration.
+ * An imported method may map what the import declares on it: its path's variables and the path's own
+ * parameters. An import ignores an integration of an unknown type, with its warning, whatever it maps.
  */
 @QuarkusTest
 class ApiGatewayIntegrationMappingSourceIntegrationTest {
@@ -69,7 +76,7 @@ class ApiGatewayIntegrationMappingSourceIntegrationTest {
 
     @BeforeEach
     void createMethod() {
-        apigw = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1);
+        apigw = AwsTestClients.create(ApiGatewayClient.builder(), "test", Region.US_EAST_1, Apache5HttpClient.builder());
         apiId = apigw.createRestApi(b -> b.name("mapping-source")).id();
         String rootId = apigw.getResources(b -> b.restApiId(apiId)).items().get(0).id();
         resourceId = apigw.createResource(b -> b.restApiId(apiId).parentId(rootId).pathPart("{id}")).id();
@@ -81,8 +88,11 @@ class ApiGatewayIntegrationMappingSourceIntegrationTest {
 
     @AfterEach
     void deleteApi() {
-        apigw.deleteRestApi(b -> b.restApiId(apiId));
-        apigw.close();
+        try {
+            apigw.deleteRestApi(b -> b.restApiId(apiId));
+        } finally {
+            apigw.close();
+        }
     }
 
     @Test
@@ -131,11 +141,37 @@ class ApiGatewayIntegrationMappingSourceIntegrationTest {
     void aCacheKeyMustBeADeclaredParameterAsTheMethodNamesIt() {
         for (String key : List.of("method.request.path.nope", "method.request.querystring.nope",
                 "method.request.header.x-trace", "context.requestId", "method.request.multivaluequerystring.q",
-                "foo")) {
+                "integration.request.header.y", "foo")) {
             BadRequestException error = assertThrows(BadRequestException.class,
                     () -> putIntegration(Map.of(), List.of(key)), key);
             assertEquals("Invalid cache key parameter specified", error.awsErrorDetails().errorMessage(), key);
         }
+    }
+
+    @Test
+    void aCacheKeyMayBeAnIntegrationParameterTheIntegrationMaps() {
+        Map<String, String> mapping = Map.of("integration.request.header.y", "method.request.header.X-Trace");
+        putIntegration(mapping, List.of("integration.request.header.y"));
+
+        GetIntegrationResponse integration = getIntegration();
+        assertEquals(mapping, integration.requestParameters());
+        assertEquals(List.of("integration.request.header.y"), integration.cacheKeyParameters());
+        BadRequestException unmapped = assertThrows(BadRequestException.class,
+                () -> putIntegration(mapping, List.of("integration.request.header.z")));
+        assertEquals("Invalid cache key parameter specified", unmapped.awsErrorDetails().errorMessage());
+    }
+
+    @Test
+    void removingADeclarationDropsItFromTheCacheKeysButKeepsItsMapping() {
+        Map<String, String> mapping = Map.of("integration.request.querystring.q2", "method.request.querystring.q");
+        putIntegration(mapping, List.of("method.request.querystring.q", "method.request.header.X-Trace"));
+
+        apigw.updateMethod(b -> b.restApiId(apiId).resourceId(resourceId).httpMethod("GET")
+                .patchOperations(p -> p.op(Op.REMOVE).path("/requestParameters/method.request.querystring.q")));
+
+        GetIntegrationResponse integration = getIntegration();
+        assertEquals(mapping, integration.requestParameters());
+        assertEquals(List.of("method.request.header.X-Trace"), integration.cacheKeyParameters());
     }
 
     @Test
@@ -174,6 +210,24 @@ class ApiGatewayIntegrationMappingSourceIntegrationTest {
         BadRequestException cacheKey = assertThrows(BadRequestException.class,
                 () -> importDefinition("method.request.querystring.shared", "method.request.querystring.nope"));
         assertEquals(envelope + "Invalid cache key parameter specified", cacheKey.awsErrorDetails().errorMessage());
+    }
+
+    @Test
+    void anImportIgnoresAnIntegrationOfAnUnknownTypeWhateverItMaps() {
+        String definition = IMPORT_DEFINITION.replace("type: http", "type: bogus")
+                .formatted("method.request.querystring.nope", "method.request.querystring.nope");
+        PutRestApiResponse imported = apigw.putRestApi(b -> b.restApiId(apiId).mode(PutMode.OVERWRITE)
+                .body(SdkBytes.fromUtf8String(definition)));
+
+        String warning = "Unknown integration type 'bogus' for 'GET /items/{id}'. Ignoring.";
+        assertTrue(imported.warnings().contains(warning), String.valueOf(imported.warnings()));
+        String importedId = importedResourceId();
+        assertNull(apigw.getMethod(b -> b.restApiId(apiId).resourceId(importedId).httpMethod("GET"))
+                .methodIntegration());
+    }
+
+    private GetIntegrationResponse getIntegration() {
+        return apigw.getIntegration(b -> b.restApiId(apiId).resourceId(resourceId).httpMethod("GET"));
     }
 
     private void putIntegration(Map<String, String> requestParameters, List<String> cacheKeyParameters) {
