@@ -802,6 +802,10 @@ class IamRestRouteEnforcementIntegrationTest {
             {"GET", "/2019-09-30/functions/" + name + "/concurrency", "lambda:GetFunctionConcurrency"},
             {"PUT", "/2024-08-31/functions/" + name + "/recursion-config", "lambda:PutFunctionRecursionConfig"},
             {"GET", "/2024-08-31/functions/" + name + "/recursion-config", "lambda:GetFunctionRecursionConfig"},
+            {"PUT", "/2021-07-20/functions/" + name + "/runtime-management-config",
+                "lambda:PutRuntimeManagementConfig"},
+            {"GET", "/2021-07-20/functions/" + name + "/runtime-management-config",
+                "lambda:GetRuntimeManagementConfig"},
             {"PUT", "/2019-09-25/functions/" + name + "/event-invoke-config", "lambda:PutFunctionEventInvokeConfig"},
             {"GET", "/2020-06-30/functions/" + name + "/code-signing-config", "lambda:GetFunctionCodeSigningConfig"},
         };

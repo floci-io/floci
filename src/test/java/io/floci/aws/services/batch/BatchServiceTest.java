@@ -359,6 +359,75 @@ class BatchServiceTest {
     }
 
     @Test
+    void describeResourcesRejectOutOfRangeMaxResults() {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        List<Executable> checks = new ArrayList<>();
+
+        for (String resultField : List.of("computeEnvironments", "jobQueues", "jobDefinitions")) {
+            for (int maxResults : List.of(-1, 0, 101)) {
+                ObjectNode request = objectMapper.createObjectNode();
+                request.put("maxResults", maxResults);
+                checks.add(() -> {
+                    AwsException error = assertThrows(AwsException.class,
+                            () -> describeResources(service, resultField, request),
+                            resultField + " maxResults=" + maxResults);
+                    assertEquals("ClientException", error.getErrorCode());
+                });
+            }
+        }
+        assertAll(checks);
+    }
+
+    @Test
+    void describeResourcesRejectNonIntegerMaxResults() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        List<Executable> checks = new ArrayList<>();
+
+        for (String resultField : List.of("computeEnvironments", "jobQueues", "jobDefinitions")) {
+            for (String value : List.of("\"1\"", "1.5", "2147483648", "true")) {
+                ObjectNode request = json("{\"maxResults\":" + value + "}");
+                checks.add(() -> {
+                    AwsException error = assertThrows(AwsException.class,
+                            () -> describeResources(service, resultField, request),
+                            resultField + " maxResults=" + value);
+                    assertEquals("ClientException", error.getErrorCode());
+                });
+            }
+        }
+        assertAll(checks);
+    }
+
+    @Test
+    void describeResourcesDefaultToOneHundredResults() throws Exception {
+        BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
+        for (int index = 0; index < 101; index++) {
+            String computeArn = service.createComputeEnvironment(json("""
+                    {"computeEnvironmentName":"describe-ce-%d","type":"UNMANAGED"}
+                    """.formatted(index)), REGION).path("computeEnvironmentArn").asString();
+            service.createJobQueue(json("""
+                    {"jobQueueName":"describe-queue-%d","priority":1,
+                     "computeEnvironmentOrder":[{"order":1,"computeEnvironment":"%s"}]}
+                    """.formatted(index, computeArn)), REGION);
+            service.registerJobDefinition(json("""
+                    {"jobDefinitionName":"describe-definition-%d","type":"container",
+                     "containerProperties":{"image":"public.ecr.aws/example/job:latest"}}
+                    """.formatted(index)), REGION);
+        }
+
+        for (String resultField : List.of("computeEnvironments", "jobQueues", "jobDefinitions")) {
+            ObjectNode first = describeResources(service, resultField, objectMapper.createObjectNode());
+            assertEquals(100, first.path(resultField).size(), resultField);
+            assertEquals("100", first.path("nextToken").asString(), resultField);
+
+            ObjectNode continuation = objectMapper.createObjectNode();
+            continuation.put("nextToken", first.path("nextToken").asString());
+            ObjectNode second = describeResources(service, resultField, continuation);
+            assertEquals(1, second.path(resultField).size(), resultField);
+            assertTrue(second.path("nextToken").isMissingNode(), resultField);
+        }
+    }
+
+    @Test
     void updateComputeEnvironmentChangesStateServiceRoleAndComputeResources() throws Exception {
         BatchService service = immediateService(new InMemoryStorage<String, BatchJob>());
 
@@ -1285,6 +1354,15 @@ class BatchServiceTest {
 
     private BatchService immediateService(StorageBackend<String, BatchJob> jobStore) {
         return service("immediate", jobStore, mock(BatchDockerRunner.class));
+    }
+
+    private ObjectNode describeResources(BatchService service, String resultField, ObjectNode request) {
+        return switch (resultField) {
+            case "computeEnvironments" -> service.describeComputeEnvironments(request);
+            case "jobQueues" -> service.describeJobQueues(request);
+            case "jobDefinitions" -> service.describeJobDefinitions(request);
+            default -> throw new IllegalArgumentException("Unknown Batch describe result: " + resultField);
+        };
     }
 
     private BatchJob storedJob(String jobId, BatchStatus status) {
