@@ -544,6 +544,77 @@ class CodeArtifactNpmDataPlaneTest {
     }
 
     /**
+     * A {@code versions} key sent twice is the second one to Verdaccio's {@code JSON.parse}, so the version it stores
+     * is the one the Archived check runs on, not a document Floci declines to scan and forwards unchecked.
+     */
+    @Test
+    void aPublishWhoseDuplicatedVersionsKeyNamesAnArchivedVersionIsRefused() throws Exception {
+        AtomicBoolean upstreamReceivedPut = new AtomicBoolean();
+        upstream = vertx.createHttpServer()
+                .requestHandler(request -> {
+                    if (request.method() == HttpMethod.PUT) {
+                        upstreamReceivedPut.set(true);
+                    }
+                    request.response().setStatusCode(201).end();
+                })
+                .listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        CodeArtifactService service = resolvingService();
+        doThrow(new AwsException("ConflictException", "Package version '1.0.0' of package 'my-pkg' is Archived "
+                + "and cannot be republished.", 409))
+                .when(service).requireContainerBackedVersionNotArchivedOrDisposed(eq("us-east-1"), eq(DOMAIN),
+                        eq("000000000000"), eq(REPOSITORY), eq("npm"), isNull(), eq("my-pkg"), eq("1.0.0"));
+        VerdaccioSidecarClient verdaccioClient = mock(VerdaccioSidecarClient.class);
+        when(verdaccioClient.ensureReady(eq(NPM_REPOSITORY_ID), anyString()))
+                .thenReturn("http://127.0.0.1:" + upstream.actualPort());
+        startDataPlane(service, verdaccioClient);
+        String envelope = npmPublishEnvelope("my-pkg", "1.0.0", "my-pkg-1.0.0.tgz",
+                "fresh bytes".getBytes(StandardCharsets.UTF_8))
+                .replaceFirst("\\{\"name\":\"my-pkg\",", "{\"name\":\"my-pkg\",\"versions\":{\"0.0.1\":{}},");
+
+        HttpResponse response = put("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg", "good-token",
+                envelope);
+
+        assertEquals(409, response.statusCode());
+        assertEquals(false, upstreamReceivedPut.get());
+    }
+
+    /**
+     * JSON Verdaccio parses but in a shape the scan cannot read, such as a duplicated key whose earlier value is of
+     * another type, could still store a version, so it is refused rather than forwarded without any check.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"versions\":null,",
+            "{\"dist-tags\":{\"latest\":[\"1.0.0\"]},",
+            "{\"_attachments\":5,\"name\":5,"})
+    void aPublishInAShapeTheScanCannotReadIsRefusedRatherThanForwarded(String prefix) throws Exception {
+        AtomicBoolean upstreamReceivedPut = new AtomicBoolean();
+        upstream = vertx.createHttpServer()
+                .requestHandler(request -> {
+                    if (request.method() == HttpMethod.PUT) {
+                        upstreamReceivedPut.set(true);
+                    }
+                    request.response().setStatusCode(201).end();
+                })
+                .listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        CodeArtifactService service = resolvingService();
+        VerdaccioSidecarClient verdaccioClient = mock(VerdaccioSidecarClient.class);
+        when(verdaccioClient.ensureReady(eq(NPM_REPOSITORY_ID), anyString()))
+                .thenReturn("http://127.0.0.1:" + upstream.actualPort());
+        startDataPlane(service, verdaccioClient);
+        String envelope = prefix + npmPublishEnvelope("my-pkg", "1.0.0", "my-pkg-1.0.0.tgz",
+                "fresh bytes".getBytes(StandardCharsets.UTF_8)).substring(1);
+
+        HttpResponse response = put("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg", "good-token",
+                envelope);
+
+        assertEquals(409, response.statusCode());
+        assertEquals(false, upstreamReceivedPut.get());
+    }
+
+    /**
      * Issue #7116: a package whose origin configuration sets publish:BLOCK refuses an npm publish
      * the way PublishPackageVersion already refuses it for the generic format, ahead of the
      * byte-identical shortcut: Verdaccio already holds this exact tarball, which would otherwise
