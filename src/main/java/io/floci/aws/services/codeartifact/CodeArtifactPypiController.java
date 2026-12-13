@@ -2,6 +2,7 @@ package io.floci.aws.services.codeartifact;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Html;
+import io.floci.aws.core.common.MultipartFormBody;
 import io.floci.aws.core.common.MultipartFormParser;
 import io.floci.aws.core.common.StreamingResponses;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
@@ -26,7 +27,7 @@ import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpRequest.BodyPublishers;
+import java.net.http.HttpRequest.BodyPublisher;
 import java.net.http.HttpResponse;
 import java.net.http.HttpResponse.BodyHandlers;
 import java.nio.charset.StandardCharsets;
@@ -323,13 +324,11 @@ public class CodeArtifactPypiController {
     /**
      * Stages the whole raw multipart body to disk before anything else touches it (its own
      * envelope has no exact size semantics of its own, so nothing is checked against the 5 GB
-     * asset quota yet): {@link #forwardUpload} can then send this exact file straight to
-     * pypiserver with no multipart rebuild at all, since it already re-sends the entire inbound
-     * body verbatim, not a reconstructed one. The staging copy itself is still capped, at {@code
-     * CodeArtifactService.MAX_MULTIPART_ENVELOPE_BYTES}, well above the real quota to leave room
-     * for the envelope's own overhead: leaving this particular copy fully uncapped would let a
-     * client force an arbitrarily large file onto disk before the real per-asset check downstream
-     * ever runs.
+     * asset quota yet), so its parts are read without holding it in memory. The staging copy
+     * itself is still capped, at {@code CodeArtifactService.MAX_MULTIPART_ENVELOPE_BYTES}, well
+     * above the real quota to leave room for the envelope's own overhead: leaving this particular
+     * copy fully uncapped would let a client force an arbitrarily large file onto disk before the
+     * real per-asset check downstream ever runs.
      */
     private Response uploadWithLease(HttpHeaders headers, String domain, String repository, InputStream body,
             RepositoryHandle handle) {
@@ -346,7 +345,7 @@ public class CodeArtifactPypiController {
             return Response.status(413).build();
         }
         try {
-            return uploadStagedBody(domain, repository, contentType, boundary, stagedWholeBody, handle);
+            return uploadStagedBody(domain, repository, boundary, stagedWholeBody, handle);
         } finally {
             service.deleteStagedAssetBody(stagedWholeBody);
         }
@@ -359,25 +358,35 @@ public class CodeArtifactPypiController {
      * a successful publish) runs against real content alone, the same as every other format's
      * own asset.
      */
-    private Response uploadStagedBody(String domain, String repository, String contentType, String boundary,
+    private Response uploadStagedBody(String domain, String repository, String boundary,
             java.nio.file.Path stagedWholeBody, RepositoryHandle handle) {
         java.nio.file.Path stagedAsset = stagedWholeBody.resolveSibling(stagedWholeBody.getFileName() + ".asset");
         try {
             MultipartFormParser.ExtractedForm form;
             try {
-                form = MultipartFormParser.extractFilePart(stagedWholeBody, boundary, stagedAsset);
+                form = MultipartFormParser.extractFilePart(stagedWholeBody, boundary, stagedAsset,
+                        MultipartFormParser.FileChoice.lastOf("content", Set.of("gpg_signature")));
             } catch (IOException e) {
                 return Response.status(400).entity("Could not parse the uploaded multipart body.").build();
             }
-            return uploadExtractedForm(domain, repository, contentType, form, stagedWholeBody, stagedAsset, handle);
+            return uploadExtractedForm(domain, repository, form, stagedAsset, handle);
         } finally {
             service.deleteStagedAssetBody(stagedAsset);
         }
     }
 
-    private Response uploadExtractedForm(String domain, String repository, String contentType,
-            MultipartFormParser.ExtractedForm form, java.nio.file.Path stagedWholeBody,
+    private Response uploadExtractedForm(String domain, String repository, MultipartFormParser.ExtractedForm form,
             java.nio.file.Path stagedAsset, RepositoryHandle handle) {
+        // twine sends its upload as the file_upload action. pypiserver acts on others instead
+        // (remove_pkg removes a version, submit and doc_upload store nothing), so one is refused
+        // here, in pypiserver's own words, before anything is checked or booked as a publish.
+        String action = form.fields().get(":action");
+        if (action == null) {
+            return Response.status(400).entity("Missing ':action' field!").build();
+        }
+        if (!action.equals("file_upload")) {
+            return Response.status(400).entity("Unsupported ':action' field: " + action).build();
+        }
         String packageName = form.fields().get("name");
         String version = form.fields().get("version");
         Optional<MultipartFormParser.ExtractedFile> file = form.file();
@@ -408,6 +417,22 @@ public class CodeArtifactPypiController {
             return Response.status(400)
                     .entity("The upload's name and version fields do not match its filename.")
                     .build();
+        }
+        // pypiserver reads the upload with its own form parser, which need not pick the content part
+        // read here. So it is handed a body written here: an upload of the one content part checked
+        // below, with the signature twine sends beside it.
+        MultipartFormBody forwarded = new MultipartFormBody().field(":action", "file_upload");
+        MultipartFormParser.FilePart signature = form.smallFiles().get("gpg_signature");
+        BodyPublisher forwardedBody;
+        try {
+            if (signature != null) {
+                forwarded.file("gpg_signature", signature.filename(), signature.content());
+            }
+            forwardedBody = forwarded.endingWith("content", file.get().filename(), stagedAsset);
+        } catch (IllegalArgumentException e) {
+            return Response.status(400).entity("Could not parse the uploaded multipart body.").build();
+        } catch (FileNotFoundException e) {
+            throw new UncheckedIOException(e);
         }
 
         // A package whose origin configuration sets publish:BLOCK refuses every twine upload, the
@@ -490,11 +515,7 @@ public class CodeArtifactPypiController {
             long readmeFenceSnapshot = version == null || version.isBlank() ? 0L
                     : service.currentContainerBackedVersionFence(handle.region(), domain, handle.owner(),
                             repository, "pypi", null, packageName, version);
-            // The entire original raw multipart body is re-sent verbatim, boundary and all,
-            // exactly as the byte[]-based version of this call always has: pypiserver parses its
-            // own multipart form the same way twine built it, so there was never a need to
-            // rebuild one here, only to stream the one already staged instead of a resident array.
-            Response response = forwardUpload(handle.baseUrl(), contentType, stagedWholeBody);
+            Response response = forwardUpload(handle.baseUrl(), forwarded.contentType(), forwardedBody);
             boolean uploadSucceeded = response.getStatus() == 200 || response.getStatus() == 201;
             if (uploadSucceeded) {
                 service.completeContainerBackedPublishIfCurrentRepository(handle.region(), domain, handle.owner(),
@@ -650,22 +671,12 @@ public class CodeArtifactPypiController {
         return filenames;
     }
 
-    private Response forwardUpload(String baseUrl, String contentType, java.nio.file.Path stagedWholeBody) {
-        long stagedSize;
-        try {
-            stagedSize = Files.size(stagedWholeBody);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(URI.create(baseUrl + "/"))
-                .timeout(SidecarUriUtils.transferTimeout(stagedSize))
-                .header("Content-Type", contentType);
-        try {
-            requestBuilder.POST(BodyPublishers.ofFile(stagedWholeBody));
-        } catch (FileNotFoundException e) {
-            throw new UncheckedIOException(e);
-        }
-        HttpRequest request = requestBuilder.build();
+    private Response forwardUpload(String baseUrl, String contentType, BodyPublisher body) {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/"))
+                .timeout(SidecarUriUtils.transferTimeout(body.contentLength()))
+                .header("Content-Type", contentType)
+                .POST(body)
+                .build();
         HttpResponse<Void> response;
         try {
             response = httpClient.send(request, BodyHandlers.discarding());

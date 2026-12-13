@@ -3,6 +3,7 @@ package io.floci.aws.services.codeartifact;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MultipartFormParser;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
 import io.floci.aws.testing.ParallelLocks;
 import jakarta.ws.rs.ForbiddenException;
@@ -986,6 +987,85 @@ class CodeArtifactPypiControllerTest {
         verify(pypiserver).endUse("pypi-repo-id");
     }
 
+    /**
+     * pypiserver keeps the last {@code content} file part, so that is the one checked, a later file part of another
+     * field passed over. pypiserver is handed a body written here rather than the client's: a {@code file_upload} of
+     * the checked part and the signature beside it, so the other part and the client's other fields never reach it.
+     */
+    @Test
+    void uploadChecksTheContentPartAndPassesOnOnlyIt() throws IOException {
+        AtomicReference<String> forwardedType = new AtomicReference<>();
+        AtomicReference<byte[]> forwarded = new AtomicReference<>();
+        backend.createContext("/simple/victim/", exchange -> respond(exchange, 404, "text/plain", ""));
+        backend.createContext("/", exchange -> {
+            forwardedType.set(exchange.getRequestHeaders().getFirst("Content-Type"));
+            forwarded.set(exchange.getRequestBody().readAllBytes());
+            respond(exchange, 200, "text/plain", "");
+        });
+        String body = uploadAction("b")
+                + "--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nvictim\r\n"
+                + "--b\r\nContent-Disposition: form-data; name=\"comment\"\r\n\r\nnot passed on\r\n"
+                + "--b\r\nContent-Disposition: form-data; name=\"content\"; filename=\"victim-1.0.tar.gz\"\r\n\r\n"
+                + "checked bytes\r\n"
+                + "--b\r\nContent-Disposition: form-data; name=\"gpg_signature\"; filename=\"victim-1.0.tar.gz.asc\""
+                + "\r\n\r\nsignature\r\n"
+                + "--b\r\nContent-Disposition: form-data; name=\"other\"; filename=\"my_pkg-1.0.tar.gz\"\r\n\r\n"
+                + "unchecked bytes\r\n"
+                + "--b--\r\n";
+
+        Response response = controller.upload(headers("Bearer good", "multipart/form-data; boundary=b"), DOMAIN,
+                REPOSITORY, new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+
+        assertEquals(200, response.getStatus());
+        verify(packageAuthorizer).requirePublish(any(), eq(DOMAIN), eq(REPOSITORY), eq("pypi"),
+                eq(new CodeArtifactPackageAuthorizer.PackageName(null, "victim")));
+        String passedOn = new String(forwarded.get(), StandardCharsets.UTF_8);
+        assertFalse(passedOn.contains("unchecked bytes"), passedOn);
+        assertFalse(passedOn.contains("not passed on"), passedOn);
+        Path passedOnBody = Files.write(Files.createTempFile("pypi-forwarded-", ".bin"), forwarded.get());
+        Path passedOnContent = passedOnBody.resolveSibling(passedOnBody.getFileName() + ".content");
+        try {
+            MultipartFormParser.ExtractedForm read = MultipartFormParser.extractFilePart(passedOnBody,
+                    MultipartFormParser.extractBoundary(forwardedType.get()).orElseThrow(), passedOnContent,
+                    MultipartFormParser.FileChoice.lastOf("content", Set.of("gpg_signature")));
+            assertEquals(Map.of(":action", "file_upload"), read.fields());
+            assertEquals("victim-1.0.tar.gz", read.file().orElseThrow().filename());
+            assertEquals("checked bytes", Files.readString(passedOnContent, StandardCharsets.UTF_8));
+            assertEquals("victim-1.0.tar.gz.asc", read.smallFiles().get("gpg_signature").filename());
+        } finally {
+            Files.deleteIfExists(passedOnBody);
+            Files.deleteIfExists(passedOnContent);
+        }
+    }
+
+    /**
+     * pypiserver acts on a form's {@code :action}, and {@code remove_pkg} removes the version the form names, so a
+     * form asking for anything but {@code file_upload} is refused before it is checked or reaches pypiserver.
+     */
+    @Test
+    void uploadRefusesAFormAskingForAnotherAction() {
+        AtomicBoolean uploadReceived = new AtomicBoolean();
+        backend.createContext("/", exchange -> {
+            uploadReceived.set(true);
+            respond(exchange, 200, "text/plain", "");
+        });
+        String body = "--b\r\nContent-Disposition: form-data; name=\":action\"\r\n\r\nremove_pkg\r\n"
+                + "--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nmy-pkg\r\n"
+                + "--b\r\nContent-Disposition: form-data; name=\"version\"\r\n\r\n1.0\r\n"
+                + "--b\r\nContent-Disposition: form-data; name=\"content\"; filename=\"my_pkg-1.0-py3-none-any.whl\""
+                + "\r\n\r\nbytes\r\n"
+                + "--b--\r\n";
+
+        Response response = controller.upload(headers("Bearer good", "multipart/form-data; boundary=b"), DOMAIN,
+                REPOSITORY, new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+
+        assertEquals(400, response.getStatus());
+        assertEquals("Unsupported ':action' field: remove_pkg", response.getEntity());
+        assertFalse(uploadReceived.get());
+        verify(packageAuthorizer, never()).requirePublish(any(), any(), any(), any(),
+                any(CodeArtifactPackageAuthorizer.PackageName.class));
+    }
+
     @Test
     void uploadFailsClosedWhenTheExistenceCheckCannotReachTheBackend() {
         // Nothing listens on this port: the existence check's own connect attempt fails, which
@@ -1085,7 +1165,7 @@ class CodeArtifactPypiControllerTest {
     }
 
     private static byte[] multipart(String boundary, String fieldName, String value) {
-        String body = "--" + boundary + "\r\n"
+        String body = uploadAction(boundary) + "--" + boundary + "\r\n"
                 + "Content-Disposition: form-data; name=\"" + fieldName + "\"\r\n\r\n"
                 + value + "\r\n"
                 + "--" + boundary + "--\r\n";
@@ -1093,7 +1173,7 @@ class CodeArtifactPypiControllerTest {
     }
 
     private static byte[] multipartWithFile(String boundary, String packageName, String filename, String content) {
-        String body = "--" + boundary + "\r\n"
+        String body = uploadAction(boundary) + "--" + boundary + "\r\n"
                 + "Content-Disposition: form-data; name=\"name\"\r\n\r\n"
                 + packageName + "\r\n"
                 + "--" + boundary + "\r\n"
@@ -1106,7 +1186,7 @@ class CodeArtifactPypiControllerTest {
 
     private static byte[] multipartWithFileAndVersion(String boundary, String packageName, String version,
             String filename, String content) {
-        String body = "--" + boundary + "\r\n"
+        String body = uploadAction(boundary) + "--" + boundary + "\r\n"
                 + "Content-Disposition: form-data; name=\"name\"\r\n\r\n"
                 + packageName + "\r\n"
                 + "--" + boundary + "\r\n"
@@ -1118,6 +1198,11 @@ class CodeArtifactPypiControllerTest {
                 + content + "\r\n"
                 + "--" + boundary + "--\r\n";
         return body.getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** The {@code :action} field twine sends first in every upload. */
+    private static String uploadAction(String boundary) {
+        return "--" + boundary + "\r\nContent-Disposition: form-data; name=\":action\"\r\n\r\nfile_upload\r\n";
     }
 
     private static void respond(HttpExchange exchange, int status, String contentType,
