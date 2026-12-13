@@ -373,21 +373,66 @@ public class CodeArtifactNpmDataPlane {
         if (packumentTarget.isPresent()) {
             PackageIdentity identity = packumentTarget.get();
             boolean fullMetadata = !acceptsCorgi(context.request().getHeader("Accept"));
+            // npm unpublish and npm deprecate read with write=true and send back a delete or a whole revision built
+            // from the versions they read, so that read lists every version, or the hidden ones would be removed.
+            boolean writeRead = "true".equals(context.request().getParam("write"));
             use.retain();
-            vertx.<ObjectNode>executeBlocking(() -> mergedPackumentFromEitherSource(tokenScope,
-                    npmRequest, repoId, identity, fullMetadata), false).onComplete(
-                    mergeResult -> {
-                        if (mergeResult.succeeded() && mergeResult.result() != null) {
+            vertx.<PackumentSource>executeBlocking(() -> new PackumentSource(
+                    writeRead ? Set.of() : service.containerBackedVersionsLeftOffPackageLists(tokenScope.owner(),
+                            tokenScope.region(), npmRequest.domain(), npmRequest.repository(), "npm",
+                            identity.namespace(), identity.packageName()),
+                    mergedPackumentOrNull(tokenScope, npmRequest, repoId, identity, fullMetadata)), false)
+                    .onComplete(source -> {
+                        if (source.failed()) {
                             context.request().resume();
-                            respondWithMergedPackument(context, mergeResult.result());
+                            respondUnlessGone(context, 500);
+                        } else if (source.result().merged() != null) {
+                            context.request().resume();
+                            respondWithMergedPackument(context,
+                                    withoutVersions(source.result().merged(), source.result().leftOut()));
                         } else {
-                            proceedToProxy(context, npmRequest, repoId, tokenScope, use);
+                            proceedToProxy(context, npmRequest, repoId, tokenScope, use, source.result().leftOut());
                         }
                         use.done();
                     });
             return;
         }
-        proceedToProxy(context, npmRequest, repoId, tokenScope, use);
+        proceedToProxy(context, npmRequest, repoId, tokenScope, use, Set.of());
+    }
+
+    /**
+     * What a bare packument GET is answered from: {@code merged} when an external connection or upstream gave one
+     * (null otherwise, the request then proxied to Verdaccio), and {@code leftOut}, the versions either answer
+     * leaves out of its {@code versions} map ({@link CodeArtifactService#containerBackedVersionsLeftOffPackageLists}).
+     */
+    private record PackumentSource(Set<String> leftOut, ObjectNode merged) {}
+
+    /** {@link #mergedPackumentFromEitherSource}, a failure read as no merged document, as it always was. */
+    private ObjectNode mergedPackumentOrNull(AuthorizationTokenScope tokenScope, NpmRequest npmRequest,
+            String repoId, PackageIdentity identity, boolean fullMetadata) {
+        try {
+            return mergedPackumentFromEitherSource(tokenScope, npmRequest, repoId, identity, fullMetadata);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "No merged packument for {0}/{1} package ''{2}'': {3}", npmRequest.domain(),
+                    npmRequest.repository(), identity.packageName(), e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Takes {@code leftOut}'s versions out of a packument's {@code versions} map, the list {@code npm view <name>
+     * versions} prints and npm resolves a range against: the user guide's packages overview gives that command as
+     * the one whose output leaves an Unlisted version out. Its {@code dist-tags} and {@code time} stay as they are,
+     * since the guide speaks only of the version list. Throws for a document that is not a JSON object.
+     */
+    static ObjectNode withoutVersions(JsonNode packument, Set<String> leftOut) {
+        if (!(packument instanceof ObjectNode document)) {
+            throw new IllegalArgumentException("A packument is a JSON object");
+        }
+        if (document.get("versions") instanceof ObjectNode versions) {
+            versions.remove(leftOut);
+        }
+        return document;
     }
 
     /**
@@ -430,7 +475,7 @@ public class CodeArtifactNpmDataPlane {
                     respondUnlessGone(context, 500);
                 }
             } else {
-                proceedToProxy(context, npmRequest, npmRepositoryId, tokenScope, use);
+                proceedToProxy(context, npmRequest, npmRepositoryId, tokenScope, use, Set.of());
             }
             use.done();
         });
@@ -448,10 +493,11 @@ public class CodeArtifactNpmDataPlane {
      * {@code packumentTarget}'s own fallback, and the only path for every request that isn't a
      * bare packument GET to begin with: proxies straight to Verdaccio, importing a missing
      * tarball from this repository's own npm external connection first (see {@link
-     * #tryImportMissingTarball}) when the requested download is one.
+     * #tryImportMissingTarball}) when the requested download is one. {@code leftOut} is empty except for a bare
+     * packument GET, whose answer then leaves those versions out (see {@link #proxy}).
      */
     private void proceedToProxy(RoutingContext context, NpmRequest npmRequest, String repoId,
-            AuthorizationTokenScope tokenScope, NpmUse use) {
+            AuthorizationTokenScope tokenScope, NpmUse use, Set<String> leftOut) {
         Optional<TarballDownloadRequest> tarballTarget = nativeTarballDownloadTarget(context.request().method(),
                 npmRequest.rest());
         Optional<PackageIdentity> unpublishTarget = nativeUnpublishTarget(context.request().method(),
@@ -470,7 +516,7 @@ public class CodeArtifactNpmDataPlane {
                 use.done();
                 return;
             }
-            proxy(context, result.result(), npmRequest.rest() + querySuffix(context), status ->
+            proxy(context, result.result(), npmRequest.rest() + querySuffix(context), leftOut, status ->
                     unpublishTarget.ifPresent(identity -> {
                         if (status == 200 || status == 201) {
                             service.forgetContainerBackedPackage(tokenScope.region(), npmRequest.domain(),
@@ -1356,8 +1402,12 @@ public class CodeArtifactNpmDataPlane {
      * caller that needs to react to what it actually was (a native {@code npm unpublish}
      * cleaning up this service's own accounting only once Verdaccio really did remove the
      * package, not before); every other caller passes a no-op.
+     *
+     * <p>A non-empty {@code leftOut} names versions a packument answer leaves out ({@link #respondLeavingOut}):
+     * Verdaccio is then asked for the document whole and unencoded, and never for a not-modified answer, since a
+     * client's cached copy may predate the status change that left a version out.
      */
-    private void proxy(RoutingContext context, String backendBaseUrl, String backendPath,
+    private void proxy(RoutingContext context, String backendBaseUrl, String backendPath, Set<String> leftOut,
             IntConsumer onSuccessStatus, Runnable onComplete) {
         AtomicBoolean completed = new AtomicBoolean();
         Runnable complete = () -> {
@@ -1380,6 +1430,9 @@ public class CodeArtifactNpmDataPlane {
             }
             HttpClientRequest clientReq = upstreamRequest.result();
             copyRequestHeaders(context, clientReq);
+            if (!leftOut.isEmpty()) {
+                clientReq.headers().remove("Accept-Encoding").remove("If-None-Match").remove("If-Modified-Since");
+            }
             clientReq.response().onComplete(upstreamResponse -> {
                 if (upstreamResponse.failed()) {
                     if (!context.response().ended()) {
@@ -1389,8 +1442,12 @@ public class CodeArtifactNpmDataPlane {
                     return;
                 }
                 HttpClientResponse response = upstreamResponse.result();
-                copyResponseHeaders(context, response);
-                response.pipeTo(context.response()).onComplete(ignored -> complete.run());
+                if (!leftOut.isEmpty() && response.statusCode() == 200) {
+                    respondLeavingOut(context, response, leftOut, complete);
+                } else {
+                    copyResponseHeaders(context, response);
+                    response.pipeTo(context.response()).onComplete(ignored -> complete.run());
+                }
                 onSuccessStatus.accept(response.statusCode());
             });
             clientReq.send(context.request()).onFailure(ignored -> {
@@ -1400,6 +1457,32 @@ public class CodeArtifactNpmDataPlane {
                 complete.run();
             });
             context.request().resume();
+        });
+    }
+
+    /**
+     * Answers Verdaccio's packument with {@link #withoutVersions} applied, its validators ({@code ETag}, {@code
+     * Last-Modified}) dropped as they describe the document before. A body that cannot be read, or is not a JSON
+     * object, is answered with {@code 502} rather than passed on, as it cannot be shown to leave those versions out.
+     */
+    private void respondLeavingOut(RoutingContext context, HttpClientResponse response, Set<String> leftOut,
+            Runnable complete) {
+        response.body().onComplete(read -> {
+            try {
+                Buffer listed;
+                try {
+                    listed = Buffer.buffer(mapper.writeValueAsBytes(
+                            withoutVersions(mapper.readTree(read.result().getBytes()), leftOut)));
+                } catch (RuntimeException e) {
+                    respondUnlessGone(context, 502);
+                    return;
+                }
+                copyResponseHeaders(context, response);
+                context.response().headers().remove("ETag").remove("Last-Modified");
+                respondUnlessGone(context, listed);
+            } finally {
+                complete.run();
+            }
         });
     }
 

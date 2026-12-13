@@ -35,6 +35,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
@@ -83,6 +84,15 @@ class CodeArtifactNpmDataPlaneTest {
     private static final String DOMAIN = "dom";
     private static final String REPOSITORY = "repo";
     private static final String NPM_REPOSITORY_ID = "npm-repo-id-1";
+    private static final String LISTED_PACKUMENT = "{\"name\":\"my-pkg\",\"dist-tags\":{\"latest\":\"2.0.0\","
+            + "\"legacy\":\"1.0.0\"},\"versions\":{\"1.0.0\":{\"version\":\"1.0.0\"},"
+            + "\"2.0.0\":{\"version\":\"2.0.0\"}},"
+            + "\"time\":{\"1.0.0\":\"2026-01-01T00:00:00.000Z\",\"2.0.0\":\"2026-02-01T00:00:00.000Z\"}}";
+    private static final String PACKUMENT_WITHOUT_1_0_0 = "{\"name\":\"my-pkg\",\"dist-tags\":{\"latest\":"
+            + "\"2.0.0\",\"legacy\":\"1.0.0\"},\"versions\":{\"2.0.0\":{\"version\":\"2.0.0\"}},"
+            + "\"time\":{\"1.0.0\":\"2026-01-01T00:00:00.000Z\",\"2.0.0\":\"2026-02-01T00:00:00.000Z\"}}";
+    private static final Map<String, String> CONDITIONAL_GZIP_HEADERS = Map.of("Accept-Encoding", "gzip",
+            "If-None-Match", "\"before\"", "If-Modified-Since", "Thu, 01 Jan 2026 00:00:00 GMT");
 
     private Vertx vertx;
     private HttpServer upstream;
@@ -1745,6 +1755,154 @@ class CodeArtifactNpmDataPlaneTest {
         assertEquals(false, upstreamReceivedRequest.get());
     }
 
+    /**
+     * The user guide's packages overview: an Unlisted or Archived version "is not included in the list of versions
+     * returned to package managers", for npm the output of {@code npm view <package-name> versions}. A merged
+     * packument leaves such a version out as Verdaccio's own does.
+     */
+    @Test
+    void aMergedPackumentLeavesOutAVersionKeptOffPackageManagerLists() throws Exception {
+        upstream = vertx.createHttpServer()
+                .requestHandler(request -> request.response().setStatusCode(200).end("{}"))
+                .listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        CodeArtifactService service = keepingVersion100OffTheLists(resolvingService());
+        CodeArtifactNpmExternalConnectionImporter externalConnectionImporter =
+                mock(CodeArtifactNpmExternalConnectionImporter.class);
+        ObjectNode merged = (ObjectNode) JSON.readTree(LISTED_PACKUMENT);
+        when(externalConnectionImporter.mergedPackument("us-east-1", DOMAIN, "000000000000", REPOSITORY,
+                NPM_REPOSITORY_ID, null, "my-pkg", true)).thenReturn(Optional.of(merged));
+        startDataPlane(service, verdaccioClientFor(upstream), externalConnectionImporter, true);
+
+        HttpResponse response = get("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg", "good-token");
+
+        assertEquals(200, response.statusCode());
+        assertEquals(JSON.readTree(PACKUMENT_WITHOUT_1_0_0), JSON.readTree(response.body()));
+    }
+
+    /**
+     * Verdaccio's packument leaves out a version kept off package manager lists the same way. Verdaccio is asked
+     * for it whole and unencoded, and never for a not-modified answer, since the client's cached copy may predate
+     * the status change; the validators of the document before are not passed on.
+     */
+    @Test
+    void aProxiedPackumentLeavesOutAVersionKeptOffPackageManagerLists() throws Exception {
+        AtomicReference<Map<String, String>> upstreamHeaders = new AtomicReference<>();
+        upstream = packumentUpstream(upstreamHeaders, 200, LISTED_PACKUMENT);
+        CodeArtifactService service = keepingVersion100OffTheLists(resolvingService());
+        startDataPlane(service, verdaccioClientFor(upstream));
+
+        HttpResponse response = requestWithHeaders(HttpMethod.GET,
+                "/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg", "good-token", null,
+                CONDITIONAL_GZIP_HEADERS, 6);
+
+        assertEquals(200, response.statusCode());
+        assertEquals(JSON.readTree(PACKUMENT_WITHOUT_1_0_0), JSON.readTree(response.body()));
+        assertNull(response.headers().get("etag"));
+        assertNull(response.headers().get("last-modified"));
+        assertNull(upstreamHeaders.get().get("accept-encoding"));
+        assertNull(upstreamHeaders.get().get("if-none-match"));
+        assertNull(upstreamHeaders.get().get("if-modified-since"));
+    }
+
+    /**
+     * npm unpublish and npm deprecate read the packument with {@code write=true} and send back a delete or a whole
+     * revision built from the versions they read, so that read lists every version: left out, a hidden version
+     * would be deleted with the package or dropped from the revision.
+     */
+    @Test
+    void aWriteReadOfThePackumentListsEveryVersion() throws Exception {
+        upstream = packumentUpstream(new AtomicReference<>(), 200, LISTED_PACKUMENT);
+        startDataPlane(keepingVersion100OffTheLists(resolvingService()), verdaccioClientFor(upstream));
+
+        HttpResponse response = get("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg?write=true",
+                "good-token");
+
+        assertEquals(200, response.statusCode());
+        assertEquals(LISTED_PACKUMENT, response.body());
+    }
+
+    /** A merge that fails falls back to Verdaccio's packument as it always did, the version still left out. */
+    @Test
+    void aFailedMergeStillLeavesTheVersionOutOfVerdacciosPackument() throws Exception {
+        upstream = packumentUpstream(new AtomicReference<>(), 200, LISTED_PACKUMENT);
+        CodeArtifactService service = keepingVersion100OffTheLists(resolvingService());
+        CodeArtifactNpmExternalConnectionImporter externalConnectionImporter =
+                mock(CodeArtifactNpmExternalConnectionImporter.class);
+        when(externalConnectionImporter.mergedPackument("us-east-1", DOMAIN, "000000000000", REPOSITORY,
+                NPM_REPOSITORY_ID, null, "my-pkg", true)).thenThrow(new IllegalStateException("registry down"));
+        startDataPlane(service, verdaccioClientFor(upstream), externalConnectionImporter, true);
+
+        HttpResponse response = get("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg", "good-token");
+
+        assertEquals(200, response.statusCode());
+        assertEquals(JSON.readTree(PACKUMENT_WITHOUT_1_0_0), JSON.readTree(response.body()));
+    }
+
+    /** A package with no version kept off the lists is streamed from Verdaccio as it always was, headers and all. */
+    @Test
+    void aPackumentWithNoVersionKeptOffTheListsIsProxiedUnchanged() throws Exception {
+        AtomicReference<Map<String, String>> upstreamHeaders = new AtomicReference<>();
+        upstream = packumentUpstream(upstreamHeaders, 200, LISTED_PACKUMENT);
+        startDataPlane(resolvingService(), verdaccioClientFor(upstream));
+
+        HttpResponse response = requestWithHeaders(HttpMethod.GET,
+                "/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg", "good-token", null,
+                CONDITIONAL_GZIP_HEADERS, 6);
+
+        assertEquals(200, response.statusCode());
+        assertEquals(LISTED_PACKUMENT, response.body());
+        assertEquals("\"before\"", response.headers().get("etag"));
+        assertEquals("\"before\"", upstreamHeaders.get().get("if-none-match"));
+        assertEquals("gzip", upstreamHeaders.get().get("accept-encoding"));
+    }
+
+    /**
+     * Only a {@code 200} packument is rewritten: any other answer is passed on as Verdaccio gave it, and a {@code
+     * 200} body that is not a JSON object is refused with {@code 502}, as it cannot be shown to leave the version
+     * out.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "503|busy|503|busy",
+            "200|not json|502|",
+            "200|[]|502|"})
+    void aPackumentAnswerThatCannotLeaveTheVersionOutIsPassedOnOrRefused(int upstreamStatus, String upstreamBody,
+            int expectedStatus, String expectedBody) throws Exception {
+        upstream = packumentUpstream(new AtomicReference<>(), upstreamStatus, upstreamBody);
+        CodeArtifactService service = keepingVersion100OffTheLists(resolvingService());
+        startDataPlane(service, verdaccioClientFor(upstream));
+
+        HttpResponse response = get("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg", "good-token");
+
+        assertEquals(expectedStatus, response.statusCode());
+        assertEquals(expectedBody == null ? "" : expectedBody, response.body());
+    }
+
+    /** Makes my-pkg's 1.0.0 a version kept off package manager lists. */
+    private static CodeArtifactService keepingVersion100OffTheLists(CodeArtifactService service) {
+        when(service.containerBackedVersionsLeftOffPackageLists("000000000000", "us-east-1", DOMAIN, REPOSITORY,
+                "npm", null, "my-pkg")).thenReturn(Set.of("1.0.0"));
+        return service;
+    }
+
+    /** A Verdaccio stand-in answering every request with {@code body}, a packument's validators, and noting the
+     * headers it was asked with. */
+    private HttpServer packumentUpstream(AtomicReference<Map<String, String>> requestHeaders, int status, String body)
+            throws Exception {
+        return vertx.createHttpServer()
+                .requestHandler(request -> {
+                    Map<String, String> headers = new HashMap<>();
+                    request.headers().forEach(h -> headers.put(h.getKey().toLowerCase(Locale.ROOT), h.getValue()));
+                    requestHeaders.set(headers);
+                    request.response().putHeader("ETag", "\"before\"")
+                            .putHeader("Last-Modified", "Thu, 01 Jan 2026 00:00:00 GMT")
+                            .setStatusCode(status).end(body);
+                })
+                .listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+    }
+
     @Test
     void repositoryDeleteDuringExternalFetchClosesAdmissionAfterTheFetchCompletes() throws Exception {
         CodeArtifactService service = mock(CodeArtifactService.class);
@@ -2153,6 +2311,12 @@ class CodeArtifactNpmDataPlaneTest {
 
     private HttpResponse request(HttpMethod method, String path, String bearerToken, String body, String accept,
             int timeoutSeconds) throws Exception {
+        return requestWithHeaders(method, path, bearerToken, body,
+                accept == null ? Map.of() : Map.of("Accept", accept), timeoutSeconds);
+    }
+
+    private HttpResponse requestWithHeaders(HttpMethod method, String path, String bearerToken, String body,
+            Map<String, String> requestHeaders, int timeoutSeconds) throws Exception {
         RequestOptions options = new RequestOptions()
                 .setHost("127.0.0.1")
                 .setPort(dataPlane.actualPort())
@@ -2163,9 +2327,7 @@ class CodeArtifactNpmDataPlaneTest {
                     if (bearerToken != null) {
                         req.putHeader("Authorization", "Bearer " + bearerToken);
                     }
-                    if (accept != null) {
-                        req.putHeader("Accept", accept);
-                    }
+                    requestHeaders.forEach(req::putHeader);
                     return body != null ? req.send(body) : req.send();
                 })
                 .compose(resp -> resp.body().map(buffer -> {
