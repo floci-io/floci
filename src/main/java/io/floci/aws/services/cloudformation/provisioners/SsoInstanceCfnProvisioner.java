@@ -45,12 +45,6 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
         return Set.of("AWS::SSO::Instance");
     }
 
-    /** An update writes Name and the whole tag set, so replaying the previous properties restores them. */
-    @Override
-    public boolean rollsBackByPreviousProperties(String resourceType) {
-        return true;
-    }
-
     @Override
     public boolean hasReplacementUpdate(StackResource resource) {
         return ReplacementCleanup.hasReplacement(resource);
@@ -77,6 +71,7 @@ public class SsoInstanceCfnProvisioner implements CfnResourceProvisioner {
         return ReplacementCleanup.rollback(resource, this::delete);
     }
 
+    /** An update writes Name and the whole tag set, so replaying the previous properties restores them. */
     @Override
     public void provision(StackResource resource, JsonNode props, ProvisionContext ctx) {
         if (ctx.isUpdate()) {
