@@ -140,7 +140,7 @@ public class BatchController {
     @Path("/v1/describejobs")
     public Response describeJobs(@Context HttpHeaders headers, String body) {
         return handle(headers, body, (request, region) ->
-                Response.ok(service.describeJobs(request)).build());
+                Response.ok(service.describeJobs(request)).build(), true);
     }
 
     @POST
@@ -154,25 +154,25 @@ public class BatchController {
         return handle(headers, body, handler, false);
     }
 
-    private Response handle(HttpHeaders headers, String body, Handler handler, boolean listJobs) {
+    private Response handle(HttpHeaders headers, String body, Handler handler, boolean batchErrorEnvelope) {
         try {
             JsonNode request = body == null || body.isBlank()
                     ? objectMapper.createObjectNode()
                     : objectMapper.readTree(body);
             return handler.handle(request, regionResolver.resolveRegion(headers));
         } catch (AwsException e) {
-            return renderError(e.getHttpStatus(), e.getErrorCode(), e.getMessage(), listJobs);
+            return renderError(e.getHttpStatus(), e.getErrorCode(), e.getMessage(), batchErrorEnvelope);
         } catch (JacksonException e) {
-            return renderError(400, "ClientException", "Malformed JSON request body.", listJobs);
+            return renderError(400, "ClientException", "Malformed JSON request body.", batchErrorEnvelope);
         } catch (Exception e) {
             LOG.error("Error processing AWS Batch request", e);
             return error(500, "ServerException", e.getMessage());
         }
     }
 
-    private static Response renderError(int status, String code, String message, boolean listJobs) {
-        return listJobs && "ClientException".equals(code)
-                ? listJobsError(status, code, message)
+    private static Response renderError(int status, String code, String message, boolean batchErrorEnvelope) {
+        return batchErrorEnvelope && "ClientException".equals(code)
+                ? batchClientError(status, code, message)
                 : error(status, code, message);
     }
 
@@ -191,7 +191,7 @@ public class BatchController {
         return response.build();
     }
 
-    private static Response listJobsError(int status, String code, String reason) {
+    private static Response batchClientError(int status, String code, String reason) {
         String requestId = UUID.randomUUID().toString();
         return error(status, code,
                 "Error executing request, Exception : %s, RequestId: %s".formatted(reason, requestId), requestId);

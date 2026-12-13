@@ -894,7 +894,7 @@ public class BatchService {
             throw client("jobs is required");
         }
         if (ids.size() > DESCRIBE_JOBS_LIMIT) {
-            throw client("DescribeJobs accepts at most 100 job IDs");
+            throw client("Maximum number of jobs supported is  100 .");
         }
         ArrayNode list = objectMapper.createArrayNode();
         for (String id : ids) {
