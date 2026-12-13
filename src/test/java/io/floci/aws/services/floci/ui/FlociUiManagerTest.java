@@ -3,6 +3,7 @@ package io.floci.aws.services.floci.ui;
 import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerPort;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
@@ -48,6 +49,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -919,9 +921,9 @@ class FlociUiManagerTest {
     // --- where the console is published ---
 
     @Test
-    void anUnsetBindAddressLeavesDockersOwnDefault() {
-        // Unset is what the console has always had: published on every interface, the same as a
-        // bare "4500:4500" mapping, which is what the documented compose files give the API too.
+    void anUnsetBindAddressFollowsFlocisOwnListener() {
+        // Unset, the spec names no address, so the lifecycle manager's published-port default applies:
+        // loopback when Floci itself is reachable on loopback only, every interface otherwise.
         withUiConfig();
         when(ui.enabled()).thenReturn(true);
         when(ui.image()).thenReturn("floci/floci-ui:latest");
@@ -949,6 +951,104 @@ class FlociUiManagerTest {
         ContainerBuilder.Builder specBuilder = newStartedSidecar();
 
         verify(specBuilder).withPortBinding(4500, 4500, "127.0.0.1");
+    }
+
+    // Catches: a console an older Floci left published on every interface being adopted as it is, which keeps it on
+    // the LAN after Floci started following its own loopback listener.
+    @Test
+    void aConsolePublishedOnAnotherInterfaceIsRecreated() {
+        withUiConfig();
+        when(ui.enabled()).thenReturn(true);
+        when(ui.image()).thenReturn("floci/floci-ui:latest");
+        when(ui.containerName()).thenReturn("floci-ui");
+        when(ui.port()).thenReturn(4500);
+        when(ui.endpoint()).thenReturn(Optional.of("http://custom:4566"));
+        when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
+        when(lifecycleManager.defaultPublishedHostIp()).thenReturn("127.0.0.1");
+        Container existing = mock(Container.class);
+        when(existing.getId()).thenReturn("old-ui");
+        when(existing.getPorts()).thenReturn(new ContainerPort[]{published("0.0.0.0"), published("::")});
+        when(lifecycleManager.findByName("floci-ui")).thenReturn(Optional.of(existing));
+        when(lifecycleManager.containerEnv("old-ui"))
+                .thenReturn(Optional.of(List.of("AWS_ENDPOINT_URL=http://custom:4566")));
+        when(lifecycleManager.stopAndConfirmRemoved("old-ui", null, 5, false)).thenReturn(true);
+
+        newStartedSidecar();
+
+        verify(lifecycleManager).stopAndConfirmRemoved("old-ui", null, 5, false);
+        verify(lifecycleManager, never()).adopt(anyString(), any(), any());
+    }
+
+    // Catches: a drifted console that Docker would not remove being adopted anyway, which keeps it on the LAN, or
+    // replaced, which collides with it by name and hides why.
+    @Test
+    void aDriftedConsoleThatCannotBeRemovedIsNeitherAdoptedNorReplaced() {
+        withUiConfig();
+        when(ui.enabled()).thenReturn(true);
+        when(ui.image()).thenReturn("floci/floci-ui:latest");
+        when(ui.containerName()).thenReturn("floci-ui");
+        when(ui.port()).thenReturn(4500);
+        when(ui.endpoint()).thenReturn(Optional.of("http://custom:4566"));
+        when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
+        when(lifecycleManager.defaultPublishedHostIp()).thenReturn("127.0.0.1");
+        Container existing = mock(Container.class);
+        when(existing.getId()).thenReturn("old-ui");
+        when(existing.getPorts()).thenReturn(new ContainerPort[]{published("0.0.0.0")});
+        when(lifecycleManager.findByName("floci-ui")).thenReturn(Optional.of(existing));
+        when(lifecycleManager.containerEnv("old-ui"))
+                .thenReturn(Optional.of(List.of("AWS_ENDPOINT_URL=http://custom:4566")));
+        when(lifecycleManager.stopAndConfirmRemoved("old-ui", null, 5, false)).thenReturn(false);
+        String image = "floci/floci-ui:latest";
+        ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
+        when(containerBuilder.resolveImage(image)).thenReturn(image);
+        when(lifecycleManager.imageLabels(image)).thenReturn(Optional.empty());
+        FlociUiManager manager = newManager(containerBuilder);
+
+        manager.ensureStarted();
+
+        verify(lifecycleManager, never()).adopt(anyString(), any(), any());
+        verify(lifecycleManager, never()).createAndStart(any());
+        assertFalse(manager.status().started());
+        assertTrue(manager.status().error().contains("could not be removed"), manager.status().error());
+    }
+
+    @Test
+    void aConsoleIsJudgedByEveryAddressItIsPublishedOn() {
+        assertFalse(FlociUiManager.bindDrifted(List.of("127.0.0.1"), "127.0.0.1"));
+        assertTrue(FlociUiManager.bindDrifted(List.of("0.0.0.0", "::"), "127.0.0.1"));
+        assertTrue(FlociUiManager.bindDrifted(List.of("127.0.0.1", "0.0.0.0"), "127.0.0.1"));
+        assertFalse(FlociUiManager.bindDrifted(List.of("0.0.0.0", "::"), null));
+        assertFalse(FlociUiManager.bindDrifted(List.of(""), null));
+        assertTrue(FlociUiManager.bindDrifted(List.of("127.0.0.1"), null));
+        assertFalse(FlociUiManager.bindDrifted(List.of(), "127.0.0.1"), "a console publishing nothing is not judged");
+    }
+
+    // Catches: a console recreated on every restart because Docker writes its address in another form than the
+    // setting does, or reports both wildcards for one that names either.
+    @Test
+    void aConsoleIsJudgedByTheAddressItIsOnNotHowItIsWritten() {
+        assertFalse(FlociUiManager.bindDrifted(List.of("0.0.0.0", "::"), "0.0.0.0"));
+        assertFalse(FlociUiManager.bindDrifted(List.of("0.0.0.0", "::"), "::"));
+        assertFalse(FlociUiManager.bindDrifted(List.of("::1"), "0:0:0:0:0:0:0:1"));
+        assertTrue(FlociUiManager.bindDrifted(List.of("127.0.0.1"), "0.0.0.0"));
+        assertTrue(FlociUiManager.bindDrifted(List.of("::1"), "127.0.0.1"));
+    }
+
+    // Catches: a console port an older Floci published on every interface going unjudged because the current
+    // console profile names another internal port.
+    @Test
+    void everyPublishedBindingOfTheConsoleIsRead() {
+        Container container = mock(Container.class);
+        when(container.getPorts()).thenReturn(new ContainerPort[]{
+                published("127.0.0.1"),
+                new ContainerPort().withIp("0.0.0.0").withPrivatePort(9000).withPublicPort(9000),
+                new ContainerPort().withPrivatePort(4500)});
+
+        assertEquals(List.of("127.0.0.1", "0.0.0.0"), FlociUiManager.publishedAddresses(container));
+    }
+
+    private static ContainerPort published(String ip) {
+        return new ContainerPort().withIp(ip).withPrivatePort(4500).withPublicPort(4500).withType("tcp");
     }
 
     @Test

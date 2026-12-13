@@ -498,6 +498,13 @@ floci:
     # (FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE) still works when this is unset, with a deprecation
     # warning; this key wins when both are set.
     # host-override: floci
+    # FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS: the host address a container port Floci publishes binds
+    # when nothing else names one (OpenSearch, Amazon MQ, EKS, MSK, the web console, backends in a native
+    # run, EC2 SSH...). Unset by default: published ports follow Floci's own listener, 127.0.0.1 when Floci
+    # listens on loopback or, in a container, when its port is published on loopback only or not at all,
+    # and every interface otherwise. An address outside loopback needs
+    # floci.security.allow-unsafe-network-exposure.
+    # published-port-bind-address: 0.0.0.0
     docker-config-path: ""
     # extra-labels:                 # Extra Docker labels applied to every Floci-created container and volume
     #   - key: "com.example.project"  #   (FLOCI_DOCKER_EXTRA_LABELS_0__KEY / _0__VALUE; increment the index for more;
@@ -1051,9 +1058,10 @@ floci:
       image: "floci/floci-ui:0.9.0"
       container-name: floci-ui
       port: 4500
-      # bind-address: unset by default, so Docker publishes the console on every interface.
-      # Set it to 127.0.0.1 when Floci's own port is published on loopback only, so the
-      # unauthenticated console is not reachable where the API deliberately is not.
+      # bind-address: unset by default, so the console is published where every container port
+      # Floci publishes is (floci.docker.published-port-bind-address), which follows Floci's own
+      # listener: loopback when Floci is reachable on loopback only. Set it to pin the console to
+      # an address of its own.
       # Env var: FLOCI_SERVICES_UI_BIND_ADDRESS=127.0.0.1
       keep-running-on-shutdown: false
       # endpoint: unset by default — Floci derives the sidecar's callback address automatically.
