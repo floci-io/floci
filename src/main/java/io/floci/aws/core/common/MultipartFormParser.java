@@ -70,7 +70,7 @@ public final class MultipartFormParser {
         FilePart file = null;
 
         byte[] boundaryBytes = ("--" + boundary).getBytes(StandardCharsets.UTF_8);
-        for (byte[] part : splitParts(body, boundaryBytes)) {
+        for (byte[] part : splitParts(body, boundaryBytes, partEndDelimiter(boundary))) {
             int headerEnd = indexOfDoubleNewline(part);
             if (headerEnd < 0) {
                 continue;
@@ -78,13 +78,6 @@ public final class MultipartFormParser {
             String headers = new String(part, 0, headerEnd, StandardCharsets.UTF_8);
             int bodyStart = headerEnd + 4; // skip \r\n\r\n
             byte[] partBody = Arrays.copyOfRange(part, bodyStart, part.length);
-
-            // Trim the trailing CRLF the boundary split leaves on every part body.
-            if (partBody.length >= 2
-                    && partBody[partBody.length - 2] == '\r'
-                    && partBody[partBody.length - 1] == '\n') {
-                partBody = Arrays.copyOf(partBody, partBody.length - 2);
-            }
 
             String disposition = extractHeaderValue(headers, "Content-Disposition");
             if (disposition == null) {
@@ -107,7 +100,16 @@ public final class MultipartFormParser {
         return new ParsedForm(fields, file);
     }
 
-    private static List<byte[]> splitParts(byte[] body, byte[] boundary) {
+    /**
+     * What ends a part, for {@link #parse} and {@link #extractFilePart} alike: its boundary starting a line, after a
+     * CRLF, as RFC 2046 delimits it, so the boundary string elsewhere inside a part is the part's own content. That
+     * CRLF belongs to the delimiter, not to the part.
+     */
+    private static byte[] partEndDelimiter(String boundary) {
+        return ("\r\n--" + boundary).getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static List<byte[]> splitParts(byte[] body, byte[] boundary, byte[] partEnd) {
         List<byte[]> parts = new ArrayList<>();
         int pos = indexOf(body, boundary, 0);
         if (pos < 0) {
@@ -122,12 +124,12 @@ public final class MultipartFormParser {
         }
 
         while (pos < body.length) {
-            int nextBoundary = indexOf(body, boundary, pos);
+            int nextBoundary = indexOf(body, partEnd, pos);
             if (nextBoundary < 0) {
                 break;
             }
             parts.add(Arrays.copyOfRange(body, pos, nextBoundary));
-            pos = nextBoundary + boundary.length;
+            pos = nextBoundary + partEnd.length;
             if (pos < body.length - 1 && body[pos] == '-' && body[pos + 1] == '-') {
                 break;
             }
@@ -246,12 +248,12 @@ public final class MultipartFormParser {
      * window (see {@link #copyUntilDelimiter}). Which part carrying a {@code filename} parameter is
      * the one left in {@code destinationFile} is {@code choice}'s to say. A part ends only where
      * its boundary starts a line, after a CRLF, as RFC 2046 delimits it, so the boundary string
-     * inside a file's content is content (unlike {@link #parse}, which splits on it anywhere).
+     * inside a file's content is content, as it is for {@link #parse}.
      */
     public static ExtractedForm extractFilePart(Path stagedWholeBody, String boundary, Path destinationFile,
             FileChoice choice) throws IOException {
         byte[] boundaryBytes = ("--" + boundary).getBytes(StandardCharsets.UTF_8);
-        byte[] partEnd = ("\r\n--" + boundary).getBytes(StandardCharsets.UTF_8);
+        byte[] partEnd = partEndDelimiter(boundary);
         Map<String, String> fields = new LinkedHashMap<>();
         Map<String, FilePart> smallFiles = new LinkedHashMap<>();
         ExtractedFile file = null;
