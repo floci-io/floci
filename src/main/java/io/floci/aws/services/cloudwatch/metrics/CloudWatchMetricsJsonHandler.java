@@ -481,7 +481,7 @@ public class CloudWatchMetricsJsonHandler {
                         JsonNodes.asText(request.path("StateValue"), null), JsonNodes.asText(request.path("ActionPrefix"), null),
                         childrenOf, parentsOf),
                 Pagination.parseMaxResults(request, "MaxRecords", "MalformedInput"),
-                JsonNodes.asText(request.path("NextToken"), null), region);
+                Pagination.parseNextToken(request, "NextToken", "MalformedInput"), region);
         boolean related = childrenOf != null || parentsOf != null;
 
         ObjectNode response = objectMapper.createObjectNode();

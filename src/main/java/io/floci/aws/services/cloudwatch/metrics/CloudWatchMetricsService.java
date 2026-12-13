@@ -1035,13 +1035,26 @@ public class CloudWatchMetricsService implements Resettable {
         validate(filter, maxRecords);
         PaginatedResult<Alarm> page = Pagination.paginate(describedAlarms(filter, region), Alarm::getAlarmName,
                 maxRecords == null ? DESCRIBE_ALARMS_PAGE_SIZE : maxRecords, nextToken,
-                "describe-alarms-" + Digests.sha256Hex(region + "::" + filter),
+                "describe-alarms-" + Digests.sha256Hex(alarmFilterScope(filter, region)),
                 token -> new AwsException("InvalidNextToken", "Invalid NextToken : " + token, 400));
         List<Alarm> alarms = page.items();
         return new DescribedAlarms(
                 alarms.stream().filter(MetricAlarm.class::isInstance).map(MetricAlarm.class::cast).toList(),
                 alarms.stream().filter(CompositeAlarm.class::isInstance).map(CompositeAlarm.class::cast).toList(),
                 page.nextToken());
+    }
+
+    /** The filters a DescribeAlarms token is minted for, with nulls, strings and list entries kept apart. */
+    private static String alarmFilterScope(AlarmFilter filter, String region) {
+        ArrayNode scope = MAPPER.createArrayNode().add(region);
+        ArrayNode names = scope.addArray();
+        filter.alarmNames().forEach(names::add);
+        scope.add(filter.alarmNamePrefix());
+        ArrayNode types = scope.addArray();
+        filter.alarmTypes().forEach(types::add);
+        scope.add(filter.stateValue()).add(filter.actionPrefix()).add(filter.childrenOfAlarmName())
+                .add(filter.parentsOfAlarmName());
+        return scope.toString();
     }
 
     private List<Alarm> describedAlarms(AlarmFilter filter, String region) {

@@ -112,6 +112,18 @@ class CloudWatchJsonTargetIntegrationTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            GraniteServiceVersion20100801. | {}
+            GraniteServiceVersion20100801. | []
+            CloudWatchVersion20130116.     | {}
+            CloudWatchVersion20130116.     | []
+            """)
+    void describeAlarmsRefusesANextTokenThatIsNotAString(String prefix, String token) {
+        json(prefix, "DescribeAlarms", "{\"NextToken\":" + token + "}")
+                .then().statusCode(400).body("__type", equalTo("MalformedInput"));
+    }
+
     @Test
     void deleteAlarmsThroughTheConsoleTargetRemovesTheAlarm() {
         String alarm = "json-target-" + UUID.randomUUID();

@@ -189,6 +189,21 @@ class CloudWatchDescribeAlarmsFiltersIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void aTokenFromAnotherAlarmNamesListIsRefused(boolean json) throws Exception {
+        String prefix = unique("paged-names");
+        putMetricAlarm(json, prefix + "-a", Map.of());
+        putMetricAlarm(json, prefix + "-b", Map.of());
+        Response first = describe(json, Map.of("AlarmNames", List.of(prefix + "-a", prefix + "-b"), "MaxRecords", 1));
+        String token = nextToken(json, first);
+        assertNotNull(token, first.asString());
+
+        Response joined = describe(json, Map.of("AlarmNames", List.of(prefix + "-a, " + prefix + "-b"),
+                "NextToken", token));
+        assertEquals(400, joined.statusCode(), joined.asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void maxRecordsPagesTheParentsOfAnAlarm(boolean json) throws Exception {
         String prefix = unique("paged-parents");
         String child = prefix + "-child";
