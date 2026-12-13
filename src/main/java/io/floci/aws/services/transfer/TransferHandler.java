@@ -306,6 +306,9 @@ public class TransferHandler {
         if (s.getEndpointDetails() != null) {
             ObjectNode endpointDetails = objectMapper.valueToTree(s.getEndpointDetails());
             endpointDetails.remove("SecurityGroupIds");
+            if (s.getVpcEndpointId() != null) {
+                endpointDetails.put("VpcEndpointId", s.getVpcEndpointId());
+            }
             node.set("EndpointDetails", endpointDetails);
         }
         if (s.getIdentityProviderDetails() != null) {

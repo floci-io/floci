@@ -74,7 +74,7 @@ class TransferServiceTest {
         when(regionResolver.buildArn(anyString(), anyString(), anyString()))
                 .thenAnswer(invocation -> AwsArnUtils.Arn.of(invocation.getArgument(0),
                         invocation.getArgument(1), requestContext.getAccountId(), invocation.getArgument(2)).toString());
-        service = new TransferService(factory, null, regionResolver);
+        service = new TransferService(factory, null, regionResolver, null);
     }
 
     @Test
