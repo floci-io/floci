@@ -33,7 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 class EventBridgeV2ReplayTest {
@@ -56,6 +59,7 @@ class EventBridgeV2ReplayTest {
     private ManualClock clock;
     private EventBridgeV2Service service;
     private AccountAwareStorageBackend<RetainedEventV2> retained;
+    private AccountAwareStorageBackend<SubscriberV2> subscribers;
     private String bus;
 
     @BeforeEach
@@ -70,7 +74,8 @@ class EventBridgeV2ReplayTest {
                     return false;
                 }, () -> service);
         retained = AccountAwareStorageBackend.inMemory(ACCOUNT);
-        service = EventBridgeV2DeliveryFixture.service(delivery, clock, retained);
+        subscribers = spy(AccountAwareStorageBackend.inMemory(ACCOUNT));
+        service = EventBridgeV2DeliveryFixture.service(delivery, clock, subscribers, retained);
         when(sqsService.sendMessage(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
             String queueUrl = call.getArgument(0);
             String body = call.getArgument(1);
@@ -684,8 +689,23 @@ class EventBridgeV2ReplayTest {
         }
         settle();
 
-        assertEquals(List.of("one", "two"),
-                live.stream().map(sent -> json(sent).path("Data").path("detail").path("n").asString()).toList());
+        assertEquals(List.of("one", "two"), markers(live));
+    }
+
+    @Test
+    void resume_notStored_queuesNothingAndALaterResumeDeliversTheBacklogOnce() {
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        put(bus, "one");
+        doThrow(new IllegalStateException("store unavailable")).when(subscribers).put(any(), any());
+
+        assertThrows(IllegalStateException.class, () -> update(arn, ",\"State\":\"RUNNING\""));
+        doCallRealMethod().when(subscribers).put(any(), any());
+        put(bus, "two");
+        settle();
+        assertEquals(List.of(), live);
+
+        resume(arn, "");
+        assertEquals(List.of("one", "two"), markers(live));
     }
 
     @Test
@@ -875,6 +895,10 @@ class EventBridgeV2ReplayTest {
 
     private static JsonNode body(List<String> bodies, int index) {
         return json(bodies.get(index));
+    }
+
+    private static List<String> markers(List<String> bodies) {
+        return bodies.stream().map(sent -> json(sent).path("Data").path("detail").path("n").asString()).toList();
     }
 
     private static JsonNode json(String value) {

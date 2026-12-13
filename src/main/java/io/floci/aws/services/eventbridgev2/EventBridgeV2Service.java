@@ -617,13 +617,14 @@ public class EventBridgeV2Service implements Resettable {
             changed.setResumeSequenceNumber(followingSequenceNumber(requireEventBus(subscriber.getEventBusArn(),
                     region)));
         }
-        OrderedQueue<BusDelivery> queued = null;
         if (resuming) {
-            queued = resume(changed, region, !"LATEST".equals(resumePosition));
+            changed.setResumeSequenceNumber(null);
+            changed.setReplayPending(false);
         }
         changed.setLastModifiedTime(clock.instant());
         subscribers.put(keyOf(subscriber, region), changed);
-        return new StoredSubscriber(changed, queued);
+        return new StoredSubscriber(changed,
+                resuming ? resume(subscriber, changed, region, !"LATEST".equals(resumePosition)) : null);
     }
 
     /**
@@ -631,21 +632,20 @@ public class EventBridgeV2Service implements Resettable {
      * retained before its create. With {@code LAST_PROCESSED}, it then receives the events published while it was
      * stopped, as live events.
      */
-    private OrderedQueue<BusDelivery> resume(SubscriberV2 subscriber, String region, boolean lastProcessed) {
-        String from = subscriber.getResumeSequenceNumber();
-        boolean replay = subscriber.isReplayPending();
-        subscriber.setResumeSequenceNumber(null);
-        subscriber.setReplayPending(false);
+    private OrderedQueue<BusDelivery> resume(SubscriberV2 stopped, SubscriberV2 resumed, String region,
+                                             boolean lastProcessed) {
+        String from = stopped.getResumeSequenceNumber();
         if (from == null) {
             return null;
         }
-        EventBusV2 bus = requireEventBus(subscriber.getEventBusArn(), region);
+        EventBusV2 bus = requireEventBus(resumed.getEventBusArn(), region);
         retained.expire(bus.getArn(), retentionCutoff(bus));
-        List<PublishedEvent> events = new ArrayList<>(replay ? replayRange(bus, subscriber, from) : List.of());
-        if (lastProcessed && !hasEndPoint(subscriber)) {
+        List<PublishedEvent> events = new ArrayList<>(
+                stopped.isReplayPending() ? replayRange(bus, resumed, from) : List.of());
+        if (lastProcessed && !hasEndPoint(resumed)) {
             retained.from(bus.getArn(), from).forEach(kept -> events.add(retainedAs(kept, "LIVE")));
         }
-        return enqueueRetained(bus, subscriber, events);
+        return enqueueRetained(bus, resumed, events);
     }
 
     /** The subscriber {@code SubscriberArn} names. */
