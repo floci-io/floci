@@ -27,8 +27,8 @@ import java.util.Map;
  *   that the signed S3 request in {@code CloudWatchQueryGetSignatureIntegrationTest}, which must
  *   reach S3 rather than CloudWatch, still runs under those checks, as that class was written to.
  *   It only acts on requests routed to S3, which only
- *   {@code AccessKeyLastUsedSignatureIntegrationTest}'s presigned and POST uploads also send, signed by
- *   a user its IAM policy allows to upload.</li>
+ *   {@code AccessKeyLastUsedSignatureIntegrationTest}'s presigned and POST uploads and presigned reads
+ *   through a CloudFront distribution also send, signed by a user its IAM policy allows them.</li>
  * </ul>
  */
 public class SignedIamEnforcementProfile implements QuarkusTestProfile {

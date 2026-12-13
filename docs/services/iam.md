@@ -811,8 +811,10 @@ the credential report documents, "When an access key is used more than once in a
 only the first use is recorded", and `GetAccessKeyLastUsed` answers the same recorded use. Temporary
 credentials, the `test` credential and an account-root key are not IAM access keys and record
 nothing; nor do the API Gateway execute and AppSync GraphQL endpoints, which verify their signatures
-after the request filters. A browser's CORS preflight is no use either: it carries the
-`X-Amz-Credential` of the presigned URL it asks about, but is signed with nothing, and is answered
+after the request filters. A presigned request a viewer sends to a CloudFront distribution is
+recorded when the distribution forwards it to S3, which verifies it, not when the viewer sends it.
+A browser's CORS preflight is no use either: it carries the `X-Amz-Credential` of the presigned
+URL it asks about, but is signed with nothing, and is answered
 from the bucket's CORS configuration. A browser POST upload names its key in its form, which S3
 reads after the request filters, so S3 records the use itself, with the service `s3` and the Region
 of the form's `x-amz-credential`: once the form's signature verifies when signatures are checked,

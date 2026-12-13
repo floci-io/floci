@@ -22,10 +22,11 @@ import org.jboss.logging.Logger;
  * recently used to sign an AWS API request". So this runs after the authentication filters, which abort a request
  * whose signature does not verify when {@code floci.auth.validate-signatures} is on, and before
  * {@link IamEnforcementFilter}, which decides whether the caller may act: a call the caller's policies refuse was
- * still signed with the key. A request for a resource that verifies its own signature later
- * ({@link SigV4HeaderSignatureFilter#VERIFIED_BY_RESOURCE}) is not authenticated yet here, and is not recorded. Nor
- * is a browser's CORS preflight, which no filter verifies: it carries the credential of a presigned URL, but the
- * signature is the request's that follows it. A browser POST upload names its key in its form, which S3 reads, and
+ * still signed with the key. A request no filter authenticates is not recorded
+ * ({@link SigV4HeaderSignatureFilter#unauthenticatedByFilters}): one for a resource that verifies its own signature
+ * later, and a CloudFront viewer request whose presigned query S3 verifies, and records, once the distribution
+ * forwards it. Nor is a browser's CORS preflight, which no filter verifies: it carries the credential of a presigned
+ * URL, but the signature is the request's that follows it. A browser POST upload names its key in its form, which S3 reads, and
  * records, itself ({@code S3Controller}).
  *
  * <p>The request path is hot, and IAM keeps one use per key every 15 minutes, so all but one request in that span
@@ -62,7 +63,7 @@ public class AccessKeyUseFilter implements ContainerRequestFilter {
             return;
         }
         Class<?> resource = resourceInfo != null ? resourceInfo.getResourceClass() : null;
-        if (resource != null && SigV4HeaderSignatureFilter.VERIFIED_BY_RESOURCE.contains(resource)) {
+        if (SigV4HeaderSignatureFilter.unauthenticatedByFilters(resource, ctx.getHeaderString("Authorization"))) {
             return;
         }
         iamService.recordAccessKeyUse(accessKeyId, requestContext.getRegion(), () -> serviceNamespace(ctx, resource));
