@@ -14,6 +14,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -25,6 +26,7 @@ import java.util.Map;
 /** Reads schemas by id from a Confluent schema registry, with the headers of an EventBridge connection. */
 @ApplicationScoped
 public class ConfluentSchemaRegistry {
+    static final int MAX_ANSWER_BYTES = 4 * 1024 * 1024;
     private static final Logger LOG = Logger.getLogger(ConfluentSchemaRegistry.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(10);
 
@@ -67,13 +69,16 @@ public class ConfluentSchemaRegistry {
             SsrfProtection.rejectMetadataAddresses(InetAddress.getAllByName(uri.getHost()), uri.getHost());
             HttpRequest.Builder request = HttpRequest.newBuilder().uri(uri).timeout(TIMEOUT).GET();
             headers.forEach((name, value) -> addHeader(request, name, value));
-            HttpResponse<String> response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
-            return switch (response.statusCode()) {
-                case 200 -> found(response.body());
-                case 401, 403 -> Result.ACCESS_DENIED;
-                case 404 -> Result.NOT_FOUND;
-                default -> throw new IOException("The registry answered " + response.statusCode());
-            };
+            HttpResponse<InputStream> response = client.send(request.build(),
+                    HttpResponse.BodyHandlers.ofInputStream());
+            try (InputStream body = response.body()) {
+                return switch (response.statusCode()) {
+                    case 200 -> found(body);
+                    case 401, 403 -> Result.ACCESS_DENIED;
+                    case 404 -> Result.NOT_FOUND;
+                    default -> throw new IOException("The registry answered " + response.statusCode());
+                };
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw failed(schemaId, e);
@@ -90,8 +95,12 @@ public class ConfluentSchemaRegistry {
         }
     }
 
-    private static Result found(String body) {
-        JsonNode answer = JacksonConfig.jsonMapper().readTree(body);
+    private static Result found(InputStream body) throws IOException {
+        byte[] bytes = body.readNBytes(MAX_ANSWER_BYTES + 1);
+        if (bytes.length > MAX_ANSWER_BYTES) {
+            throw new IOException("The registry's answer is over " + MAX_ANSWER_BYTES + " bytes");
+        }
+        JsonNode answer = JacksonConfig.jsonMapper().readTree(bytes);
         if (!answer.isObject() || !answer.path("schema").isString()) {
             throw new IllegalArgumentException("The registry's answer has no schema");
         }

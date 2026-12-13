@@ -169,6 +169,19 @@ class ConfluentSchemaRegistryTest {
     }
 
     @Test
+    void anAnswerMayReachTheLimitAndOneByteMoreFailsTheWholeRequest() {
+        String wrapper = "{\"schema\":\"\"}";
+        int fill = ConfluentSchemaRegistry.MAX_ANSWER_BYTES - wrapper.length();
+        reply(200, "{\"schema\":\"" + "x".repeat(fill) + "\"}");
+
+        assertEquals(fill, registry.fetch(uri, connection, 1).schema().length());
+
+        reply(200, "{\"schema\":\"" + "x".repeat(fill + 1) + "\"}");
+        AwsException thrown = assertThrows(AwsException.class, () -> registry.fetch(uri, connection, 1));
+        assertEquals("InternalException", thrown.getErrorCode());
+    }
+
+    @Test
     @ResourceLock(ParallelLocks.PORTS)
     void aClosedPortFailsTheWholeRequest() throws Exception {
         int port;

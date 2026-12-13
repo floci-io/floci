@@ -247,7 +247,7 @@ A registry that cannot be read fails the whole request:
 
 - With `InternalException` and `Internal error` when it answers with another status or with a body that is not a
   schema, or when it does not answer. AWS retries for 30 to 70 seconds first. Floci tries once and waits at most
-  10 seconds.
+  10 seconds. Floci also refuses an answer over 4 MiB this way.
 - With `SchemaRegistryUnavailableException` and `Schema registry temporarily unavailable, retry schema: <id>` when
   an OAuth connection cannot get a token.
 
