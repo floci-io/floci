@@ -16,6 +16,7 @@ import org.jboss.logging.Logger;
 
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -24,8 +25,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
-
-import static java.util.Locale.ROOT;
 
 /**
  * Ensures each Docker image is pulled only once per platform, except for launches that ask
@@ -425,7 +424,7 @@ public class ImageCacheService implements ImageProvider {
         if (slash > 0) {
             String firstSegment = imageUri.substring(0, slash);
             if (firstSegment.contains(".") || firstSegment.contains(":") || firstSegment.equals("localhost")
-                    || !firstSegment.equals(firstSegment.toLowerCase(ROOT))) {
+                    || !firstSegment.equals(firstSegment.toLowerCase(Locale.ROOT))) {
                 return normalizeRegistryHost(firstSegment);
             }
         }
@@ -438,7 +437,7 @@ public class ImageCacheService implements ImageProvider {
      * without a server matches nothing instead of silently standing in for Docker Hub.
      */
     static String normalizeRegistryHost(String server) {
-        String host = server == null ? "" : server.trim().toLowerCase(ROOT);
+        String host = server == null ? "" : server.trim().toLowerCase(Locale.ROOT);
         if (DOCKER_HUB_HOSTS.contains(host)) {
             return DOCKER_HUB_HOST;
         }
