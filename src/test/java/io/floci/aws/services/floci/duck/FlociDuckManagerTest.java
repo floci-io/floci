@@ -14,6 +14,7 @@ import java.lang.reflect.Field;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -85,6 +86,18 @@ class FlociDuckManagerTest {
         manager.stopManagedContainers();
 
         assertEquals("http://duck.example.test", getField(manager, "resolvedUrl"));
+        verifyNoInteractions(lifecycle);
+    }
+
+    @Test
+    void aConfiguredUrlWithoutASchemeIsUnavailableRatherThanAnError() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().duck().url()).thenReturn(Optional.of("duck-host"));
+        ContainerLifecycleManager lifecycle = mock(ContainerLifecycleManager.class);
+        FlociDuckManager manager = new FlociDuckManager(
+                mock(ContainerBuilder.class), lifecycle, mock(ContainerDetector.class), config);
+
+        assertFalse(manager.isAvailable());
         verifyNoInteractions(lifecycle);
     }
 
