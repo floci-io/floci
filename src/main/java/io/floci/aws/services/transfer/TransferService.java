@@ -25,6 +25,7 @@ import tools.jackson.core.type.TypeReference;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -157,7 +158,7 @@ public class TransferService {
         return server;
     }
 
-    public Server updateServer(String serverId,
+    public synchronized Server updateServer(String serverId,
                                List<String> protocols,
                                String endpointType,
                                Map<String, Object> endpointDetails,
@@ -172,7 +173,7 @@ public class TransferService {
             server.setEndpointType(endpointType);
         }
         if (endpointDetails != null) {
-            server.setEndpointDetails(endpointDetails);
+            server.setEndpointDetails(mergedEndpointDetails(server.getEndpointDetails(), endpointDetails));
         }
         if (identityProviderDetails != null) {
             server.setIdentityProviderDetails(identityProviderDetails);
@@ -189,7 +190,7 @@ public class TransferService {
     }
 
     /** Reconciles mutable server properties, including ones removed from a CloudFormation template. */
-    public Server replaceServerConfiguration(String serverId,
+    public synchronized Server replaceServerConfiguration(String serverId,
                                              List<String> protocols,
                                              String endpointType,
                                              Map<String, Object> endpointDetails,
@@ -209,11 +210,26 @@ public class TransferService {
     }
 
     /**
-     * Keeps the server's VPC endpoint in step with its endpoint type and VPC. For {@code EndpointType=VPC} AWS
-     * creates an interface endpoint in the server's VPC and subnets, with the security groups the request names or
-     * the VPC's default one, and reports its id as {@code EndpointDetails.VpcEndpointId}. Floci creates it only when
-     * EC2 knows the VPC, its subnets and the named security groups, so a server named against a network EC2 has no
-     * record of keeps its details as given.
+     * The details an UpdateServer request leaves: the members it names replace the stored ones and the rest stay, so
+     * an update that names only {@code AddressAllocationIds} keeps the server's VPC and subnets. An empty object
+     * clears them.
+     */
+    private static Map<String, Object> mergedEndpointDetails(Map<String, Object> stored, Map<String, Object> requested) {
+        if (requested.isEmpty() || stored == null) {
+            return requested;
+        }
+        Map<String, Object> merged = new LinkedHashMap<>(stored);
+        merged.putAll(requested);
+        return merged;
+    }
+
+    /**
+     * Keeps the server's VPC endpoint in step with its endpoint type, VPC and subnets. For {@code EndpointType=VPC}
+     * AWS creates an interface endpoint in the server's VPC and subnets, with the security groups the request names
+     * or the VPC's default one, and reports its id as {@code EndpointDetails.VpcEndpointId}. Floci creates it only
+     * when EC2 knows the VPC, at least one subnet of it and every named security group of it, so a server named
+     * against a network EC2 has no record of keeps its details as given. Security groups change through EC2's
+     * ModifyVpcEndpoint, as on AWS, so an update in the same VPC moves only the subnets.
      */
     private void syncVpcEndpoint(Server server) {
         if (ec2Service == null) {
@@ -221,36 +237,57 @@ public class TransferService {
         }
         String region = currentRegion();
         String vpcId = "VPC".equals(server.getEndpointType()) ? detailText(server, "VpcId") : null;
-        if (server.getVpcEndpointId() != null) {
-            boolean sameVpc = vpcId != null && ec2Service.describeVpcEndpoints(region,
-                            List.of(server.getVpcEndpointId()), Map.of()).stream()
-                    .anyMatch(endpoint -> vpcId.equals(endpoint.getVpcId()));
-            if (sameVpc) {
-                return;
-            }
-            deleteVpcEndpoint(server);
-        }
-        if (vpcId == null || ec2Service.describeVpcs(region, List.of(vpcId), Map.of()).isEmpty()) {
-            return;
-        }
         List<String> subnetIds = detailList(server, "SubnetIds");
-        List<Subnet> subnets = subnetIds.isEmpty() ? List.of()
-                : ec2Service.describeSubnets(region, subnetIds, Map.of());
-        if (subnets.size() != subnetIds.size() || subnets.stream().anyMatch(s -> !vpcId.equals(s.getVpcId()))) {
+        Optional<List<String>> groupIds = vpcId != null
+                ? endpointGroups(region, vpcId, subnetIds, detailList(server, "SecurityGroupIds"))
+                : Optional.empty();
+        VpcEndpoint current = server.getVpcEndpointId() == null ? null
+                : ec2Service.describeVpcEndpoints(region, List.of(),
+                        Map.of("vpc-endpoint-id", List.of(server.getVpcEndpointId()))).stream()
+                        .findFirst().orElse(null);
+        if (current != null && groupIds.isPresent() && vpcId.equals(current.getVpcId())) {
+            List<String> added = subnetIds.stream().filter(id -> !current.getSubnetIds().contains(id)).toList();
+            List<String> removed = current.getSubnetIds().stream().filter(id -> !subnetIds.contains(id)).toList();
+            if (!added.isEmpty() || !removed.isEmpty()) {
+                ec2Service.modifyVpcEndpoint(region, current.getVpcEndpointId(), List.of(), List.of(),
+                        added, removed, List.of(), List.of(), null, null, null);
+            }
             return;
         }
-        List<String> groupIds = detailList(server, "SecurityGroupIds");
-        if (groupIds.isEmpty()) {
-            groupIds = ec2Service.defaultSecurityGroupOf(region, vpcId)
-                    .map(group -> List.of(group.getGroupId())).orElse(List.of());
-        } else if (ec2Service.describeSecurityGroups(region, groupIds, List.of(), Map.of()).stream()
-                .map(SecurityGroup::getGroupId).distinct().count() != groupIds.stream().distinct().count()) {
-            return;
+        server.setVpcEndpointId(null);
+        if (groupIds.isPresent()) {
+            VpcEndpoint endpoint = ec2Service.createVpcEndpoint(region, vpcId,
+                    AwsRegionFacts.vpcEndpointServiceName(region, "transfer.server"), "Interface", List.of(),
+                    subnetIds, groupIds.get(), false, null, List.of());
+            server.setVpcEndpointId(endpoint.getVpcEndpointId());
         }
-        VpcEndpoint endpoint = ec2Service.createVpcEndpoint(region, vpcId,
-                AwsRegionFacts.vpcEndpointServiceName(region, "transfer.server"), "Interface", List.of(), subnetIds,
-                groupIds, false, null, List.of());
-        server.setVpcEndpointId(endpoint.getVpcEndpointId());
+        if (current != null) {
+            ec2Service.deleteEachVpcEndpoint(region, List.of(current.getVpcEndpointId()));
+        }
+    }
+
+    /**
+     * The security groups a new endpoint in {@code vpcId} takes, or none when EC2 does not know the VPC, each subnet
+     * in it, or each named group in it.
+     */
+    private Optional<List<String>> endpointGroups(String region, String vpcId, List<String> subnetIds,
+                                                  List<String> requestedGroupIds) {
+        if (subnetIds.isEmpty() || ec2Service.describeVpcs(region, List.of(vpcId), Map.of()).isEmpty()) {
+            return Optional.empty();
+        }
+        List<Subnet> subnets = ec2Service.describeSubnets(region, subnetIds, Map.of());
+        if (subnets.size() != new HashSet<>(subnetIds).size()
+                || subnets.stream().anyMatch(subnet -> !vpcId.equals(subnet.getVpcId()))) {
+            return Optional.empty();
+        }
+        if (requestedGroupIds.isEmpty()) {
+            return Optional.of(ec2Service.defaultSecurityGroupOf(region, vpcId)
+                    .map(group -> List.of(group.getGroupId())).orElse(List.of()));
+        }
+        long knownInVpc = ec2Service.describeSecurityGroups(region, requestedGroupIds, List.of(), Map.of()).stream()
+                .filter(group -> vpcId.equals(group.getVpcId())).map(SecurityGroup::getGroupId).distinct().count();
+        return knownInVpc == new HashSet<>(requestedGroupIds).size()
+                ? Optional.of(requestedGroupIds) : Optional.empty();
     }
 
     private void deleteVpcEndpoint(Server server) {

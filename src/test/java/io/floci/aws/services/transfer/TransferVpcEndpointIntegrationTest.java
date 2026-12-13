@@ -23,6 +23,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /** A server with {@code EndpointType=VPC} is reached through a VPC endpoint EC2 can describe (#10915). */
 @QuarkusTest
@@ -106,6 +107,66 @@ class TransferVpcEndpointIntegrationTest {
                 .body("Server.EndpointDetails.VpcEndpointId", nullValue());
         assertThat(ec2.describeVpcEndpoints(request -> request.filters(
                 filter -> filter.name("vpc-endpoint-id").values(endpointId))).vpcEndpoints(), emptyIterable());
+    }
+
+    @Test
+    void updatesKeepTheEndpointInStepWithTheServer() {
+        String serverId = createVpcServer();
+        String endpointId = vpcEndpointIdOf(serverId);
+
+        transfer("UpdateServer", """
+                {"ServerId": "%s", "EndpointDetails": {"AddressAllocationIds": ["eipalloc-0123456789abcdef0"]}}
+                """.formatted(serverId));
+        assertEquals(endpointId, vpcEndpointIdOf(serverId));
+
+        String otherSubnetId = ec2.createSubnet(request -> request.vpcId(vpcId).cidrBlock("10.91.2.0/24"))
+                .subnet().subnetId();
+        transfer("UpdateServer", """
+                {"ServerId": "%s", "EndpointDetails": {"SubnetIds": ["%s"]}}
+                """.formatted(serverId, otherSubnetId));
+        assertEquals(endpointId, vpcEndpointIdOf(serverId));
+        assertEquals(List.of(otherSubnetId), endpoint(endpointId).subnetIds());
+        ec2.deleteSubnet(request -> request.subnetId(subnetId));
+    }
+
+    @Test
+    void anEndpointDeletedThroughEc2IsRecreatedOnUpdate() {
+        String serverId = createVpcServer();
+        String endpointId = vpcEndpointIdOf(serverId);
+        ec2.deleteVpcEndpoints(request -> request.vpcEndpointIds(endpointId));
+
+        transfer("UpdateServer", "{\"ServerId\": \"" + serverId + "\", \"LoggingRole\": \"\"}");
+
+        String recreated = vpcEndpointIdOf(serverId);
+        assertThat(recreated, matchesPattern("vpce-[0-9a-f]{17}"));
+        assertEquals(vpcId, endpoint(recreated).vpcId());
+    }
+
+    @Test
+    void noEndpointWithoutSubnetsOrWithAGroupOfAnotherVpc() {
+        String otherVpcId = ec2.createVpc(request -> request.cidrBlock("10.92.0.0/16")).vpc().vpcId();
+        String foreignGroupId = Ec2Requests.defaultSecurityGroupId(ec2, otherVpcId);
+
+        String withoutSubnets = transfer("CreateServer", """
+                {"EndpointType": "VPC", "EndpointDetails": {"VpcId": "%s"}}
+                """.formatted(vpcId)).extract().path("ServerId");
+        String foreignGroup = transfer("CreateServer", """
+                {"EndpointType": "VPC",
+                 "EndpointDetails": {"VpcId": "%s", "SubnetIds": ["%s"], "SecurityGroupIds": ["%s"]}}
+                """.formatted(vpcId, subnetId, foreignGroupId)).extract().path("ServerId");
+
+        assertNull(vpcEndpointIdOf(withoutSubnets));
+        assertNull(vpcEndpointIdOf(foreignGroup));
+    }
+
+    private String createVpcServer() {
+        return transfer("CreateServer", """
+                {"EndpointType": "VPC", "EndpointDetails": {"VpcId": "%s", "SubnetIds": ["%s"]}}
+                """.formatted(vpcId, subnetId)).extract().path("ServerId");
+    }
+
+    private VpcEndpoint endpoint(String endpointId) {
+        return ec2.describeVpcEndpoints(request -> request.vpcEndpointIds(endpointId)).vpcEndpoints().getFirst();
     }
 
     private String vpcEndpointIdOf(String serverId) {
