@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.cloudformation.model.StackStatus;
 import software.amazon.awssdk.services.cloudformation.model.StackSummary;
 import tools.jackson.databind.JsonNode;
@@ -121,7 +122,9 @@ class CloudFormationStackStatusEventsIntegrationTest {
     void changeSetsAndDeleteCarryEachOperationsTokenOnTheRootAndNoneOnTheNestedStack() throws Exception {
         String root = uniqueName("root");
         String rootId;
-        try (EventRuleQueue queue = EventRuleQueue.route("us-east-1", root, ALL_STATUS_CHANGES)) {
+        try (EventRuleQueue queue = EventRuleQueue.route("us-east-1", root, ALL_STATUS_CHANGES);
+             CloudFormationClient client = AwsTestClients.create(
+                     CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
             rootId = createChangeSet(root, "CREATE", "create", rootTemplate("first"));
             executeChangeSet(root, "create", "a");
             CfnStackWaits.awaitStatus(root, "CREATE_COMPLETE");
@@ -145,6 +148,17 @@ class CloudFormationStackStatusEventsIntegrationTest {
             assertEquals(Set.of("c"), tokens.get("DELETE_IN_PROGRESS"));
             assertEquals(Set.of("c"), tokens.get("DELETE_COMPLETE"));
             assertEachStatusOnce(rootEvents);
+            List<StackEvent> history = client.describeStackEvents(request -> request.stackName(rootId)).stackEvents();
+            for (String start : List.of("CREATE_IN_PROGRESS", "UPDATE_IN_PROGRESS", "DELETE_IN_PROGRESS")) {
+                assertEquals(List.of("User Initiated"), history.stream()
+                        .filter(event -> root.equals(event.logicalResourceId()) && rootId.equals(event.physicalResourceId())
+                                && start.equals(event.resourceStatusAsString()))
+                        .map(StackEvent::resourceStatusReason).toList(), start);
+                assertEquals("User Initiated", withStatus(rootEvents, start).getFirst()
+                        .path("detail").path("status-details").path("status-reason").asString(), start);
+            }
+            assertFalse(history.stream().anyMatch(event -> !rootId.equals(event.physicalResourceId())
+                    && "User Initiated".equals(event.resourceStatusReason())), history.toString());
 
             List<JsonNode> nested = awaitNested(queue, events, root, "DELETE_COMPLETE");
             assertThat(tokensByStatus(nested).keySet(), hasItems("CREATE_IN_PROGRESS", "CREATE_COMPLETE",
@@ -185,6 +199,8 @@ class CloudFormationStackStatusEventsIntegrationTest {
             assertEquals(Set.of("create-token"), tokens.get("CREATE_IN_PROGRESS"));
             assertEquals(Set.of("delete-token"), tokens.get("DELETE_IN_PROGRESS"));
             assertEquals(Set.of("delete-token"), tokens.get("DELETE_COMPLETE"));
+            assertEquals("User Initiated", withStatus(events, "DELETE_IN_PROGRESS").getFirst()
+                    .path("detail").path("status-details").path("status-reason").asString());
             assertEachStatusOnce(events);
         }
     }

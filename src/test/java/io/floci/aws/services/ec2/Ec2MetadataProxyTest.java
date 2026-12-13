@@ -391,7 +391,8 @@ class Ec2MetadataProxyTest {
             HelperShellFixture.writeTool(bin, tool, "printf '%s\\n' " + tool + " >> \"$TEST_RECORD\"\nexit 1\n");
         }
         HelperShellFixture.writeTool(bin, "socat", "printf 'socat %s\\n' \"$*\" >> \"$TEST_RECORD\"\n");
-        HelperShellFixture.writeTool(bin, "curl", "case \"$*\" in\n"
+        HelperShellFixture.writeTool(bin, "curl", "[ -s \"$TEST_RECORD\" ] || exit 1\n"
+                + "case \"$*\" in\n"
                 + "  *'/latest/api/token') printf '%s' fixture-token ;;\n"
                 + "  *'/latest/meta-data/instance-id') printf '%s' i-fixture ;;\n"
                 + "esac\n");
@@ -532,7 +533,8 @@ class Ec2MetadataProxyTest {
         Path bin = Files.createDirectory(directory.resolve("bin"));
         Path record = directory.resolve("tools");
         HelperShellFixture.writeTool(bin, "socat", "printf 'socat %s\\n' \"$*\" >> \"$TEST_RECORD\"\n");
-        HelperShellFixture.writeTool(bin, "curl", "case \"$*\" in\n"
+        HelperShellFixture.writeTool(bin, "curl", "[ -s \"$TEST_RECORD\" ] || exit 1\n"
+                + "case \"$*\" in\n"
                 + "  *'/latest/api/token') printf '%s' fixture-token ;;\n"
                 + "  *'/latest/meta-data/instance-id') printf '%s' i-fixture ;;\n"
                 + "esac\n");
