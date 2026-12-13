@@ -37,6 +37,7 @@ public class ImageCacheService implements ImageProvider {
     static final int MAX_PULL_ATTEMPTS = 3;
     static final long INITIAL_BACKOFF_MS = 500L;
     private static final List<String> DOCKER_HUB_PREFIXES = List.of("docker.io/", "index.docker.io/", "library/");
+    private static final String DOCKER_HUB_HOST = "docker.io";
     private static final Pattern IMAGE_ID = Pattern.compile("sha256:[0-9a-f]{64}");
     private static final String DIGEST_STATUS = "Digest: ";
 
@@ -182,8 +183,11 @@ public class ImageCacheService implements ImageProvider {
         AtomicReference<ManifestDigestCallback> lastAttempt = new AtomicReference<>();
         try {
             runWithRetry(imageUri, MAX_PULL_ATTEMPTS, INITIAL_BACKOFF_MS, () -> {
-                PullImageCmd pullImage = dockerClient.pullImageCmd(imageUri)
-                        .withAuthConfig(resolveAuth(imageUri));
+                PullImageCmd pullImage = dockerClient.pullImageCmd(imageUri);
+                AuthConfig explicitAuth = resolveAuth(imageUri);
+                if (explicitAuth != null) {
+                    pullImage.withAuthConfig(explicitAuth);
+                }
                 if (platform != null) {
                     pullImage.withPlatform(platform);
                 }
@@ -234,7 +238,7 @@ public class ImageCacheService implements ImageProvider {
         }
         if (digests.size() > 1) {
             if (digests.contains(image.getId())) {
-                return Optional.of(image.getId());
+                return Optional.ofNullable(image.getId());
             }
             LOG.debugv("Image {0} holds several digests for {1}, reporting none: {2}",
                     image.getId(), imageUri, digests);
@@ -312,7 +316,7 @@ public class ImageCacheService implements ImageProvider {
     private InspectImageResponse inspectLocalImage(String imageUri) {
         try {
             return dockerClient.inspectImageCmd(imageUri).exec();
-        } catch (NotFoundException e) {
+        } catch (NotFoundException _) {
             return null;
         }
     }
@@ -384,10 +388,16 @@ public class ImageCacheService implements ImageProvider {
         }
     }
 
+    /**
+     * The explicit credentials configured for the image's registry, or null when none match. Null,
+     * not an empty {@link AuthConfig}, so docker-java falls back to the Docker config file
+     * ({@code floci.docker.docker-config-path}) and then to an anonymous pull; an empty AuthConfig
+     * would override that lookup.
+     */
     private AuthConfig resolveAuth(String imageUri) {
         String host = extractRegistryHost(imageUri);
         for (EmulatorConfig.DockerConfig.RegistryCredential cred : registryCredentials) {
-            if (cred.server().equals(host)) {
+            if (normalizeRegistryHost(cred.server()).equals(host)) {
                 LOG.debugv("Using configured credentials for registry: {0}", host);
                 return new AuthConfig()
                         .withUsername(cred.username())
@@ -395,11 +405,32 @@ public class ImageCacheService implements ImageProvider {
                         .withRegistryAddress(cred.server());
             }
         }
-        return new AuthConfig();
+        return null;
     }
 
+    /**
+     * The registry an image reference names, following Docker's own rule: the first path
+     * component is a registry only when something follows it and it contains a dot or a colon, or is
+     * {@code localhost}. Anything else, including a bare {@code name:tag}, lives on Docker Hub,
+     * which is returned as {@code docker.io}.
+     */
     static String extractRegistryHost(String imageUri) {
-        String firstSegment = imageUri.split("/")[0];
-        return (firstSegment.contains(".") || firstSegment.contains(":")) ? firstSegment : "";
+        int slash = imageUri.indexOf('/');
+        if (slash > 0) {
+            String firstSegment = imageUri.substring(0, slash);
+            if (firstSegment.contains(".") || firstSegment.contains(":") || firstSegment.equals("localhost")) {
+                return normalizeRegistryHost(firstSegment);
+            }
+        }
+        return DOCKER_HUB_HOST;
+    }
+
+    /** Maps the names Docker Hub is known by to one, and lower-cases the rest. */
+    static String normalizeRegistryHost(String server) {
+        String host = server == null ? "" : server.trim().toLowerCase(java.util.Locale.ROOT);
+        if (host.isEmpty() || host.equals("index.docker.io") || host.equals("registry-1.docker.io")) {
+            return DOCKER_HUB_HOST;
+        }
+        return host;
     }
 }
