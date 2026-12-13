@@ -2112,9 +2112,17 @@ public class BatchService {
 
     private int describeMaxResults(JsonNode request) {
         if (!request.hasNonNull("maxResults")) {
-            return DEFAULT_MAX_RESULTS;
+            return DESCRIBE_JOBS_LIMIT;
         }
-        return Math.max(1, Math.min(DESCRIBE_JOBS_LIMIT, JsonNodes.asInt(request.path("maxResults"), 0)));
+        JsonNode value = request.path("maxResults");
+        if (!value.isIntegralNumber() || !value.canConvertToInt()) {
+            throw client("maxResults must be an integer between 1 and 100");
+        }
+        int maxResults = value.intValue();
+        if (maxResults < 1 || maxResults > DESCRIBE_JOBS_LIMIT) {
+            throw client("maxResults must be between 1 and 100");
+        }
+        return maxResults;
     }
 
     /** The request's Region's job {@code jobId}: job ids are unique, but a job is visible only in its own Region. */
