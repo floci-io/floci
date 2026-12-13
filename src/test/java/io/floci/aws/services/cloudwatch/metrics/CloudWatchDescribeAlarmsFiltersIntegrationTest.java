@@ -183,8 +183,14 @@ class CloudWatchDescribeAlarmsFiltersIntegrationTest {
         assertEquals(listed(List.of(prefix + "-c"), List.of()), names(json, second));
         assertNull(nextToken(json, second), second.asString());
 
-        Response otherFilter = describe(json, Map.of("AlarmNamePrefix", prefix + "-c", "NextToken", token));
-        assertEquals(400, otherFilter.statusCode(), otherFilter.asString());
+        Map<String, Object> bogus = new LinkedHashMap<>(request);
+        bogus.put("NextToken", "not-a-real-token");
+        Response ignored = describe(json, bogus);
+        assertEquals(names(json, first), names(json, ignored));
+        assertNotNull(nextToken(json, ignored), ignored.asString());
+
+        Response otherFilter = describe(json, Map.of("AlarmNamePrefix", prefix, "MaxRecords", 2, "NextToken", token));
+        assertEquals(listed(List.of(prefix + "-a", prefix + "-c"), List.of()), names(json, otherFilter));
     }
 
     @ParameterizedTest
@@ -214,17 +220,18 @@ class CloudWatchDescribeAlarmsFiltersIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void aTokenFromAnotherAlarmNamesListIsRefused(boolean json) throws Exception {
+    void aTokenFromAnotherAlarmNamesListListsTheFirstPage(boolean json) throws Exception {
         String prefix = unique("paged-names");
         putMetricAlarm(json, prefix + "-a", Map.of());
         putMetricAlarm(json, prefix + "-b", Map.of());
+        putMetricAlarm(json, prefix + "-c", Map.of());
         Response first = describe(json, Map.of("AlarmNames", List.of(prefix + "-a", prefix + "-b"), "MaxRecords", 1));
         String token = nextToken(json, first);
         assertNotNull(token, first.asString());
 
-        Response joined = describe(json, Map.of("AlarmNames", List.of(prefix + "-a, " + prefix + "-b"),
-                "NextToken", token));
-        assertEquals(400, joined.statusCode(), joined.asString());
+        Response wider = describe(json, Map.of("AlarmNames", List.of(prefix + "-a", prefix + "-b", prefix + "-c"),
+                "MaxRecords", 1, "NextToken", token));
+        assertEquals(listed(List.of(prefix + "-a"), List.of()), names(json, wider));
     }
 
     @ParameterizedTest
@@ -246,16 +253,11 @@ class CloudWatchDescribeAlarmsFiltersIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
-    void maxRecordsOutsideItsRangeAndAnUnknownNextTokenAreRefused(boolean json) throws Exception {
+    void maxRecordsOutsideItsRangeIsRefused(boolean json) throws Exception {
         assertValidationError(json, Map.of("MaxRecords", 0), "1 validation error detected: Value '0' at "
                 + "'maxRecords' failed to satisfy constraint: Member must have value greater than or equal to 1");
         assertValidationError(json, Map.of("MaxRecords", 101), "1 validation error detected: Value '101' at "
                 + "'maxRecords' failed to satisfy constraint: Member must have value less than or equal to 100");
-
-        Response token = describe(json, Map.of("NextToken", "bogus"));
-        assertEquals(400, token.statusCode(), token.asString());
-        assertEquals("InvalidNextToken", json ? token.jsonPath().getString("__type")
-                : token.xmlPath().getString("ErrorResponse.Error.Code"));
     }
 
     /** The response's NextToken, or null when it has none; XmlPath reads a missing element as empty. */

@@ -1170,8 +1170,9 @@ empty or over-long `ActionPrefix`, and an empty or over-long alarm name in eithe
 
 `DescribeAlarms` pages its matches, metric and composite alarms together in name order: `MaxRecords`
 from 1 to 100 sets the page size, 50 when it is left out (the API reference gives no default), and
-`NextToken` continues a listing with the same filters. A token from a listing with other filters is
-refused with `InvalidNextToken`, as is one Floci never issued.
+`NextToken` continues a listing with the same filters. As in AWS, `DescribeAlarms` never refuses a
+`NextToken`: one Floci never issued lists the first page, as if none had been sent, and so does a
+token from a listing with other filters.
 
 ### Alarm history {#alarm-history}
 

@@ -1029,14 +1029,16 @@ public class CloudWatchMetricsService implements Resettable {
      * composite alarm's rule names, and {@code ParentsOfAlarmName} the composite alarms whose rules name the
      * alarm; neither lists the alarm it names, and either one is refused with any other member except
      * {@code MaxRecords} and {@code NextToken}. The alarms of every kind come back together in name order, at
-     * most {@code maxRecords} of them, 50 when it is null, and a token from a request with other filters is refused.
+     * most {@code maxRecords} of them, 50 when it is null. AWS never refuses a DescribeAlarms {@code NextToken}: one it
+     * did not issue lists the first page, as does a token Floci issued for a request with other filters here.
      */
     public DescribedAlarms describeAlarms(AlarmFilter filter, Integer maxRecords, String nextToken, String region) {
         validate(filter, maxRecords);
+        String namespace = "describe-alarms-" + Digests.sha256Hex(alarmFilterScope(filter, region));
+        String token = nextToken != null && Pagination.tokenStartsWith(nextToken, namespace + ":") ? nextToken : null;
         PaginatedResult<Alarm> page = Pagination.paginate(describedAlarms(filter, region), Alarm::getAlarmName,
-                maxRecords == null ? DESCRIBE_ALARMS_PAGE_SIZE : maxRecords, nextToken,
-                "describe-alarms-" + Digests.sha256Hex(alarmFilterScope(filter, region)),
-                token -> new AwsException("InvalidNextToken", "Invalid NextToken : " + token, 400));
+                maxRecords == null ? DESCRIBE_ALARMS_PAGE_SIZE : maxRecords, token, namespace,
+                invalid -> new AwsException("InvalidNextToken", "Invalid NextToken : " + invalid, 400));
         List<Alarm> alarms = page.items();
         return new DescribedAlarms(
                 alarms.stream().filter(MetricAlarm.class::isInstance).map(MetricAlarm.class::cast).toList(),
