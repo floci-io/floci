@@ -682,11 +682,13 @@ public class NativeDynamoDbJsonHandler {
                 + "[ALL_OLD, UPDATED_OLD, ALL_NEW, UPDATE_NEW, NONE]";
     }
 
-    // PutItem and DeleteItem list a bad short table name together with their bad enums.
-    private static void requireValidItemWriteMembers(JsonNode request, String tableName) {
+    // PutItem and DeleteItem list a bad table name or table ARN together with their bad enums.
+    private static void requireValidItemWriteMembers(JsonNode request, String tableName, String region) {
         List<String> validationErrors = new ArrayList<>();
-        if (tableName == null || tableName.isEmpty() || AwsArnUtils.looksLikeArn(tableName)) {
+        if (tableName == null || tableName.isEmpty()) {
             DynamoDbTableNames.resolve(tableName);
+        } else if (AwsArnUtils.looksLikeArn(tableName)) {
+            addIfPresent(validationErrors, DynamoDbTableNames.itemCallArnViolation(tableName, region, "tableName"));
         } else {
             addIfPresent(validationErrors, DynamoDbTableNames.nameViolation(tableName));
         }
@@ -851,7 +853,7 @@ public class NativeDynamoDbJsonHandler {
             requireValidOlderItemWrite(request, "Item");
         }
         String tableName = request.has("TableName") ? JsonNodes.asText(request.path("TableName")) : null;
-        requireValidItemWriteMembers(request, tableName);
+        requireValidItemWriteMembers(request, tableName, region);
         JsonNode item = request.path("Item");
         String returnValues = JsonNodes.asText(request.path("ReturnValues"), "NONE");
         String returnValuesOnConditionCheckFailure = JsonNodes.asText(request.path("ReturnValuesOnConditionCheckFailure"), "NONE");
@@ -935,7 +937,7 @@ public class NativeDynamoDbJsonHandler {
         JsonNode attributesToGet = request.has("AttributesToGet") ? request.get("AttributesToGet") : null;
 
         DynamoDbAccessPathValidator.validateAttributesToGet(attributesToGet);
-        requireValidReturnConsumedCapacity(request);
+        requireValidTableArnAndCapacity(request, tableName, region);
         requireReadableValues(key, "");
         if (attributesToGet != null && projectionExpression != null) {
             throw new AwsException("ValidationException",
@@ -950,7 +952,7 @@ public class NativeDynamoDbJsonHandler {
             ProjectionEvaluator.validateExpression(projectionExpression, exprAttrNames);
         }
 
-        DynamoDbTableNames.resolveForItemCall(tableName);
+        DynamoDbTableNames.requireItemCallName(tableName);
         JsonNode item = dynamoDbService.getItem(tableName, key, region);
         int itemBytes = item != null
                 ? DynamoDbItemSize.billedItemSize(dynamoDbService.requireTableForItemCall(tableName, region), item)
@@ -981,7 +983,7 @@ public class NativeDynamoDbJsonHandler {
             requireValidOlderItemWrite(request, "Key");
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
-        requireValidItemWriteMembers(request, tableName);
+        requireValidItemWriteMembers(request, tableName, region);
         JsonNode key = request.path("Key");
         String returnValues = JsonNodes.asText(request.path("ReturnValues"), "NONE");
         String returnValuesOnConditionCheckFailure = JsonNodes.asText(request.path("ReturnValuesOnConditionCheckFailure"), "NONE");
@@ -1019,10 +1021,11 @@ public class NativeDynamoDbJsonHandler {
             requireValidOlderUpdate(request);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
-        // UpdateItem lists every problem of a short name, the pattern first.
+        // UpdateItem lists every problem of a short name, the pattern first, and the fault of a table ARN alone.
         if (DynamoDbTableNames.isShortName(tableName)) {
             throwValidationErrors(nameViolations(tableName, "tableName"));
         }
+        DynamoDbTableNames.requireItemCallArn(tableName, region);
         DynamoDbTableNames.resolve(tableName);
         JsonNode key = request.path("Key");
         JsonNode attributeUpdates = request.path("AttributeUpdates");
@@ -1447,7 +1450,7 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleQuery(JsonNode request, String region) {
         String tableName = JsonNodes.asText(request.path("TableName"));
-        DynamoDbTableNames.resolveForItemCall(tableName); // validate tableName first
+        DynamoDbTableNames.requireItemCallName(tableName);
         JsonNode keyConditions = request.has("KeyConditions") ? request.get("KeyConditions") : null;
         JsonNode exprAttrValues = request.has("ExpressionAttributeValues")
                 ? request.get("ExpressionAttributeValues") : null;
@@ -1477,10 +1480,7 @@ public class NativeDynamoDbJsonHandler {
         }
 
         // Validate ReturnConsumedCapacity before Select
-        String rccQueryError = returnConsumedCapacityError(request);
-        if (rccQueryError != null) {
-            throw SmithyValidationErrors.validationException(rccQueryError);
-        }
+        requireValidTableArnAndCapacity(request, tableName, region);
 
         // DynamoDB counts KeyConditions as a non-expression parameter only next to a KeyConditionExpression.
         rejectMixedParameters(request,
@@ -1656,15 +1656,12 @@ public class NativeDynamoDbJsonHandler {
         }
         throwValidationErrors(rangeErrors);
 
-        String rccScanError = returnConsumedCapacityError(request);
-        if (rccScanError != null) {
-            throw SmithyValidationErrors.validationException(rccScanError);
-        }
+        requireValidTableArnAndCapacity(request, tableName, region);
 
         rejectMixedParameters(request,
                 List.of("AttributesToGet", "ScanFilter", "ConditionalOperator"),
                 List.of("ProjectionExpression", "FilterExpression"));
-        DynamoDbTableNames.resolveForItemCall(tableName);
+        DynamoDbTableNames.requireItemCallName(tableName);
         requireValidConditionalOperator(request, "ScanFilter");
         requireReadableValues(exprAttrValues, "");
         requireReadableValues(exclusiveStartKey, "");
@@ -3080,7 +3077,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleTransactWriteItems(JsonNode request, String region) {
-        TransactRequest checked = requireValidTransactRequest(request, true);
+        TransactRequest checked = requireValidTransactRequest(request, true, region);
         JsonNode transactItemsNode = checked.items();
 
         for (TransactAction action : checked.actions()) {
@@ -3193,7 +3190,7 @@ public class NativeDynamoDbJsonHandler {
 
     // DynamoDB checks the lengths with its newer validator first. It skips that validator when a
     // required member is missing or the request is nested too deep, and the older one checks the rest.
-    private static TransactRequest requireValidTransactRequest(JsonNode request, boolean write) {
+    private static TransactRequest requireValidTransactRequest(JsonNode request, boolean write, String region) {
         String token = write ? request.path("ClientRequestToken").stringValue(null) : null;
         List<String> memberErrors = new ArrayList<>();
         if (token != null) {
@@ -3264,6 +3261,9 @@ public class NativeDynamoDbJsonHandler {
             String name = JsonNodes.asText(action.op().get("TableName"));
             if (!AwsArnUtils.looksLikeArn(name)) {
                 tableNames.addAll(nameViolations(name, action.path("TableName")));
+            } else if (!older) {
+                addIfPresent(tableNames,
+                        DynamoDbTableNames.itemCallArnViolation(name, region, action.path("TableName")));
             }
         }
         boolean refuseNoOperation = write && noOperation;
@@ -3469,6 +3469,13 @@ public class NativeDynamoDbJsonHandler {
         throwValidationErrors(validationErrors);
     }
 
+    private static void requireValidTableArnAndCapacity(JsonNode request, String tableName, String region) {
+        List<String> validationErrors = new ArrayList<>();
+        addIfPresent(validationErrors, DynamoDbTableNames.itemCallArnViolation(tableName, region, "tableName"));
+        addReturnConsumedCapacityError(request, validationErrors);
+        throwValidationErrors(validationErrors);
+    }
+
     private static void rejectMixedParameters(JsonNode request, List<String> nonExpressionNames,
                                               List<String> expressionNames) {
         List<String> nonExpression = nonExpressionNames.stream().filter(request::has).toList();
@@ -3508,7 +3515,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleTransactGetItems(JsonNode request, String region) {
-        TransactRequest checked = requireValidTransactRequest(request, false);
+        TransactRequest checked = requireValidTransactRequest(request, false, region);
         JsonNode transactItemsNode = checked.items();
         transactItemsNode.forEach(txItem -> requireReadableValues(txItem.path("Get").path("Key"), ""));
 
