@@ -55,8 +55,17 @@ public class ExternalMetadataWriter {
         run(backend, refreshMskSql(binding), false);
     }
 
+    record FederatedColumnMetadata(String columnName, String externalType, boolean nullable) { }
+
+    record FederatedTableMetadata(String tableName, String tableType, List<FederatedColumnMetadata> columns) { }
+
     public void refreshFederated(BackendSql backend, FederatedSchemaBinding binding) {
-        run(backend, refreshFederatedSql(binding), false);
+        refreshFederated(backend, binding, List.of());
+    }
+
+    public void refreshFederated(BackendSql backend, FederatedSchemaBinding binding,
+                                 List<FederatedTableMetadata> tables) {
+        run(backend, refreshFederatedSql(binding, tables), false);
     }
 
     public void purge(BackendSql backend, String schemaName) {
@@ -100,9 +109,13 @@ public class ExternalMetadataWriter {
 
     /**
      * A federated schema lists as kind 3 (PostgreSQL) or 8 (MySQL), with the source database as its database
-     * name. Its tables live in the source database and are not listed here.
+     * name. Its tables and columns are populated when introspected.
      */
     String refreshFederatedSql(FederatedSchemaBinding binding) {
+        return refreshFederatedSql(binding, List.of());
+    }
+
+    String refreshFederatedSql(FederatedSchemaBinding binding, List<FederatedTableMetadata> tables) {
         Map<String, Object> options = new LinkedHashMap<>();
         if (binding.federatedSchema() != null) {
             options.put("SCHEMA", binding.federatedSchema());
@@ -115,7 +128,43 @@ public class ExternalMetadataWriter {
             case POSTGRES -> POSTGRES_SCHEMA_KIND;
             case MYSQL -> MYSQL_SCHEMA_KIND;
         };
-        return refreshTablelessSql(binding.schemaName(), kind, binding.federatedDatabase(), options);
+        List<Map<String, Object>> tableRows = new ArrayList<>();
+        List<Map<String, Object>> columnRows = new ArrayList<>();
+        if (tables != null) {
+            for (FederatedTableMetadata table : tables) {
+                tableRows.add(row(
+                        "tablename", table.tableName(),
+                        "tabletype", table.tableType(),
+                        "location", "",
+                        "input_format", "",
+                        "output_format", "",
+                        "serialization_lib", "",
+                        "serde_parameters", "{}",
+                        "compressed", 0,
+                        "parameters", "{}"));
+                int number = 1;
+                if (table.columns() != null) {
+                    for (FederatedColumnMetadata column : table.columns()) {
+                        columnRows.add(row(
+                                "tablename", table.tableName(),
+                                "columnname", column.columnName(),
+                                "external_type", column.externalType(),
+                                "columnnum", number++,
+                                "part_key", 0,
+                                "is_nullable", column.nullable() ? "true" : "false"));
+                    }
+                }
+            }
+        }
+        Map<String, Object> payload = row(
+                "eskind", kind,
+                "databasename", binding.federatedDatabase(),
+                "esoptions", json(options),
+                "tables", tableRows,
+                "columns", columnRows,
+                "partitions", List.of());
+        return "SELECT floci_internal.refresh_external_catalog(" + literal(binding.schemaName()) + ", "
+                + literal(json(payload)) + "::jsonb)";
     }
 
     /**
