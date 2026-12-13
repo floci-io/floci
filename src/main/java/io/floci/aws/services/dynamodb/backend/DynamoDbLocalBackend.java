@@ -226,7 +226,8 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         List<String> tables = new ArrayList<>(body.path("RequestItems").propertyNames());
         List<String> violations = new ArrayList<>();
         JsonNode transactItems = body.path("TransactItems");
-        for (int i = 0; i < transactItems.size(); i++) {
+        int count = transactItems.isArray() ? transactItems.size() : 0;
+        for (int i = 0; i < count; i++) {
             for (String operation : TRANSACT_OPERATIONS) {
                 JsonNode tableName = transactItems.get(i).path(operation).path("TableName");
                 if (tableName.isString()) {

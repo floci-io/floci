@@ -38,6 +38,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -253,6 +254,12 @@ class DynamoDbLocalBackendTest {
                 + "' at 'transactItems.2.member.delete.tableName' failed to satisfy constraint: Invalid AWS region; "
                 + "Value '" + otherType + "' at 'transactItems.3.member.conditionCheck.tableName' "
                 + "failed to satisfy constraint: Invalid resource type", error.getMessage());
+    }
+
+    @Test
+    void requireOneAccountIgnoresTransactItemsThatAreNotAList() throws Exception {
+        JsonNode body = json("{\"TableName\":\"orders\",\"TransactItems\":{\"unused\":{}}}");
+        assertDoesNotThrow(() -> DynamoDbLocalBackend.requireOneAccount(SCOPE, body));
     }
 
     @Test
