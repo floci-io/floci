@@ -42,6 +42,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.MatchResult;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -80,6 +81,9 @@ public class CodeArtifactPypiController {
 
     /** Matches an {@code href="..."} attribute in pypiserver's own simple-index HTML. */
     private static final Pattern SIMPLE_INDEX_HREF = Pattern.compile("href=\"([^\"]*)\"");
+    /** One link of a simple index, as pypiserver writes it ({@code <a href="...">name</a><br>}). */
+    private static final Pattern SIMPLE_INDEX_LINK = Pattern.compile(
+            "<a\\b[^>]*?href=\"([^\"]*)\"[^>]*>.*?</a>(?:<br\\s*/?>)?", Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
     private final CodeArtifactService service;
     private final PypiserverSidecarClient pypiserver;
@@ -135,6 +139,12 @@ public class CodeArtifactPypiController {
      * are actually fetched and stored. Run even when pypiserver itself has never heard of this
      * package at all ({@code response.getStatus() == 404}): a package that only exists on the
      * real public registry so far must still be listable, the same as real CodeArtifact.
+     *
+     * <p>Leaves out every file of a version {@link CodeArtifactService#containerBackedVersionsLeftOffPackageLists}
+     * names, pypiserver's and merged ones alike: the user guide's packages overview keeps an Unlisted, Archived or
+     * Disposed version out of the list of versions returned to package managers, and for pip that list is this
+     * index. The local filenames passed to the merge still include them, so a hidden local file is never taken for
+     * one the external connection has and this repository lacks.
      */
     @GET
     @Path("simple/{package}/")
@@ -144,13 +154,16 @@ public class CodeArtifactPypiController {
                                   @PathParam("package") String packageName) {
         RepositoryHandle handle = requireRepository(headers, domain, repository, true);
         try {
+            Set<String> leftOut = service.containerBackedVersionsLeftOffPackageLists(handle.owner(), handle.region(),
+                    domain, repository, "pypi", null, packageName);
             Response response = proxyGet(handle.baseUrl(), SIMPLE_PATH + SidecarUriUtils.encodeSegment(packageName)
                     + "/");
             String rewrittenOrNull;
             Set<String> knownFilenames;
             if (response.getStatus() == 200) {
                 String html = new String((byte[]) response.getEntity(), StandardCharsets.UTF_8);
-                rewrittenOrNull = html.replace("href=\"/packages/", "href=\"" + handle.pathPrefix() + "/packages/");
+                rewrittenOrNull = withoutLinksToVersions(html, packageName, leftOut)
+                        .replace("href=\"/packages/", "href=\"" + handle.pathPrefix() + "/packages/");
                 knownFilenames = hrefFilenames(html);
             } else if (response.getStatus() == 404) {
                 rewrittenOrNull = null;
@@ -168,6 +181,8 @@ public class CodeArtifactPypiController {
                 additional = upstreamRepositoryImporter.additionalInternalFilenames(handle.region(), domain,
                         handle.owner(), repository, handle.repoId(), packageName, knownFilenames);
             }
+            additional = additional.stream()
+                    .filter(file -> !embedsAnyVersion(file.filename(), packageName, leftOut)).toList();
             if (rewrittenOrNull == null && additional.isEmpty()) {
                 return response;
             }
@@ -677,12 +692,28 @@ public class CodeArtifactPypiController {
     private static Set<String> hrefFilenames(String html) {
         Set<String> filenames = new LinkedHashSet<>();
         for (MatchResult match : SIMPLE_INDEX_HREF.matcher(html).results().toList()) {
-            String href = match.group(1);
-            String name = href.substring(href.lastIndexOf('/') + 1);
-            int fragment = name.indexOf('#');
-            filenames.add(fragment < 0 ? name : name.substring(0, fragment));
+            filenames.add(hrefFilename(match.group(1)));
         }
         return filenames;
+    }
+
+    /** The filename an index link's {@code href} names: its last path segment, any {@code #...} fragment dropped. */
+    private static String hrefFilename(String href) {
+        String name = href.substring(href.lastIndexOf('/') + 1);
+        int fragment = name.indexOf('#');
+        return fragment < 0 ? name : name.substring(0, fragment);
+    }
+
+    /** {@code html} with every link to a file of one of {@code versions} of {@code packageName} taken out. */
+    private static String withoutLinksToVersions(String html, String packageName, Set<String> versions) {
+        return SIMPLE_INDEX_LINK.matcher(html).replaceAll(link ->
+                embedsAnyVersion(hrefFilename(link.group(1)), packageName, versions) ? ""
+                        : Matcher.quoteReplacement(link.group()));
+    }
+
+    private static boolean embedsAnyVersion(String filename, String packageName, Set<String> versions) {
+        return versions.stream().anyMatch(version ->
+                PypiserverSidecarClient.filenameEmbedsVersion(filename, packageName, version));
     }
 
     private Response forwardUpload(String baseUrl, String contentType, BodyPublisher body) {

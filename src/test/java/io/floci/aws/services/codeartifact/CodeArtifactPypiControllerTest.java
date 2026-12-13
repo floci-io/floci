@@ -299,6 +299,41 @@ class CodeArtifactPypiControllerTest {
     }
 
     /**
+     * The user guide's packages overview keeps an Unlisted, Archived or Disposed version out of the list of versions
+     * returned to package managers, which for pip is this index: every file of such a version is left out, local or
+     * merged, while the merge is still told about the hidden local files so it never offers them as missing.
+     */
+    @Test
+    void packageIndexLeavesOutEveryFileOfAVersionKeptOffPackageManagerLists() {
+        backend.createContext("/simple/my-pkg/", exchange -> respond(exchange, 200, "text/html",
+                "<!DOCTYPE html><html><body><h1>Links for my-pkg</h1>\n"
+                        + "<a href=\"/packages/my-pkg-1.0.tar.gz#sha256=a\">my-pkg-1.0.tar.gz</a><br>\n"
+                        + "<a href=\"/packages/my_pkg-1.0-py3-none-any.whl#sha256=b\">"
+                        + "my_pkg-1.0-py3-none-any.whl</a><br>\n"
+                        + "<a href=\"/packages/my-pkg-2.0.tar.gz#sha256=c\">my-pkg-2.0.tar.gz</a><br>\n"
+                        + "</body></html>"));
+        when(service.containerBackedVersionsLeftOffPackageLists(OWNER, REGION, DOMAIN, REPOSITORY, "pypi", null,
+                "my-pkg")).thenReturn(Set.of("1.0"));
+        when(externalConnectionImporter.additionalExternalFilenames(eq(REGION), eq(DOMAIN), eq(OWNER),
+                eq(REPOSITORY), eq("pypi-repo-id"), eq("my-pkg"),
+                eq(Set.of("my-pkg-1.0.tar.gz", "my_pkg-1.0-py3-none-any.whl", "my-pkg-2.0.tar.gz"))))
+                .thenReturn(List.of(
+                        new CodeArtifactPypiExternalConnectionImporter.ExternalIndexFile("my-pkg-1.0.zip", false, null),
+                        new CodeArtifactPypiExternalConnectionImporter.ExternalIndexFile("my-pkg-3.0.tar.gz", false,
+                                null)));
+
+        Response response = controller.packageIndex(headers("Bearer good"), DOMAIN, REPOSITORY, "my-pkg");
+
+        assertEquals(200, response.getStatus());
+        String body = new String((byte[]) response.getEntity(), StandardCharsets.UTF_8);
+        String packages = "/codeartifact/pypi/" + DOMAIN + "/" + REPOSITORY + "/packages/";
+        assertEquals("<!DOCTYPE html><html><body><h1>Links for my-pkg</h1>\n\n\n"
+                + "<a href=\"" + packages + "my-pkg-2.0.tar.gz#sha256=c\">my-pkg-2.0.tar.gz</a><br>\n"
+                + "<a href=\"" + packages + "my-pkg-3.0.tar.gz\">my-pkg-3.0.tar.gz</a><br>\n"
+                + "</body></html>", body);
+    }
+
+    /**
      * {@code additionalExternalFilenames} ultimately returns whatever a real external connection's
      * own response named: nothing here enforces that it is free of characters HTML would read as
      * markup. The real pypi.org registry's own filenames are strictly validated and could never
