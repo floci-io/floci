@@ -2200,10 +2200,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     public IamPolicy getPolicy(String policyArn) {
         IamPolicy policy = requirePolicy(policyArn);
-        if (AwsManagedPolicies.isManagedPolicyArn(policyArn)) {
-            return managedPolicySnapshot(policy, managedPolicyAttachmentCount(policy.getArn()));
-        }
-        return policy;
+        return policySnapshot(policy, policyAttachmentCount(policy.getArn()));
     }
 
     /**
@@ -2325,27 +2322,26 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 : requirePolicy(permissionsBoundaryArn, PolicyNotFound.BOUNDARY).getArn();
     }
 
-    private int managedPolicyAttachmentCount(String policyArn) {
-        return managedPolicyAttachmentCounts().getOrDefault(policyArn, 0);
+    // Principal membership survives an interrupted write to the policy's stored counter.
+    private int policyAttachmentCount(String policyArn) {
+        return policyAttachmentCounts().getOrDefault(policyArn, 0);
     }
 
-    private Map<String, Integer> managedPolicyAttachmentCounts() {
+    private Map<String, Integer> policyAttachmentCounts() {
         Map<String, Integer> counts = new LinkedHashMap<>();
-        users.scan(k -> true).forEach(user -> tallyManagedPolicyAttachments(user.getAttachedPolicyArns(), counts));
-        groups.scan(k -> true).forEach(group -> tallyManagedPolicyAttachments(group.getAttachedPolicyArns(), counts));
-        roles.scan(k -> true).forEach(role -> tallyManagedPolicyAttachments(role.getAttachedPolicyArns(), counts));
+        users.scan(k -> true).forEach(user -> tallyPolicyAttachments(user.getAttachedPolicyArns(), counts));
+        groups.scan(k -> true).forEach(group -> tallyPolicyAttachments(group.getAttachedPolicyArns(), counts));
+        roles.scan(k -> true).forEach(role -> tallyPolicyAttachments(role.getAttachedPolicyArns(), counts));
         return counts;
     }
 
-    private void tallyManagedPolicyAttachments(List<String> policyArns, Map<String, Integer> counts) {
+    private void tallyPolicyAttachments(List<String> policyArns, Map<String, Integer> counts) {
         for (String policyArn : policyArns) {
-            if (AwsManagedPolicies.isManagedPolicyArn(policyArn)) {
-                counts.merge(policyArn, 1, Integer::sum);
-            }
+            counts.merge(policyArn, 1, Integer::sum);
         }
     }
 
-    private IamPolicy managedPolicySnapshot(IamPolicy catalogPolicy, int attachmentCount) {
+    private IamPolicy policySnapshot(IamPolicy catalogPolicy, int attachmentCount) {
         IamPolicy snapshot = new IamPolicy();
         snapshot.setPolicyId(catalogPolicy.getPolicyId());
         snapshot.setPolicyName(catalogPolicy.getPolicyName());
@@ -2464,7 +2460,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             // included, and a clearing that ran first would have spent the history on a delete
             // that was never going to happen. It is the published order too: detach, then the
             // versions, then the policy.
-            if (policy.getAttachmentCount() > 0) {
+            if (policyAttachmentCount(policy.getArn()) > 0) {
                 throw new AwsException("DeleteConflict", POLICY_STILL_ATTACHED, 409);
             }
             Map<String, PolicyVersion> versions = policy.getVersions();
@@ -2526,6 +2522,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         boolean includeAws = blankScope || "All".equalsIgnoreCase(scope) || "AWS".equalsIgnoreCase(scope);
         boolean includeLocal = blankScope || "All".equalsIgnoreCase(scope) || "Local".equalsIgnoreCase(scope);
 
+        Map<String, Integer> attachmentCounts = policyAttachmentCounts();
         List<IamPolicy> result = new ArrayList<>();
         if (includeLocal) {
             // Customer-managed policies live in the account-partitioned store. Exclude any
@@ -2534,7 +2531,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             policies.scan(k -> true).stream()
                     .filter(p -> !AwsManagedPolicies.isManagedPolicyArn(p.getArn()))
                     .filter(p -> p.getPath().startsWith(prefix))
-                    .filter(p -> !onlyAttached || p.getAttachmentCount() > 0)
+                    .filter(p -> !onlyAttached || attachmentCounts.getOrDefault(p.getArn(), 0) > 0)
+                    .map(p -> policySnapshot(p, attachmentCounts.getOrDefault(p.getArn(), 0)))
                     .sorted(Comparator.comparing(IamPolicy::getPolicyName))
                     .forEach(result::add);
         }
@@ -2544,11 +2542,10 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             // getPolicy fix, and keeping the ListPolicies and GetPolicy read paths consistent.
             // OnlyAttached reads that same account-scoped map: a catalog policy's own counter is
             // shared across accounts, so it would answer one account's attachments to another.
-            Map<String, Integer> attachmentCounts = managedPolicyAttachmentCounts();
             awsManagedPolicies(regionResolver.getPartition()).values().stream()
                     .filter(p -> p.getPath().startsWith(prefix))
                     .filter(p -> !onlyAttached || attachmentCounts.getOrDefault(p.getArn(), 0) > 0)
-                    .map(p -> managedPolicySnapshot(p, attachmentCounts.getOrDefault(p.getArn(), 0)))
+                    .map(p -> policySnapshot(p, attachmentCounts.getOrDefault(p.getArn(), 0)))
                     .forEach(result::add);
         }
         return result;
@@ -2753,7 +2750,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public void tagPolicy(String policyArn, Map<String, String> newTags) {
         rejectIfAwsManaged(policyArn);
         synchronized (tagLock) {
-            IamPolicy policy = getPolicy(policyArn);
+            IamPolicy policy = requirePolicy(policyArn);
             policy.setTags(mergeTagsWithinQuota(policy.getTags(), newTags, "TagsPerPolicy", false));
             policies.put(policyArn, policy);
         }
@@ -2762,7 +2759,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public void untagPolicy(String policyArn, List<String> tagKeys) {
         rejectIfAwsManaged(policyArn);
         synchronized (tagLock) {
-            IamPolicy policy = getPolicy(policyArn);
+            IamPolicy policy = requirePolicy(policyArn);
             tagKeys.forEach(policy.getTags()::remove);
             policies.put(policyArn, policy);
         }
@@ -8499,8 +8496,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * IamPolicy#getAttachmentCount()}. For an AWS-managed policy that field is shared process-wide
      * across every account (see {@link #awsManagedPolicies}), so trusting it here would leak one
      * account's attachments into another's response. A local policy's own counter is already
-     * account-scoped and would agree with this scan; computing it uniformly for both avoids
-     * special-casing and keeps this method independent of that stored field either way.
+     * account-scoped but can lag a persisted principal write. Membership is authoritative for
+     * both policy kinds, as it is for GetPolicy and ListPolicies.
      */
     public AccountAuthorizationDetails getAccountAuthorizationDetails() {
         List<IamUser> allUsers = listUsers(null);

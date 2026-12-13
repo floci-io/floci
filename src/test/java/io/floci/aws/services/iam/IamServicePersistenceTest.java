@@ -19,6 +19,8 @@ import io.floci.core.storage.PersistentStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.type.TypeReference;
 
 import java.io.IOException;
@@ -27,13 +29,18 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static io.floci.aws.services.iam.InlinePolicyTestHelper.policyWithNonWhitespaceLength;
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.spy;
 
 /**
  * IAM state is persisted through StorageFactory, so it must survive a restart. This builds an
@@ -243,16 +250,152 @@ class IamServicePersistenceTest {
         assertEquals(0, subsequentRestart.sweepExpiredSessions(now));
     }
 
+    @ParameterizedTest
+    @CsvSource({"User,false", "Role,false", "User,true", "Role,true"})
+    void interruptedAttachmentRestoreKeepsDurableCount(String kind, boolean retry, @TempDir Path dir) {
+        verifyRestoredAttachment(kind, retry, true, dir);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"User", "Role"})
+    void uninterruptedAttachmentRestoreKeepsDurableCount(String kind, @TempDir Path dir) {
+        verifyRestoredAttachment(kind, true, false, dir);
+    }
+
+    private void verifyRestoredAttachment(String kind, boolean retry, boolean interrupt, Path dir) {
+        StorageBackend<String, IamUser> userStore = spy(load(dir, "iam-users.json",
+                new TypeReference<Map<String, IamUser>>() {}));
+        StorageBackend<String, IamRole> roleStore = spy(load(dir, "iam-roles.json",
+                new TypeReference<Map<String, IamRole>>() {}));
+        AtomicBoolean interruptAfterWrite = new AtomicBoolean();
+        interruptAfterPut(userStore, interruptAfterWrite);
+        interruptAfterPut(roleStore, interruptAfterWrite);
+        IamService first = newService(dir, load(dir, "iam-sessions.json",
+                new TypeReference<Map<String, SessionCredential>>() {}), userStore, roleStore);
+        String id;
+        String arn = first.createPolicy("customer", "/", null, EMPTY_POLICY_DOCUMENT, Map.of()).getArn();
+        Runnable restore;
+        if ("User".equals(kind)) {
+            id = first.createUser("principal", "/").getUserId();
+            first.attachUserPolicy("principal", arn);
+            restore = first.detachUserPolicyWithRollback("principal", arn, id);
+        } else {
+            id = first.createRole("principal", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null).getRoleId();
+            first.attachRolePolicy("principal", arn);
+            restore = first.detachRolePolicyWithRollback("principal", arn, id);
+        }
+        assertEquals(0, first.getPolicy(arn).getAttachmentCount());
+        if (interrupt) {
+            interruptAfterWrite.set(true);
+            assertEquals("after durable principal write", assertThrows(IllegalStateException.class,
+                    restore::run).getMessage());
+        } else {
+            restore.run();
+        }
+        if (retry) {
+            restore.run();
+            restore.run();
+        }
+        IamService restarted = newService(dir);
+        List<String> attachments = "User".equals(kind)
+                ? restarted.getUser("principal").getAttachedPolicyArns()
+                : restarted.getRole("principal").getAttachedPolicyArns();
+        assertEquals(List.of(arn), attachments);
+        assertAll(
+                () -> assertEquals(1, first.getPolicy(arn).getAttachmentCount(), "live count"),
+                () -> assertEquals(1, restarted.getPolicy(arn).getAttachmentCount(), "restarted count"),
+                () -> assertEquals(List.of(arn), restarted.listPolicies("Local", "/", true).stream()
+                        .map(IamPolicy::getArn).toList(), "OnlyAttached"),
+                () -> assertEquals("DeleteConflict", assertThrows(AwsException.class,
+                        () -> restarted.clearNonDefaultPolicyVersions(arn)).getErrorCode()),
+                () -> assertEquals("DeleteConflict", assertThrows(AwsException.class,
+                        () -> restarted.deletePolicy(arn)).getErrorCode()));
+    }
+
+    @Test
+    void recoveredCountIncludesGroupsButNotBoundariesAndPreservesPolicyWrites(@TempDir Path dir) {
+        IamService first = newService(dir);
+        String arn = first.createPolicy("customer", "/", null, EMPTY_POLICY_DOCUMENT, Map.of()).getArn();
+        first.createGroup("group", "/");
+        first.attachGroupPolicy("group", arn);
+        first.createRole("boundary", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+        first.putRolePermissionsBoundary("boundary", arn);
+        overwriteStoredCount(dir, arn, 0);
+
+        IamService restarted = newService(dir);
+        assertEquals(1, restarted.getPolicy(arn).getAttachmentCount());
+        assertEquals(1, restarted.listPolicies("Local", "/", true).getFirst().getAttachmentCount());
+        restarted.createPolicyVersion(arn, EMPTY_POLICY_DOCUMENT, true);
+        restarted.tagPolicy(arn, Map.of("keep", "yes", "remove", "yes"));
+        restarted.untagPolicy(arn, List.of("remove"));
+
+        IamService reloaded = newService(dir);
+        IamPolicy policy = reloaded.getPolicy(arn);
+        assertEquals(1, policy.getAttachmentCount());
+        assertEquals("v2", policy.getDefaultVersionId());
+        assertEquals(2, policy.getVersions().size());
+        assertEquals(Map.of("keep", "yes"), policy.getTags());
+        reloaded.detachGroupPolicy("group", arn);
+        assertEquals(0, reloaded.getPolicy(arn).getAttachmentCount());
+        assertTrue(reloaded.listPolicies("Local", "/", true).isEmpty());
+        reloaded.clearNonDefaultPolicyVersions(arn);
+        assertEquals(List.of("v2"), reloaded.listPolicyVersions(arn).stream()
+                .map(version -> version.getVersionId()).toList());
+    }
+
+    @Test
+    void stalePositiveCountDoesNotPreventUnattachedPolicyDeletion(@TempDir Path dir) {
+        IamService first = newService(dir);
+        String arn = first.createPolicy("customer", "/", null, EMPTY_POLICY_DOCUMENT, Map.of()).getArn();
+        first.createPolicyVersion(arn, EMPTY_POLICY_DOCUMENT, false);
+        overwriteStoredCount(dir, arn, 7);
+
+        IamService restarted = newService(dir);
+        assertEquals(0, restarted.getPolicy(arn).getAttachmentCount());
+        assertEquals(0, restarted.listPolicies("Local", "/", false).getFirst().getAttachmentCount());
+        assertTrue(restarted.listPolicies("Local", "/", true).isEmpty());
+        restarted.clearNonDefaultPolicyVersions(arn);
+        restarted.deletePolicy(arn);
+        assertEquals("NoSuchEntity", assertThrows(AwsException.class,
+                () -> newService(dir).getPolicy(arn)).getErrorCode());
+    }
+
+    private void overwriteStoredCount(Path dir, String arn, int count) {
+        StorageBackend<String, IamPolicy> store = load(dir, "iam-policies.json",
+                new TypeReference<Map<String, IamPolicy>>() {});
+        IamPolicy policy = store.get(arn).orElseThrow();
+        policy.setAttachmentCount(count);
+        store.put(arn, policy);
+    }
+
+    private <T> void interruptAfterPut(StorageBackend<String, T> store, AtomicBoolean interrupt) {
+        doAnswer(call -> {
+            Object result = call.callRealMethod();
+            if (interrupt.getAndSet(false)) {
+                throw new IllegalStateException("after durable principal write");
+            }
+            return result;
+        }).when(store).put(any(), any());
+    }
+
     private IamService newService(Path dir) {
         return newService(dir, load(dir, "iam-sessions.json",
                 new TypeReference<Map<String, SessionCredential>>() {}));
     }
 
     private IamService newService(Path dir, StorageBackend<String, SessionCredential> sessionStore) {
-        return new IamService(
+        return newService(dir, sessionStore,
                 load(dir, "iam-users.json", new TypeReference<Map<String, IamUser>>() {}),
+                load(dir, "iam-roles.json", new TypeReference<Map<String, IamRole>>() {}));
+    }
+
+    private IamService newService(Path dir, StorageBackend<String, SessionCredential> sessionStore,
+                                  StorageBackend<String, IamUser> userStore,
+                                  StorageBackend<String, IamRole> roleStore) {
+        return new IamService(
+                userStore,
                 load(dir, "iam-groups.json", new TypeReference<Map<String, IamGroup>>() {}),
-                load(dir, "iam-roles.json", new TypeReference<Map<String, IamRole>>() {}),
+                roleStore,
                 load(dir, "iam-policies.json", new TypeReference<Map<String, IamPolicy>>() {}),
                 load(dir, "iam-access-keys.json", new TypeReference<Map<String, AccessKey>>() {}),
                 load(dir, "iam-instance-profiles.json", new TypeReference<Map<String, InstanceProfile>>() {}),
