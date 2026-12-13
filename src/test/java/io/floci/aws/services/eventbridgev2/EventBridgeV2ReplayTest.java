@@ -693,6 +693,28 @@ class EventBridgeV2ReplayTest {
     }
 
     @Test
+    void resume_subscriberDeletedWhileItsBacklogWaitsOnTheBus_sendsNothing() throws Exception {
+        subscribe("holder", "");
+        Thread held = Thread.ofVirtual().start(() -> put(bus, "zero"));
+        assertTrue(holding.await(10, TimeUnit.SECONDS));
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        Thread published = Thread.ofVirtual().start(() -> put(bus, "one"));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> retained.scan(key -> true).size() == 2);
+        Thread resumed = Thread.ofVirtual().start(() -> update(arn, ",\"State\":\"RUNNING\""));
+        await().atMost(10, TimeUnit.SECONDS)
+                .until(() -> resumed.getState() == Thread.State.WAITING || !resumed.isAlive());
+
+        service.deleteSubscriber(arn, REGION);
+        released.countDown();
+        for (Thread thread : List.of(held, published, resumed)) {
+            assertTrue(thread.join(Duration.ofSeconds(10)));
+        }
+        settle();
+
+        assertEquals(List.of(), live);
+    }
+
+    @Test
     void resume_notStored_queuesNothingAndALaterResumeDeliversTheBacklogOnce() {
         String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
         put(bus, "one");

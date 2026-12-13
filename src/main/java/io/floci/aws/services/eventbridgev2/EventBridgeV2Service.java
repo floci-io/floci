@@ -1325,12 +1325,13 @@ public class EventBridgeV2Service implements Resettable {
     /** Queues the events behind the bus's earlier live deliveries, so a FIFO subscriber gets them in sequence order. */
     private OrderedQueue<BusDelivery> enqueueRetained(EventBusV2 bus, SubscriberV2 subscriber,
                                                       List<PublishedEvent> events) {
+        OrderedQueue<EventBridgeV2Delivery.Batch> invocations = invocationsOf(subscriber);
         Map<String, BusDelivery> blocks = new LinkedHashMap<>();
         for (PublishedEvent event : events) {
             if (SubscriberFilters.matches(subscriber.getFilterConfiguration(), event)) {
                 String sequenceNumber = JsonNodes.asText(event.systemMetadata().get("aws:SequenceNumber"));
                 blocks.computeIfAbsent(sequenceNumber.substring(0, sequenceNumber.length() - 3),
-                        block -> new BusDelivery(subscriber, new ArrayList<>(), true)).events().add(event);
+                        block -> new BusDelivery(subscriber, new ArrayList<>(), invocations)).events().add(event);
             }
         }
         if (blocks.isEmpty()) {
@@ -1369,7 +1370,7 @@ public class EventBridgeV2Service implements Resettable {
         Map<String, BusDelivery> perSubscriber = new LinkedHashMap<>();
         for (Map.Entry<SubscriberV2, PublishedEvent> delivered : deliveries) {
             perSubscriber.computeIfAbsent(delivered.getKey().getArn(),
-                    arn -> new BusDelivery(delivered.getKey(), new ArrayList<>(), false)).events()
+                    arn -> new BusDelivery(delivered.getKey(), new ArrayList<>(), null)).events()
                     .add(delivered.getValue());
         }
         ordered.addAll(perSubscriber.values());
@@ -1388,8 +1389,8 @@ public class EventBridgeV2Service implements Resettable {
     private void send(OrderedQueue<BusDelivery> ordered) {
         ordered.drain(next -> {
             try {
-                if (next.retained()) {
-                    queueInvocations(next.subscriber(),
+                if (next.invocations() != null) {
+                    handOff(next.subscriber(), next.invocations(),
                             List.of(EventBridgeV2Delivery.waiting(next.subscriber(), next.events())));
                 } else {
                     deliverBatches(next.subscriber(), delivery.deliver(next.subscriber(), next.events()));
@@ -1401,7 +1402,12 @@ public class EventBridgeV2Service implements Resettable {
         });
     }
 
-    private record BusDelivery(SubscriberV2 subscriber, List<PublishedEvent> events, boolean retained) {
+    /**
+     * Retained events carry the queue the subscriber had when they were queued, so deleting the subscriber
+     * meanwhile drops them. Live events carry none.
+     */
+    private record BusDelivery(SubscriberV2 subscriber, List<PublishedEvent> events,
+                               OrderedQueue<EventBridgeV2Delivery.Batch> invocations) {
     }
 
     private void deliverBatches(SubscriberV2 subscriber, List<EventBridgeV2Delivery.Batch> batches) {
@@ -1483,7 +1489,7 @@ public class EventBridgeV2Service implements Resettable {
                          List<EventBridgeV2Delivery.Batch> batches) {
         synchronized (invocationsLock) {
             if (scope.isClosed()) {
-                LOG.debugv("EventBridge V2 subscriber {0} dropped a failed batch: the subscriber is gone",
+                LOG.debugv("EventBridge V2 subscriber {0} dropped its batches: the subscriber is gone",
                         subscriber.getArn());
                 return;
             }
@@ -1495,10 +1501,15 @@ public class EventBridgeV2Service implements Resettable {
     private OrderedQueue<EventBridgeV2Delivery.Batch> invocationsFor(SubscriberV2 subscriber,
                                                                      List<EventBridgeV2Delivery.Batch> batches) {
         synchronized (invocationsLock) {
-            OrderedQueue<EventBridgeV2Delivery.Batch> invocations = invocationsBySubscriber.computeIfAbsent(
-                    subscriber.getArn(), arn -> new OrderedQueue<>());
+            OrderedQueue<EventBridgeV2Delivery.Batch> invocations = invocationsOf(subscriber);
             invocations.addAll(batches);
             return invocations;
+        }
+    }
+
+    private OrderedQueue<EventBridgeV2Delivery.Batch> invocationsOf(SubscriberV2 subscriber) {
+        synchronized (invocationsLock) {
+            return invocationsBySubscriber.computeIfAbsent(subscriber.getArn(), arn -> new OrderedQueue<>());
         }
     }
 
