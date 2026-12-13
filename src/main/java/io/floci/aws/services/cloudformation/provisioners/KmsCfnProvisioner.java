@@ -303,12 +303,24 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
     @Override
     public UpdateCleanupResult completeUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
-        return UpdateCleanupResult.notApplicable();
+        return ReplacementCleanup.complete(resource, this::deleteDisplaced);
     }
 
     @Override
     public void clearUpdate(StackResource resource) {
         resource.getAttributes().remove(SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
+    }
+
+    private void deleteDisplaced(String resourceType, String physicalId, String region) {
+        if (KEY.equals(resourceType)) {
+            // ScheduleKeyDeletion only raises KMSInvalidStateException for a key already pending deletion.
+            CfnDeletes.safeDelete("KMS key", physicalId,
+                    () -> kmsService.scheduleKeyDeletion(physicalId, MIN_DELETION_WINDOW_DAYS, region),
+                    "NotFoundException", "KMSInvalidStateException");
+        } else {
+            delete(resourceType, physicalId, region);
+        }
     }
 
     private void provisionAlias(StackResource r, JsonNode props, ProvisionContext ctx) {
