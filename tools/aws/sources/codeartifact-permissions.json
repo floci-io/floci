@@ -6,8 +6,8 @@
       "https://docs.aws.amazon.com/codeartifact/latest/ug/auth-and-access-control-permissions-reference.html"
     ],
     "fetcher": "tools/aws/fetch_codeartifact_permissions.py",
-    "retrieved": "2026-12-12",
-    "note": "Each sentence of the copy page giving the permissions a command is checked as, copied as it stands, with the operation its command calls and each permission it names and the resource it names it on; each example ARN of the repository policies page with the paragraph it follows; and each row of the permissions reference, its operation, each action with the sentences saying what it is required for, and each resource's ARN as the page writes it."
+    "retrieved": "2026-12-13",
+    "note": "Each sentence of the copy page giving the permissions a command is checked as, copied as it stands, with the operation its command calls and each permission it names and the resource it names it on; each example ARN of the repository policies page with the paragraph it follows; its sentence giving the action a publish is checked for and the resource it is on, with the action and the resource, and each item of the list after the sentence leading what a format's publish needs beside it, with its format, its action and the resource it names where it names one; and each row of the permissions reference, its operation, each action with the sentences saying what it is required for, and each resource's ARN as the page writes it."
   },
   "callerPermissions": [
     {
@@ -31,6 +31,27 @@
       "arn": "arn:aws:codeartifact:region-id:111122223333:package/my_domain/my_repo/npm//react"
     }
   ],
+  "publishPermissions": {
+    "sentence": "The codeartifact:PublishPackageVersion action is used to control permission to publish new versions of a package. The resource used with this action must be a package.",
+    "action": "codeartifact:PublishPackageVersion",
+    "resource": "package",
+    "formats": {
+      "lead": "To grant permission to publish Maven and NuGet package versions, add the following permissions in addition to codeartifact:PublishPackageVersion .",
+      "permissions": [
+        {
+          "sentence": "NuGet: codeartifact:ReadFromRepository and specify the repository resource",
+          "format": "NuGet",
+          "action": "codeartifact:ReadFromRepository",
+          "resource": "repository"
+        },
+        {
+          "sentence": "Maven: codeartifact:PutPackageMetadata",
+          "format": "Maven",
+          "action": "codeartifact:PutPackageMetadata"
+        }
+      ]
+    }
+  },
   "permissionsReference": [
     {
       "operation": "AssociateExternalConnection",

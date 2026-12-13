@@ -107,7 +107,7 @@ public final class IamAuthorizedActions {
                  List<UrlInvocationAction> functionUrlInvocation, Map<String, AuthToken> authTokens,
                  Map<String, BearerToken> bearerTokens, Map<String, Set<String>> conditionallyRequired,
                  Map<String, List<Forwarded>> forwarded, Map<String, List<RoleAction>> executionRole,
-                 Map<String, List<PackageEndpointCheck>> packageEndpointReads) {
+                 Map<String, PackageEndpoints> packageEndpoints) {
     }
 
     /**
@@ -192,6 +192,19 @@ public final class IamAuthorizedActions {
      * it.
      */
     public record PackageEndpointCheck(String action, String resourceType) {
+    }
+
+    /**
+     * What a package manager's requests to a repository's endpoint of a namespace are checked for: a read, a publish of
+     * a package version ("The codeartifact:PublishPackageVersion action is used to control permission to publish new
+     * versions of a package. The resource used with this action must be a package."), what a publish of a format's
+     * package versions needs beside it ("Maven: codeartifact:PutPackageMetadata"), and what adding or removing a
+     * format's tags needs ("Required ... to add or remove npm tags from npm package versions"), each format by
+     * botocore's name of it.
+     */
+    record PackageEndpoints(List<PackageEndpointCheck> read, List<PackageEndpointCheck> publish,
+                            Map<String, List<PackageEndpointCheck>> formatPublish,
+                            Map<String, List<PackageEndpointCheck>> tagChange) {
     }
 
     /**
@@ -433,7 +446,7 @@ public final class IamAuthorizedActions {
         if (table.bearerTokens().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no bearerTokens");
         }
-        if (table.packageEndpointReads().isEmpty()) {
+        if (table.packageEndpoints().isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no packageEndpoints");
         }
         return table;
@@ -581,7 +594,33 @@ public final class IamAuthorizedActions {
      * the resource type it is checked on; none where the file gives none.
      */
     public static List<PackageEndpointCheck> packageEndpointReads(String namespace) {
-        return namespace == null ? List.of() : Holder.TABLE.packageEndpointReads().getOrDefault(namespace, List.of());
+        PackageEndpoints endpoints = namespace == null ? null : Holder.TABLE.packageEndpoints().get(namespace);
+        return endpoints == null ? List.of() : endpoints.read();
+    }
+
+    /**
+     * The actions a package manager's publish of a package version of {@code format} through a repository's endpoint of
+     * {@code namespace} is checked for: those every publish is, then those a publish of the format needs beside them,
+     * each with the resource type it is checked on; none where the file gives none.
+     */
+    public static List<PackageEndpointCheck> packageEndpointPublishes(String namespace, String format) {
+        PackageEndpoints endpoints = namespace == null ? null : Holder.TABLE.packageEndpoints().get(namespace);
+        if (endpoints == null) {
+            return List.of();
+        }
+        List<PackageEndpointCheck> checks = new ArrayList<>(endpoints.publish());
+        checks.addAll(endpoints.formatPublish().getOrDefault(format, List.of()));
+        return List.copyOf(checks);
+    }
+
+    /**
+     * The actions adding or removing a tag of a package of {@code format} through a repository's endpoint of
+     * {@code namespace} is checked for, each with the resource type it is checked on; none where the file gives none,
+     * as for a format whose tags no page names an action for.
+     */
+    public static List<PackageEndpointCheck> packageEndpointTagChanges(String namespace, String format) {
+        PackageEndpoints endpoints = namespace == null ? null : Holder.TABLE.packageEndpoints().get(namespace);
+        return endpoints == null ? List.of() : endpoints.tagChange().getOrDefault(format, List.of());
     }
 
     /**
@@ -732,7 +771,7 @@ public final class IamAuthorizedActions {
                 functionUrlInvocation(document.path("functionUrlInvocation")), authTokens(document.path("authTokens")),
                 bearerTokens(document.path("bearerTokens")),
                 conditionallyRequired(document.path("conditionallyRequired")), forwarded(document.path("forwarded")),
-                executionRole(document.path("executionRole")), packageEndpointReads(document.path("packageEndpoints")));
+                executionRole(document.path("executionRole")), packageEndpoints(document.path("packageEndpoints")));
     }
 
     /** A forwarded request's encryption context; null where the file gives none. */
@@ -863,36 +902,59 @@ public final class IamAuthorizedActions {
         return Map.copyOf(found);
     }
 
-    /** What a package manager's reads of a repository's endpoint are checked for, keyed by the namespace. */
-    private static Map<String, List<PackageEndpointCheck>> packageEndpointReads(JsonNode endpoints) {
+    /**
+     * What a package manager's reads and publishes of a repository's endpoint are checked for, and by format what a
+     * format's publish needs beside them and what changing a format's tags needs, keyed by the namespace.
+     */
+    private static Map<String, PackageEndpoints> packageEndpoints(JsonNode endpoints) {
         if (endpoints.isMissingNode()) {
             return Map.of();
         }
         if (!endpoints.isObject()) {
             throw new IllegalStateException(RESOURCE_NAME + " has packageEndpoints as something other than a map");
         }
-        Map<String, List<PackageEndpointCheck>> found = new LinkedHashMap<>();
+        Map<String, PackageEndpoints> found = new LinkedHashMap<>();
         endpoints.properties().forEach(namespace -> {
-            JsonNode reads = namespace.getValue().path("read");
-            if (!reads.isArray() || reads.isEmpty()) {
-                throw new IllegalStateException(RESOURCE_NAME + " gives packageEndpoints." + namespace.getKey()
-                        + " no reads");
-            }
-            List<PackageEndpointCheck> checks = new ArrayList<>();
-            for (JsonNode read : reads) {
-                String action = JsonNodes.asText(read.path("action"), "");
-                String resourceType = JsonNodes.asText(read.path("resourceType"), "");
-                if (!action.startsWith(namespace.getKey() + ":") || action.length() == namespace.getKey().length() + 1
-                        || resourceType.isBlank()) {
-                    throw new IllegalStateException(RESOURCE_NAME + " gives packageEndpoints." + namespace.getKey()
-                            + ".read " + read + ", which names no action of " + namespace.getKey()
-                            + " and the resource type it is checked on");
-                }
-                checks.add(new PackageEndpointCheck(action, resourceType));
-            }
-            found.put(namespace.getKey(), List.copyOf(checks));
+            String path = "packageEndpoints." + namespace.getKey();
+            JsonNode entry = namespace.getValue();
+            found.put(namespace.getKey(), new PackageEndpoints(
+                    packageChecks(namespace.getKey(), path + ".read", entry.path("read")),
+                    packageChecks(namespace.getKey(), path + ".publish", entry.path("publish")),
+                    packageChecksByFormat(namespace.getKey(), path + ".formatPublish", entry.path("formatPublish")),
+                    packageChecksByFormat(namespace.getKey(), path + ".tagChange", entry.path("tagChange"))));
         });
         return Map.copyOf(found);
+    }
+
+    /** Lists of package endpoint checks of {@code namespace}, keyed by a format's name. */
+    private static Map<String, List<PackageEndpointCheck>> packageChecksByFormat(String namespace, String path,
+                                                                                 JsonNode byFormat) {
+        if (!byFormat.isObject()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + path + " as something other than a map");
+        }
+        Map<String, List<PackageEndpointCheck>> found = new LinkedHashMap<>();
+        byFormat.properties().forEach(format -> found.put(format.getKey(),
+                packageChecks(namespace, path + "." + format.getKey(), format.getValue())));
+        return Map.copyOf(found);
+    }
+
+    /** A nonempty list of package endpoint checks, each an action of {@code namespace} and the type it is on. */
+    private static List<PackageEndpointCheck> packageChecks(String namespace, String path, JsonNode checks) {
+        if (!checks.isArray() || checks.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives " + path + " no actions");
+        }
+        List<PackageEndpointCheck> found = new ArrayList<>();
+        for (JsonNode check : checks) {
+            String action = JsonNodes.asText(check.path("action"), "");
+            String resourceType = JsonNodes.asText(check.path("resourceType"), "");
+            if (!action.startsWith(namespace + ":") || action.length() == namespace.length() + 1
+                    || resourceType.isBlank()) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + path + " " + check
+                        + ", which names no action of " + namespace + " and the resource type it is checked on");
+            }
+            found.add(new PackageEndpointCheck(action, resourceType));
+        }
+        return List.copyOf(found);
     }
 
     /** What an IAM authentication token needs and carries to connect, keyed by its namespace. */

@@ -177,7 +177,12 @@ which action those reads need: "codeartifact:ReadFromRepository  Required to rea
 manager client", on the repository. Its rows are copied unchanged into tools/aws/sources/codeartifact-permissions.json
 by tools/aws/fetch_codeartifact_permissions.py, and each action a row says so of is one a package manager's read of an
 endpoint is checked for (`packageEndpoints`, `read`), on the one resource type the reference gives the action, whose
-ARN format has to name the resource as the row's does.
+ARN format has to name the resource as the row's does. Its page on repository policies says what a publish is checked
+for: "The codeartifact:PublishPackageVersion action is used to control permission to publish new versions of a package.
+The resource used with this action must be a package." (`publish`), and what a publish of some formats needs beside it,
+"NuGet: codeartifact:ReadFromRepository and specify the repository resource" and "Maven: codeartifact:PutPackageMetadata"
+(`formatPublish`, by botocore's name of the format); the permissions reference says PutPackageMetadata is also
+"Required ... to add or remove npm tags from npm package versions" (`tagChange`).
 
 The file also lists, for each credential scope whose REST routes `rest-routes.json` reads, the actions
 of that namespace the reference gives no resource type, from its `Actions`. A REST request
@@ -226,15 +231,16 @@ As with `regen_iam_action_resources.py`, what must hold is that nothing here is 
   each namespace one action of its own, another of its own for each database role that names one, and global
   condition keys by resource type; and `bearerTokens` gives each namespace one action and one condition key of its
   own, with a different value of the key for each kind of key; and `packageEndpoints` gives each namespace the actions
-  of its own a package manager's reads are checked for, each on one resource type.
+  of its own a package manager's reads and publishes are checked for, and by format those a format's publish needs
+  beside them and those changing a format's tags needs, each on one resource type.
 - `--verify` is the real gate and needs the network. Every vendored entry must still be what AWS
   publishes for that operation, every action listed without resource types must still have none,
   every operation authorized by method must still list its routes' methods, `scopeNamespaces` must still be
   what the reference's clients and botocore's models give, `functionUrlInvocation` what the Lambda developer
   guide, the reference and botocore's function URL give, `authTokens` what the ElastiCache, MemoryDB, RDS and
   Aurora DSQL guides and the reference give, `bearerTokens` what the Amazon Bedrock guide and the reference give, and
-  `packageEndpoints` what the AWS CodeArtifact guide's permissions reference and the reference give. An entry AWS has
-  added is reported without failing: being behind leaves that operation authorized as its own name,
+  `packageEndpoints` what the AWS CodeArtifact guide's pages, the reference and botocore's package formats give. An
+  entry AWS has added is reported without failing: being behind leaves that operation authorized as its own name,
   or that route unchecked, which is where it was before this existed.
 
 Run from anywhere in the repo:
@@ -318,6 +324,16 @@ REQUIRED_TOGETHER_PERMISSIONS = REPO_ROOT / "tools/aws/sources/required-together
 CODEARTIFACT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/codeartifact-permissions.json"
 # A sentence of the permissions reference saying its action is required for a package manager's reads of an endpoint.
 PACKAGE_READ_RE = re.compile(r"^Required to read from a repository using a package manager client\.$")
+# A sentence of the permissions reference saying its action is required to publish a package version.
+PACKAGE_PUBLISH_RE = re.compile(r"^Required to publish a package version to a repository\.$")
+# "Required to publish Maven package versions to a repository, or to add or remove npm tags from npm package versions."
+PACKAGE_METADATA_RE = re.compile(r"^Required to publish (?P<publish>[A-Za-z]+) package versions to a repository, or to "
+                                 r"add or remove (?P<tags>[A-Za-z]+) tags from (?P=tags) package versions\.$")
+# The repository policies page's sentence leading what a publish of some formats' package versions needs beside the
+# publish action, as the fetcher copies it: "To grant permission to publish Maven and NuGet package versions, add the
+# following permissions in addition to codeartifact:PublishPackageVersion ."
+PUBLISH_FORMATS_LEAD_RE = re.compile(r"^To grant permission to publish (?P<formats>.+?) package versions, add the "
+                                     r"following permissions in addition to (?P<action>\S+) ?\.$")
 # The Amazon Bedrock API reference's action each Bedrock Runtime operation requires, for those the Service Reference
 # lists as authorized by several actions, none of their own name, as tools/aws/fetch_bedrock_runtime_required_actions.py
 # copies them.
@@ -1134,43 +1150,158 @@ def load_codeartifact_permissions(source: Path = CODEARTIFACT_PERMISSIONS) -> di
     return json.loads(source.read_text(encoding="utf-8"))
 
 
-def package_endpoints(documents: list[dict], source: dict) -> dict[str, dict]:
+def package_endpoints(documents: list[dict], source: dict,
+                      formats: dict[str, list[str]] | None = None) -> dict[str, dict]:
     """What a package manager's requests to a repository's endpoint are checked for, from the AWS CodeArtifact guide's
-    permissions reference (`source`, `load_codeartifact_permissions`): each action a row says is "Required to read from
-    a repository using a package manager client" is one a read is checked for (`read`), as the Service Reference spells
-    it, on the one resource type the reference gives it, one of whose ARN formats each of the row's resources has to fit
-    whole (`_fits`). No such action, or one the reference does not list, gives another number of resource types or
-    formats a row's resource fits none of, fails the generation: the pages no longer say one thing. A namespace the reference given has no document for is left out, as `required_together` leaves it, for a
-    reference of some namespaces only; the whole reference has CodeArtifact's, and `--check` refuses a file without
-    the section."""
+    pages (`source`, `load_codeartifact_permissions`), each action on the one resource type the reference gives it
+    unless a page names another of its types.
+
+    A read (`read`) needs each action the permissions reference says is "Required to read from a repository using a
+    package manager client", as the Service Reference spells it, on its one resource type, one of whose ARN formats
+    each of the row's resources has to fit whole (`_fits`). A publish (`publish`) needs the action the repository
+    policies page says "is used to control permission to publish new versions of a package", on the resource it says
+    ("The resource used with this action must be a package"), which has to be the action's one type and one the
+    reference's row saying the action is "Required to publish a package version to a repository" fits. A publish of a
+    format's package versions (`formatPublish`) needs beside it each action the page's list after "To grant permission
+    to publish Maven and NuGet package versions, add the following permissions in addition to
+    codeartifact:PublishPackageVersion" gives the format, on the resource type the item names ("NuGet:
+    codeartifact:ReadFromRepository and specify the repository resource") or else the action's one. Adding or
+    removing a format's tags (`tagChange`) needs each action a row says is required "to add or remove npm tags from npm
+    package versions", on its one type; the same sentence's "Required to publish Maven package versions" has to be
+    given the format by the list too. A format is botocore's name of it (`formats` by namespace, `PackageFormat` in its
+    model unless given), the page's word matching it but for letter case.
+
+    Anything else, an action the reference does not list, a resource type the pages name otherwise or a format botocore
+    does not name fails the generation: the pages no longer say one thing. A namespace the reference given has no
+    document for is left out, as `required_together` leaves it, for a reference of some namespaces only; the whole
+    reference has CodeArtifact's, and `--check` refuses a file without the section."""
     documents_by_name = {document.get("Name"): document for document in documents}
-    page = source["_source"]["pages"][-1]
-    said = [(row, permission) for row in source["permissionsReference"] for permission in row["permissions"]
+    reference_page = source["_source"]["pages"][-1]
+    policies_page = source["_source"]["pages"][1]
+    rows = [(row, permission) for row in source["permissionsReference"] for permission in row["permissions"]]
+    said = [(row, permission) for row, permission in rows
             if any(PACKAGE_READ_RE.match(sentence) for sentence in permission["sentences"])]
     if not said:
-        raise ValueError(f"{page} says no action is required to read from a repository using a package manager "
-                         f"client: its layout changed")
-    reads: dict[str, list[dict]] = {}
+        raise ValueError(f"{reference_page} says no action is required to read from a repository using a package "
+                         f"manager client: its layout changed")
+    endpoints: dict[str, dict] = {}
     for row, permission in said:
         namespace = permission["action"].split(":", 1)[0]
         document = documents_by_name.get(namespace)
         if document is None:
             continue
-        listed = _listed_action(document, namespace, permission["action"], page)
+        entry = _package_check(document, namespace, permission["action"], row["resources"], reference_page,
+                               "is required to read from a repository")
+        reads = endpoints.setdefault(namespace, {}).setdefault("read", [])
+        if entry not in reads:
+            reads.append(entry)
+    publishing = source["publishPermissions"]
+    namespace = publishing["action"].split(":", 1)[0]
+    document = documents_by_name.get(namespace)
+    if document is not None:
+        known = formats.get(namespace, []) if formats is not None else package_formats(namespace)
+        endpoints.setdefault(namespace, {}).update(
+            _package_publishes(document, namespace, publishing, rows, policies_page, reference_page, known))
+    for namespace, entry in endpoints.items():
+        if "read" not in entry:
+            raise ValueError(f"{policies_page} says what a publish of {namespace} needs, but {reference_page} says no "
+                             f"action of it is required to read from a repository: the pages no longer say one thing")
+        entry["read"].sort(key=lambda check: check["action"])
+    return {namespace: endpoints[namespace] for namespace in sorted(endpoints)}
+
+
+def _package_check(document: dict, namespace: str, action: str, resources: list[str], page: str,
+                   required: str) -> dict:
+    """The check of `action` on the one resource type the reference gives it, one of whose ARN formats each of
+    `resources`, a row's, fits whole; `required` says in the error what the row says the action is required for."""
+    listed = _listed_action(document, namespace, action, page)
+    types = [resource["Name"] for resource in listed.get("Resources") or []]
+    if len(types) != 1:
+        raise ValueError(f"{page} says {action} {required}, but the reference gives it {len(types)} resource types, "
+                         f"not one")
+    formats = [arn for resource in document.get("Resources") or [] if resource.get("Name") == types[0]
+               for arn in resource.get("ARNFormats") or []]
+    if not all(any(_fits(arn, arn_format) for arn_format in formats) for arn in resources):
+        raise ValueError(f"{page} gives {action} the resources {resources}, which the reference's {types[0]} formats "
+                         f"{formats} do not name")
+    return {"action": f"{namespace}:{listed['Name']}", "resourceType": types[0]}
+
+
+def _package_publishes(document: dict, namespace: str, publishing: dict, rows: list[tuple[dict, dict]],
+                       policies_page: str, reference_page: str, known: list[str]) -> dict:
+    """The `publish`, `formatPublish` and `tagChange` checks of `namespace`, as `package_endpoints` says."""
+    action = publishing["action"]
+    published = [row for row, permission in rows if permission["action"] == action
+                 and any(PACKAGE_PUBLISH_RE.match(sentence) for sentence in permission["sentences"])]
+    if not published:
+        raise ValueError(f"{reference_page} says {action} is required to publish no package version, which "
+                         f"{policies_page} says it controls: the pages no longer say one thing")
+    publish = [_package_check(document, namespace, action, row["resources"], reference_page,
+                              "is required to publish a package version") for row in published][:1]
+    if publish[0]["resourceType"] != publishing["resource"]:
+        raise ValueError(f"{policies_page} says {action} is checked on a {publishing['resource']}, but the reference "
+                         f"gives it {publish[0]['resourceType']}")
+    lead = PUBLISH_FORMATS_LEAD_RE.match(publishing["formats"]["lead"])
+    items = publishing["formats"]["permissions"]
+    if lead is None or lead.group("action") != action:
+        raise ValueError(f"{policies_page} leads what a format's publish needs with "
+                         f"'{publishing['formats']['lead']}', not in addition to {action}: its layout changed")
+    led = sorted(_package_format(word, known, policies_page) for word in re.split(r",? and |, ", lead.group("formats")))
+    if led != sorted({_package_format(item["format"], known, policies_page) for item in items}):
+        raise ValueError(f"{policies_page} leads the permissions of the formats {led}, but lists those of "
+                         f"{[item['format'] for item in items]}: the pages no longer say one thing")
+    format_publish: dict[str, list[dict]] = {}
+    for item in items:
+        if item["action"].split(":", 1)[0] != namespace:
+            raise ValueError(f"{policies_page} says a {item['format']} publish needs {item['action']}, an action of "
+                             f"another namespace than {action}'s")
+        listed = _listed_action(document, namespace, item["action"], policies_page)
         types = [resource["Name"] for resource in listed.get("Resources") or []]
-        if len(types) != 1:
-            raise ValueError(f"{page} says {permission['action']} is required to read from a repository, but the "
-                             f"reference gives it {len(types)} resource types, not one")
-        formats = [arn for resource in document.get("Resources") or [] if resource.get("Name") == types[0]
-                   for arn in resource.get("ARNFormats") or []]
-        if not all(any(_fits(arn, arn_format) for arn_format in formats) for arn in row["resources"]):
-            raise ValueError(f"{page} gives {permission['action']} the resources {row['resources']}, which the "
-                             f"reference's {types[0]} formats {formats} do not name")
-        entry = {"action": f"{namespace}:{listed['Name']}", "resourceType": types[0]}
-        if entry not in reads.setdefault(namespace, []):
-            reads[namespace].append(entry)
-    return {namespace: {"read": sorted(entries, key=lambda entry: entry["action"])}
-            for namespace, entries in sorted(reads.items())}
+        if item.get("resource", types[0] if len(types) == 1 else None) not in types:
+            raise ValueError(f"{policies_page} says a {item['format']} publish needs {item['action']} on "
+                             f"{item.get('resource', 'its one resource type')}, but the reference gives it {types}")
+        checks = format_publish.setdefault(_package_format(item["format"], known, policies_page), [])
+        check = {"action": f"{namespace}:{listed['Name']}", "resourceType": item.get("resource", types[0])}
+        if check not in checks:
+            checks.append(check)
+    tag_change: dict[str, list[dict]] = {}
+    for row, permission in rows:
+        for sentence in permission["sentences"]:
+            match = PACKAGE_METADATA_RE.match(sentence)
+            if match is None or permission["action"].split(":", 1)[0] != namespace:
+                continue
+            check = _package_check(document, namespace, permission["action"], row["resources"], reference_page,
+                                   "is required to add or remove tags")
+            if check["action"] not in [given["action"] for given in format_publish.get(
+                    _package_format(match.group("publish"), known, reference_page), [])]:
+                raise ValueError(f"{reference_page} says {permission['action']} is required to publish "
+                                 f"{match.group('publish')} package versions, which {policies_page} does not say: the "
+                                 f"pages no longer say one thing")
+            checks = tag_change.setdefault(_package_format(match.group("tags"), known, reference_page), [])
+            if check not in checks:
+                checks.append(check)
+    if not tag_change:
+        raise ValueError(f"{reference_page} says no action is required to add or remove a format's tags: its layout "
+                         f"changed")
+    return {"publish": publish,
+            "formatPublish": {name: sorted(checks, key=lambda check: check["action"])
+                              for name, checks in sorted(format_publish.items())},
+            "tagChange": {name: sorted(checks, key=lambda check: check["action"])
+                          for name, checks in sorted(tag_change.items())}}
+
+
+def _package_format(word: str, known: list[str], page: str) -> str:
+    """botocore's name of the package format a page's `word` names, letter case aside."""
+    named = [name for name in known if name.lower() == word.lower()]
+    if len(named) != 1:
+        raise ValueError(f"{page} names the package format {word}, which botocore's {sorted(known)} does not")
+    return named[0]
+
+
+def package_formats(namespace: str) -> list[str]:
+    """The package formats botocore's model of the namespace names (`PackageFormat`), none for a namespace with none."""
+    data, _ = resolve_botocore_data(None)
+    return list(load_model(latest_model_dir(data, namespace))["shapes"].get("PackageFormat", {}).get("enum") or [])
 
 
 def load_required_together_permissions(source: Path = REQUIRED_TOGETHER_PERMISSIONS) -> dict:
@@ -2135,22 +2266,33 @@ def _section_problems(document: dict) -> list[str]:
                         "short-term and a long-term key")
     if not _package_endpoints_hold(document.get("packageEndpoints")):
         problems.append("packageEndpoints is not a sorted map from each namespace to the actions of its own, sorted, a "
-                        "package manager's reads of a repository's endpoint are checked for, each on one resource type")
+                        "package manager's reads and publishes of a repository's endpoint, a format's publish and a "
+                        "format's tag change are checked for, each on one resource type")
     return problems
 
 
 def _package_endpoints_hold(endpoints: object) -> bool:
-    """Whether the package endpoint section maps each namespace, sorted, to its reads: actions of that namespace,
-    sorted and each once, each with the one resource type it is checked on."""
+    """Whether the package endpoint section maps each namespace, sorted, to its reads and publishes, and by format,
+    sorted, to what a format's publish needs beside them and what changing a format's tags needs: each a list of
+    actions of that namespace, sorted and each once, each with the one resource type it is checked on."""
     return isinstance(endpoints, dict) and bool(endpoints) and list(endpoints) == sorted(endpoints) and all(
         isinstance(namespace, str) and NAMESPACE_RE.match(namespace) and isinstance(entry, dict)
-        and set(entry) == {"read"} and isinstance(entry["read"], list) and bool(entry["read"])
-        and all(isinstance(read, dict) and set(read) == {"action", "resourceType"}
-                and isinstance(read["action"], str) and re.match(rf"^{re.escape(namespace)}:[A-Za-z]+$", read["action"])
-                and isinstance(read["resourceType"], str) and re.match(r"^[A-Za-z][A-Za-z0-9-]*$", read["resourceType"])
-                for read in entry["read"])
-        and [read["action"] for read in entry["read"]] == sorted({read["action"] for read in entry["read"]})
+        and set(entry) == {"read", "publish", "formatPublish", "tagChange"}
+        and _package_checks_hold(namespace, entry["read"]) and _package_checks_hold(namespace, entry["publish"])
+        and all(isinstance(entry[kind], dict) and list(entry[kind]) == sorted(entry[kind])
+                and all(isinstance(name, str) and re.match(r"^[a-z][a-z0-9]*$", name)
+                        and _package_checks_hold(namespace, checks) for name, checks in entry[kind].items())
+                for kind in ("formatPublish", "tagChange"))
         for namespace, entry in endpoints.items())
+
+
+def _package_checks_hold(namespace: str, checks: object) -> bool:
+    """Whether `checks` is a list of actions of `namespace`, sorted and each once, each with a resource type."""
+    return isinstance(checks, list) and bool(checks) and all(
+        isinstance(check, dict) and set(check) == {"action", "resourceType"}
+        and isinstance(check["action"], str) and re.match(rf"^{re.escape(namespace)}:[A-Za-z]+$", check["action"])
+        and isinstance(check["resourceType"], str) and re.match(r"^[A-Za-z][A-Za-z0-9-]*$", check["resourceType"])
+        for check in checks) and [check["action"] for check in checks] == sorted({check["action"] for check in checks})
 
 
 def _bearer_tokens_hold(tokens: object) -> bool:

@@ -20,6 +20,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -120,6 +122,80 @@ class CodeArtifactNpmDataPlaneTest {
     @Test
     void requestForRejectsAPathOutsideTheNpmPrefix() {
         assertTrue(CodeArtifactNpmDataPlane.requestFor("/codeartifact/maven/dom/repo/x").isEmpty());
+    }
+
+    /**
+     * A request the pinned Verdaccio takes as a publish or a tag change is checked as one, on the package it files
+     * the write under: after {@code encodeScopePackage} has turned a {@code /%40} into {@code /@} and a scope's slash
+     * into {@code %2F}, and Express has decoded the parameter, so an encoding cannot name another package.
+     */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            PUT,    /react,                                      publish, ,      react
+            PUT,    /react/,                                     publish, ,      react
+            PUT,    /@scope%2Fui,                                publish, scope, ui
+            PUT,    /@scope%2fui,                                publish, scope, ui
+            PUT,    /@scope/ui,                                  publish, scope, ui
+            PUT,    /%40scope%2Fui,                              publish, scope, ui
+            PUT,    /%40scope/ui,                                publish, scope, ui
+            PUT,    /re%61ct,                                    publish, ,      react
+            PUT,    /react/-rev/3-abc,                           publish, ,      react
+            PUT,    /react/%2Drev/3-abc,                         publish, ,      react
+            PUT,    /react/-REV/3-abc,                           publish, ,      react
+            PUT,    /@scope/ui/-Rev/3-abc,                       publish, scope, ui
+            PUT,    /@scope/ui/-rev/3-abc,                       publish, scope, ui
+            PUT,    /react/-/react-1.0.0.tgz/-rev/3-abc,         publish, ,      react
+            PUT,    /react/beta,                                 tag,     ,      react
+            PUT,    /react/-rev,                                 tag,     ,      react
+            PUT,    /@scope%2Fui/beta,                           tag,     scope, ui
+            PUT,    /-/package/react/dist-tags/beta,             tag,     ,      react
+            POST,   /-/package/react/dist-tags/beta,             tag,     ,      react
+            DELETE, /-/package/react/dist-tags/beta,             tag,     ,      react
+            POST,   /-/package/react/dist-tags,                  tag,     ,      react
+            DELETE, /-/package/@scope%2fui/dist-tags/beta,       tag,     scope, ui
+            PUT,    /-/package/%40scope%2Fui/dist-tags/beta,     tag,     scope, ui
+            PUT,    /-/PACKAGE/react/DIST-TAGS/beta/,            tag,     ,      react
+            """)
+    void aWriteIsCheckedOnThePackageVerdaccioFilesItUnder(String method, String rest, String kind, String namespace,
+                                                          String name) {
+        assertEquals(Optional.of(new CodeArtifactNpmDataPlane.PackageWrite(kind.equals("tag"),
+                        new CodeArtifactPackageAuthorizer.PackageName(namespace, name))),
+                CodeArtifactNpmDataPlane.packageWrite(HttpMethod.valueOf(method), rest), method + " " + rest);
+    }
+
+    /**
+     * A request Verdaccio routes to no publish or tag change is none: a read, an unpublish, which the user guide says
+     * npm's client cannot make to CodeArtifact, a login, an audit, and a path no route takes.
+     */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            GET,    /react
+            HEAD,   /-/package/react/dist-tags
+            GET,    /-/package/react/dist-tags
+            PUT,    /-/package/react/dist-tags
+            DELETE, /-/package/react/dist-tags
+            DELETE, /react/-rev/3-abc
+            DELETE, /react/-/react-1.0.0.tgz/-rev/3-abc
+            PUT,    /-/user/org.couchdb.user:bob
+            POST,   /-/npm/v1/security/advisories/bulk
+            POST,   /react
+            PATCH,  /react
+            PUT,    //react
+            PUT,    /react/latest/extra
+            PUT,    /
+            """)
+    void aRequestThatWritesToNoPackageIsNoWrite(String method, String rest) {
+        assertEquals(Optional.empty(), CodeArtifactNpmDataPlane.packageWrite(HttpMethod.valueOf(method), rest),
+                method + " " + rest);
+    }
+
+    /** A write whose package does not decode names none, and is refused rather than passed on unchecked. */
+    @Test
+    void aWriteWhosePackageDoesNotDecodeNamesNone() {
+        assertEquals(Optional.of(new CodeArtifactNpmDataPlane.PackageWrite(false, null)),
+                CodeArtifactNpmDataPlane.packageWrite(HttpMethod.PUT, "/re%ZZact"));
+        assertEquals(Optional.of(new CodeArtifactNpmDataPlane.PackageWrite(true, null)),
+                CodeArtifactNpmDataPlane.packageWrite(HttpMethod.DELETE, "/-/package/re%Zact/dist-tags/beta"));
     }
 
     @Test

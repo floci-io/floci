@@ -32,19 +32,26 @@ import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
+import java.util.regex.Pattern;
 
 /**
  * Proxies the real npm registry protocol through Floci to the per-repository Verdaccio container
@@ -68,6 +75,10 @@ public class CodeArtifactNpmDataPlane {
     private static final String BEARER_PREFIX = "Bearer ";
     private static final int MAX_CONCURRENT_PREFLIGHTS = 4;
     private static final int MAX_QUEUED_PREFLIGHTS = 64;
+    /** The {@code /%40} Verdaccio's {@code encodeScopePackage} turns into {@code /@} before routing a request. */
+    private static final Pattern ENCODED_SCOPE_MARK = Pattern.compile("/%40");
+    /** The slash after a scope, which {@code encodeScopePackage} then turns into {@code %2F}. */
+    private static final Pattern SCOPE_SEPARATOR = Pattern.compile("(/@[^/%]+)/(?!$)");
     private static final Set<String> HOP_BY_HOP_HEADERS = Set.of(
             "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
             "te", "trailers", "transfer-encoding", "upgrade", "authorization", "host");
@@ -132,13 +143,14 @@ public class CodeArtifactNpmDataPlane {
             context.response().putHeader("WWW-Authenticate", "Bearer").setStatusCode(401).end();
             return;
         }
-        HttpMethod method = context.request().method();
-        if ((method == HttpMethod.GET || method == HttpMethod.HEAD) && packageAuthorizer.checksPackageRequests()) {
+        Optional<Callable<Optional<String>>> refusal = packageAuthorizer.checksPackageRequests()
+                ? refusalOf(context.request().method(), npmRequest, scope.get(),
+                        RequestConnection.of(context.request()))
+                : Optional.empty();
+        if (refusal.isPresent()) {
             // Decided off the event loop: the check reads the token's caller's policies from IAM's storage.
-            RequestConnection connection = RequestConnection.of(context.request());
             context.request().pause();
-            vertx.<Optional<String>>executeBlocking(() -> packageAuthorizer.readRefusal(scope.get(),
-                    npmRequest.domain(), npmRequest.repository(), connection), false).onComplete(decided -> {
+            vertx.executeBlocking(refusal.get(), false).onComplete(decided -> {
                         context.request().resume();
                         if (decided.failed()) {
                             context.fail(decided.cause());
@@ -152,6 +164,96 @@ public class CodeArtifactNpmDataPlane {
             return;
         }
         serve(context, npmRequest, scope.get());
+    }
+
+    /**
+     * What a request is checked as under IAM enforcement: a GET or HEAD as a read, and a request that writes to a
+     * package ({@link #packageWrite}) as a publish or a tag change of that package; nothing for another request, which
+     * no page of the user guide names a permission for.
+     */
+    private Optional<Callable<Optional<String>>> refusalOf(HttpMethod method, NpmRequest npmRequest,
+            AuthorizationTokenScope scope, RequestConnection connection) {
+        if (method == HttpMethod.GET || method == HttpMethod.HEAD) {
+            return Optional.of(() -> packageAuthorizer.readRefusal(scope, npmRequest.domain(),
+                    npmRequest.repository(), connection));
+        }
+        return packageWrite(method, npmRequest.rest()).map(write -> write.tagChange()
+                ? () -> packageAuthorizer.tagChangeRefusal(scope, npmRequest.domain(), npmRequest.repository(), "npm",
+                        write.named(), connection)
+                : () -> packageAuthorizer.publishRefusal(scope, npmRequest.domain(), npmRequest.repository(), "npm",
+                        write.named(), connection));
+    }
+
+    /**
+     * A request that writes to a package: a change of its dist-tags when {@code tagChange}, a publish otherwise, and
+     * the package it names, null when its name does not decode.
+     */
+    record PackageWrite(boolean tagChange, CodeArtifactPackageAuthorizer.PackageName named) {
+    }
+
+    /**
+     * The write a request makes to a package, as the pinned Verdaccio routes it, since this proxy forwards it there
+     * whole. Verdaccio first rewrites the path ({@code encodeScopePackage}): a {@code /%40} becomes {@code /@}, and the
+     * slash after a scope becomes {@code %2F}, so a scoped package is one segment. Its routes then take a {@code PUT},
+     * {@code POST} or {@code DELETE} to {@code /-/package/:package/dist-tags/:tag}, a {@code POST} to
+     * {@code /-/package/:package/dist-tags} and a {@code PUT} to {@code /:package/:tag} as a tag change, and a
+     * {@code PUT} to {@code /:package/:_rev?/:revision?}, where {@code _rev} is {@code -rev}, or to
+     * {@code /:package/-/:filename/*} as a publish (a {@code _rev} of {@code -rev} in any case, though Verdaccio's
+     * {@code match(/^-rev$/)} takes the lowercase alone, since another case writes nothing and costs only a 403): the
+     * first carries a version's tarball in {@code _attachments} whether or not it names a revision, the second a
+     * tarball itself. Express matches the literal segments as sent, ignoring case and one trailing slash, and decodes
+     * each parameter before using it. A whole package's or a tarball's {@code DELETE} is an unpublish, which the user
+     * guide says npm's client cannot make to CodeArtifact and names no permission for, so it is no write here. Empty
+     * for a request that is no write.
+     */
+    static Optional<PackageWrite> packageWrite(HttpMethod method, String rest) {
+        if (method != HttpMethod.PUT && method != HttpMethod.POST && method != HttpMethod.DELETE) {
+            return Optional.empty();
+        }
+        String routed = SCOPE_SEPARATOR.matcher(ENCODED_SCOPE_MARK.matcher(rest).replaceFirst("/@"))
+                .replaceFirst("$1%2F");
+        List<String> segments = new ArrayList<>(Arrays.asList(routed.substring(1).split("/", -1)));
+        if (segments.size() > 1 && segments.getLast().isEmpty()) {
+            segments.removeLast();
+        }
+        if (segments.contains("")) {
+            return Optional.empty();
+        }
+        int size = segments.size();
+        if ((size == 4 || size == 5) && segments.get(0).equals("-") && segments.get(1).equalsIgnoreCase("package")
+                && segments.get(3).equalsIgnoreCase("dist-tags")) {
+            return size == 5 || method == HttpMethod.POST
+                    ? Optional.of(new PackageWrite(true, packageNamed(segments.get(2))))
+                    : Optional.empty();
+        }
+        if (method != HttpMethod.PUT) {
+            return Optional.empty();
+        }
+        if (size == 2) {
+            return Optional.of(new PackageWrite(true, packageNamed(segments.get(0))));
+        }
+        boolean revision = size == 3 && decoded(segments.get(1)).filter("-rev"::equalsIgnoreCase).isPresent();
+        if (size == 1 || revision || size >= 3 && segments.get(1).equals("-")) {
+            return Optional.of(new PackageWrite(false, packageNamed(segments.get(0))));
+        }
+        return Optional.empty();
+    }
+
+    /** The package a decoded {@code :package} parameter names, with its scope as the namespace; null for none. */
+    private static CodeArtifactPackageAuthorizer.PackageName packageNamed(String segment) {
+        return decoded(segment).map(CodeArtifactNpmDataPlane::packageIdentity)
+                .map(identity -> new CodeArtifactPackageAuthorizer.PackageName(identity.namespace(),
+                        identity.packageName()))
+                .orElse(null);
+    }
+
+    /** A path segment decoded as Express decodes a parameter, a {@code +} kept; empty where it does not decode. */
+    private static Optional<String> decoded(String segment) {
+        try {
+            return Optional.of(URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8));
+        } catch (IllegalArgumentException e) {
+            return Optional.empty();
+        }
     }
 
     /** Serves a request whose token is live for its domain and whose read, where it is one, is allowed. */
@@ -1001,7 +1103,11 @@ public class CodeArtifactNpmDataPlane {
      * unreserved and needs no decoding.
      */
     private static PackageIdentity packageIdentityFromPath(String rest) {
-        String decoded = rest.substring(1).replace("%2F", "/").replace("%2f", "/");
+        return packageIdentity(rest.substring(1).replace("%2F", "/").replace("%2f", "/"));
+    }
+
+    /** A decoded npm package name, {@code @scope/name} or {@code name}, split into its scope and its name. */
+    private static PackageIdentity packageIdentity(String decoded) {
         if (decoded.startsWith("@")) {
             int slash = decoded.indexOf('/');
             if (slash > 0) {

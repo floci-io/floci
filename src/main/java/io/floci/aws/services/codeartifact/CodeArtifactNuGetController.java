@@ -99,7 +99,7 @@ public class CodeArtifactNuGetController {
     }
 
     private record RepositoryHandle(String repoId, String baseUrl, String publicBaseUrl, String region,
-                                     String owner) {
+                                     String owner, AuthorizationTokenScope token) {
     }
 
     @GET
@@ -328,6 +328,8 @@ public class CodeArtifactNuGetController {
         }
         String packageName = nuspec.id().toLowerCase(Locale.ROOT);
         String version = NuGetVersions.normalize(nuspec.version());
+        packageAuthorizer.requirePublish(handle.token(), domain, repository, "nuget",
+                new CodeArtifactPackageAuthorizer.PackageName(null, packageName));
 
         // A package whose origin configuration sets publish:BLOCK refuses every dotnet nuget push,
         // the same way PublishPackageVersion refuses it for the generic format, ahead of the
@@ -586,6 +588,6 @@ public class CodeArtifactNuGetController {
         String endpoint = service.getRepositoryEndpoint(scope.region(), domain, scope.owner(), repository, "nuget",
                 null);
         String publicBaseUrl = endpoint.endsWith("/") ? endpoint.substring(0, endpoint.length() - 1) : endpoint;
-        return new RepositoryHandle(repoId, baseUrl, publicBaseUrl, scope.region(), scope.owner());
+        return new RepositoryHandle(repoId, baseUrl, publicBaseUrl, scope.region(), scope.owner(), scope);
     }
 }

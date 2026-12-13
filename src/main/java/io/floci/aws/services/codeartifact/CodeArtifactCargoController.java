@@ -94,7 +94,8 @@ public class CodeArtifactCargoController {
         this.packageAuthorizer = packageAuthorizer;
     }
 
-    private record RepositoryHandle(String repoId, String region, String owner, String publicBaseUrl) {
+    private record RepositoryHandle(String repoId, String region, String owner, String publicBaseUrl,
+                                    AuthorizationTokenScope token) {
     }
 
     @GET
@@ -290,6 +291,8 @@ public class CodeArtifactCargoController {
         if (crateLength > CodeArtifactService.MAX_ASSET_FILE_SIZE_BYTES) {
             return Response.status(413).build();
         }
+        packageAuthorizer.requirePublish(handle.token(), domain, repository, "cargo",
+                new CodeArtifactPackageAuthorizer.PackageName(null, metadata.name()));
         try {
             service.requireContainerBackedPackagePublishAllowed(handle.region(), domain, handle.owner(), repository,
                     "cargo", null, metadata.name());
@@ -389,7 +392,7 @@ public class CodeArtifactCargoController {
             String endpoint = service.getRepositoryEndpoint(scope.region(), domain, scope.owner(), repository,
                     "cargo", null);
             String publicBaseUrl = endpoint.endsWith("/") ? endpoint.substring(0, endpoint.length() - 1) : endpoint;
-            return new RepositoryHandle(repoId, scope.region(), scope.owner(), publicBaseUrl);
+            return new RepositoryHandle(repoId, scope.region(), scope.owner(), publicBaseUrl, scope);
         } catch (RuntimeException e) {
             endUse(repoId);
             throw e;

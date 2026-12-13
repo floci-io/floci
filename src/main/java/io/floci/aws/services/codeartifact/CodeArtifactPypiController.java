@@ -111,7 +111,7 @@ public class CodeArtifactPypiController {
     }
 
     private record RepositoryHandle(String repoId, String baseUrl, String pathPrefix, String region,
-                                     String owner) {
+                                     String owner, AuthorizationTokenScope token) {
     }
 
     // No route for the bare "/simple/" project-list endpoint: AWS's CodeArtifact User Guide
@@ -419,6 +419,8 @@ public class CodeArtifactPypiController {
         // rejects anyway; the form's name stands in for it then.
         String publishCheckedName = PypiserverSidecarClient.guessPackageName(file.get().filename())
                 .orElse(packageName);
+        packageAuthorizer.requirePublish(handle.token(), domain, repository, "pypi",
+                new CodeArtifactPackageAuthorizer.PackageName(null, publishCheckedName));
         try {
             service.requireContainerBackedPackagePublishAllowed(handle.region(), domain, handle.owner(), repository,
                     "pypi", null, publishCheckedName);
@@ -750,7 +752,7 @@ public class CodeArtifactPypiController {
         try {
             String baseUrl = pypiserver.ensureReady(repoId, null);
             return new RepositoryHandle(repoId, baseUrl, "/codeartifact/pypi/" + domain + "/" + repository,
-                    scope.region(), scope.owner());
+                    scope.region(), scope.owner(), scope);
         } catch (RuntimeException e) {
             pypiserver.endUse(repoId);
             throw e;

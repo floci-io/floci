@@ -22,6 +22,16 @@ POLICIES = ('<html><body><p>The ARN for an npm package without a scope has the e
             '</code>:package/<code class="replaceable">my_domain</code>/<code class="replaceable">my_repo</code>/'
             '<code class="replaceable">npm</code>//<code class="replaceable">react</code></code></pre>'
             '<p>The following policy grants account 123456789012 permission.</p><pre>{"Version":"2012-10-17"}</pre>'
+            '<h2 id="granting-write-access-to-specific-packages">Grant write access to packages</h2>'
+            '<p> The <code class="code">codeartifact:PublishPackageVersion</code> action is used to control\n'
+            ' permission to publish new versions of a package. The resource used with this action\n'
+            ' must be a package. The format of CodeArtifact package ARNs is as follows.</p>'
+            '<div class="awsdocs-note awsdocs-important"><div class="awsdocs-note-text"><p>To grant permission to '
+            'publish Maven and NuGet package versions, add the following permissions in\n addition to '
+            '<code class="code">codeartifact:PublishPackageVersion</code>.</p><div class="orderedlist">\n  \n'
+            ' <ol><li><p>NuGet: <code class="code">codeartifact:ReadFromRepository</code> and specify the repository '
+            'resource</p></li><li><p>Maven: <code class="code">codeartifact:PutPackageMetadata</code></p></li></ol>'
+            '</div></div></div>'
             '</body></html>')
 
 ARN = ('<code class="code">arn:aws:codeartifact:<code class="replaceable">region-ID</code>:'
@@ -64,6 +74,35 @@ def test_the_policies_page_gives_each_example_arn_with_its_paragraph():
         "paragraph": "The ARN for an npm package without a scope has the empty string for the namespace field. For "
                      "example, the following is the ARN for a package without a scope and with name react .",
         "arn": "arn:aws:codeartifact:region-id:111122223333:package/my_domain/my_repo/npm//react"}]
+
+
+def test_the_policies_page_gives_what_a_publish_is_checked_for_and_what_a_formats_publish_needs_beside_it():
+    assert f.read_publish_permissions(POLICIES) == {
+        "sentence": "The codeartifact:PublishPackageVersion action is used to control permission to publish new "
+                    "versions of a package. The resource used with this action must be a package.",
+        "action": "codeartifact:PublishPackageVersion", "resource": "package",
+        "formats": {"lead": "To grant permission to publish Maven and NuGet package versions, add the following "
+                            "permissions in addition to codeartifact:PublishPackageVersion .",
+                    "permissions": [
+                        {"sentence": "NuGet: codeartifact:ReadFromRepository and specify the repository resource",
+                         "format": "NuGet", "action": "codeartifact:ReadFromRepository", "resource": "repository"},
+                        {"sentence": "Maven: codeartifact:PutPackageMetadata", "format": "Maven",
+                         "action": "codeartifact:PutPackageMetadata"}]}}
+
+
+@pytest.mark.parametrize("page, message", [
+    (POLICIES.replace("is used to control", "controls"), "1 times, not once"),
+    (POLICIES.replace("<p>To grant permission", "<p>To let"), "0 times, not once"),
+    (POLICIES.replace("</body>", POLICIES[POLICIES.index("<h2"):POLICIES.index("</body>")] + "</body>"),
+     "2 times and the permissions a format's publish needs beside it 2 times"),
+    (POLICIES.replace("Maven: <code", "For Maven, <code"), "does not give a format"),
+    (POLICIES.replace('<li><p>NuGet: <code class="code">codeartifact:ReadFromRepository</code> and specify the '
+                      'repository resource</p></li><li><p>Maven: <code class="code">codeartifact:PutPackageMetadata'
+                      '</code></p></li>', ""), "lists no permission"),
+])
+def test_a_policies_page_whose_publish_section_changed_is_refused(page, message):
+    with pytest.raises(ValueError, match=message):
+        f.read_publish_permissions(page)
 
 
 def test_the_permissions_reference_gives_each_operation_its_actions_their_sentences_and_its_resources():
@@ -116,4 +155,5 @@ def test_the_file_is_stale_when_a_page_says_something_else():
     assert not f.stale(vendored, COPY, POLICIES, REFERENCE)
     assert f.stale(vendored, COPY.replace("destination repository", "target repository"), POLICIES, REFERENCE)
     assert f.stale(vendored, COPY, POLICIES.replace("npm</code>//", "npm</code>/none/"), REFERENCE)
+    assert f.stale(vendored, COPY, POLICIES.replace("Maven: <code", "Gradle: <code"), REFERENCE)
     assert f.stale(vendored, COPY, POLICIES, REFERENCE.replace("package manager", "package-manager"))

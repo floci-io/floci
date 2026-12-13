@@ -14,6 +14,7 @@ import java.io.ByteArrayInputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -51,6 +52,30 @@ class RequestResourcesTest {
                     : Optional.empty();
         }
     };
+
+    /**
+     * The ARN a request names fills each variable of its type's format with the request's value, an empty one
+     * included, as an npm package with no scope "has the empty string for the namespace field"; and names nothing when
+     * the request leaves a variable out or the table has no such type, rather than every resource.
+     */
+    @Test
+    void aNamedArnFillsEveryVariableOfItsTypesFormat() {
+        Map<String, String> npm = Map.of("DomainName", "d", "RepositoryName", "r", "PackageFormat", "npm",
+                "PackageNamespace", "", "PackageName", "left-pad");
+        assertEquals(Optional.of("arn:aws-cn:codeartifact:cn-north-1:111122223333:package/d/r/npm//left-pad"),
+                RequestResources.namedArn("codeartifact", "package", npm, "aws-cn", "cn-north-1", "111122223333"));
+        assertEquals(Optional.of("arn:aws:codeartifact:us-east-1:111122223333:repository/d/r"),
+                RequestResources.namedArn("codeartifact", "repository", npm, "aws", "us-east-1", "111122223333"));
+
+        Map<String, String> unnamed = new HashMap<>(npm);
+        unnamed.remove("PackageName");
+        assertEquals(Optional.empty(),
+                RequestResources.namedArn("codeartifact", "package", unnamed, "aws", "us-east-1", "111122223333"));
+        assertEquals(Optional.empty(),
+                RequestResources.namedArn("codeartifact", "unknown", npm, "aws", "us-east-1", "111122223333"));
+        assertEquals(Optional.empty(),
+                RequestResources.namedArn("unknown", "package", npm, "aws", "us-east-1", "111122223333"));
+    }
 
     @Test
     void sqsGetQueueUrlNamesTheOwnerAndIgnoresAnUnrelatedQueueUrl() {
