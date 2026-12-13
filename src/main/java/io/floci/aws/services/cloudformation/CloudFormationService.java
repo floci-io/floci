@@ -4255,6 +4255,19 @@ public class CloudFormationService implements ResourceProvider {
         if ("CREATE_FAILED".equals(result.getStatus())) {
             throw new IllegalStateException(result.getStatusReason());
         }
+        String priorId = previous.getPhysicalId();
+        if (priorId != null && !priorId.equals(result.getPhysicalId())) {
+            // The original is gone, and the provisioner created a new object under a new id that the
+            // stack does not know. AWS fails the rollback here, so the new object goes again.
+            IllegalStateException failure = new IllegalStateException("Could not roll back to " + priorId
+                    + ": it no longer exists, and the replay created " + result.getPhysicalId() + " instead");
+            try {
+                dispatcher.delete(result, region);
+            } catch (RuntimeException e) {
+                failure.addSuppressed(e);
+            }
+            throw failure;
+        }
         resource.setAttributes(result.getAttributes());
         resource.setDeletionPolicy(previous.getDeletionPolicy());
         resource.setUpdateReplacePolicy(previous.getUpdateReplacePolicy());
@@ -4270,16 +4283,17 @@ public class CloudFormationService implements ResourceProvider {
             Map<String, StackResource> previousResources,
             Set<String> attemptedResourceIds,
             String region, RollbackDeployment deployment, Function<StackResource, String> failureReason) {
-        // Dependents first, in the template's order rather than the map's, as the update cleanup
-        // walks it: a resource the update added sits after the resources that depend on it, so
-        // reversing the map would delete a subnet the update moved a load balancer onto before the
-        // load balancer is moved back, and EC2 refuses that delete.
-        List<StackResource> resources = resourcesInCreationOrder(stack, region);
-        Collections.reverse(resources);
+        // The reverse of the order the update provisioned them in, which is also how the owed ids are
+        // stored for a retry. Not the template's order: both branches of an Fn::If count there, so it
+        // can differ. A resource the update added was provisioned before its dependents, so a load
+        // balancer is moved back before the subnet the update moved it onto is deleted.
+        List<String> walkOrder = new ArrayList<>(attemptedResourceIds);
+        Collections.reverse(walkOrder);
         List<String> failures = new ArrayList<>();
         List<String> removedResources = new ArrayList<>();
-        for (StackResource resource : resources) {
-            if (!attemptedResourceIds.contains(resource.getLogicalId())) {
+        for (String attemptedId : walkOrder) {
+            StackResource resource = stack.getResources().get(attemptedId);
+            if (resource == null) {
                 continue;
             }
             try {
@@ -4341,6 +4355,8 @@ public class CloudFormationService implements ResourceProvider {
             }
         }
         removedResources.forEach(stack.getResources()::remove);
+        // Back to update order, as the ids are stored on the stack.
+        Collections.reverse(failures);
         return failures;
     }
 

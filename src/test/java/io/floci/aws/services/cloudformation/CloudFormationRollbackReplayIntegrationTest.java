@@ -1,16 +1,21 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.services.cloudfront.CloudFrontService;
+import io.floci.aws.services.cloudfront.model.CachePolicy;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.mockito.InjectSpy;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
@@ -18,6 +23,9 @@ import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
 
 /**
  * Each row proves that rollback restores a resource's previous configuration after an in-place update.
@@ -25,6 +33,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 @QuarkusTest
 class CloudFormationRollbackReplayIntegrationTest {
+    @InjectSpy
+    CloudFrontService cloudFrontService;
+
     private static final String TEMPLATE = """
             {"Resources": {
               "Subject": {"Type": "%s", "Properties": %s}%s%s
@@ -35,7 +46,7 @@ class CloudFormationRollbackReplayIntegrationTest {
     @MethodSource("resources")
     void failedUpdateRestoresPreviousConfiguration(
             String resourceType, String beforeProperties, String updateProperties, String supportingResources,
-            Function<String, ?> readConfiguration) {
+            Function<String, ?> readConfiguration, String addedValue) {
         String stackName = "rollback-" + resourceType.replace("::", "-") + "-" + Long.toString(System.nanoTime(), 36);
         try (CloudFormationClient cfn =
                      AwsTestClients.create(CloudFormationClient.builder(), "000000000000", Region.US_EAST_1)) {
@@ -59,6 +70,75 @@ class CloudFormationRollbackReplayIntegrationTest {
                         "The resource reached UPDATE_COMPLETE before the rollback");
                 assertEquals(physicalId, CfnRequests.physicalIdUnauthenticated(stackName, "Subject"));
                 assertEquals(originalConfiguration, readConfiguration.apply(physicalId), "Restored configuration");
+
+                CfnStackWaits.updateStack(cfn, stackName,
+                        TEMPLATE.formatted(resourceType, updateProperties, supportingResources, ""), "UPDATE_COMPLETE");
+                assertTrue(readConfiguration.apply(CfnRequests.physicalIdUnauthenticated(stackName, "Subject"))
+                        .toString().contains(addedValue), "The update without a failure applies " + addedValue);
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stackName);
+            }
+        }
+    }
+
+    @Test
+    void rollbackRestoresResourcesInTheReverseOfTheUpdateOrder() {
+        String stackName = "rollback-order-" + Long.toString(System.nanoTime(), 36);
+        String template = """
+                {"Conditions": {"UseControl": {"Fn::Equals": ["%s", "on"]}}, "Resources": {
+                  "Dist": {"Type": "AWS::CloudFront::Distribution", "Properties": {"DistributionConfig": {
+                    "Enabled": true,
+                    "Origins": [{"Id": "o", "DomainName": "b.s3.amazonaws.com", "S3OriginConfig": {"OriginAccessIdentity": ""},
+                      "OriginAccessControlId": {"Fn::If": ["UseControl", {"Ref": "Control"}, {"Ref": "AWS::NoValue"}]}}],
+                    "DefaultCacheBehavior": {"TargetOriginId": "o", "ViewerProtocolPolicy": "allow-all"}}}},
+                  "Control": {"Type": "AWS::CloudFront::OriginAccessControl", "Properties": {"OriginAccessControlConfig": {
+                    "Name": {"Ref": "AWS::StackName"}, "SigningProtocol": "sigv4", "SigningBehavior": "always",
+                    "OriginAccessControlOriginType": "%s"}}}%s
+                }}
+                """;
+        try (CloudFormationClient cfn =
+                     AwsTestClients.create(CloudFormationClient.builder(), "000000000000", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, stackName, template.formatted("on", "s3", ""), "CREATE_COMPLETE");
+            try {
+                String failing = CfnStackWaits.failingResourceAfter("Control")
+                        .replace("\"Control\"", "[\"Dist\", \"Control\"]");
+                CfnStackWaits.updateStack(cfn, stackName, template.formatted("off", "lambda", failing),
+                        "UPDATE_ROLLBACK_COMPLETE");
+                String controlId = CfnRequests.physicalIdUnauthenticated(stackName, "Control");
+                assertTrue(cloudFrontConfiguration("distribution", "DistributionConfig")
+                        .apply(CfnRequests.physicalIdUnauthenticated(stackName, "Dist")).toString().contains(controlId),
+                        "Distribution uses the control again");
+                assertTrue(cloudFrontConfiguration("origin-access-control", "OriginAccessControlConfig")
+                        .apply(controlId).toString().contains("text=s3"), "Control type restored");
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stackName);
+            }
+        }
+    }
+
+    @Test
+    void rollbackFailsWhenTheOriginalWasDeletedAfterItsUpdate() {
+        String stackName = "rollback-gone-" + Long.toString(System.nanoTime(), 36);
+        Object[] row = resources().findFirst().orElseThrow().get();
+        AtomicBoolean deleted = new AtomicBoolean();
+        doAnswer(call -> {
+            Object updated = call.callRealMethod();
+            if (deleted.compareAndSet(false, true)) {
+                cloudFrontService.deleteCachePolicy(call.getArgument(0), ((CachePolicy) updated).getEtag());
+            }
+            return updated;
+        }).when(cloudFrontService).updateCachePolicy(anyString(), anyString(), any());
+        try (CloudFormationClient cfn =
+                     AwsTestClients.create(CloudFormationClient.builder(), "000000000000", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, stackName, TEMPLATE.formatted(row[0], row[1], "", ""), "CREATE_COMPLETE");
+            try {
+                String template = TEMPLATE.formatted(row[0], row[2], "", CfnStackWaits.failingResourceAfter("Subject"));
+                cfn.updateStack(request -> request.stackName(stackName).templateBody(template));
+                CfnStackWaits.StackState result = CfnStackWaits.awaitTerminal(stackName);
+                assertTrue(deleted.get(), "The original was deleted after its update");
+                assertEquals("UPDATE_ROLLBACK_FAILED", result.status(), "Rollback to a deleted original");
+                assertTrue(cloudFrontService.listCachePolicies(null, 1000).stream()
+                        .noneMatch(policy -> stackName.equals(policy.getName())), "The replayed policy is deleted again");
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);
             }
@@ -133,31 +213,31 @@ class CloudFormationRollbackReplayIntegrationTest {
                 Arguments.of("AWS::CloudFront::CachePolicy",
                         cachePolicy.formatted(30, ""),
                         cachePolicy.formatted(60, addedComment),
-                        "", cloudFrontConfiguration("cache-policy", "CachePolicyConfig")),
+                        "", cloudFrontConfiguration("cache-policy", "CachePolicyConfig"), "added"),
                 Arguments.of("AWS::CloudFront::Distribution",
                         distribution.formatted("before", ""),
                         distribution.formatted("after", ", \"DefaultRootObject\": \"index.html\""),
-                        "", cloudFrontConfiguration("distribution", "DistributionConfig")),
+                        "", cloudFrontConfiguration("distribution", "DistributionConfig"), "index.html"),
                 Arguments.of("AWS::CloudFront::KeyGroup",
                         keyGroup.formatted("", ""),
                         keyGroup.formatted("-updated", addedComment),
-                        keyResource, cloudFrontConfiguration("key-group", "KeyGroupConfig")),
+                        keyResource, cloudFrontConfiguration("key-group", "KeyGroupConfig"), "added"),
                 Arguments.of("AWS::CloudFront::OriginAccessControl",
                         originAccessControl.formatted("always", ""),
                         originAccessControl.formatted("never", ", \"Description\": \"added\""),
-                        "", cloudFrontConfiguration("origin-access-control", "OriginAccessControlConfig")),
+                        "", cloudFrontConfiguration("origin-access-control", "OriginAccessControlConfig"), "added"),
                 Arguments.of("AWS::CloudFront::OriginRequestPolicy",
                         originRequestPolicy.formatted("none", ""),
                         originRequestPolicy.formatted("all", addedComment),
-                        "", cloudFrontConfiguration("origin-request-policy", "OriginRequestPolicyConfig")),
+                        "", cloudFrontConfiguration("origin-request-policy", "OriginRequestPolicyConfig"), "added"),
                 Arguments.of("AWS::CloudFront::PublicKey",
                         publicKey.formatted(""),
                         publicKey.formatted(addedComment),
-                        "", cloudFrontConfiguration("public-key", "PublicKeyConfig")),
+                        "", cloudFrontConfiguration("public-key", "PublicKeyConfig"), "added"),
                 Arguments.of("AWS::CloudFront::ResponseHeadersPolicy",
                         responseHeadersPolicy.formatted(true, ""),
                         responseHeadersPolicy.formatted(false, addedComment),
-                        "", cloudFrontConfiguration("response-headers-policy", "ResponseHeadersPolicyConfig")));
+                        "", cloudFrontConfiguration("response-headers-policy", "ResponseHeadersPolicyConfig"), "added"));
     }
 
     private static Function<String, XmlParser.XmlElement> cloudFrontConfiguration(String path, String configElement) {
