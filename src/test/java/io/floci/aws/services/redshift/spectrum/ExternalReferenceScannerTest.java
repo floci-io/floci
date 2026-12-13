@@ -295,7 +295,26 @@ class ExternalReferenceScannerTest {
                 "START TRANSACTION"), equalTo(false));
         assertThat(ExternalReferenceScanner.hasNoTransactionControl(
                 "END;"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "ABORT; SELECT * FROM apg.orders"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT 1; abort"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT abort FROM apg.orders"), equalTo(true));
         assertThat(ExternalReferenceScanner.hasNoTransactionControl("  "), equalTo(false));
+    }
+
+    @Test
+    void detectsCopyFromStdinStatements() {
+        assertThat(ExternalReferenceScanner.hasCopyFromStdin(
+                "COPY public.local_orders FROM STDIN; SELECT * FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasCopyFromStdin(
+                "SELECT * FROM apg.orders; COPY local_orders (id, name) FROM stdin WITH (FORMAT csv)"),
+                equalTo(true));
+        assertThat(ExternalReferenceScanner.hasCopyFromStdin(
+                "COPY (SELECT * FROM apg.orders) TO STDOUT"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasCopyFromStdin(
+                "SELECT * FROM apg.orders"), equalTo(false));
     }
 
     @Test

@@ -344,7 +344,7 @@ public final class ExternalReferenceScanner {
         for (int i = 0; i < tokens.size(); i++) {
             Token token = tokens.get(i);
             String keyword = token.keyword();
-            if ((isStatementStart(tokens, i) && "end".equals(keyword))
+            if ((isStatementStart(tokens, i) && ("end".equals(keyword) || "abort".equals(keyword)))
                     || "begin".equals(keyword) || "commit".equals(keyword) || "rollback".equals(keyword)
                     || "savepoint".equals(keyword) || "release".equals(keyword)
                     || ("start".equals(keyword) && keywordAt(tokens, i + 1, "transaction"))) {
@@ -352,6 +352,36 @@ public final class ExternalReferenceScanner {
             }
         }
         return true;
+    }
+
+    /**
+     * True when a statement of {@code sql} is {@code COPY ... FROM STDIN}, whose data the client sends only after the
+     * backend asks for it.
+     */
+    public static boolean hasCopyFromStdin(String sql) {
+        if (sql == null || sql.isBlank()) {
+            return false;
+        }
+        List<Token> tokens = tokenize(sql);
+        for (int i = 0; i < tokens.size(); i++) {
+            if (!isStatementStart(tokens, i) || !keywordAt(tokens, i, "copy")) {
+                continue;
+            }
+            int depth = 0;
+            for (int index = i + 1; index < tokens.size(); index++) {
+                Token token = tokens.get(index);
+                if (!token.isChain() && token.symbol() == '(') {
+                    depth++;
+                } else if (!token.isChain() && token.symbol() == ')') {
+                    depth--;
+                } else if (!token.isChain() && token.symbol() == ';' && depth == 0) {
+                    break;
+                } else if (depth == 0 && keywordAt(tokens, index, "from") && keywordAt(tokens, index + 1, "stdin")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean isStatementStart(List<Token> tokens, int index) {

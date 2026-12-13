@@ -232,6 +232,19 @@ class FederatedPostgresMaterializerTest {
     }
 
     @Test
+    void quotesEndOfDataMarkerSoLaterRowsAreKept() throws Exception {
+        stubSingleTableCatalog("notes", "text", "text");
+        ResultSet dataRows = mock(ResultSet.class);
+        when(dataRows.next()).thenReturn(true, true, true, false);
+        when(dataRows.getObject(1)).thenReturn("before", "\\.", "after");
+        when(queryStatement.executeQuery(anyString())).thenReturn(dataRows);
+
+        materializer.materialize(backend, session("dev", false), BINDING, Set.of("notes"), "us-east-1");
+
+        assertThat(backend.copyPayloads.get(0), equalTo("before\n\"\\.\"\nafter\n"));
+    }
+
+    @Test
     void enforcesRowLimitAndCleansUpTempStagingTableOnFailure() throws Exception {
         ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
                 JacksonConfig.jsonMapper());

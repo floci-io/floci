@@ -597,7 +597,7 @@ public class FederatedPostgresMaterializer {
         }
 
         private static boolean needsQuotes(String text) {
-            if ("\\N".equals(text)) {
+            if ("\\N".equals(text) || "\\.".equals(text)) {
                 return true;
             }
             for (int i = 0; i < text.length(); i++) {

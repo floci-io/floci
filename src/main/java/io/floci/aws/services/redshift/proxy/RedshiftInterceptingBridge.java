@@ -8,6 +8,7 @@ import io.floci.aws.services.redshift.RedshiftAuditSql.UserChange;
 import io.floci.aws.services.redshift.RedshiftAuditSql.UserChanges;
 import io.floci.aws.services.redshift.proxy.S3CopySimulator.S3TransferException;
 import io.floci.aws.services.redshift.spectrum.BackendSql;
+import io.floci.aws.services.redshift.spectrum.ExternalReferenceScanner;
 import io.floci.aws.services.redshift.spectrum.PostgresBackendSession;
 import io.floci.aws.services.redshift.spectrum.PostgresExtendedBackendSession;
 import io.floci.aws.services.redshift.spectrum.SpectrumColumn;
@@ -314,7 +315,8 @@ public class RedshiftInterceptingBridge {
                     LOG.debugv(exception, "Could not reset external function state before Simple Query");
                 }
             }
-            if (coordinator.lastReadyStatus() == 'I' && parseS3Statement(sql) == null) {
+            if (coordinator.lastReadyStatus() == 'I' && parseS3Statement(sql) == null
+                    && !ExternalReferenceScanner.hasCopyFromStdin(sql)) {
                 if (usesUdf && runExternalFunctionStatementInOneTransaction(sql, usesFederatedPostgres)) {
                     udfStateDirty = true;
                     return;
