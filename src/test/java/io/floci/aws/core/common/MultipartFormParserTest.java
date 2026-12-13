@@ -80,6 +80,22 @@ class MultipartFormParserTest {
         assertArrayEqualsExactly(binary, form.file().get().content());
     }
 
+    /**
+     * A part ends only where its boundary starts a line, after a CRLF, as RFC 2046 delimits it, so the boundary string
+     * elsewhere inside a file is the file's own content, and a file ending in a CRLF keeps it.
+     */
+    @Test
+    void parseKeepsABoundaryStringThatStartsNoLineAsContent() {
+        String content = "a--" + BOUNDARY + "--b\r\nc --" + BOUNDARY + "\r\nd\r\n";
+        byte[] body = multipart(file("file", "object.txt", "text/plain", content), field("key", "object.txt"));
+
+        MultipartFormParser.ParsedForm form = MultipartFormParser.parse(body, BOUNDARY);
+
+        assertTrue(form.file().isPresent());
+        assertEquals(content, new String(form.file().get().content(), StandardCharsets.UTF_8));
+        assertEquals("object.txt", form.fields().get("key"));
+    }
+
     @Test
     void parseOnAnEmptyOrMalformedBodyReturnsNoFieldsAndNoFile() {
         MultipartFormParser.ParsedForm form = MultipartFormParser.parse(new byte[0], BOUNDARY);
