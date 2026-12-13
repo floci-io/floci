@@ -747,11 +747,11 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // DynamoDB's newer validator gives up on a read whose attribute value has a member it does not know.
-    private static boolean readsByOlderValidator(JsonNode request) {
+    private static boolean readsByOlderValidator(JsonNode request, boolean scan) {
         List<JsonNode> values = new ArrayList<>();
         request.path("ExpressionAttributeValues").forEach(values::add);
         request.path("ExclusiveStartKey").forEach(values::add);
-        for (String member : List.of("KeyConditions", "QueryFilter", "ScanFilter")) {
+        for (String member : scan ? List.of("ScanFilter") : List.of("KeyConditions", "QueryFilter")) {
             for (JsonNode condition : request.path(member)) {
                 condition.path("AttributeValueList").forEach(values::add);
             }
@@ -760,14 +760,18 @@ public class NativeDynamoDbJsonHandler {
     }
 
     // The older validator lists the faults of these members in this order, then judges a table ARN alone.
-    private void requireValidOlderRead(JsonNode request, String region) {
+    private void requireValidOlderRead(JsonNode request, String region, boolean scan) {
         String tableName = textOrNull(request, "TableName");
         dynamoDbService.requireTableCallAccount(tableName);
         List<String> validationErrors = new ArrayList<>();
         addIfPresent(validationErrors, selectError(textOrNull(request, "Select")));
-        addOlderRangeError(request, "TotalSegments", "totalSegments", 1, MAX_TOTAL_SEGMENTS, validationErrors);
+        if (scan) {
+            addOlderRangeError(request, "TotalSegments", "totalSegments", 1, MAX_TOTAL_SEGMENTS, validationErrors);
+        }
         addReturnConsumedCapacityError(request, validationErrors);
-        addOlderRangeError(request, "Segment", "segment", 0, MAX_TOTAL_SEGMENTS - 1, validationErrors);
+        if (scan) {
+            addOlderRangeError(request, "Segment", "segment", 0, MAX_TOTAL_SEGMENTS - 1, validationErrors);
+        }
         addOlderRangeError(request, "Limit", "limit", 1, Integer.MAX_VALUE, validationErrors);
         throwValidationErrors(validationErrors);
         if (AwsArnUtils.looksLikeArn(tableName)) {
@@ -1516,8 +1520,8 @@ public class NativeDynamoDbJsonHandler {
             "Must specify the AttributesToGet or ProjectionExpression when choosing to get SPECIFIC_ATTRIBUTES";
 
     private Response handleQuery(JsonNode request, String region) {
-        if (readsByOlderValidator(request)) {
-            requireValidOlderRead(request, region);
+        if (readsByOlderValidator(request, false)) {
+            requireValidOlderRead(request, region, false);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
         DynamoDbTableNames.requireItemCallName(tableName);
@@ -1683,8 +1687,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleScan(JsonNode request, String region) {
-        if (readsByOlderValidator(request)) {
-            requireValidOlderRead(request, region);
+        if (readsByOlderValidator(request, true)) {
+            requireValidOlderRead(request, region, true);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
         String filterExpr = request.has("FilterExpression")

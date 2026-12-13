@@ -1078,6 +1078,14 @@ class DynamoDbTableArnIntegrationTest {
         }
         refused("Scan", "{\"TableName\": \"" + elsewhere + "\", \"ScanFilter\": {\"a\": "
                 + "{\"ComparisonOperator\": \"EQ\"" + filter + "}}}", regionFault);
+        refused("Query", oddCalls(elsewhere, ", \"Segment\": -1, \"TotalSegments\": 0").get("Query"), regionFault);
+        String newerRegionFault = errors(regionFault(elsewhere, "tableName"));
+        refused("Query", query + values + ", \"ScanFilter\": {\"a\": {\"ComparisonOperator\": \"EQ\"" + filter + "}}}",
+                newerRegionFault);
+        for (String member : List.of("KeyConditions", "QueryFilter")) {
+            refused("Scan", "{\"TableName\": \"" + elsewhere + "\", \"" + member + "\": {\"pk\": "
+                    + "{\"ComparisonOperator\": \"EQ\"" + filter + "}}}", newerRegionFault);
+        }
 
         String emptyRegion = own.replace(":us-east-1:", "::");
         String dummy = own.replace(":table/", ":dummy/");
