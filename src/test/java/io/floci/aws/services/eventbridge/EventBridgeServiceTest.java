@@ -507,6 +507,29 @@ class EventBridgeServiceTest {
         assertEquals(2, result.size());
     }
 
+    @Test
+    void listEventBusesPagesEachBusExactlyOnceInNameOrder() {
+        for (String name : List.of("page-c", "page-a", "page-b", "other")) {
+            service.createEventBus(name, null, null, REGION);
+        }
+
+        PaginatedResult<EventBus> first = service.listEventBuses("page-", 2, null, REGION);
+        assertEquals(List.of("page-a", "page-b"), first.items().stream().map(EventBus::getName).toList());
+        assertNotNull(first.nextToken());
+
+        PaginatedResult<EventBus> second = service.listEventBuses("page-", 2, first.nextToken(), REGION);
+        assertEquals(List.of("page-c"), second.items().stream().map(EventBus::getName).toList());
+        assertNull(second.nextToken());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 101})
+    void listEventBusesRejectsOutOfRangeLimit(int limit) {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.listEventBuses(null, limit, null, REGION));
+        assertEquals("ValidationException", ex.getErrorCode());
+    }
+
     // ──────────────────────────── Archives ────────────────────────────
 
     @Test
@@ -1116,6 +1139,55 @@ class EventBridgeServiceTest {
 
         List<Target> targets = service.listTargetsByRule("my-rule", null, REGION);
         assertEquals(2, targets.size());
+    }
+
+    @Test
+    void listTargetsByRulePagesEachTargetExactlyOnceInIdOrder() {
+        service.putRule("paged-rule", null, null, "rate(1 minute)", RuleState.ENABLED,
+                null, null, null, REGION);
+        List<Target> targets = new ArrayList<>();
+        for (String id : List.of("t3", "t1", "t2")) {
+            Target target = new Target();
+            target.setId(id);
+            target.setArn("arn:aws:sqs:us-east-1:000000000000:" + id);
+            targets.add(target);
+        }
+        service.putTargets("paged-rule", null, targets, REGION);
+
+        PaginatedResult<Target> first = service.listTargetsByRule("paged-rule", null, 2, null, REGION);
+        assertEquals(List.of("t1", "t2"), first.items().stream().map(Target::getId).toList());
+        assertNotNull(first.nextToken());
+
+        PaginatedResult<Target> second = service.listTargetsByRule("paged-rule", null, 2, first.nextToken(), REGION);
+        assertEquals(List.of("t3"), second.items().stream().map(Target::getId).toList());
+        assertNull(second.nextToken());
+    }
+
+    @Test
+    void listTargetsByRuleRejectsATokenFromAnotherRule() {
+        for (String rule : List.of("rule-a", "rule-b")) {
+            service.putRule(rule, null, null, "rate(1 minute)", RuleState.ENABLED, null, null, null, REGION);
+            List<Target> targets = new ArrayList<>();
+            for (String id : List.of("t1", "t2")) {
+                Target target = new Target();
+                target.setId(id);
+                target.setArn("arn:aws:sqs:us-east-1:000000000000:" + id);
+                targets.add(target);
+            }
+            service.putTargets(rule, null, targets, REGION);
+        }
+        String token = service.listTargetsByRule("rule-a", null, 1, null, REGION).nextToken();
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.listTargetsByRule("rule-b", null, 1, token, REGION));
+        assertEquals("InvalidToken", ex.getErrorCode());
+    }
+
+    @Test
+    void listTargetsByRuleValidatesLimitBeforeLookingUpTheRule() {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.listTargetsByRule("missing", null, 101, null, REGION));
+        assertEquals("ValidationException", ex.getErrorCode());
     }
 
     @Test

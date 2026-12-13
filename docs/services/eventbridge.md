@@ -12,7 +12,7 @@
 | `DeleteEventBus` | Delete an event bus |
 | `DescribeEventBus` | Get event bus details |
 | `UpdateEventBus` | Update event bus description, KMS key, dead-letter config, or log config |
-| `ListEventBuses` | List all event buses |
+| `ListEventBuses` | List event buses in name order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 | `PutRule` | Create or update a rule with a schedule or event pattern |
 | `DeleteRule` | Delete a rule |
 | `DescribeRule` | Get rule details |
@@ -21,7 +21,7 @@
 | `DisableRule` | Disable a rule |
 | `PutTargets` | Add targets to a rule |
 | `RemoveTargets` | Remove targets from a rule |
-| `ListTargetsByRule` | List targets for a rule |
+| `ListTargetsByRule` | List a rule's targets in `Id` order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 | `ListRuleNamesByTarget` | Find rule names whose targets contain an exact ARN, with bus selection and pagination |
 | `PutEvents` | Publish custom events to an event bus |
 | `TestEventPattern` | Test whether a sample event matches a given pattern (no targets fired) |

@@ -418,6 +418,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return result;
     }
 
+    public PaginatedResult<EventBus> listEventBuses(String namePrefix, Integer limit, String nextToken,
+                                                    String region) {
+        validatePageRequest(limit, nextToken);
+        return paginate(listEventBuses(namePrefix, region), EventBus::getName, limit, nextToken, "bus");
+    }
+
     // ──────────────────────────── Rules ────────────────────────────
 
     public Rule putRule(String name, String busName, String eventPattern,
@@ -635,14 +641,18 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     private static <T> PaginatedResult<T> paginate(List<T> items, Function<T, String> cursorOf, Integer limit,
                                                   String nextToken, String scope) {
+        validatePageRequest(limit, nextToken);
+        return Pagination.paginate(items, cursorOf, limit == null ? MAX_LIST_LIMIT : limit, nextToken, scope,
+                token -> new AwsException("InvalidToken", "Invalid NextToken.", 400));
+    }
+
+    private static void validatePageRequest(Integer limit, String nextToken) {
         if (limit != null && (limit < 1 || limit > MAX_LIST_LIMIT)) {
             throw limitOutOfRange(limit.toString(), limit < 1);
         }
         if (nextToken != null && (nextToken.isEmpty() || nextToken.length() > 2048)) {
             throw new AwsException("ValidationException", "NextToken must contain 1 to 2048 characters.", 400);
         }
-        return Pagination.paginate(items, cursorOf, limit == null ? MAX_LIST_LIMIT : limit, nextToken, scope,
-                token -> new AwsException("InvalidToken", "Invalid NextToken.", 400));
     }
 
     static AwsException limitOutOfRange(String value, boolean belowMinimum) {
@@ -904,6 +914,18 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         ruleOfBus(key, effectiveBus)
                 .orElseThrow(() -> EventBridgeErrors.ruleNotFound(ruleName, effectiveBus));
         return targetStore.get(key).orElse(List.of());
+    }
+
+    /**
+     * One page of a rule's targets in id order. The token is scoped to the rule's ARN, so a token
+     * minted for one rule is refused on another instead of being read as a position in its list.
+     */
+    public PaginatedResult<Target> listTargetsByRule(String ruleName, String busName, Integer limit,
+                                                     String nextToken, String region) {
+        validatePageRequest(limit, nextToken);
+        List<Target> targets = listTargetsByRule(ruleName, busName, region);
+        String scope = "targets:" + Digests.sha256Hex(buildRuleArn(region, resolvedBusName(busName), ruleName));
+        return paginate(targets, Target::getId, limit, nextToken, scope);
     }
 
     // ──────────────────────────── Tags ────────────────────────────
