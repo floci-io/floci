@@ -741,6 +741,11 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             ec2Service.deleteNatGateway(ctx.region(), nat.getNatGatewayId());
             throw new AwsException(nat.getFailureCode(), nat.getFailureMessage(), 400);
         }
+        if (!reuse) {
+            // A new gateway takes its tags at creation, so its record starts here; a replacement
+            // must not inherit the keys recorded for the gateway it displaces.
+            Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, ctx.resolveTags(props, "Tags"));
+        }
         NatGateway[] current = {nat};
         int secondaryCountValue = Ec2Service.secondaryPrivateIpCount(secondaryCount, "private".equals(connectivityType));
         // The three properties are one address set: declaring any of them, now or before,

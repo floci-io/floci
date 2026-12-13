@@ -742,6 +742,19 @@ class Ec2NetworkCfnProvisionerTest {
     }
 
     @Test
+    void aNewNatGatewayRecordsItsOwnTagKeysOverTheOnesOfTheGatewayItReplaces() {
+        NatGateway nat = natGateway(NAT_ID);
+        when(ec2.createNatGateway(eq(REGION), eq(SUBNET_ID), isNull(), eq("private"), isNull(), eq(List.of()), eq(List.of()), isNull(), any())).thenReturn(nat);
+        StackResource r = resource("AWS::EC2::NatGateway", "Nat");
+        r.getAttributes().put(Ec2NetworkCfnProvisioner.TAG_KEYS_ATTR, "[\"team\"]");
+
+        provisioner.provision(r, withTags(mapper.createObjectNode().put("SubnetId", SUBNET_ID).put("ConnectivityType", "private"),
+                "env", "test"), ctx());
+
+        assertEquals("[\"env\"]", r.getAttributes().get(Ec2NetworkCfnProvisioner.TAG_KEYS_ATTR));
+    }
+
+    @Test
     void aPrivateNatGatewayNeedsNoAllocationAndAPublicOneRequiresIt() {
         NatGateway nat = natGateway(NAT_ID);
         when(ec2.createNatGateway(eq(REGION), eq(SUBNET_ID), isNull(), eq("private"), isNull(), eq(List.of()), eq(List.of()), isNull(), any())).thenReturn(nat);
