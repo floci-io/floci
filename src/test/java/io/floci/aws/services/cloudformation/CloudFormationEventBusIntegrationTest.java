@@ -14,6 +14,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -369,22 +370,8 @@ class CloudFormationEventBusIntegrationTest {
         }
     }
 
-    private void awaitStackStatus(String stackName, String expectedStatus) throws InterruptedException {
-        String lastBody = null;
-        for (int i = 0; i < 100; i++) {
-            lastBody = given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", CFN_AUTH)
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackName)
-            .when().post("/").then().extract().asString();
-            if (lastBody.contains("<StackStatus>" + expectedStatus + "</StackStatus>")) {
-                return;
-            }
-            Thread.sleep(50);
-        }
-        throw new AssertionError("Timed out waiting for stack " + stackName + " to reach "
-                + expectedStatus + ". Last response: " + lastBody);
+    private static void awaitStackStatus(String stackName, String expectedStatus) {
+        CfnStackWaits.awaitStatus(stackName, expectedStatus, CFN_AUTH, Duration.ofSeconds(5));
     }
 
     @Test
@@ -1035,7 +1022,7 @@ class CloudFormationEventBusIntegrationTest {
     }
 
     @Test
-    void updateDoesNotAdoptBusRecreatedUnderSameName() throws InterruptedException {
+    void updateDoesNotAdoptBusRecreatedUnderSameName() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String busName = "recreated-bus-" + suffix;
         String stackName = "eventbus-recreated-" + suffix;
@@ -1061,7 +1048,7 @@ class CloudFormationEventBusIntegrationTest {
     }
 
     @Test
-    void eventBusDeleteFailurePropagatesAndRetrySucceeds() throws InterruptedException {
+    void eventBusDeleteFailurePropagatesAndRetrySucceeds() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String busName = "blocked-delete-bus-" + suffix;
         String ruleName = "external-rule-" + suffix;
