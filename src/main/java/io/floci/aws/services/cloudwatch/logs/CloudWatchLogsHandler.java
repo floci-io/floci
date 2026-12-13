@@ -241,12 +241,16 @@ public class CloudWatchLogsHandler {
     }
 
     private static String logGroupClass(JsonNode request) {
-        JsonNode value = request.get("logGroupClass");
+        return stringMember(request, "logGroupClass");
+    }
+
+    private static String stringMember(JsonNode request, String member) {
+        JsonNode value = request.get(member);
         if (value == null || value.isNull()) {
             return null;
         }
         if (!value.isString()) {
-            throw new AwsException("InvalidParameterException", "logGroupClass must be a string.", 400);
+            throw new AwsException("InvalidParameterException", member + " must be a string.", 400);
         }
         return value.stringValue(null);
     }
@@ -353,7 +357,7 @@ public class CloudWatchLogsHandler {
 
     private Response handleDescribeDestinations(JsonNode request, String region) {
         PaginatedResult<LogDestination> page = crossAccountService.describeDestinations(
-                JsonNodes.asText(request.path("DestinationNamePrefix"), null),
+                stringMember(request, "DestinationNamePrefix"),
                 describeLimit(request, 50), describeNextToken(request), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode destinations = response.putArray("destinations");
@@ -367,7 +371,7 @@ public class CloudWatchLogsHandler {
     }
 
     private Response handleDeleteDestination(JsonNode request, String region) {
-        crossAccountService.deleteDestination(JsonNodes.asText(request.path("destinationName"), null), region);
+        crossAccountService.deleteDestination(stringMember(request, "destinationName"), region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 

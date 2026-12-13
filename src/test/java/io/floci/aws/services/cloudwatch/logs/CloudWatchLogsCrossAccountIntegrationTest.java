@@ -26,6 +26,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -202,6 +203,23 @@ class CloudWatchLogsCrossAccountIntegrationTest {
     void deleteDestinationRequiresAName() {
         json("Logs_20140328.DeleteDestination", "{}")
                 .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    void destinationNamesMustBeStrings() {
+        String name = "12345";
+        registerDestinationCleanup(name);
+        json("Logs_20140328.PutDestination", """
+                {"destinationName":"%s","targetArn":"arn:aws:kinesis:us-east-1:000000000000:stream/logs",
+                 "roleArn":"arn:aws:iam::000000000000:role/logs"}
+                """.formatted(name)).then().statusCode(200);
+
+        json("Logs_20140328.DeleteDestination", "{\"destinationName\":12345}")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        json("Logs_20140328.DescribeDestinations", "{\"DestinationNamePrefix\":12345}")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        json("Logs_20140328.DescribeDestinations", "{\"DestinationNamePrefix\":\"12345\"}")
+                .then().statusCode(200).body("destinations.destinationName", hasItem(name));
     }
 
     private String putTaggedDestination(String name) {
