@@ -49,6 +49,7 @@ public class RdsAuthProxy {
     private final RdsBackendGate backendGate;
     private final BooleanSupplier forceSsl;
     private final HandoverLoginResolver handoverLoginResolver;
+    private final PostgresProtocolHandler.RoleLogins roleLogins;
 
     private volatile boolean running;
     private ServerSocket serverSocket;
@@ -149,7 +150,7 @@ public class RdsAuthProxy {
                 engine, iamEnabled, masterUsername, masterPassword, dbName, sigV4,
                 tlsCertificates, passwordValidator, handshakeTimeoutMillis,
                 backendConnectTimeoutMillis, maxConnections, binding, iamUserChecker,
-                backendGate, endpointKind, forceSsl, () -> null);
+                backendGate, endpointKind, forceSsl, () -> null, null);
     }
 
     public RdsAuthProxy(String instanceId, String backendHost, int backendPort,
@@ -163,6 +164,29 @@ public class RdsAuthProxy {
                         MySqlProtocolHandler.IamUserChecker iamUserChecker,
                         RdsBackendGate backendGate, EndpointKind endpointKind,
                         BooleanSupplier forceSsl, HandoverLoginResolver handoverLoginResolver) {
+        this(instanceId, backendHost, backendPort, backendEndpointResolver, backendRuntimeId,
+                engine, iamEnabled, masterUsername, masterPassword, dbName, sigV4,
+                tlsCertificates, passwordValidator, handshakeTimeoutMillis,
+                backendConnectTimeoutMillis, maxConnections, binding, iamUserChecker,
+                backendGate, endpointKind, forceSsl, handoverLoginResolver, null);
+    }
+
+    /**
+     * {@code roleLogins} lends a PostgreSQL IAM session for a role other than the master a login as that role;
+     * null refuses such a session.
+     */
+    public RdsAuthProxy(String instanceId, String backendHost, int backendPort,
+                        BackendEndpointResolver backendEndpointResolver, String backendRuntimeId,
+                        DatabaseEngine engine, boolean iamEnabled,
+                        String masterUsername, String masterPassword, String dbName,
+                        RdsSigV4Validator sigV4, RdsProxyTlsCertificates tlsCertificates,
+                        MasterPasswordCheck passwordValidator,
+                        int handshakeTimeoutMillis, int backendConnectTimeoutMillis,
+                        int maxConnections, RdsProxyBinding binding,
+                        MySqlProtocolHandler.IamUserChecker iamUserChecker,
+                        RdsBackendGate backendGate, EndpointKind endpointKind,
+                        BooleanSupplier forceSsl, HandoverLoginResolver handoverLoginResolver,
+                        PostgresProtocolHandler.RoleLogins roleLogins) {
         if (backendRuntimeId == null || backendRuntimeId.isBlank()) {
             throw new IllegalArgumentException("RDS backend runtime ID is required");
         }
@@ -188,6 +212,7 @@ public class RdsAuthProxy {
         this.backendGate = backendGate;
         this.forceSsl = forceSsl;
         this.handoverLoginResolver = handoverLoginResolver;
+        this.roleLogins = roleLogins;
     }
 
     public void start(int proxyPort) throws IOException {
@@ -313,7 +338,7 @@ public class RdsAuthProxy {
                                     handshakeTimeoutMillis, true, endpointKind == EndpointKind.DATABASE,
                                     (user, database, parameters) -> { }, null, forceSsl.getAsBoolean(),
                                     handoverLoginResolver.resolve(),
-                                    RdsContainerManager.postgresDatabaseFunctionsSql());
+                                    RdsContainerManager.postgresDatabaseFunctionsSql(), roleLogins);
                     if (session != null) {
                         PostgresProtocolHandler.bridge(session);
                     }
@@ -384,8 +409,8 @@ public class RdsAuthProxy {
     }
 
     /**
-     * The login a PostgreSQL IAM session is opened as before it is handed over to the token's role, read for each
-     * connection since the backend may have restarted since; null to use the master user's.
+     * The instance's PostgreSQL superuser, which checks the role of an IAM session and lends it a login, read for
+     * each connection since the backend may have restarted since; null to use the master user's.
      */
     @FunctionalInterface
     public interface HandoverLoginResolver {
