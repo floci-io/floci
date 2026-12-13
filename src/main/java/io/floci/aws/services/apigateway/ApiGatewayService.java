@@ -3710,16 +3710,25 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         if (apiType == null && !restApi) {
             throw new AwsException("BadRequestException", "Invalid API identifier specified: " + apiId, 400);
         }
-        try {
-            if (restApi) {
-                getStage(region, apiId, stageName);
-            } else {
+        if (restApi) {
+            requireRestStage(region, apiId, stageName);
+        } else {
+            try {
                 apiGatewayV2Service.getStage(region, apiId, stageName);
+            } catch (AwsException e) {
+                throw new AwsException("BadRequestException", INVALID_STAGE_IDENTIFIER, 400);
             }
+        }
+        return new MappingTarget(apiId, stageName, restApi ? REST_API_TYPE : apiType);
+    }
+
+    /** Refuses a stage the REST API does not have, with the message AWS gives a mapping to one. */
+    private void requireRestStage(String region, String apiId, String stageName) {
+        try {
+            getStage(region, apiId, stageName);
         } catch (AwsException e) {
             throw new AwsException("BadRequestException", INVALID_STAGE_IDENTIFIER, 400);
         }
-        return new MappingTarget(apiId, stageName, restApi ? REST_API_TYPE : apiType);
     }
 
     /**
@@ -3738,9 +3747,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         if (!restApi) {
             throw new AwsException("BadRequestException", "Invalid REST API identifier specified", 400);
         }
-        boolean namesStage = stageName != null && !stageName.isEmpty() && !"(none)".equals(stageName);
-        if (namesStage && stageStore.get(stageKey(region, apiId, stageName)).isEmpty()) {
-            throw new AwsException("BadRequestException", INVALID_STAGE_IDENTIFIER, 400);
+        if (stageName != null && !stageName.isEmpty() && !"(none)".equals(stageName)) {
+            requireRestStage(region, apiId, stageName);
         }
     }
 
