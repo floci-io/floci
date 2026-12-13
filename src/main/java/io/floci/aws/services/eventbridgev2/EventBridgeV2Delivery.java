@@ -816,7 +816,7 @@ public class EventBridgeV2Delivery {
             byte[] data = forwardedData(subscriber, entry);
             List<String> path = new ArrayList<>(event.forwardedFrom());
             path.add(subscriber.getEventBusArn());
-            forwarded.add(new ForwardedEvent(data, JsonNodes.asText(event.systemMetadata().path("ContentType")),
+            forwarded.add(new ForwardedEvent(data, forwardedContentType(event),
                     parameters.metadata(), parameters.groupId(), parameters.deduplicationId(),
                     raw ? JsonNodes.asText(event.systemMetadata().path("aws:Source"), null) : null,
                     raw ? JsonNodes.asText(event.systemMetadata().path("aws:DetailType"), null) : null, path,
@@ -874,6 +874,12 @@ public class EventBridgeV2Delivery {
     private static byte[] forwardedData(SubscriberV2 subscriber, Entry entry) {
         return "RAW".equals(transformerType(subscriber)) && entry.event().opaque()
                 ? Base64.getDecoder().decode(entry.body()) : entry.body().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String forwardedContentType(PublishedEvent event) {
+        String contentType = JsonNodes.asText(event.systemMetadata().path("ContentType"));
+        return RawEvents.AVRO.equals(contentType) || RawEvents.PROTOBUF.equals(contentType)
+                ? RawEvents.JSON : contentType;
     }
 
     private static Failure busFailure(String errorCode, AwsException e) {
