@@ -386,18 +386,16 @@ state.
   enforcement the request is checked on the resource in that account, as AWS checks it: the
   caller's own policy and the owner's domain or repository policy must both allow it (either
   policy may, for a repository or a package in it).
-- **The native per-format download routes don't consult a container-backed version's status
-  override, for Maven, npm, pypi, and nuget.** `GetPackageVersionAsset` correctly blocks an
-  Archived/Disposed version, but a plain `mvn`/`npm install`/`pip install`/`nuget` fetch against
-  the Maven GAV, npm tarball, pypi filename, or nuget content route proxies straight to the
-  sidecar and never checks it, so that same version's bytes are still fetchable through those
-  routes. `cargo`'s own download route (`GET .../api/v1/crates/{name}/{version}/download`) is the
-  one exception: it calls the same `requireContainerBackedVersionDownloadable` check
-  `GetPackageVersionAsset` uses and correctly 404s an Archived/Disposed version. The sparse index
-  lookup (`GET .../{name}`) is not filtered this way, though: a real `cargo` client's own protocol
-  keeps a yanked version listed in the index with a `yanked` flag rather than removing it, and
-  mapping Floci's own Archived/Disposed status onto that field is a real design decision
-  deliberately deferred, not yet built either way.
+- **A container-backed version's status reaches the native download routes, but not the version
+  lists package managers read.** Every native download route (the Maven GAV, the npm tarball, the
+  PyPI filename, the NuGet content and the Cargo download route) calls the same
+  `requireContainerBackedVersionDownloadable` check `GetPackageVersionAsset` uses, and answers `404`
+  for an Archived or Disposed version. The lists a package manager reads (an npm packument, the
+  PyPI Simple index, a `maven-metadata.xml`, NuGet's version index and Cargo's sparse index) still
+  name an Unlisted or Archived version, where AWS leaves both out of "the list of versions returned
+  to package managers". For Cargo's sparse index a real `cargo` client keeps a yanked version
+  listed with a `yanked` flag rather than removing it, and mapping Floci's status onto that field
+  is a design decision not yet made.
 - **A container-backed (`maven`/`npm`/`pypi`/`nuget`/`cargo`) version's status override does not
   survive a Floci restart.** It's kept in memory only, for the same reason the byte-count and readme
   bookkeeping those formats already need are: the sidecar content it describes doesn't survive a
