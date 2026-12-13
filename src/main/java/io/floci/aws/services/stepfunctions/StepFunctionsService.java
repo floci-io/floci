@@ -969,7 +969,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
         LOG.infov("Started execution: {0}", arn);
         if (!express) {
-            eventPublisher.emitStatusChange(exec);
+            emitStatusChange(exec);
         }
 
         // The executor appends to this same history, so the cache entry put above is already the
@@ -979,7 +979,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             executionStore.put(updatedExec.getExecutionArn(), updatedExec);
             LOG.infov("Execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
             if (!express && !"ABORTED".equals(updatedExec.getStatus())) {
-                eventPublisher.emitStatusChange(updatedExec);
+                emitStatusChange(updatedExec);
             }
         });
 
@@ -1362,8 +1362,13 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         queuedTasks.forEach(this::removeRetiredActivityTask);
         stoppedTasks.forEach(task -> task.result().complete(task.future()));
         if (StepFunctionsEventPublisher.isStandard(exec)) {
-            eventPublisher.emitStatusChange(exec);
+            emitStatusChange(exec);
         }
+    }
+
+    /** The execution's status change event, without its data when a customer managed key encrypts it. */
+    private void emitStatusChange(Execution execution) {
+        eventPublisher.emitStatusChange(execution, encryptionKey(execution).isPresent());
     }
 
     /**
