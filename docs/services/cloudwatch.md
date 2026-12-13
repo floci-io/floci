@@ -526,7 +526,7 @@ five operations on the same metrics and alarms, with these request members: `Put
 (`Namespace`, `MetricName`, `Dimensions`, `NextToken`), `DescribeAlarms` (`AlarmNames`,
 `AlarmNamePrefix`, `MaxRecords`, `NextToken`), `GetMetricStatistics` (`Namespace`, `MetricName`,
 `Dimensions`, `StartTime`, `EndTime`, `Period`, `Statistics`, `Unit`) and `DeleteAlarms`
-(`AlarmNames`). Every result comes back at once, so `MaxRecords` and `NextToken` change nothing.
+(`AlarmNames`). `ListMetrics` and `DescribeAlarms` page as they do through the SDK prefix.
 Console metric publication accepts a nonempty array of metric objects with either a finite
 numeric `Value` or a complete numeric `StatisticValues` object (`SampleCount`, `Sum`, `Minimum`,
 `Maximum`, with positive sample count), with string dimension names and values. Timestamps may
@@ -1167,7 +1167,11 @@ lists the composite alarms whose rules name an alarm, with only their name and A
 the alarm it names. Either one with any other member except `MaxRecords` and `NextToken` is refused
 with `ValidationError`, as is a `StateValue` outside `OK`, `ALARM` and `INSUFFICIENT_DATA`, an
 empty or over-long `ActionPrefix`, and an empty or over-long alarm name in either member.
-`MaxRecords` and `NextToken` are accepted, but every match comes back in one response.
+
+`DescribeAlarms` pages its matches, metric and composite alarms together in name order: `MaxRecords`
+from 1 to 100 sets the page size, 50 when it is left out (the API reference gives no default), and
+`NextToken` continues a listing with the same filters. A token from a listing with other filters is
+refused with `InvalidNextToken`, as is one Floci never issued.
 
 ### Alarm history {#alarm-history}
 

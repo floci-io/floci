@@ -368,7 +368,9 @@ public class CloudWatchMetricsQueryHandler {
         CloudWatchMetricsService.DescribedAlarms alarms = metricsService.describeAlarms(
                 new CloudWatchMetricsService.AlarmFilter(alarmNames, params.getFirst("AlarmNamePrefix"),
                         memberValues(params, params.keySet(), "AlarmTypes"), params.getFirst("StateValue"),
-                        params.getFirst("ActionPrefix"), childrenOf, parentsOf), region);
+                        params.getFirst("ActionPrefix"), childrenOf, parentsOf),
+                Pagination.parseMaxResults(params.getFirst("MaxRecords"), "MalformedInput"),
+                params.getFirst("NextToken"), region);
         boolean related = childrenOf != null || parentsOf != null;
 
         XmlBuilder xml = new XmlBuilder().start("MetricAlarms");
@@ -390,6 +392,9 @@ public class CloudWatchMetricsQueryHandler {
             }
         }
         xml.end("CompositeAlarms").start("LogAlarms").end("LogAlarms");
+        if (alarms.nextToken() != null) {
+            xml.elem("NextToken", alarms.nextToken());
+        }
         return Response.ok(AwsQueryResponse.envelope("DescribeAlarms", null, xml.build())).build();
     }
 

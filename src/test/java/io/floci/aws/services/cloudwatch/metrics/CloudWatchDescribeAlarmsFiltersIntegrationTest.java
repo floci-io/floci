@@ -18,6 +18,8 @@ import java.util.Map;
 import java.util.TreeMap;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** DescribeAlarms' StateValue, ActionPrefix, ChildrenOfAlarmName and ParentsOfAlarmName over Query and JSON. */
@@ -159,6 +161,68 @@ class CloudWatchDescribeAlarmsFiltersIntegrationTest {
                         + "Member must satisfy constraint: [Member must satisfy enum value set: "
                         + "[CompositeAlarm, MetricAlarm, LogAlarm]]; Value 'alarm' at 'stateValue' failed to satisfy "
                         + "constraint: Member must satisfy enum value set: [INSUFFICIENT_DATA, ALARM, OK]");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void maxRecordsPagesMetricAndCompositeAlarmsTogether(boolean json) throws Exception {
+        String prefix = unique("paged");
+        putMetricAlarm(json, prefix + "-a", Map.of());
+        putCompositeAlarm(json, prefix + "-b", "FALSE", Map.of());
+        putMetricAlarm(json, prefix + "-c", Map.of());
+        Map<String, Object> request = Map.of("AlarmNamePrefix", prefix, "AlarmTypes", BOTH_KINDS, "MaxRecords", 2);
+
+        Response first = describe(json, request);
+        assertEquals(listed(List.of(prefix + "-a"), List.of(prefix + "-b")), names(json, first));
+        String token = nextToken(json, first);
+        assertNotNull(token, first.asString());
+
+        Map<String, Object> next = new LinkedHashMap<>(request);
+        next.put("NextToken", token);
+        Response second = describe(json, next);
+        assertEquals(listed(List.of(prefix + "-c"), List.of()), names(json, second));
+        assertNull(nextToken(json, second), second.asString());
+
+        Response otherFilter = describe(json, Map.of("AlarmNamePrefix", prefix + "-c", "NextToken", token));
+        assertEquals(400, otherFilter.statusCode(), otherFilter.asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void maxRecordsPagesTheParentsOfAnAlarm(boolean json) throws Exception {
+        String prefix = unique("paged-parents");
+        String child = prefix + "-child";
+        putMetricAlarm(json, child, Map.of());
+        putCompositeAlarm(json, prefix + "-p1", "ALARM(\"" + child + "\")", Map.of());
+        putCompositeAlarm(json, prefix + "-p2", "OK(\"" + child + "\")", Map.of());
+
+        Response first = describe(json, Map.of("ParentsOfAlarmName", child, "MaxRecords", 1));
+        assertEquals(listed(List.of(), List.of(prefix + "-p1")), names(json, first));
+        Response second = describe(json, Map.of("ParentsOfAlarmName", child, "MaxRecords", 1,
+                "NextToken", nextToken(json, first)));
+        assertEquals(listed(List.of(), List.of(prefix + "-p2")), names(json, second));
+        assertNull(nextToken(json, second), second.asString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void maxRecordsOutsideItsRangeAndAnUnknownNextTokenAreRefused(boolean json) throws Exception {
+        assertValidationError(json, Map.of("MaxRecords", 0), "1 validation error detected: Value '0' at "
+                + "'maxRecords' failed to satisfy constraint: Member must have value greater than or equal to 1");
+        assertValidationError(json, Map.of("MaxRecords", 101), "1 validation error detected: Value '101' at "
+                + "'maxRecords' failed to satisfy constraint: Member must have value less than or equal to 100");
+
+        Response token = describe(json, Map.of("NextToken", "bogus"));
+        assertEquals(400, token.statusCode(), token.asString());
+        assertEquals("InvalidNextToken", json ? token.jsonPath().getString("__type")
+                : token.xmlPath().getString("ErrorResponse.Error.Code"));
+    }
+
+    /** The response's NextToken, or null when it has none; XmlPath reads a missing element as empty. */
+    private static String nextToken(boolean json, Response response) {
+        String token = json ? response.jsonPath().getString("NextToken")
+                : response.xmlPath().getString("DescribeAlarmsResponse.DescribeAlarmsResult.NextToken");
+        return token == null || token.isEmpty() ? null : token;
     }
 
     private void assertRefused(boolean json, String named, Map<String, Object> request) throws Exception {
