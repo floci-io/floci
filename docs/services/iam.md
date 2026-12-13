@@ -4736,8 +4736,9 @@ floci populates:
   organization the caller's account belongs to, asked of Organizations when it is deployed and
   written beside the keys above by the same writer, so every context a request is evaluated
   against sees them, including the callers a service builds for itself rather than resolving from
-  a credential: the trust caller a state machine's execution role is checked as, the account-root
-  principal a site falls back to, and the principals a trust policy is asked about on behalf of an
+  a credential: the trust caller a state machine's execution role is checked as, a role a service
+  makes a request as, the account-root principal a site falls back to, and the principals a trust
+  policy is asked about on behalf of an
   account. All three are "included in the request context only if the principal is a
   member of an organization", so a caller whose account is in none carries none of them and a
   condition on one matches nothing. The path ends at the organizational unit holding the account,
@@ -4757,19 +4758,23 @@ floci populates:
   calling session passes down, which are its own tags from then on. A role a service makes a request
   as, such as a task's execution role or an API Gateway integration's credentials, carries its own
   tags, the service passing no session tags.
-- `aws:PrincipalType` and `aws:userid`: resolved from the same lookup as `aws:PrincipalArn`, so
-  they always describe the same credential. The values follow the user guide's principal key
-  values list: `Account` with the account id for the account-root principal and for a session
-  token it minted, `User` with the user's own id for an IAM user access key and for a session
-  token that user minted, `FederatedUser` with `account:name` for a `GetFederationToken` session,
-  and `AssumedRole` with `role-id:session-name` for a role session, which for a role assigned to
-  an EC2 instance is `role-id:instance-id`. The guide renders the role-session type both as
-  `AssumedRole` and as "Assumed role"; floci uses the unspaced form, which is the one that fits
-  the vocabulary of every other value in that list and the one AWS publishes machine-side. The
-  guide's fifth value, `Anonymous`, is the one S3 gives an unsigned request it decides from the
-  bucket policy, with `aws:userid` `anonymous` and `aws:PrincipalAccount` `anonymous`, the values
-  the generated `iam-global-condition-keys.json` gives an anonymous request from the guide's
-  principal key values and its `aws:PrincipalAccount` entry.
+- `aws:PrincipalType` and `aws:userid`: resolved from the same lookup as `aws:PrincipalArn`, so they
+  always describe the same credential. The values follow the user guide's principal key values list:
+  `Account` with the account id for the account-root principal and for a session token it minted,
+  `User` with the user's own id for an IAM user access key and for a session token that user minted,
+  `FederatedUser` with `account:name` for a `GetFederationToken` session, and `AssumedRole` with
+  `role-id:session-name` for a role session, which for a role assigned to an EC2 instance is
+  `role-id:instance-id`. A role a service makes a request as, such as a task's execution role or an
+  API Gateway integration's credentials, is an `AssumedRole` too, with `role-id:` and no session
+  name: the guide leaves the name to "the calling process (such as an application or service)", and
+  floci's session ARN for that call, `assumed-role/<role-name>`, carries none, so a condition on
+  `role-id:*` matches while one naming a session does not. Each type is the one the table's
+  `aws:PrincipalType` column gives the principal's row, generated into
+  `iam-global-condition-keys.json`. The guide's fifth value, `Anonymous`, is the one S3 gives an
+  unsigned request it decides from the bucket policy, with `aws:userid` `anonymous` and
+  `aws:PrincipalAccount` `anonymous`, the values the generated `iam-global-condition-keys.json`
+  gives an anonymous request from the guide's principal key values and its `aws:PrincipalAccount`
+  entry.
 - `aws:username`: the IAM user's name, and **only** for an IAM user, whether it signed with its
   own access key or with a session token it minted. The guide is explicit that it is "always
   included in the request context for IAM users" while "anonymous requests and requests that are
@@ -5156,9 +5161,9 @@ trust policy `sts:AssumeRole` reads, which sees the caller through the same writ
 keyed on `aws:userid`, `aws:PrincipalType` or `aws:username` therefore matches the calling user or
 session, and a value the caller carries wins over one the request supplied. A credential that
 resolves to no IAM identity is the account root stand-in, which carries the account id as its
-`aws:userid` and `Account` as its `aws:PrincipalType`. One caller carries no `aws:userid`: the role
-Step Functions assumes for a task, which is a session and says so with `AssumedRole`, but is minted
-without a session name, and a session's `aws:userid` is `role-id:session-name`.
+`aws:userid` and `Account` as its `aws:PrincipalType`. The role Step Functions assumes a task's
+role as is the session every service's call as a role is checked as, `AssumedRole` with the role's
+id and no session name as its `aws:userid`.
 
 Transactions check each item as `PutItem`, `UpdateItem`, `DeleteItem`, `GetItem`, or
 `ConditionCheckItem` before executing the request. Each item uses its own table, leading key

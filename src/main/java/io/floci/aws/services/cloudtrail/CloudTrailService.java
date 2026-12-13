@@ -1238,46 +1238,44 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
             String callerAccount = AwsArnUtils.accountOrDefault(caller.callerArn(), accountId);
             IamService.SessionOrigin origin = caller.tokenIssueTime() == null
                     ? null : iamService.findSessionOrigin(accessKeyId).orElse(null);
-            switch (caller.principalType()) {
-                case IamService.CallerArns.TYPE_ACCOUNT -> {
-                    rootIdentity(identity, callerAccount, accessKeyId);
-                    sessionContext(identity, caller, origin, null);
-                    return identity;
+            // The principal types are generated, so not constants a switch can name; another kind of principal is
+            // described as a key Floci cannot name, below.
+            String type = caller.principalType();
+            if (type.equals(IamService.CallerArns.TYPE_ACCOUNT)) {
+                rootIdentity(identity, callerAccount, accessKeyId);
+                sessionContext(identity, caller, origin, null);
+                return identity;
+            }
+            if (type.equals(IamService.CallerArns.TYPE_USER)) {
+                principal(identity, "IAMUser", caller.userId(), caller.callerArn(), callerAccount,
+                        accessKeyId);
+                identity.put("userName", caller.userName());
+                sessionContext(identity, caller, origin, null);
+                return identity;
+            }
+            if (type.equals(IamService.CallerArns.TYPE_ASSUMED_ROLE)) {
+                principal(identity, "AssumedRole", caller.userId(), caller.callerArn(), callerAccount,
+                        accessKeyId);
+                ObjectNode issuer = mapper.createObjectNode();
+                issuer.put("type", "Role");
+                String userId = caller.userId() == null ? "" : caller.userId();
+                issuer.put("principalId", userId.contains(":") ? userId.substring(0, userId.indexOf(':')) : userId);
+                issuer.put("arn", caller.principalArn());
+                issuer.put("accountId", AwsArnUtils.accountOrDefault(caller.principalArn(), callerAccount));
+                issuer.put("userName", AwsArnUtils.parse(caller.principalArn()).resourceId());
+                ObjectNode sessionContext = sessionContext(identity, caller, origin, issuer);
+                if (sessionContext != null && origin != null && origin.webIdentityProvider() != null) {
+                    ObjectNode federation = sessionContext.putObject("webIdFederationData");
+                    federation.put("federatedProvider", origin.webIdentityProvider());
+                    federation.putObject("attributes");
                 }
-                case IamService.CallerArns.TYPE_USER -> {
-                    principal(identity, "IAMUser", caller.userId(), caller.callerArn(), callerAccount,
-                            accessKeyId);
-                    identity.put("userName", caller.userName());
-                    sessionContext(identity, caller, origin, null);
-                    return identity;
-                }
-                case IamService.CallerArns.TYPE_ASSUMED_ROLE -> {
-                    principal(identity, "AssumedRole", caller.userId(), caller.callerArn(), callerAccount,
-                            accessKeyId);
-                    ObjectNode issuer = mapper.createObjectNode();
-                    issuer.put("type", "Role");
-                    String userId = caller.userId() == null ? "" : caller.userId();
-                    issuer.put("principalId", userId.contains(":") ? userId.substring(0, userId.indexOf(':')) : userId);
-                    issuer.put("arn", caller.principalArn());
-                    issuer.put("accountId", AwsArnUtils.accountOrDefault(caller.principalArn(), callerAccount));
-                    issuer.put("userName", caller.principalArn().substring(caller.principalArn().lastIndexOf('/') + 1));
-                    ObjectNode sessionContext = sessionContext(identity, caller, origin, issuer);
-                    if (sessionContext != null && origin != null && origin.webIdentityProvider() != null) {
-                        ObjectNode federation = sessionContext.putObject("webIdFederationData");
-                        federation.put("federatedProvider", origin.webIdentityProvider());
-                        federation.putObject("attributes");
-                    }
-                    return identity;
-                }
-                case IamService.CallerArns.TYPE_FEDERATED_USER -> {
-                    principal(identity, "FederatedUser", caller.userId(), caller.callerArn(), callerAccount,
-                            accessKeyId);
-                    sessionContext(identity, caller, origin, origin == null ? null : federationIssuer(origin));
-                    return identity;
-                }
-                default -> {
-                    // Another kind of principal is described as a key Floci cannot name, below.
-                }
+                return identity;
+            }
+            if (type.equals(IamService.CallerArns.TYPE_FEDERATED_USER)) {
+                principal(identity, "FederatedUser", caller.userId(), caller.callerArn(), callerAccount,
+                        accessKeyId);
+                sessionContext(identity, caller, origin, origin == null ? null : federationIssuer(origin));
+                return identity;
             }
         }
 

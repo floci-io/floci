@@ -29,6 +29,7 @@ class RoleResourceAccessAuthorizerTest {
     private static final String ACCOUNT = "111122223333";
     private static final String OTHER_ACCOUNT = "444455556666";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/exec";
+    private static final String ROLE_ID = "AROAEXAMPLEEXEC";
     private static final String ACTION = "lambda:InvokeFunction";
     private static final String OWN_FUNCTION = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":function:sum";
     private static final String OTHER_FUNCTION = "arn:aws:lambda:eu-west-1:" + OTHER_ACCOUNT + ":function:sum";
@@ -40,6 +41,7 @@ class RoleResourceAccessAuthorizerTest {
     private IamService iamService;
     private IamConditionContextResolver conditionContext;
     private RoleResourceAccessAuthorizer authorizer;
+    private IamRole role;
 
     @BeforeEach
     @SuppressWarnings("unchecked")
@@ -50,8 +52,9 @@ class RoleResourceAccessAuthorizerTest {
         Instance<ResourcePolicyProvider> providers = mock(Instance.class);
         when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
         Instance<ScpProvider> scps = mock(Instance.class);
-        IamRole role = new IamRole();
+        role = new IamRole();
         role.setArn(ROLE);
+        role.setRoleId(ROLE_ID);
         when(iamService.findRole(ACCOUNT, "exec")).thenReturn(Optional.of(role));
         when(iamService.resolvePrincipalContext(anyString()))
                 .thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING)));
@@ -229,6 +232,44 @@ class RoleResourceAccessAuthorizerTest {
 
         assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()).isPresent(), equalTo(true));
         iamService.findRole(ACCOUNT, "exec").orElseThrow().setTags(Map.of("team", "blue"));
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
+    }
+
+    /**
+     * A session of the role is an assumed role to the user guide's principal key values: {@code AssumedRole} is its
+     * {@code aws:PrincipalType}, and its {@code aws:userid} is the role's id followed by the session name.
+     */
+    @Test
+    void aSessionOfTheRoleIsAnAssumedRoleWhoseUseridIsTheRolesId() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+                  "Condition":{"StringEquals":{"aws:PrincipalType":"AssumedRole"},
+                    "StringLike":{"aws:userid":"AROAEXAMPLEEXEC:*"}}}]}""")));
+
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
+    }
+
+    /** A role IAM holds no id for gives its session no aws:userid, rather than one without the role's id. */
+    @Test
+    void aRoleWithoutAnIdGivesItsSessionNoUserid() {
+        role.setRoleId(null);
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+                  "Condition":{"StringLike":{"aws:userid":"*"}}}]}""")));
+
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()).isPresent(), equalTo(true));
+    }
+
+    /** The organization the role's account belongs to names the role's session, as it names any of its callers. */
+    @Test
+    void theOrganizationOfTheRolesAccountNamesItsSession() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+                  "Condition":{"StringEquals":{"aws:PrincipalOrgID":"o-exampleorg"}}}]}""")));
+
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()).isPresent(), equalTo(true));
+        when(iamService.organizationContextOf(ACCOUNT)).thenReturn(Optional.of(
+                new PrincipalOrganization.OrganizationContext("o-exampleorg", ACCOUNT, "o-exampleorg/r-ab12/")));
         assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
     }
 

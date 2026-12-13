@@ -8,6 +8,7 @@ import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CertificateMaterialException;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Pem;
@@ -7445,16 +7446,14 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
 
         /**
-         * The {@code aws:PrincipalType} values, from the IAM User Guide's principal key values
-         * list. The guide renders the role-session value both as {@code AssumedRole} and, twice,
-         * as "Assumed role"; the unspaced form is the one that fits the vocabulary the rest of the
-         * list uses, every other value there being a single word or CamelCase, and it is the form
-         * AWS publishes machine-side, as CloudTrail's {@code userIdentity.type} does.
+         * The {@code aws:PrincipalType} values, generated from the {@code aws:PrincipalType} column
+         * of the IAM User Guide's principal key values table, each from the row of its principal.
          */
-        public static final String TYPE_ACCOUNT = "Account";
-        public static final String TYPE_USER = "User";
-        public static final String TYPE_FEDERATED_USER = "FederatedUser";
-        public static final String TYPE_ASSUMED_ROLE = "AssumedRole";
+        public static final String TYPE_ACCOUNT = IamGlobalConditionKeys.principalType("AWS account root user");
+        public static final String TYPE_USER = IamGlobalConditionKeys.principalType("IAM user");
+        public static final String TYPE_FEDERATED_USER =
+                IamGlobalConditionKeys.principalType("AWS STS federated user principal");
+        public static final String TYPE_ASSUMED_ROLE = IamGlobalConditionKeys.principalType("Assumed role");
 
         /** The two ARNs alone, for a caller whose principal keys the site cannot derive. */
         public CallerArns(String callerArn, String principalArn) {
