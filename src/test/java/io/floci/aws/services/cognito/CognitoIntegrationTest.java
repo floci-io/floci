@@ -2437,6 +2437,22 @@ class CognitoIntegrationTest {
                 { "UserPoolId": "%s", "GroupName": "members", "NextToken": "not-a-token" }
                 """.formatted(pagedPoolId))
                 .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+
+        cognitoJson("CreateGroup", """
+                { "UserPoolId": "%s", "GroupName": "members:extra" }
+                """.formatted(pagedPoolId));
+        for (String name : List.of("alice", "bob")) {
+            cognitoJson("AdminAddUserToGroup", """
+                    { "UserPoolId": "%s", "GroupName": "members:extra", "Username": "%s" }
+                    """.formatted(pagedPoolId, name));
+        }
+        JsonNode otherGroupPage = cognitoJson("ListUsersInGroup", """
+                { "UserPoolId": "%s", "GroupName": "members:extra", "Limit": 1 }
+                """.formatted(pagedPoolId));
+        cognitoAction("ListUsersInGroup", """
+                { "UserPoolId": "%s", "GroupName": "members", "NextToken": "%s" }
+                """.formatted(pagedPoolId, otherGroupPage.path("NextToken").asString()))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
     }
 
     @Test

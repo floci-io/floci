@@ -3638,12 +3638,17 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 .toList();
     }
 
-    /** One ListUsersInGroup page, ordered by username. The token is a cursor on the last member listed. */
+    /**
+     * One ListUsersInGroup page, ordered by username. The token is a cursor on the last member listed.
+     * The group name is encoded in the token's scope because it may contain the scope's {@code :}
+     * separator, which would let group {@code team} accept a token minted for {@code team:blue}.
+     */
     public PaginatedResult<CognitoUser> listUsersInGroup(String userPoolId, String groupName, Integer limit,
                                                          String nextToken) {
         int pageSize = queryLimitPageSize(limit, "nextToken", nextToken);
         return Pagination.paginate(listUsersInGroup(userPoolId, groupName), CognitoUser::getUsername, pageSize,
-                nextToken, "ListUsersInGroup:" + userPoolId + ":" + groupName, CognitoService::invalidNextToken);
+                nextToken, "ListUsersInGroup:" + userPoolId + ":" + Base64Url.encode(groupName),
+                CognitoService::invalidNextToken);
     }
 
     private static AwsException invalidNextToken(String token) {
