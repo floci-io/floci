@@ -721,15 +721,26 @@ in that map, return `BadRequestException` rather than silently discarding or cha
 | `contentHandling` | `CONVERT_TO_TEXT` base64-encodes a binary request for mapping templates; `CONVERT_TO_BINARY` base64-decodes a text request before sending it |
 | `connectionType` / `connectionId` | `VPC_LINK` requires `connectionId` to name an existing, available VPC link; an unknown link yields `502` |
 | `cacheNamespace` / `cacheKeyParameters` | Form the response cache key (see below) |
-| `credentials` | Persisted and returned. With IAM enforcement on, a Lambda integration calls as this role: it must exist in the API's account, trust `apigateway.amazonaws.com` and be allowed `lambda:InvokeFunction`, by its own policies together with the function policy, or the call answers `500`. `arn:aws:iam::*:user/*` names the caller rather than a role, and a request carries a caller only once one was authenticated: on an `AWS_IAM` method whose signature was verified the call is not checked, and on any other method nothing stands behind the value, so the function policy decides as it does for an integration with no `credentials` |
+| `credentials` | Persisted and returned. With IAM enforcement on, an `AWS` or `AWS_PROXY` integration calls as this role: it must exist in the API's account and trust `apigateway.amazonaws.com`, or the call answers `500`. A Lambda integration's role must also be allowed `lambda:InvokeFunction`, by its own policies together with the function policy, or the call answers `500`; a call to another service is checked as described below. `arn:aws:iam::*:user/*` names the caller rather than a role, and a request carries a caller only once one was authenticated: on an `AWS_IAM` method whose signature was verified the call is not checked, and on any other method nothing stands behind the value, so the target's resource policy decides as it does for an integration with no `credentials` |
 
 Integration responses additionally accept `contentHandling`, applied as an output conversion after response templates.
 
 An `AWS` integration with another service calls it as a `path/` URI's query-protocol form (SQS and SNS) or an
-`action/` URI's JSON request. Under IAM enforcement only a Lambda call is checked: a call to another service is
-made whatever `credentials` names, and no resource policy is consulted, unlike a WebSocket route's service call. The
-exception is data Step Functions encrypts with a customer managed key, which the role needs permission on
-([Customer managed keys under IAM enforcement](step-functions.md#customer-managed-keys-under-iam-enforcement)).
+`action/` URI's JSON request. Under IAM enforcement the call is checked as the same request made directly, as a
+WebSocket route's service call is: its action, in the service's IAM namespace (`cloudwatch` for `monitoring`), on
+what the request names, `iam:PassRole` on a role it passes, and the tagging action on tags it creates. With
+`credentials` the role's policies decide together with the target's resource policy. Without them, or with the
+caller-passthrough value on a method nobody signed, the target's resource policy decides alone, for the request's
+execute-api ARN (`arn:aws:execute-api:<region>:<account>:<api-id>/<stage>/<METHOD>/<path>`, in the API's Region). A
+role API Gateway cannot assume answers `500` "Internal server error", as for Lambda. A call the role or the resource
+policy does not allow is answered by the service as it answers a request it does not authorize, such as SQS's
+`AccessDenied` or SNS's `AuthorizationError` for a query request and `AccessDeniedException` for a JSON one, and
+that answer goes through the integration responses by its status, as AWS's [SQS integration
+troubleshooting](https://repost.aws/knowledge-center/api-gateway-rest-api-sqs-errors) describes the `AccessDenied`
+an execution role without `sqs:SendMessage` gets. An operation the IAM tables do not read is refused the same way,
+since nothing says what it acts on. Data Step Functions encrypts with a customer managed key also needs the caller's
+permission on the key ([Customer managed keys under IAM
+enforcement](step-functions.md#customer-managed-keys-under-iam-enforcement)).
 
 With IAM enforcement on, an `AWS_PROXY` or `AWS` Lambda integration with no `credentials` invokes the function only when its function policy allows `apigateway.amazonaws.com` to, for the request's execute-api ARN when the statement names a `SourceArn` (`arn:aws:execute-api:<region>:<account>:<api-id>/<stage>/<METHOD>/<path>`). `<path>` is the concrete request path such as `items/42`, not the resource path template `items/{id}`, so a grant for `.../GET/items/42` covers that call, and a greedy `{proxy+}` resource is checked against the full path it matched. `<region>` is the function's Region, taken from the function ARN in the integration URI, and the API's Region when that ARN names none; it differs from the API's for a cross-Region integration, as [Lambda's guide for API Gateway](https://docs.aws.amazon.com/lambda/latest/dg/services-apigateway.html) specifies. The Lambda authorizer `methodArn` keeps the API's Region. For an `ANY` method, `<METHOD>` is the request's verb, as in a Lambda authorizer's `methodArn`; this was not measured on AWS. A refused call is answered with `500` and `{"message": "Internal server error"}`, shaped by an `API_CONFIGURATION_ERROR` or `DEFAULT_5XX` gateway response when one is set, and the function is not invoked. A call to a function that does not exist is refused the same way; with enforcement off it is still answered with `404`. See [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement). An integration with `credentials` invokes as that role instead, as the `credentials` row above describes; `${stageVariables.<name>}` in the role ARN is resolved from the stage, and the role's policies see the function's Region as `aws:RequestedRegion`. REST Lambda authorizers and HTTP API integrations are not checked yet; WebSocket Lambda authorizers and WebSocket Lambda and SQS integrations are, as described under [WebSocket Data-Plane](#websocket-data-plane).
 

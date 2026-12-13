@@ -18,11 +18,13 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CookieHeaders;
 import io.floci.aws.core.common.HttpHeaderFields;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.ApiKey;
@@ -1608,6 +1610,27 @@ public class ApiGatewayExecuteController {
     }
 
     /**
+     * Why API Gateway may not make this request's call to {@code service}, as
+     * {@link ApiGatewayIntegrationAuthorizer#serviceCallRefusal} decides it, or nothing when it may. The source ARN
+     * names the API, the stage, the request verb and the concrete request path in the API's Region, and the
+     * integration's credentials have the stage's variables resolved. A request without an action is left for the
+     * dispatch to refuse.
+     */
+    private Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> serviceCallRefusal(
+            GatewayResponseScope scope, Integration integration, String service, String action, JsonNode request,
+            String region, String stageName, String httpMethod, String requestPath,
+            ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
+        if (integrationAuthorizer == null || action == null || action.isBlank()) {
+            return Optional.empty();
+        }
+        String sourceArn = buildMethodArn(region, scope.apiId(), stageName, httpMethod, requestPath);
+        String credentials = StageVariables.substitute(integration.getCredentials(),
+                scope.stage() == null ? null : scope.stage().getVariables());
+        return integrationAuthorizer.serviceCallRefusal(credentials, service, action, request, region, sourceArn,
+                AwsArnUtils.parse(sourceArn).accountId(), iamIdentity != null);
+    }
+
+    /**
      * Extracts function name from integration URI like
      * {@code arn:aws:apigateway:...:lambda:path/2015-03-31/functions/{fnArn}/invocations}.
      * Delegates to {@link LambdaArnUtils#extractFunctionReferenceFromUri(String)}.
@@ -2140,26 +2163,44 @@ public class ApiGatewayExecuteController {
                 serviceResponse = Response.status(lambdaStatus)
                         .entity(lambdaResponseBody)
                         .type(MediaType.APPLICATION_JSON).build();
-            } else if (target.action() == null) {
-                MultivaluedMap<String, String> formParams = AwsServiceRouter.parseFormUrlEncoded(transformedBody);
-
-                if ("sqs".equals(target.service()) && target.path() != null) {
-                    formParams.computeIfAbsent("QueueUrl", (_) -> {
-                        String resourcePath = target.path();
-                        int indexOfLastSlash = resourcePath.lastIndexOf('/');
-                        String queueName = indexOfLastSlash >= 0 && indexOfLastSlash < resourcePath.length() - 1
-                                ? resourcePath.substring(indexOfLastSlash + 1) : resourcePath;
-
-                        return Collections.singletonList(queueName);
-                    });
-                }
-
-                serviceResponse = serviceRouter.invokeQuery(target.service(), formParams, region);
             } else {
-                JsonNode requestJson = objectMapper.readTree(transformedBody);
-                IntegrationCaller caller = IntegrationCaller.of(StageVariables.substitute(integration.getCredentials(),
-                        scope.stage().getVariables()), verifiedCredential);
-                serviceResponse = serviceRouter.invoke(target.service(), target.action(), requestJson, region, caller);
+                boolean query = target.action() == null;
+                MultivaluedMap<String, String> formParams = null;
+                JsonNode requestJson;
+                if (query) {
+                    formParams = AwsServiceRouter.parseFormUrlEncoded(transformedBody);
+                    if ("sqs".equals(target.service()) && target.path() != null) {
+                        formParams.computeIfAbsent("QueueUrl", (_) -> {
+                            String resourcePath = target.path();
+                            int indexOfLastSlash = resourcePath.lastIndexOf('/');
+                            String queueName = indexOfLastSlash >= 0 && indexOfLastSlash < resourcePath.length() - 1
+                                    ? resourcePath.substring(indexOfLastSlash + 1) : resourcePath;
+
+                            return Collections.singletonList(queueName);
+                        });
+                    }
+                    requestJson = AwsServiceRouter.queryRequestMembers(formParams);
+                } else {
+                    requestJson = objectMapper.readTree(transformedBody);
+                }
+                Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> refusal = serviceCallRefusal(scope,
+                        integration, target.service(), query ? formParams.getFirst("Action") : target.action(),
+                        requestJson, region, stageName, httpMethod, path, iamIdentity);
+                if (refusal.isPresent() && refusal.get().roleNotAssumable()) {
+                    return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
+                            "Internal server error");
+                }
+                if (refusal.isPresent()) {
+                    serviceResponse = IamEnforcementFilter.accessDeniedAnswer(target.service(),
+                            query ? WireProtocol.AWS_QUERY : WireProtocol.AWS_JSON_1_1, refusal.get().reason());
+                } else if (query) {
+                    serviceResponse = serviceRouter.invokeQuery(target.service(), formParams, region);
+                } else {
+                    IntegrationCaller caller = IntegrationCaller.of(StageVariables.substitute(
+                            integration.getCredentials(), scope.stage().getVariables()), verifiedCredential);
+                    serviceResponse = serviceRouter.invoke(target.service(), target.action(), requestJson, region,
+                            caller);
+                }
             }
         } catch (AwsException e) {
             serviceStatus = e.getHttpStatus();
@@ -2179,14 +2220,16 @@ public class ApiGatewayExecuteController {
             serviceStatus = serviceResponse.getStatus();
             backendStatusMatchString = Integer.toString(serviceStatus);
             Object entity = serviceResponse.getEntity();
-            if (entity instanceof JsonNode jsonNode) {
+            if (entity instanceof String text) {
+                responseBodyStr = text;
+            } else if (entity != null) {
+                // A JSON node or an error record is written as the service writes it on the wire.
                 try {
-                    responseBodyStr = objectMapper.writeValueAsString(jsonNode);
+                    responseBodyStr = objectMapper.writeValueAsString(entity);
                 } catch (Exception e) {
+                    LOG.debugv(e, "Could not write the {0} answer as JSON", target.service());
                     responseBodyStr = entity.toString();
                 }
-            } else if (entity != null) {
-                responseBodyStr = entity.toString();
             } else {
                 responseBodyStr = "{}";
             }
