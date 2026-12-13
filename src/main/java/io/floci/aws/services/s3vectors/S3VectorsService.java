@@ -3,6 +3,7 @@ package io.floci.aws.services.s3vectors;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -711,11 +712,8 @@ public class S3VectorsService implements StoredResourceArns {
      */
     public ListVectorsResult listVectors(String bucketName, String indexName, String indexArn,
                                           Integer maxResults, String nextToken, String region) {
-        if (maxResults != null && (maxResults < 1 || maxResults > 1000)) {
-            throw new AwsException("ValidationException", "maxResults must be between 1 and 1000", 400);
-        }
+        int limit = Pagination.validatePageSize(maxResults, 500, 1000, "ValidationException");
         VectorIndex index = resolveIndex(bucketName, indexName, indexArn, region);
-        int limit = maxResults == null ? 500 : maxResults;
         String lastKey = decodeToken(nextToken);
 
         List<VectorData> allVectors = index.getVectors().values().stream()
