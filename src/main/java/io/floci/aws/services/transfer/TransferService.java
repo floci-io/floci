@@ -238,14 +238,12 @@ public class TransferService {
         String region = currentRegion();
         String vpcId = "VPC".equals(server.getEndpointType()) ? detailText(server, "VpcId") : null;
         List<String> subnetIds = detailList(server, "SubnetIds");
-        Optional<List<String>> groupIds = vpcId != null
-                ? endpointGroups(region, vpcId, subnetIds, detailList(server, "SecurityGroupIds"))
-                : Optional.empty();
+        boolean placeable = vpcId != null && knownNetwork(region, vpcId, subnetIds);
         VpcEndpoint current = server.getVpcEndpointId() == null ? null
                 : ec2Service.describeVpcEndpoints(region, List.of(),
                         Map.of("vpc-endpoint-id", List.of(server.getVpcEndpointId()))).stream()
                         .findFirst().orElse(null);
-        if (current != null && groupIds.isPresent() && vpcId.equals(current.getVpcId())) {
+        if (current != null && placeable && vpcId.equals(current.getVpcId())) {
             List<String> added = subnetIds.stream().filter(id -> !current.getSubnetIds().contains(id)).toList();
             List<String> removed = current.getSubnetIds().stream().filter(id -> !subnetIds.contains(id)).toList();
             if (!added.isEmpty() || !removed.isEmpty()) {
@@ -255,6 +253,9 @@ public class TransferService {
             return;
         }
         server.setVpcEndpointId(null);
+        Optional<List<String>> groupIds = placeable
+                ? endpointGroups(region, vpcId, detailList(server, "SecurityGroupIds"))
+                : Optional.empty();
         if (groupIds.isPresent()) {
             VpcEndpoint endpoint = ec2Service.createVpcEndpoint(region, vpcId,
                     AwsRegionFacts.vpcEndpointServiceName(region, "transfer.server"), "Interface", List.of(),
@@ -266,20 +267,22 @@ public class TransferService {
         }
     }
 
-    /**
-     * The security groups a new endpoint in {@code vpcId} takes, or none when EC2 does not know the VPC, each subnet
-     * in it, or each named group in it.
-     */
-    private Optional<List<String>> endpointGroups(String region, String vpcId, List<String> subnetIds,
-                                                  List<String> requestedGroupIds) {
+    /** Whether EC2 knows the VPC and each subnet, at least one, in it. */
+    private boolean knownNetwork(String region, String vpcId, List<String> subnetIds) {
         if (subnetIds.isEmpty() || ec2Service.describeVpcs(region, List.of(vpcId), Map.of()).isEmpty()) {
-            return Optional.empty();
+            return false;
         }
         List<Subnet> subnets = ec2Service.describeSubnets(region, subnetIds, Map.of());
-        if (subnets.size() != new HashSet<>(subnetIds).size()
-                || subnets.stream().anyMatch(subnet -> !vpcId.equals(subnet.getVpcId()))) {
-            return Optional.empty();
-        }
+        return subnets.size() == new HashSet<>(subnetIds).size()
+                && subnets.stream().allMatch(subnet -> vpcId.equals(subnet.getVpcId()));
+    }
+
+    /**
+     * The security groups a new endpoint in {@code vpcId} takes: the requested ones, or the VPC's default one. None
+     * when EC2 does not know each requested group in that VPC. An existing endpoint keeps whatever groups EC2 has
+     * since given it.
+     */
+    private Optional<List<String>> endpointGroups(String region, String vpcId, List<String> requestedGroupIds) {
         if (requestedGroupIds.isEmpty()) {
             return Optional.of(ec2Service.defaultSecurityGroupOf(region, vpcId)
                     .map(group -> List.of(group.getGroupId())).orElse(List.of()));

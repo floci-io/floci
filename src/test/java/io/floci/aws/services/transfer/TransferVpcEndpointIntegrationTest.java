@@ -92,6 +92,16 @@ class TransferVpcEndpointIntegrationTest {
         VpcEndpoint endpoint = ec2.describeVpcEndpoints(request -> request.vpcEndpointIds(endpointId))
                 .vpcEndpoints().getFirst();
         assertEquals(List.of(groupId), endpoint.groups().stream().map(SecurityGroupIdentifier::groupId).toList());
+
+        String defaultGroupId = Ec2Requests.defaultSecurityGroupId(ec2, vpcId);
+        ec2.modifyVpcEndpoint(request -> request.vpcEndpointId(endpointId)
+                .addSecurityGroupIds(defaultGroupId).removeSecurityGroupIds(groupId));
+        ec2.deleteSecurityGroup(request -> request.groupId(groupId));
+        transfer("UpdateServer", "{\"ServerId\": \"" + serverId + "\", \"LoggingRole\": \"\"}");
+
+        assertEquals(endpointId, vpcEndpointIdOf(serverId));
+        assertEquals(List.of(defaultGroupId),
+                endpoint(endpointId).groups().stream().map(SecurityGroupIdentifier::groupId).toList());
     }
 
     @Test
