@@ -184,11 +184,26 @@ public class CodeArtifactNpmDataPlane {
                         write.named(), connection));
     }
 
+    /** What a request that writes to a package does to it, as the pinned Verdaccio routes it. */
+    enum WriteKind {
+        /** A package document, which publishes the version whose tarball it attaches, if it attaches one. */
+        DOCUMENT,
+        /** A package document at a revision, which also rewrites the package as it says, removing what it omits. */
+        REVISION,
+        /** A tarball sent on its own, which Verdaccio stores under the package without adding a version. */
+        TARBALL,
+        /** A change of the package's dist-tags. */
+        TAG_CHANGE
+    }
+
     /**
-     * A request that writes to a package: a change of its dist-tags when {@code tagChange}, a publish otherwise, and
-     * the package it names, null when its name does not decode.
+     * A request that writes to a package: what it does, and the package it names, null when its name does not
+     * decode. A document, at a revision or not, or a tarball is checked as a publish.
      */
-    record PackageWrite(boolean tagChange, CodeArtifactPackageAuthorizer.PackageName named) {
+    record PackageWrite(WriteKind kind, CodeArtifactPackageAuthorizer.PackageName named) {
+        boolean tagChange() {
+            return kind == WriteKind.TAG_CHANGE;
+        }
     }
 
     /**
@@ -223,18 +238,22 @@ public class CodeArtifactNpmDataPlane {
         if ((size == 4 || size == 5) && segments.get(0).equals("-") && segments.get(1).equalsIgnoreCase("package")
                 && segments.get(3).equalsIgnoreCase("dist-tags")) {
             return size == 5 || method == HttpMethod.POST
-                    ? Optional.of(new PackageWrite(true, packageNamed(segments.get(2))))
+                    ? Optional.of(new PackageWrite(WriteKind.TAG_CHANGE, packageNamed(segments.get(2))))
                     : Optional.empty();
         }
         if (method != HttpMethod.PUT) {
             return Optional.empty();
         }
         if (size == 2) {
-            return Optional.of(new PackageWrite(true, packageNamed(segments.get(0))));
+            return Optional.of(new PackageWrite(WriteKind.TAG_CHANGE, packageNamed(segments.get(0))));
         }
         boolean revision = size == 3 && decoded(segments.get(1)).filter("-rev"::equalsIgnoreCase).isPresent();
-        if (size == 1 || revision || size >= 3 && segments.get(1).equals("-")) {
-            return Optional.of(new PackageWrite(false, packageNamed(segments.get(0))));
+        if (size == 1 || revision) {
+            return Optional.of(new PackageWrite(revision ? WriteKind.REVISION : WriteKind.DOCUMENT,
+                    packageNamed(segments.get(0))));
+        }
+        if (size >= 3 && segments.get(1).equals("-")) {
+            return Optional.of(new PackageWrite(WriteKind.TARBALL, packageNamed(segments.get(0))));
         }
         return Optional.empty();
     }
@@ -278,7 +297,18 @@ public class CodeArtifactNpmDataPlane {
             }
         });
 
-        if (isPublish(context.request().method(), npmRequest.rest())) {
+        // A write whose package does not decode is passed on as it is: Express answers 400 for a parameter it cannot
+        // decode, so Verdaccio stores nothing from it.
+        Optional<PackageWrite> publish = packageWrite(context.request().method(), npmRequest.rest())
+                .filter(write -> !write.tagChange() && write.named() != null);
+        if (publish.isPresent() && publish.get().kind() == WriteKind.TARBALL) {
+            streamTarball(context, npmRequest, packageIdentity(publish.get().named()), npmRepositoryId, tokenScope,
+                    use);
+            return;
+        }
+        if (publish.isPresent()) {
+            PackageIdentity identity = packageIdentity(publish.get().named());
+            boolean revision = publish.get().kind() == WriteKind.REVISION;
             context.request().pause();
             Context eventLoop = vertx.getOrCreateContext();
             AtomicReference<PreflightGate.Waiter> queued = new AtomicReference<>();
@@ -289,7 +319,8 @@ public class CodeArtifactNpmDataPlane {
                 }
             });
             PreflightGate.Waiter waiter = preflights.acquire(() -> eventLoop.runOnContext(ignored ->
-                    handlePublish(context, npmRequest, npmRepositoryId, tokenScope, use, cleanupOnClose)));
+                    handlePublish(context, npmRequest, identity, revision, npmRepositoryId, tokenScope, use,
+                            cleanupOnClose)));
             if (waiter == null) {
                 context.request().resume();
                 context.response().putHeader("Retry-After", "1").setStatusCode(429).end();
@@ -341,6 +372,42 @@ public class CodeArtifactNpmDataPlane {
                 fullMetadata).or(() -> upstreamRepositoryImporter.mergedPackument(tokenScope.region(),
                         npmRequest.domain(), tokenScope.owner(), npmRequest.repository(), repoId,
                         identity.namespace(), identity.packageName(), fullMetadata)).orElse(null);
+    }
+
+    /**
+     * A tarball sent on its own adds no version, so it needs only the package's origin configuration, which needs
+     * nothing from the body: it is checked off the event loop, and an allowed tarball is streamed to Verdaccio as
+     * any other request is, neither spooled nor counted.
+     */
+    private void streamTarball(RoutingContext context, NpmRequest npmRequest, PackageIdentity identity,
+            String npmRepositoryId, AuthorizationTokenScope tokenScope, NpmUse use) {
+        context.request().pause();
+        use.retain();
+        vertx.<Void>executeBlocking(() -> {
+            service.requireContainerBackedPackagePublishAllowed(tokenScope.region(), npmRequest.domain(),
+                    tokenScope.owner(), npmRequest.repository(), "npm", identity.namespace(), identity.packageName());
+            return null;
+        }, false).onComplete(checked -> {
+            if (checked.failed()) {
+                context.request().resume();
+                if (checked.cause() instanceof AwsException refused) {
+                    refusePublish(context, refused.getMessage());
+                } else {
+                    respondUnlessGone(context, 500);
+                }
+            } else {
+                proceedToProxy(context, npmRequest, npmRepositoryId, tokenScope, use);
+            }
+            use.done();
+        });
+    }
+
+    /** Refuses a publish the way Verdaccio refuses one it may not store. */
+    private void refusePublish(RoutingContext context, String reason) {
+        if (!context.response().ended() && !context.response().closed()) {
+            context.response().putHeader("Content-Type", "application/json").setStatusCode(409)
+                    .end(mapper.createObjectNode().put("error", "forbidden").put("reason", reason).toString());
+        }
     }
 
     /**
@@ -469,12 +536,12 @@ public class CodeArtifactNpmDataPlane {
     }
 
     /**
-     * A real npm packument read, bare ({@code GET /<name>}) only: unlike {@link #isPublish}'s own
-     * one-segment PUT shape, this excludes the registry's reserved {@code -}-prefixed meta routes
-     * ({@code /-/all}, {@code /-/package/...}), which npm package names can never collide with
-     * (the registry reserves that prefix outright). The documented single-version read ({@code
-     * GET /<name>/<version>}) is deliberately not matched here: real {@code npm install}, even
-     * for one pinned version, never sends it (confirmed against {@code pacote}'s own source,
+     * A real npm packument read, bare ({@code GET /<name>}) only: this excludes the registry's
+     * reserved {@code -}-prefixed meta routes ({@code /-/all}, {@code /-/package/...}), which npm
+     * package names can never collide with (the registry reserves that prefix outright). The
+     * documented single-version read ({@code GET /<name>/<version>}) is deliberately not matched
+     * here: real {@code npm install}, even for one pinned version, never sends it (confirmed
+     * against {@code pacote}'s own source,
      * {@code RegistryFetcher#packumentUrl}, always the bare package path), so nothing exercises it
      * on this emulator's own critical path either.
      */
@@ -500,32 +567,6 @@ public class CodeArtifactNpmDataPlane {
      */
     private static boolean acceptsCorgi(String accept) {
         return accept != null && accept.contains("vnd.npm.install-v1+json");
-    }
-
-    /**
-     * A real {@code npm publish} is a {@code PUT} to the bare package path (no further path
-     * segments): {@code /<name>} unscoped, or {@code /@scope%2Fname} scoped, still one segment
-     * since the slash between scope and name arrives URL-encoded. A scoped package may also be
-     * sent with a literal slash, {@code /@scope/name} (the shape {@code VerdaccioSidecarClient}
-     * itself publishes with, and one Verdaccio accepts): two segments, the first an {@code @}
-     * scope, which is the same publish and must take the same guarded route (issue #7439).
-     * {@code npm deprecate} is a
-     * {@code PUT} at this same bare-package shape (a dist-tag update is not: that always goes to
-     * {@code /-/package/<name>/dist-tags/<tag>}, a different, multi-segment path {@link #isPublish}
-     * already excludes), but {@link #confirmedRepublish} only ever short-circuits when it can
-     * positively confirm every version in the body already exists with byte-identical content, so
-     * a deprecate call (which carries no new {@code _attachments}) falls through to the normal
-     * proxy path unaffected.
-     */
-    private static boolean isPublish(HttpMethod method, String rest) {
-        if (method != HttpMethod.PUT || rest.length() <= 1) {
-            return false;
-        }
-        int slash = rest.indexOf('/', 1);
-        if (slash < 0) {
-            return true;
-        }
-        return rest.startsWith("/@") && slash > 2 && slash < rest.length() - 1 && rest.indexOf('/', slash + 1) < 0;
     }
 
     /**
@@ -638,9 +679,14 @@ public class CodeArtifactNpmDataPlane {
      * tarball asset per version. The envelope is spooled to disk in bounded chunks and scanned as a
      * stream, so its size never costs heap. Only when every version and dist-tag matches does this
      * answer 200 without reaching Verdaccio; anything else forwards the spooled body unchanged.
+     *
+     * <p>{@code identity} is the package Verdaccio files the write under ({@link #packageWrite}). A
+     * {@code revision} document is never answered here: Verdaccio rewrites the package as it says,
+     * removing the versions it omits, which a match of its attachment does not show was done.
      */
-    private void handlePublish(RoutingContext context, NpmRequest npmRequest, String npmRepositoryId,
-            AuthorizationTokenScope scope, NpmUse use, AtomicReference<Runnable> cleanupOnClose) {
+    private void handlePublish(RoutingContext context, NpmRequest npmRequest, PackageIdentity identity,
+            boolean revision, String npmRepositoryId, AuthorizationTokenScope scope, NpmUse use,
+            AtomicReference<Runnable> cleanupOnClose) {
         AtomicBoolean finished = new AtomicBoolean();
         AtomicBoolean pipelineFinished = new AtomicBoolean();
         use.retain();
@@ -708,8 +754,8 @@ public class CodeArtifactNpmDataPlane {
                                 }
                                 String backendBaseUrl = readyResult.result();
                                 vertx.<RepublishCheck>executeBlocking(() ->
-                                                checkRepublish(backendBaseUrl, npmRequest, path, scope),
-                                                false)
+                                                checkRepublish(backendBaseUrl, npmRequest, identity, revision,
+                                                        path, scope), false)
                                         .onComplete(checkResult -> {
                                             if (context.response().closed()) {
                                                 finish.run();
@@ -717,9 +763,8 @@ public class CodeArtifactNpmDataPlane {
                                                 return;
                                             }
                                             RepublishCheck check = checkResult.succeeded() ? checkResult.result()
-                                                    : new RepublishCheck(false, 0L,
-                                                            packageIdentityFromPath(npmRequest.rest()), Map.of(),
-                                                            null, Map.of());
+                                                    : new RepublishCheck(false, 0L, identity, Map.of(), null,
+                                                            Map.of());
                                             // Raised by hectorvent's review: a real npm publish to a
                                             // coordinate updatePackageVersionsStatus/
                                             // disposePackageVersions left Archived or Disposed must be
@@ -733,10 +778,7 @@ public class CodeArtifactNpmDataPlane {
                                             // never changes, and the User Guide draws no
                                             // byte-identical exception for either status.
                                             if (check.blockedMessage() != null) {
-                                                context.response().putHeader("Content-Type", "application/json")
-                                                        .setStatusCode(409)
-                                                        .end("{\"error\":\"forbidden\",\"reason\":\""
-                                                                + check.blockedMessage() + "\"}");
+                                                refusePublish(context, check.blockedMessage());
                                                 finish.run();
                                                 pipelineDone.run();
                                                 return;
@@ -924,13 +966,17 @@ public class CodeArtifactNpmDataPlane {
      * straight into {@link CodeArtifactService#forgetContainerBackedStatusOverrideIfUnchanged} once
      * its own forward succeeds, so a status change that lands after this check ran is never erased
      * (Greptile review).
+     *
+     * <p>Only a package document that attaches a tarball publishes a version: Verdaccio adds one
+     * only from {@code _attachments}, so a document without any ({@code npm deprecate}, or a
+     * version's removal at {@code -rev}) is checked against the origin configuration alone, and
+     * leaves every version's status and readme as they were.
      */
     private record RepublishCheck(boolean confirmed, long totalAttachmentBytes, PackageIdentity identity,
             Map<String, String> readmeByVersion, String blockedMessage, Map<String, String> beforeRevisionByVersion) {}
 
-    private RepublishCheck checkRepublish(String backendBaseUrl, NpmRequest npmRequest, String spoolPath,
-            AuthorizationTokenScope scope) {
-        PackageIdentity identity = packageIdentityFromPath(npmRequest.rest());
+    private RepublishCheck checkRepublish(String backendBaseUrl, NpmRequest npmRequest, PackageIdentity identity,
+            boolean revision, String spoolPath, AuthorizationTokenScope scope) {
         // A package whose origin configuration sets publish:BLOCK refuses every npm publish, the
         // same way PublishPackageVersion refuses it for the generic format. The restriction is per
         // package, so it needs nothing from the envelope and runs ahead of every branch below:
@@ -942,6 +988,7 @@ public class CodeArtifactNpmDataPlane {
         } catch (AwsException e) {
             return new RepublishCheck(false, 0L, identity, Map.of(), e.getMessage(), Map.of());
         }
+        RepublishCheck noVersion = new RepublishCheck(false, 0L, identity, Map.of(), null, Map.of());
         NpmPublishEnvelopeScanner.Envelope envelope;
         try (InputStream in = new BufferedInputStream(Files.newInputStream(Path.of(spoolPath)))) {
             envelope = NpmPublishEnvelopeScanner.scan(in);
@@ -972,6 +1019,9 @@ public class CodeArtifactNpmDataPlane {
                 return new RepublishCheck(false, 0L, identity, Map.of(),
                         "Could not determine which version(s) this publish names.", Map.of());
             }
+            if (lenientEnvelope.attachments().isEmpty()) {
+                return noVersion;
+            }
             long lenientTotalAttachmentBytes = lenientEnvelope.attachments().values().stream()
                     .mapToLong(NpmPublishEnvelopeScanner.Attachment::size)
                     .sum();
@@ -994,7 +1044,10 @@ public class CodeArtifactNpmDataPlane {
         } catch (IOException | JacksonException e) {
             LOG.debugv(e, "Publish for {0}/{1} is not a confirmable republish: {2}",
                     npmRequest.domain(), npmRequest.repository(), e.getMessage());
-            return new RepublishCheck(false, 0L, identity, Map.of(), null, Map.of());
+            return noVersion;
+        }
+        if (envelope.attachments().isEmpty()) {
+            return noVersion;
         }
         long totalAttachmentBytes = envelope.attachments().values().stream()
                 .mapToLong(NpmPublishEnvelopeScanner.Attachment::size)
@@ -1012,6 +1065,10 @@ public class CodeArtifactNpmDataPlane {
                 return new RepublishCheck(false, totalAttachmentBytes, identity, readmeByVersion, e.getMessage(),
                         beforeRevisionByVersion);
             }
+        }
+        if (revision) {
+            return new RepublishCheck(false, totalAttachmentBytes, identity, readmeByVersion, null,
+                    beforeRevisionByVersion);
         }
         Optional<JsonNode> storedDocument;
         try {
@@ -1094,9 +1151,9 @@ public class CodeArtifactNpmDataPlane {
     /**
      * {@code namespace} is the npm scope without its leading {@code @}, or {@code null} for an
      * unscoped package, the same shape {@link RepositorySidecarManager#fetchPackageVersionAsset}
-     * takes everywhere else. {@code rest} is a bare-package publish path ({@link #isPublish}
-     * already confirmed that): {@code /<name>} unscoped, or {@code /@scope/name} scoped, or
-     * {@code /@scope%2Fname}, with the scope separator arriving percent-encoded since Netty
+     * takes everywhere else. {@code rest} is the package part of a read's, a tarball download's or
+     * an unpublish's path: {@code /<name>} unscoped, or {@code /@scope%2Fname} scoped, with the
+     * scope separator arriving percent-encoded since Netty
      * leaves a {@code %2F} undecoded in {@link HttpServerRequest#path()}
      * specifically so it is never confused with a real path separator. The one, targeted decode
      * here undoes exactly that, and only that: every other npm package-name character is already
@@ -1104,6 +1161,11 @@ public class CodeArtifactNpmDataPlane {
      */
     private static PackageIdentity packageIdentityFromPath(String rest) {
         return packageIdentity(rest.substring(1).replace("%2F", "/").replace("%2f", "/"));
+    }
+
+    /** The package a write names, as {@link #packageWrite} decoded it. */
+    private static PackageIdentity packageIdentity(CodeArtifactPackageAuthorizer.PackageName named) {
+        return new PackageIdentity(named.namespace(), named.name());
     }
 
     /** A decoded npm package name, {@code @scope/name} or {@code name}, split into its scope and its name. */
