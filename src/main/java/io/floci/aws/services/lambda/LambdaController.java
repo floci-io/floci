@@ -182,10 +182,11 @@ public class LambdaController {
     @GET
     @Path("/functions")
     public Response listFunctions(@Context HttpHeaders headers,
+                                  @QueryParam("FunctionVersion") String functionVersion,
                                   @QueryParam("MaxItems") String maxItems,
                                   @QueryParam("Marker") String marker) {
         String region = regionResolver.resolveRegion(headers);
-        PaginatedResult<LambdaFunction> page = lambdaService.listFunctions(region, maxItems, marker);
+        PaginatedResult<LambdaFunction> page = lambdaService.listFunctions(region, maxItems, marker, functionVersion);
 
         ObjectNode root = objectMapper.createObjectNode();
         ArrayNode items = root.putArray("Functions");

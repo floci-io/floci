@@ -12,7 +12,7 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `CreateFunction` | Deploy a Lambda function |
 | `GetFunction` | Get function details and download URL |
 | `GetFunctionConfiguration` | Get runtime configuration |
-| `ListFunctions` | List all functions |
+| `ListFunctions` | List functions, optionally including published versions, with marker pagination |
 | `UpdateFunctionCode` | Upload new code; with `DryRun`, answers with the function as it is, changing nothing and publishing no version, once the function, its `RevisionId`, the architectures and the code source pass the real call's checks: an inline ZIP's size, an S3 object that can be read, a hot-reload path that may be mounted. A ZIP's contents are read only by the real call |
 | `UpdateFunctionConfiguration` | Update runtime, handler, memory, timeout, environment, architectures, tracing, layers, and more |
 | `DeleteFunction` | Remove a function |
@@ -85,6 +85,13 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `SendDurableExecutionCallbackSuccess` | Complete a durable callback with a result, up to 1 MB |
 | `SendDurableExecutionCallbackFailure` | Fail a durable callback with an error |
 | `SendDurableExecutionCallbackHeartbeat` | Keep a durable callback with a heartbeat timeout alive |
+
+## Listing functions
+
+By default, `ListFunctions` returns each function's unpublished `$LATEST` version. Set
+`FunctionVersion=ALL` to include its published versions as well. The operation accepts
+`MaxItems` from 1 to 10,000 and returns at most 50 entries per page. Pass the returned
+`NextMarker` as `Marker` to continue; markers are scoped to the account, Region and version mode.
 
 `UpdateFunctionConfiguration` validates `MemorySize` and `Timeout` as whole numbers in their
 supported ranges before changing any stored settings. A rejected value returns

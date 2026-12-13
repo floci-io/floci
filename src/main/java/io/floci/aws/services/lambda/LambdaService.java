@@ -958,14 +958,42 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
     }
 
     public PaginatedResult<LambdaFunction> listFunctions(String region, String maxItems, String marker) {
+        return listFunctions(region, maxItems, marker, null);
+    }
+
+    public PaginatedResult<LambdaFunction> listFunctions(String region, String maxItems, String marker,
+                                                          String functionVersion) {
         List<String> errors = new ArrayList<>();
         Integer requested = LambdaPagination.parseMaxItems(maxItems, MAX_LIST_FUNCTIONS_ITEMS, errors);
         if (!errors.isEmpty()) {
             throw SmithyValidationErrors.validationException(errors);
         }
-        String scope = regionResolver.getAccountId() + "\n" + region + "\n";
-        return LambdaPagination.paginate(listFunctions(region), LambdaFunction::getFunctionName,
-                requested, LIST_FUNCTIONS_PAGE_SIZE, marker, listFunctionMarkers, scope);
+        if (functionVersion != null && !"ALL".equals(functionVersion)) {
+            throw new AwsException("InvalidParameterValueException", "FunctionVersion must be ALL.", 400);
+        }
+
+        String accountId = regionResolver.getAccountId();
+        String scope = accountId + "\n" + region + "\n";
+        List<LambdaFunction> functions;
+        java.util.function.Function<LambdaFunction, String> cursor;
+        if ("ALL".equals(functionVersion)) {
+            functions = functionStore.listWithVersionsForAccount(accountId, region);
+            cursor = LambdaService::listFunctionsAllCursor;
+            scope = "ALL\n" + accountId + "\n" + region + "\n";
+        } else {
+            functions = listFunctions(region);
+            cursor = LambdaFunction::getFunctionName;
+        }
+        return LambdaPagination.paginate(functions, cursor, requested, LIST_FUNCTIONS_PAGE_SIZE,
+                marker, listFunctionMarkers, scope);
+    }
+
+    private static String listFunctionsAllCursor(LambdaFunction function) {
+        String version = function.getVersion();
+        String versionOrder = "$LATEST".equals(version)
+                ? "0"
+                : "1" + String.format("%010d", version.length()) + ":" + version;
+        return function.getFunctionName() + "\n" + versionOrder;
     }
 
     public LambdaFunction updateFunctionCode(String region, String functionName, Map<String, Object> request) {

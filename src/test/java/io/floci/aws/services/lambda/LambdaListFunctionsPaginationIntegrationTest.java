@@ -79,6 +79,68 @@ class LambdaListFunctionsPaginationIntegrationTest {
     }
 
     @Test
+    void listFunctionsReturnsPublishedVersionsWhenFunctionVersionIsAll() {
+        String account = String.format("%012d",
+                Math.floorMod(UUID.randomUUID().getMostSignificantBits(), 1_000_000_000_000L));
+        String authorization = "AWS4-HMAC-SHA256 Credential=" + account + "/20260101/us-east-1/lambda/aws4_request";
+        String name = "list-versions-" + UUID.randomUUID();
+        RequestSpecification request = given().header("Authorization", authorization);
+        boolean created = false;
+        try {
+            request.contentType("application/json")
+                    .body("""
+                            {"FunctionName":"%s","Runtime":"nodejs20.x",
+                             "Role":"arn:aws:iam::%s:role/lambda-role","Handler":"index.handler"}
+                            """.formatted(name, account))
+                    .post("/2015-03-31/functions").then().statusCode(201);
+            created = true;
+            for (String description : List.of("first", "second")) {
+                request.contentType("application/json")
+                        .body("{\"Description\":\"%s\"}".formatted(description))
+                        .post("/2015-03-31/functions/" + name + "/versions").then().statusCode(201);
+            }
+
+            lambdaRequest(account).get("/2015-03-31/functions").then().statusCode(200)
+                    .body("Functions.Version", contains("$LATEST"));
+
+            lambdaRequest(account).queryParam("FunctionVersion", "ALL").get("/2015-03-31/functions").then()
+                    .statusCode(200)
+                    .body("Functions.Version", contains("$LATEST", "1", "2"));
+
+            String allVersionsMarker = lambdaRequest(account).queryParam("FunctionVersion", "ALL")
+                    .queryParam("MaxItems", 1).get("/2015-03-31/functions").then()
+                    .statusCode(200).body("Functions.Version", contains("$LATEST"))
+                    .body("NextMarker", notNullValue()).extract().path("NextMarker");
+
+            lambdaRequest(account).queryParam("MaxItems", 1).queryParam("Marker", allVersionsMarker)
+                    .get("/2015-03-31/functions").then().statusCode(400)
+                    .body("__type", equalTo("InvalidParameterValueException"));
+
+            String secondMarker = lambdaRequest(account).queryParam("FunctionVersion", "ALL")
+                    .queryParam("MaxItems", 1).queryParam("Marker", allVersionsMarker)
+                    .get("/2015-03-31/functions").then().statusCode(200)
+                    .body("Functions.Version", contains("1"))
+                    .body("NextMarker", notNullValue()).extract().path("NextMarker");
+
+            lambdaRequest(account).queryParam("FunctionVersion", "ALL").queryParam("MaxItems", 1)
+                    .queryParam("Marker", secondMarker).get("/2015-03-31/functions").then()
+                    .statusCode(200).body("Functions.Version", contains("2"))
+                    .body("$", not(hasKey("NextMarker")));
+        } finally {
+            if (created) {
+                RequestScopes.runAs(account, REGION, () -> service.deleteFunction(REGION, name));
+            }
+        }
+    }
+
+    @Test
+    void listFunctionsRejectsUnsupportedFunctionVersion() {
+        lambdaRequest().queryParam("FunctionVersion", "1").get("/2015-03-31/functions").then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"));
+    }
+
+    @Test
     void listFunctionsRejectsAnUnknownMarker() {
         lambdaRequest().queryParam("Marker", "not-an-issued-marker")
                 .get("/2015-03-31/functions").then().statusCode(400)
@@ -105,5 +167,11 @@ class LambdaListFunctionsPaginationIntegrationTest {
 
     private static RequestSpecification lambdaRequest() {
         return given().header("Authorization", AUTHORIZATION);
+    }
+
+    private static RequestSpecification lambdaRequest(String account) {
+        String authorization = "AWS4-HMAC-SHA256 Credential=" + account
+                + "/20260101/us-east-1/lambda/aws4_request";
+        return given().header("Authorization", authorization);
     }
 }
