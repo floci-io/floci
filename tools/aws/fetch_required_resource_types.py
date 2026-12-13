@@ -41,8 +41,9 @@ OUTPUT = REPO_ROOT / "tools/aws/sources/required-resource-types.json"
 REQUIRED_HEADING = "Resource types (*required)"
 TABLE_RE = re.compile(r"<table[^>]*>\s*<thead>(.*?)</thead>(.*?)</table>", re.S)
 ROW_RE = re.compile(r"<tr>(.*?)</tr>", re.S)
-ACTION_RE = re.compile(r'<span id="list_[a-z0-9]+-action-([A-Za-z0-9]+)"></span>')
-RESOURCE_RE = re.compile(r'<a href="#list_[a-z0-9]+-resource-[^"]*">(.*?)</a>', re.S)
+# A page's anchors start with its service prefix, which can hold a hyphen: `list_kafka-cluster-action-AlterCluster`.
+ACTION_RE = re.compile(r'<span id="list_[a-z0-9-]+-action-([A-Za-z0-9]+)"></span>')
+RESOURCE_RE = re.compile(r'<a href="#list_[a-z0-9-]+-resource-[^"]*">(.*?)</a>', re.S)
 
 
 def text(fragment: str) -> str:
