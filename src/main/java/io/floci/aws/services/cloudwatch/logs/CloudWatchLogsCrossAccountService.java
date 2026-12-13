@@ -221,6 +221,20 @@ public class CloudWatchLogsCrossAccountService {
         return result;
     }
 
+    public synchronized void deleteAccountPolicy(String policyName, String policyType, String region) {
+        if (policyName == null || policyName.isBlank()) {
+            throw invalid("policyName is required.");
+        }
+        if (policyType == null || !POLICY_TYPES.contains(policyType)) {
+            throw invalid("policyType is required and must be valid.");
+        }
+        String key = policyKey(region, policyType, policyName);
+        if (accountPolicies.get(key).isEmpty()) {
+            throw new AwsException("ResourceNotFoundException", "The specified account policy does not exist.", 400);
+        }
+        accountPolicies.delete(key);
+    }
+
     private void validatePolicyQuota(String region, String type, String policyName, String selectionCriteria) {
         List<AccountPolicy> others = accountPolicies.scan(key -> key.startsWith(region + "::" + type + "::")).stream()
                 .filter(policy -> !policyName.equals(policy.getPolicyName()))

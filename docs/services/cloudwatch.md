@@ -49,6 +49,7 @@ Floci supports both CloudWatch Logs and CloudWatch Metrics.
 | `DeleteDestination` | Delete a destination |
 | `PutAccountPolicy` | Create or update an account-level Logs policy |
 | `DescribeAccountPolicies` | List account-level Logs policies by type and optional name |
+| `DeleteAccountPolicy` | Delete an account-level Logs policy by name and type. Like `PutAccountPolicy` and `DescribeAccountPolicies`, it also needs the type's own action under IAM enforcement (`logs:DeleteDataProtectionPolicy`, `logs:DeleteSubscriptionFilter`, `logs:DeleteTransformer` or `logs:DeleteIndexPolicy`) |
 | `GetDataProtectionPolicy` | Return the resolved log group identifier (see note below) |
 | `StartQuery` | Start a Logs Insights query (see [Logs Insights](#logs-insights)) |
 | `GetQueryResults` | Get the status and results of a Logs Insights query |

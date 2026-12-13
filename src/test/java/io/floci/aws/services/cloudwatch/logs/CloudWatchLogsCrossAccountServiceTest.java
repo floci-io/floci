@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudwatch.logs;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.cloudwatch.logs.model.AccountPolicy;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.PersistentStorage;
@@ -91,6 +92,51 @@ class CloudWatchLogsCrossAccountServiceTest {
     private void putDestination(String name, String region) {
         service.putDestination(name, "arn:aws:kinesis:" + region + ":000000000000:stream/logs",
                 "arn:aws:iam::000000000000:role/logs", Map.of(), region);
+    }
+
+    @Test
+    void deleteAccountPolicyRemovesOnlyTheNamedPolicyOfItsType() {
+        service.putAccountPolicy("doomed", "[{\"parseJSON\":{}}]", "TRANSFORMER_POLICY",
+                "LogGroupNamePrefix = 'aws/'", "ALL", REGION);
+        service.putAccountPolicy("kept", "[{\"parseJSON\":{}}]", "TRANSFORMER_POLICY",
+                "LogGroupNamePrefix = 'app/'", "ALL", REGION);
+        service.putAccountPolicy("doomed", DOCUMENT, "DATA_PROTECTION_POLICY", null, "ALL", REGION);
+
+        service.deleteAccountPolicy("doomed", "TRANSFORMER_POLICY", REGION);
+
+        assertEquals(List.of("kept"), service.describeAccountPolicies("TRANSFORMER_POLICY", null, REGION).stream()
+                .map(AccountPolicy::getPolicyName).toList());
+        assertEquals(1, service.describeAccountPolicies("DATA_PROTECTION_POLICY", null, REGION).size());
+    }
+
+    @Test
+    void deleteAccountPolicyFreesTheTypeQuota() {
+        service.putAccountPolicy("first", DOCUMENT, "SUBSCRIPTION_FILTER_POLICY", null, "ALL", REGION);
+        service.deleteAccountPolicy("first", "SUBSCRIPTION_FILTER_POLICY", REGION);
+
+        service.putAccountPolicy("second", DOCUMENT, "SUBSCRIPTION_FILTER_POLICY", null, "ALL", REGION);
+
+        assertEquals(1, service.describeAccountPolicies("SUBSCRIPTION_FILTER_POLICY", null, REGION).size());
+    }
+
+    @Test
+    void deleteAccountPolicyOfAMissingPolicyIsNotFound() {
+        service.putAccountPolicy("elsewhere", DOCUMENT, "DATA_PROTECTION_POLICY", null, "ALL", "us-west-2");
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.deleteAccountPolicy("elsewhere", "DATA_PROTECTION_POLICY", REGION));
+
+        assertEquals("ResourceNotFoundException", error.getErrorCode());
+    }
+
+    @Test
+    void deleteAccountPolicyRejectsAMissingNameOrAnUnknownType() {
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.deleteAccountPolicy(null, "DATA_PROTECTION_POLICY", REGION)).getErrorCode());
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.deleteAccountPolicy("name", null, REGION)).getErrorCode());
+        assertEquals("InvalidParameterException", assertThrows(AwsException.class,
+                () -> service.deleteAccountPolicy("name", "UNKNOWN_POLICY", REGION)).getErrorCode());
     }
 
     @Test
