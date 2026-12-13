@@ -87,6 +87,8 @@ snapshots, report `AES256`. This is configuration readback; Floci does not
 encrypt table data or perform KMS cryptographic operations.
 `PutTableBucketEncryption` replaces the bucket's configuration, and
 `DeleteTableBucketEncryption` removes it so the bucket reports `AES256` again.
+`PutTableBucketEncryption` accepts `AES256` or `aws:kms`, and `aws:kms` needs a
+`kmsKeyArn`; anything else returns `BadRequestException`.
 Either change applies to tables created afterwards: a table that already exists
 keeps the encryption it was created with.
 
