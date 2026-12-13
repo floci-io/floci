@@ -1315,8 +1315,7 @@ public class EventBridgeV2Service implements Resettable {
                 : AwsJsonTimestamp.epochSeconds(configuration, "StartingPoint", "InvalidInputException");
         Instant end = AwsJsonTimestamp.epochSeconds(configuration, "EndPoint", "InvalidInputException");
         retained.expire(bus.getArn(), retentionCutoff(bus));
-        return retained.range(bus.getArn(), start, end).stream()
-                .filter(kept -> before == null || kept.getSequenceNumber().compareTo(before) < 0)
+        return retained.range(bus.getArn(), start, end, before).stream()
                 .map(kept -> retainedAs(kept, "REPLAY"))
                 .toList();
     }
