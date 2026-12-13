@@ -310,6 +310,15 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
+    void streamsCallNamedLikeABatchIsForwardedUnchecked() throws Exception {
+        answer(Api.DYNAMODB_STREAMS, "BatchGetItem", 200, "{}");
+
+        execute(Api.DYNAMODB_STREAMS, "BatchGetItem", "{\"RequestItems\":{\"ab\":{\"Keys\":[]}}}");
+
+        assertTrue(sent(Api.DYNAMODB_STREAMS, "BatchGetItem").path("RequestItems").has("ab"));
+    }
+
+    @Test
     void foreignRegionArnRejected() throws Exception {
         AwsException error = assertThrows(AwsException.class, () -> execute("GetItem",
                 "{\"TableName\":\"arn:aws:dynamodb:us-east-1:123456789012:table/orders\",\"Key\":{}}"));
