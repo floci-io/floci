@@ -548,8 +548,7 @@ public class EventBridgeV2Delivery {
     private static Instant ingestionTime(Batch batch, Instant fallback) {
         Instant earliest = null;
         for (PublishedEvent event : batch.published()) {
-            boolean replayed = "REPLAY".equals(JsonNodes.asText(event.systemMetadata().path("aws:DeliveryType"), null));
-            Instant ingested = replayed ? null : ingestionTime(event);
+            Instant ingested = event.retained() ? null : ingestionTime(event);
             if (ingested != null && (earliest == null || ingested.isBefore(earliest))) {
                 earliest = ingested;
             }

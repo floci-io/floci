@@ -709,6 +709,22 @@ class EventBridgeV2ReplayTest {
     }
 
     @Test
+    void resumedEvent_countsItsMaxEventAgeFromTheResume() {
+        String arn = createSubscriber("failing", bus, ",\"State\":\"STOPPED\",\"RetryPolicy\":"
+                + "{\"MaxRetryAttempts\":185,\"MaxEventAgeInSeconds\":60},"
+                + "\"OnFailureConfiguration\":{\"Arn\":\"arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":dead\"}").getArn();
+        put(bus, "one");
+        clock.advance(Duration.ofSeconds(91));
+
+        update(arn, ",\"State\":\"RUNNING\"");
+
+        await().atMost(10, TimeUnit.SECONDS).until(() -> !deadLetters.isEmpty());
+        JsonNode record = json(deadLetters.getFirst());
+        assertEquals("MaximumEventAgeInSeconds", record.path("exhaustedRetryCondition").asString());
+        assertEquals(4, record.path("retryAttempts").asInt(), record.toString());
+    }
+
+    @Test
     void replaceSubscriberSettings_stoppedToRunning_resumesWithLastProcessed() {
         String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
         put(bus, "one");

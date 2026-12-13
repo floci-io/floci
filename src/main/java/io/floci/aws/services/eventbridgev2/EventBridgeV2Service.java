@@ -1085,7 +1085,7 @@ public class EventBridgeV2Service implements Resettable {
                         forwarded.contentType(), forwarded.source(), forwarded.detailType(), clock.instant(),
                         UUID.randomUUID().toString(), sequenceNumber);
                 return new PublishedEvent(event.data(), event.metadata(), event.systemMetadata(), event.rawData(),
-                        forwarded.forwardedFrom(), forwarded.awsService());
+                        forwarded.forwardedFrom(), forwarded.awsService(), false);
             }));
         }
         if (drafts.stream().anyMatch(draft -> draft.refusal() == null)) {
@@ -1249,7 +1249,7 @@ public class EventBridgeV2Service implements Resettable {
         system.put("aws:EventId", UUID.randomUUID().toString());
         system.put("aws:SequenceNumber", sequenceNumber);
         system.put("aws:DeliveryType", "LIVE");
-        return new PublishedEvent(data, JsonNodeFactory.instance.objectNode(), system, null, List.of(), true);
+        return new PublishedEvent(data, JsonNodeFactory.instance.objectNode(), system, null, List.of(), true, false);
     }
 
     /** AWS starts a new bus at 3000 and moves it by 1000 per publish. */
@@ -1347,7 +1347,7 @@ public class EventBridgeV2Service implements Resettable {
         ObjectNode system = ((ObjectNode) kept.getSystemMetadata()).deepCopy();
         system.put("aws:DeliveryType", deliveryType);
         return new PublishedEvent(kept.getData(), (ObjectNode) kept.getMetadata(), system, kept.getRawData(),
-                kept.getForwardedFrom(), kept.isAwsService());
+                kept.getForwardedFrom(), kept.isAwsService(), true);
     }
 
     private PublishedEvent accept(List<SubscriberV2> running,
