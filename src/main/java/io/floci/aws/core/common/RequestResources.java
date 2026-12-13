@@ -59,6 +59,8 @@ public final class RequestResources {
     /** The variables an ARN format takes from where the resource is, not from what the request names. */
     private static final Set<String> PLACED = Set.of("Partition", "Region", "Account");
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
+    /** A catalog ID: the account it may lead with, then a colon and the path of nested catalogs after it. */
+    private static final Pattern CATALOG_ACCOUNT = Pattern.compile("(\\d{12})(?::(.*))?", Pattern.DOTALL);
     /** An ARN without its leading {@code arn:<partition>:<service>:}, its Region optional: {@code 123456789012:function:f}. */
     private static final Pattern PARTIAL_ARN = Pattern.compile("(?:([a-z]{2}(?:-[a-z0-9]+)+-\\d+):)?(\\d{12}):(.+)");
     private static final String WITHOUT_LEADING_SLASH = "WithoutLeadingSlash";
@@ -1158,6 +1160,9 @@ public final class RequestResources {
         }
         AwsArnUtils.Arn fromRequest = arnGiven(resource, form, body, formats);
         List<Filling> fillings = new ArrayList<>(List.of(new Filling(resource.fixed(), fromRequest)));
+        // The path of the nested catalog the request names goes before the variable the catalog says it does.
+        String inCatalog = resource.catalog() == null || resource.catalog().variable() == null ? null
+                : catalogId(resource, form, body).path();
         // A member that is a JSON null names none, as a request leaving it out and as a handler reading it with
         // asText(null) does: an EventBridge rule with a null EventBusName is on the default bus, and an EMR request
         // with a null ClusterId names no cluster of its own.
@@ -1219,7 +1224,9 @@ public final class RequestResources {
                             : asArns.contains(value)
                             ? filling.with(variable.getKey(), format.variable(value, variable.getKey()),
                                     AwsArnUtils.parse(value))
-                            : filling.with(variable.getKey(), value, null));
+                            : filling.with(variable.getKey(), inCatalog != null
+                                    && variable.getKey().equals(resource.catalog().variable())
+                                    ? inCatalog + "/" + value : value, null));
                 }
             }
             fillings = next;
@@ -1293,6 +1300,30 @@ public final class RequestResources {
         arns.add(format.checked(render(format.format(), Map.of(variable.getKey(),
                 underPath(path == null ? ownPath : path) + (name == null ? renamed : name)), source.partition(), region,
                 source.accountId())));
+    }
+
+    /**
+     * A catalog ID as a request's catalog member gives it ({@link RequestResourceMembers.Catalog}): the account it
+     * leads with, none when it leads with none, and the path of nested catalogs after it, none for an ID naming an
+     * account alone ({@code 123456789012} and {@code s3tablescatalog/<bucket>} of
+     * {@code 123456789012:s3tablescatalog/<bucket>}). Both are none for a request naming no catalog.
+     */
+    private record CatalogId(String account, String path) {
+    }
+
+    /** The catalog ID the request's catalog member gives ({@link CatalogId}). */
+    private static CatalogId catalogId(RequestResourceMembers.Resource resource, Map<String, String> form,
+                                       JsonNode body) {
+        String catalog = firstGiven(form, body, resource.catalog().member());
+        if (catalog == null) {
+            return new CatalogId(null, null);
+        }
+        Matcher leading = CATALOG_ACCOUNT.matcher(catalog);
+        if (!leading.matches()) {
+            return new CatalogId(null, catalog);
+        }
+        String path = leading.group(2);
+        return new CatalogId(leading.group(1), path == null || path.isEmpty() ? null : path);
     }
 
     /** The first value a request gives a member, none for a JSON null or an empty one. */
@@ -1372,10 +1403,16 @@ public final class RequestResources {
 
     /**
      * The account the resource is in: the one its account member gives, the request's without one or with a JSON null
-     * for it; null when that member holds no account id, which its handler refuses.
+     * for it; null when that member holds no account id, which its handler refuses. A resource in a catalog is in the
+     * account its catalog ID leads with ({@link RequestResourceMembers.Catalog}), the request's for one leading with
+     * none or a request naming none.
      */
     private static String accountOf(RequestResourceMembers.Resource resource, Map<String, String> form, JsonNode body,
                                     String accountId) {
+        if (resource.catalog() != null) {
+            String account = catalogId(resource, form, body).account();
+            return account != null ? account : accountId;
+        }
         if (resource.account() == null) {
             return accountId;
         }

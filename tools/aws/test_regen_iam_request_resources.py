@@ -5620,3 +5620,120 @@ def test_a_mapped_create_acting_on_other_types_makes_what_the_create_it_is_autho
     assert derived == entry
     assert derived["makes"] == document["operations"]["quicksight:CreateTopic"]["makes"] == [
         {"type": "topic", "fill": {"ResourceId": "TopicId"}}]
+
+
+# A namespace whose resources are in catalogs of nested catalogs, with the Glue Developer Guide's examples of Data
+# Catalog ARNs as tools/aws/fetch_glue_catalog_arns.py vendors them: a nested catalog's database and table under its
+# path, and a catalog registered with Lake Formation whose database is two names that a table's ARN also holds.
+CATALOG_FORMATS = {
+    "rootcatalog": "arn:${Partition}:svc:${Region}:${Account}:catalog",
+    "catalog": "arn:${Partition}:svc:${Region}:${Account}:catalog/${CatalogName}",
+    "database": "arn:${Partition}:svc:${Region}:${Account}:database/${DatabaseName}",
+    "table": "arn:${Partition}:svc:${Region}:${Account}:table/${DatabaseName}/${TableName}",
+    "function": "arn:${Partition}:svc:${Region}:${Account}:userDefinedFunction/${DatabaseName}/${FunctionName}",
+}
+CATALOG_EXAMPLES = (
+    "arn:aws:svc:us-east-1:123456789012:catalog",
+    "arn:aws:svc:us-east-1:123456789012:database/db1",
+    "arn:aws:svc:us-east-1:123456789012:table/db1/tbl1",
+    "arn:aws:svc:us-east-1:123456789012:catalog/s3tablescatalog",
+    "arn:aws:svc:us-east-1:123456789012:catalog/s3tablescatalog/bucket1",
+    "arn:aws:svc:us-east-1:123456789012:database/s3tablescatalog/bucket1/nsdb1",
+    "arn:aws:svc:us-east-1:123456789012:table/s3tablescatalog/bucket1/nsdb1/s3tbl1",
+    "arn:aws:svc:us-east-1:123456789012:catalog/bucket1",
+    "arn:aws:svc:us-east-1:123456789012:database/bucket1/nsdb1",
+    "arn:aws:svc:svc:us-east-1:123456789012:catalog/linkcontainer-example",
+)
+CATALOG_SOURCE = {
+    "arns": [{"example": example} for example in CATALOG_EXAMPLES],
+    "catalogIds": [{"catalogId": "not required"}, {"catalogId": "accountID"}, {"catalogId": "catalog1/catalog2"},
+                   {"catalogId": "accountId:catalog1/catalog2"}],
+    "commands": [
+        {"command": "create-database", "parameters": {"--region": "region",
+                                                      "--catalog-id": "account-id:s3tablescatalog/my-catalog"}},
+        {"command": "create-table", "parameters": {"--catalog-id": "account-id:s3tablescatalog/my-catalog",
+                                                   "--database-name": "my-database"}},
+    ],
+}
+
+
+def catalog_models(**shapes: str) -> dict[str, dict]:
+    """A model of the operations the commands are, each taking its catalog ID as a `CatalogIdString` unless given."""
+    built = model({"CreateDatabase": {"CatalogId": shapes.get("CreateDatabase", "CatalogIdString"),
+                                      "DatabaseInput": "String"},
+                   "CreateTable": {"CatalogId": shapes.get("CreateTable", "CatalogIdString"),
+                                   "DatabaseName": "String"},
+                   "GetThings": {"CatalogID": "CatalogIdString", "DatabaseName": "String"}})
+    built["shapes"]["CatalogIdString"] = {"type": "string"}
+    return {"svc": built}
+
+
+def test_a_nested_catalogs_path_goes_before_the_variable_the_examples_put_it_before():
+    # The database and table examples under a catalog's put its path before DatabaseName; the root catalog's example
+    # is named by the account alone. A database's two names are no catalog's path, though a table's ARN holds them,
+    # and an example of no format names nothing.
+    assert r.catalog_placement(CATALOG_EXAMPLES, tuple(sorted(CATALOG_FORMATS.items())), "src") == (
+        "DatabaseName", ("database", "table"), ("rootcatalog",))
+    # Examples putting a path before two variables, or before none, are refused.
+    two = (*CATALOG_EXAMPLES, "arn:aws:svc:us-east-1:123456789012:table/db1/s3tablescatalog/bucket1/t")
+    with pytest.raises(ValueError, match=r"before the variables \['DatabaseName', 'TableName'], not one"):
+        r.catalog_placement(two, tuple(sorted(CATALOG_FORMATS.items())), "src")
+    with pytest.raises(ValueError, match=r"before the variables \[], not one"):
+        r.catalog_placement(CATALOG_EXAMPLES[:3], tuple(sorted(CATALOG_FORMATS.items())), "src")
+
+
+def test_a_namespace_granted_a_catalog_source_reads_the_member_the_cli_passes_a_catalog_id_to(tmp_path, monkeypatch):
+    source = tmp_path / "glue-catalog-arns.json"
+    source.write_text(json.dumps(CATALOG_SOURCE), encoding="utf-8")
+    monkeypatch.setattr(r, "CATALOG_SOURCES", {"svc": source})
+    assert r.catalog_reading("other", CATALOG_FORMATS, catalog_models()) is None
+    reading = r.catalog_reading("svc", CATALOG_FORMATS, catalog_models())
+    assert reading == {"shape": "CatalogIdString", "variable": "DatabaseName", "nested": ("database", "table"),
+                       "accounts": ("rootcatalog",)}
+    # Commands passing it to members of two shapes are refused.
+    with pytest.raises(ValueError, match=r"members of the shapes \['CatalogIdString', 'String'], not one"):
+        r.catalog_reading("svc", CATALOG_FORMATS, catalog_models(CreateTable="String"))
+
+    rows = [{"type": "database", "fill": {"DatabaseName": "DatabaseName"}},
+            {"type": "rootcatalog", "fill": {}},
+            {"type": "table", "fill": {"DatabaseName": "DatabaseName", "TableName": "Name"}, "made": True},
+            {"type": "catalog", "fill": {}, "find": ["CatalogID"]},
+            {"type": "function", "fill": {"DatabaseName": "DatabaseName", "FunctionName": "FunctionName"}},
+            {"type": "database", "fill": {"DatabaseName": "DatabaseName"}, "account": "AccountId"},
+            {"types": ["catalog", "database"], "arn": "ResourceArn"}]
+    # Each row of a type the path goes in reads the request's member of the shape the CLI passes, whatever its name;
+    # the root catalog's reads the account alone. A found catalog, a type no example puts under one, a row whose
+    # account a member of its own gives, and an ARN member are read as they were.
+    read = r.with_catalog(rows, reading, {"CatalogID": "CatalogIdString", "DatabaseName": "String"})
+    assert [row.get("catalog") for row in read] == [
+        {"member": "CatalogID", "variable": "DatabaseName"}, {"member": "CatalogID"},
+        {"member": "CatalogID", "variable": "DatabaseName"}, None, None, None, None]
+    assert r.with_catalog(rows, reading, {"DatabaseName": "String"}) == rows
+    assert r.with_catalog(rows, None, {"CatalogID": "CatalogIdString"}) == rows
+    with pytest.raises(ValueError, match="names a catalog in each of"):
+        r.with_catalog(rows, reading, {"CatalogId": "CatalogIdString", "ParentCatalogId": "CatalogIdString"})
+    # Read whole, a request's rows of those types name the catalog they are in.
+    whole = r.read_resources("svc:GetThings", ["database", "rootcatalog"], CATALOG_FORMATS, catalog_models())
+    assert {row["type"]: row.get("catalog") for row in whole if "type" in row} == {
+        "database": {"member": "CatalogID", "variable": "DatabaseName"}, "rootcatalog": {"member": "CatalogID"}}
+
+
+@pytest.mark.parametrize("resource, problem", [
+    ({"type": "database", "fill": {"DatabaseName": "DatabaseName"},
+      "catalog": {"member": "CatalogId", "variable": "DatabaseName"}}, None),
+    ({"type": "rootcatalog", "fill": {}, "catalog": {"member": "CatalogId"}}, None),
+    # The variable is one the row fills, and a row filling none names none.
+    ({"type": "database", "fill": {"DatabaseName": "DatabaseName"}, "catalog": {"member": "CatalogId"}}, "no member"),
+    ({"type": "table", "fill": {"DatabaseName": "DatabaseName"},
+      "catalog": {"member": "CatalogId", "variable": "TableName"}}, "no member"),
+    ({"type": "rootcatalog", "fill": {}, "catalog": {"member": "CatalogId", "variable": "DatabaseName"}},
+     "no member"),
+    # A member of one value, beside no member reading the resource otherwise.
+    ({"type": "rootcatalog", "fill": {}, "catalog": {"member": "CatalogIds[]"}}, "no member"),
+    ({"type": "rootcatalog", "fill": {}, "catalog": {"member": "CatalogId", "path": "x"}}, "no member"),
+    ({"type": "database", "fill": {"DatabaseName": "DatabaseName"}, "account": "AccountId",
+      "catalog": {"member": "CatalogId", "variable": "DatabaseName"}}, "no member"),
+])
+def test_a_catalog_names_one_member_and_a_variable_its_row_fills(resource, problem):
+    problems = r._resource_problems("svc:GetThings", resource, set(CATALOG_FORMATS), CATALOG_FORMATS)
+    assert problems == [] if problem is None else problem in problems[0]
