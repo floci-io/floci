@@ -8,6 +8,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.parsing.Parser;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
@@ -21,6 +22,7 @@ import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static io.restassured.config.EncoderConfig.encoderConfig;
+import static io.restassured.config.HttpClientConfig.httpClientConfig;
 import static io.restassured.config.RestAssuredConfig.config;
 import static io.restassured.http.ContentType.TEXT;
 import static org.awaitility.Awaitility.await;
@@ -29,6 +31,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -430,24 +433,36 @@ class CloudControlIntegrationTest {
 
         @Override
         public void close() {
-            given().formParam("Action", "TerminateInstances")
-                    .formParam("InstanceId.1", id)
-                    .header("Authorization", EC2_AUTH)
-                    .when().post("/").then().statusCode(200);
+            long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+            assertTimeoutPreemptively(remaining(deadline), () -> cleanupRequest("TerminateInstances", deadline));
 
             // The instance's network interface affects pagination in other tests until termination finishes.
             await("EC2 instance " + id + " to terminate")
-                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(100)).atMost(Duration.ofSeconds(20))
-                    .until(this::state, equalTo("terminated"));
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(100)).atMost(remaining(deadline))
+                    .until(() -> state(deadline), equalTo("terminated"));
         }
 
-        private String state() {
-            return given().formParam("Action", "DescribeInstances")
-                    .formParam("InstanceId.1", id)
-                    .header("Authorization", EC2_AUTH)
-                    .when().post("/").then().statusCode(200)
-                    .extract().xmlPath()
+        private String state(long deadline) {
+            return cleanupRequest("DescribeInstances", deadline).extract().xmlPath()
                     .getString("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name");
+        }
+
+        private ValidatableResponse cleanupRequest(String action, long deadline) {
+            int timeoutMillis = Math.toIntExact(remaining(deadline).toMillis());
+            return given().config(config().httpClient(httpClientConfig()
+                            .setParam("http.connection.timeout", timeoutMillis)
+                            .setParam("http.socket.timeout", timeoutMillis)))
+                    .header("Authorization", EC2_AUTH)
+                    .formParam("Action", action).formParam("InstanceId.1", id)
+                    .when().post("/").then().statusCode(200);
+        }
+
+        private Duration remaining(long deadline) {
+            Duration left = Duration.ofNanos(deadline - System.nanoTime());
+            if (left.toMillis() < 1) {
+                throw new AssertionError("Timed out waiting for EC2 instance " + id + " to terminate");
+            }
+            return left;
         }
     }
 
