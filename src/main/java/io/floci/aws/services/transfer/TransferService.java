@@ -240,26 +240,10 @@ public class TransferService {
         String vpcId = "VPC".equals(server.getEndpointType()) ? detailText(server, "VpcId") : null;
         List<String> subnetIds = detailList(server, "SubnetIds");
         boolean placeable = vpcId != null && knownNetwork(region, vpcId, subnetIds);
-        VpcEndpoint current = server.getVpcEndpointId() == null ? null
-                : ec2Service.describeVpcEndpoints(region, List.of(),
-                        Map.of("vpc-endpoint-id", List.of(server.getVpcEndpointId()))).stream()
-                        .findFirst().orElse(null);
+        VpcEndpoint current = currentVpcEndpoint(server);
         if (current != null && placeable && vpcId.equals(current.getVpcId())) {
             List<String> groupIds = applyGroups ? detailList(server, "SecurityGroupIds") : List.of();
-            if (!groupIds.isEmpty() && endpointGroups(region, vpcId, groupIds).isEmpty()) {
-                groupIds = List.of();
-            }
-            List<String> addedSubnets = missingFrom(current.getSubnetIds(), subnetIds);
-            List<String> removedSubnets = missingFrom(subnetIds, current.getSubnetIds());
-            List<String> addedGroups = groupIds.isEmpty() ? List.of()
-                    : missingFrom(current.getSecurityGroupIds(), groupIds);
-            List<String> removedGroups = groupIds.isEmpty() ? List.of()
-                    : missingFrom(groupIds, current.getSecurityGroupIds());
-            if (!addedSubnets.isEmpty() || !removedSubnets.isEmpty()
-                    || !addedGroups.isEmpty() || !removedGroups.isEmpty()) {
-                ec2Service.modifyVpcEndpoint(region, current.getVpcEndpointId(), List.of(), List.of(),
-                        addedSubnets, removedSubnets, addedGroups, removedGroups, null, null, null);
-            }
+            moveVpcEndpoint(region, current, subnetIds, groupIds);
             return;
         }
         server.setVpcEndpointId(null);
@@ -274,6 +258,51 @@ public class TransferService {
         }
         if (current != null) {
             ec2Service.deleteEachVpcEndpoint(region, List.of(current.getVpcEndpointId()));
+        }
+    }
+
+    /**
+     * The security groups of the server's VPC endpoint as EC2 holds them now, which may differ from the server's
+     * {@code SecurityGroupIds} after a ModifyVpcEndpoint. Empty when the server has no endpoint.
+     */
+    public synchronized List<String> vpcEndpointSecurityGroups(String serverId) {
+        VpcEndpoint current = currentVpcEndpoint(getServer(serverId));
+        return current == null ? List.of() : List.copyOf(current.getSecurityGroupIds());
+    }
+
+    /** Puts the server's VPC endpoint back on {@code groupIds}, as a CloudFormation rollback does. */
+    public synchronized void restoreVpcEndpointSecurityGroups(String serverId, List<String> groupIds) {
+        VpcEndpoint current = currentVpcEndpoint(getServer(serverId));
+        if (current != null) {
+            moveVpcEndpoint(currentRegion(), current, current.getSubnetIds(), groupIds);
+        }
+    }
+
+    private VpcEndpoint currentVpcEndpoint(Server server) {
+        if (ec2Service == null || server.getVpcEndpointId() == null) {
+            return null;
+        }
+        return ec2Service.describeVpcEndpoints(currentRegion(), List.of(),
+                Map.of("vpc-endpoint-id", List.of(server.getVpcEndpointId()))).stream().findFirst().orElse(null);
+    }
+
+    /**
+     * Moves an endpoint to {@code subnetIds} and, when {@code groupIds} names groups EC2 knows in the endpoint's
+     * VPC, to those groups; otherwise it keeps its groups.
+     */
+    private void moveVpcEndpoint(String region, VpcEndpoint current, List<String> subnetIds, List<String> groupIds) {
+        List<String> wantedGroups = groupIds.isEmpty()
+                || endpointGroups(region, current.getVpcId(), groupIds).isEmpty() ? List.of() : groupIds;
+        List<String> addedSubnets = missingFrom(current.getSubnetIds(), subnetIds);
+        List<String> removedSubnets = missingFrom(subnetIds, current.getSubnetIds());
+        List<String> addedGroups = wantedGroups.isEmpty() ? List.of()
+                : missingFrom(current.getSecurityGroupIds(), wantedGroups);
+        List<String> removedGroups = wantedGroups.isEmpty() ? List.of()
+                : missingFrom(wantedGroups, current.getSecurityGroupIds());
+        if (!addedSubnets.isEmpty() || !removedSubnets.isEmpty()
+                || !addedGroups.isEmpty() || !removedGroups.isEmpty()) {
+            ec2Service.modifyVpcEndpoint(region, current.getVpcEndpointId(), List.of(), List.of(),
+                    addedSubnets, removedSubnets, addedGroups, removedGroups, null, null, null);
         }
     }
 

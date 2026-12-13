@@ -23,6 +23,7 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -45,6 +46,7 @@ class CloudFormationTransferServerIntegrationTest {
     private static final String WEST_STACK = "cfn-transfer-server-west-integration";
     private static final String LEGACY_STACK = "cfn-transfer-server-legacy-integration";
     private static final String VPC_STACK = "cfn-transfer-server-vpc-integration";
+    private static final String VPC_ROLLBACK_STACK = "cfn-transfer-server-vpc-rollback-integration";
 
     private static final String TEMPLATE = """
             {
@@ -237,29 +239,92 @@ class CloudFormationTransferServerIntegrationTest {
     @Test
     void stackUpdateMovesTheVpcEndpointToTheTemplatesSecurityGroups() {
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "000000000000", Region.US_EAST_1)) {
-            String vpcId = ec2.createVpc(request -> request.cidrBlock("10.93.0.0/16")).vpc().vpcId();
-            String subnetId = ec2.createSubnet(request -> request.vpcId(vpcId).cidrBlock("10.93.1.0/24"))
-                    .subnet().subnetId();
-            String first = ec2.createSecurityGroup(request -> request.vpcId(vpcId)
-                    .groupName("cfn-transfer-first").description("first")).groupId();
-            String second = ec2.createSecurityGroup(request -> request.vpcId(vpcId)
-                    .groupName("cfn-transfer-second").description("second")).groupId();
-            String properties = "\"EndpointType\": \"VPC\", \"EndpointDetails\": {\"VpcId\": \"" + vpcId
-                    + "\", \"SubnetIds\": [\"" + subnetId + "\"], \"SecurityGroupIds\": [\"%s\"]}";
+            Network network = network(ec2, "10.93", "update");
+            try {
+                cloudFormation(VPC_STACK, "CreateStack", vpcTemplate(network, network.first(), ""));
+                String serverId = outputs(VPC_STACK, "CREATE_COMPLETE").get("ServerId");
+                String endpointId = describeServer(serverId).statusCode(200)
+                        .extract().path("Server.EndpointDetails.VpcEndpointId");
 
-            cloudFormation(VPC_STACK, "CreateStack", TEMPLATE.formatted(properties.formatted(first)));
-            String serverId = outputs(VPC_STACK, "CREATE_COMPLETE").get("ServerId");
-            String endpointId = describeServer(serverId).statusCode(200)
-                    .extract().path("Server.EndpointDetails.VpcEndpointId");
+                cloudFormation(VPC_STACK, "UpdateStack", vpcTemplate(network, network.second(), ""));
+                outputs(VPC_STACK, "UPDATE_COMPLETE");
 
-            cloudFormation(VPC_STACK, "UpdateStack", TEMPLATE.formatted(properties.formatted(second)));
-            outputs(VPC_STACK, "UPDATE_COMPLETE");
-
-            describeServer(serverId).statusCode(200).body("Server.EndpointDetails.VpcEndpointId", equalTo(endpointId));
-            assertEquals(List.of(second), ec2.describeVpcEndpoints(request -> request.vpcEndpointIds(endpointId))
-                    .vpcEndpoints().getFirst().groups().stream().map(SecurityGroupIdentifier::groupId).toList());
-            cloudFormation(VPC_STACK, "DeleteStack", null);
+                describeServer(serverId).statusCode(200)
+                        .body("Server.EndpointDetails.VpcEndpointId", equalTo(endpointId));
+                assertEquals(List.of(network.second()), endpointGroups(ec2, endpointId));
+            } finally {
+                deleteNetwork(ec2, VPC_STACK, network);
+            }
         }
+    }
+
+    @Test
+    void stackUpdateRollbackRestoresTheVpcEndpointsSecurityGroups() {
+        try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "000000000000", Region.US_EAST_1)) {
+            Network network = network(ec2, "10.94", "rollback");
+            try {
+                cloudFormation(VPC_ROLLBACK_STACK, "CreateStack", vpcTemplate(network, null, ""));
+                String serverId = outputs(VPC_ROLLBACK_STACK, "CREATE_COMPLETE").get("ServerId");
+                String endpointId = describeServer(serverId).statusCode(200)
+                        .extract().path("Server.EndpointDetails.VpcEndpointId");
+                List<String> originalGroups = endpointGroups(ec2, endpointId);
+                assertFalse(originalGroups.contains(network.first()));
+
+                cloudFormation(VPC_ROLLBACK_STACK, "UpdateStack", vpcTemplate(network, network.first(), """
+                        , "BadServer": {
+                            "Type":"AWS::Transfer::Server", "DependsOn":"Server",
+                            "Properties":{"WorkflowDetails":{}}
+                          }
+                        """));
+                outputs(VPC_ROLLBACK_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+                assertEquals(originalGroups, endpointGroups(ec2, endpointId));
+            } finally {
+                deleteNetwork(ec2, VPC_ROLLBACK_STACK, network);
+            }
+        }
+    }
+
+    private record Network(String vpcId, String subnetId, String first, String second) {
+    }
+
+    private static Network network(Ec2Client ec2, String prefix, String name) {
+        String vpcId = ec2.createVpc(request -> request.cidrBlock(prefix + ".0.0/16")).vpc().vpcId();
+        String subnetId = ec2.createSubnet(request -> request.vpcId(vpcId).cidrBlock(prefix + ".1.0/24"))
+                .subnet().subnetId();
+        String first = ec2.createSecurityGroup(request -> request.vpcId(vpcId)
+                .groupName("cfn-transfer-" + name + "-first").description("first")).groupId();
+        String second = ec2.createSecurityGroup(request -> request.vpcId(vpcId)
+                .groupName("cfn-transfer-" + name + "-second").description("second")).groupId();
+        return new Network(vpcId, subnetId, first, second);
+    }
+
+    private static void deleteNetwork(Ec2Client ec2, String stack, Network network) {
+        CfnStackWaits.deleteStack(stack, CFN_AUTH);
+        ec2.deleteSecurityGroup(request -> request.groupId(network.first()));
+        ec2.deleteSecurityGroup(request -> request.groupId(network.second()));
+        ec2.deleteSubnet(request -> request.subnetId(network.subnetId()));
+        ec2.deleteVpc(request -> request.vpcId(network.vpcId()));
+    }
+
+    private static String vpcTemplate(Network network, String groupId, String extraResources) {
+        String groups = groupId == null ? "" : ", \"SecurityGroupIds\": [\"" + groupId + "\"]";
+        return """
+                {
+                  "Resources": {
+                    "Server": {"Type":"AWS::Transfer::Server", "Properties":{
+                      "EndpointType":"VPC",
+                      "EndpointDetails":{"VpcId":"%s", "SubnetIds":["%s"]%s}
+                    }}%s
+                  },
+                  "Outputs": {"ServerId":{"Value":{"Fn::GetAtt":["Server","ServerId"]}}}
+                }
+                """.formatted(network.vpcId(), network.subnetId(), groups, extraResources);
+    }
+
+    private static List<String> endpointGroups(Ec2Client ec2, String endpointId) {
+        return ec2.describeVpcEndpoints(request -> request.vpcEndpointIds(endpointId)).vpcEndpoints().getFirst()
+                .groups().stream().map(SecurityGroupIdentifier::groupId).toList();
     }
 
     private static String template(String role, String policy, String stage) {
