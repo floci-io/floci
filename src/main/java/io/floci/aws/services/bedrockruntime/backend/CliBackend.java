@@ -266,7 +266,12 @@ public class CliBackend implements BedrockBackend {
                 if (CliProtocol.ERROR.equals(event.name())) {
                     CliProtocol.ErrorMapping mapping = CliProtocol.errorMapping(event.body().path("kind").isString()
                             ? event.body().path("kind").stringValue() : null);
-                    writer.writeException(mapping.streamExceptionType(), CliProtocol.errorMessage(event.body()));
+                    String message = CliProtocol.errorMessage(event.body());
+                    if (CliProtocol.TIMEOUT_ERROR_CODE.equals(mapping.errorCode())) {
+                        writer.writeTimeout(message);
+                    } else {
+                        writer.writeException(mapping.streamExceptionType(), message);
+                    }
                     return;
                 }
                 writer.write(event, process.lineNumber());
@@ -286,7 +291,7 @@ public class CliBackend implements BedrockBackend {
             writer.writeException("modelStreamErrorException", e.getMessage());
         } catch (AwsException e) {
             // Only the request timeout reaches here once the stream has started.
-            writer.writeException("modelStreamErrorException", e.getMessage());
+            writer.writeTimeout(e.getMessage());
         } catch (CliProcess.CallerGoneException e) {
             LOG.debugv("bedrock-runtime cli caller disconnected; stopped the command");
         } catch (UncheckedIOException e) {

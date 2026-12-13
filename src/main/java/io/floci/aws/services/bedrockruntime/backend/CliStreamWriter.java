@@ -34,8 +34,16 @@ final class CliStreamWriter {
         /** One ConverseStream event: its name and the body the Bedrock API defines for it. */
         void event(String eventType, ObjectNode payload);
 
-        /** A stream exception, named as in ConverseStream; InvokeModelWithResponseStream has the same members. */
+        /** A stream exception, by its member name in the operation's event stream. */
         void exception(String exceptionType, ObjectNode payload);
+
+        /**
+         * The stream exception for a timeout after the stream started. {@code ConverseStreamOutput} has
+         * no timeout member, so ConverseStream reports one as {@code modelStreamErrorException}.
+         */
+        default String timeoutExceptionType() {
+            return "modelStreamErrorException";
+        }
     }
 
     private final ObjectMapper mapper;
@@ -129,6 +137,11 @@ final class CliStreamWriter {
 
     void writeException(String exceptionType, String message) {
         writeException(exceptionType, message, "");
+    }
+
+    /** Writes a timeout after the stream started, as the stream exception the sink's operation has for it. */
+    void writeTimeout(String message) {
+        writeException(sink.timeoutExceptionType(), message);
     }
 
     /** Writes an exception frame; a non-empty {@code stderr} goes in its own field, outside the message. */

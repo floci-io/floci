@@ -14,8 +14,9 @@ import java.util.Base64;
 /**
  * Writes an InvokeModelWithResponseStream response: each model-native stream event goes out as soon
  * as it is built, in a {@code chunk} event whose {@code bytes} is the base64 of the event's JSON.
- * Stream exceptions are written unchanged, since InvokeModelWithResponseStream has the same exception
- * members as ConverseStream. Subclasses translate the ConverseStream events into their format.
+ * Stream exceptions keep their ConverseStream names, which the {@code ResponseStream} union of this
+ * operation also has, except a timeout: {@code ResponseStream} has its own {@code modelTimeoutException}
+ * member for it. Subclasses translate the ConverseStream events into their format.
  */
 abstract class InvokeModelStreamSink implements CliStreamWriter.Sink {
 
@@ -39,6 +40,11 @@ abstract class InvokeModelStreamSink implements CliStreamWriter.Sink {
     @Override
     public final void exception(String exceptionType, ObjectNode payload) {
         AwsEventStreamWriter.writeException(mapper, out, exceptionType, payload);
+    }
+
+    @Override
+    public final String timeoutExceptionType() {
+        return "modelTimeoutException";
     }
 
     /** The protocol error for a toolUse delta on a Converse block that no tool-use contentBlockStart opened. */

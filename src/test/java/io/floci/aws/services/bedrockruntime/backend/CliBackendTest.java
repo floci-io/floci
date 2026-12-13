@@ -787,6 +787,23 @@ class CliBackendTest {
     }
 
     @Test
+    void invokeModelWithResponseStream_sendsATimeoutErrorAfterTheFirstContentAsModelTimeoutException()
+            throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
+                echo '{"error":{"kind":"timeout","message":"too slow"}}'
+                """);
+
+        List<InvokeModelStreamEvents.Event> events = InvokeModelStreamEvents.decode(
+                invokeStream(backend, ANTHROPIC_MODEL_ID, ANTHROPIC_BODY));
+
+        InvokeModelStreamEvents.Event last = events.get(events.size() - 1);
+        assertTrue(last.exception());
+        assertEquals("modelTimeoutException", last.type());
+        assertEquals("too slow", last.body().path("message").stringValue());
+    }
+
+    @Test
     void invokeModelWithResponseStream_rejectsAMalformedBodyWithoutStartingTheCommand() throws IOException {
         Path started = dir.resolve("started");
         CliBackend backend = backend("touch '" + started + "'\n");
@@ -818,7 +835,7 @@ class CliBackendTest {
     }
 
     @Test
-    void invokeModelWithResponseStream_sendsAStreamExceptionOnTimeoutAndStopsTheProcessTree() throws Exception {
+    void invokeModelWithResponseStream_sendsModelTimeoutExceptionAtTheDeadlineAndStopsTheProcessTree() throws Exception {
         Path pidFile = dir.resolve("child.pid");
         CliBackend backend = backend("echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}'\n"
                 + "sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", DEADLINE, () -> false);
@@ -829,7 +846,7 @@ class CliBackendTest {
         advanceClock(DEADLINE);
         List<InvokeModelStreamEvents.Event> events = InvokeModelStreamEvents.decode(call.get(30, TimeUnit.SECONDS));
 
-        assertEquals("modelStreamErrorException", events.get(events.size() - 1).type());
+        assertEquals("modelTimeoutException", events.get(events.size() - 1).type());
         assertProcessGone(pidFile);
     }
 
@@ -1025,6 +1042,20 @@ class CliBackendTest {
         assertEquals("exception", last.messageType());
         assertEquals("throttlingException", last.type());
         assertEquals("limit", last.payload().path("message").stringValue());
+    }
+
+    @Test
+    void converseStream_sendsATimeoutErrorAfterTheFirstContentAsModelStreamErrorException() throws IOException {
+        CliBackend backend = backend("""
+                echo '{"contentBlockDelta":{"delta":{"text":"partial"}}}'
+                echo '{"error":{"kind":"timeout","message":"too slow"}}'
+                """);
+
+        List<Frame> frames = stream(backend);
+
+        Frame last = frames.get(frames.size() - 1);
+        assertEquals("modelStreamErrorException", last.type());
+        assertEquals("too slow", last.payload().path("message").stringValue());
     }
 
     @Test

@@ -156,7 +156,7 @@ The response is complete after `metadata` follows `messageStop`, or when standar
 | `validation` | 400 `ValidationException` | `validationException` |
 | `accessDenied` | 403 `AccessDeniedException` | `modelStreamErrorException` |
 | `throttling` | 429 `ThrottlingException` | `throttlingException` |
-| `timeout` | 408 `ModelTimeoutException` | `modelStreamErrorException` |
+| `timeout` | 408 `ModelTimeoutException` | `modelStreamErrorException`; `modelTimeoutException` for `InvokeModelWithResponseStream` |
 | `unavailable` | 503 `ServiceUnavailableException` | `serviceUnavailableException` |
 | `modelError` | 424 `ModelErrorException` | `modelStreamErrorException` |
 | `internal` | 500 `InternalServerException` | `internalServerException` |
@@ -182,7 +182,7 @@ The value must be an integer from 0 to 2147483647; any other value on a `throttl
 
 `ConverseStream` returns HTTP 200 only once the first content event arrives, so an error printed before it reaches the caller as a regular HTTP error that SDK retries understand. An unknown `kind`, a line that is not a known event, or a non-zero exit all become `ModelErrorException` (424). When the command exits early, the last 8 KiB of its standard error come back in a separate `stderr` field of the error body or the stream exception, not in the message. Floci does not log the command's standard error. When the context is too long, use `validation` with a message containing `Input is too long for requested model.`, which SDKs such as Strands look for.
 
-When the request times out, Floci returns `ModelTimeoutException` (408), or a `modelStreamErrorException` once a `ConverseStream` response has started. On a timeout or a caller disconnect, Floci stops the command and the child processes it has seen (SIGTERM, then SIGKILL after two seconds). A command that starts its own children should still stop them when it receives SIGTERM. Windows has no SIGTERM: there, Floci ends the command and its children right away, without the two-second grace period.
+When the request times out, Floci returns `ModelTimeoutException` (408), or a `modelStreamErrorException` once a `ConverseStream` response has started and a `modelTimeoutException` once an `InvokeModelWithResponseStream` response has. On a timeout or a caller disconnect, Floci stops the command and the child processes it has seen (SIGTERM, then SIGKILL after two seconds). A command that starts its own children should still stop them when it receives SIGTERM. Windows has no SIGTERM: there, Floci ends the command and its children right away, without the two-second grace period.
 
 ### InvokeModel with the cli backend
 
@@ -225,7 +225,7 @@ The response is an `application/vnd.amazon.eventstream` body with the header `X-
 
 The last event, `message_stop` or the last chunk, also carries `amazon-bedrock-invocationMetrics` with `inputTokenCount`, `outputTokenCount`, `invocationLatency` and `firstByteLatency` in milliseconds.
 
-Errors follow `ConverseStream`: an error before the command's first content event is a regular HTTP error, and one after it is the stream exception from the table above, sent unchanged in place of a `chunk`.
+As with `ConverseStream`, an error before the command's first content event is a regular HTTP error, and one after it is the stream exception from the table above, sent in place of a `chunk`. The one difference is a timeout after the first content event: this operation's `ResponseStream` has its own `modelTimeoutException` member, so Floci's request deadline and a `timeout` error from the command are sent as `modelTimeoutException`, where `ConverseStream` sends `modelStreamErrorException`.
 
 ### Example: a minimal command
 
