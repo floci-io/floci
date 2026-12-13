@@ -377,7 +377,8 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         // reconciled via UpdateAutoScalingGroup instead of re-created (createAutoScalingGroup throws
         // AlreadyExists). TargetGroupARNs/LoadBalancerNames/Tags aren't reconciled here: they need
         // their own attach/detach and tagging APIs that updateAutoScalingGroup doesn't cover.
-        AutoScalingGroup existing = existingEntity(ctx, name, n -> requireAutoScalingGroup(region, n));
+        AutoScalingGroup prior = existingEntity(ctx, ctx.priorPhysicalId(), n -> requireAutoScalingGroup(region, n));
+        AutoScalingGroup existing = ctx.reusesPriorEntity(name) ? prior : null;
         AutoScalingGroup asg;
         if (existing != null) {
             AsgSnapshot snapshot = new AsgSnapshot(
@@ -449,7 +450,7 @@ public class AutoScalingGroupCfnProvisioner implements CfnResourceProvisioner {
         // read that name, and dropping it would break them for no gain.
         r.getAttributes().put("AutoScalingGroupARN", asg.getAutoScalingGroupArn());
         r.getAttributes().put("Arn", asg.getAutoScalingGroupArn());
-        ReplacementCleanup.record(r, ctx, attributesBefore);
+        ReplacementCleanup.record(r, ctx, attributesBefore, prior != null && !ctx.reusesPriorEntity(name));
     }
 
     private void clearUnsetSnapshotMembers(AsgSnapshot snapshot) {

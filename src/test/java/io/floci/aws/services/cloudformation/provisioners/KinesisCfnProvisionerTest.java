@@ -279,6 +279,7 @@ class KinesisCfnProvisionerTest {
 
     @Test
     void aRenameCreatesTheNewStreamAndDefersDeletionToCleanupInTheStackRegion() {
+        when(kinesis.describeStream("old", REGION)).thenReturn(stream("arn-old", 24));
         when(kinesis.createStream(eq("new"), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString()))
                 .thenReturn(stream("arn", 24));
 

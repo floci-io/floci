@@ -1332,9 +1332,10 @@ claiming a nested deployment rollback Floci does not implement yet.
 ## Failed update rollbacks
 
 When an update fails, Floci rolls back the resources it changed. A resource whose rollback fails
-is left `UPDATE_FAILED`, and the stack settles in `UPDATE_ROLLBACK_FAILED`. As on AWS, `UpdateStack`
-and an `UPDATE` change set are then refused with `ValidationError` (`Stack:<arn> is in
-UPDATE_ROLLBACK_FAILED state and can not be updated.`). Two ways out remain:
+is left `UPDATE_FAILED`, and the stack settles in `UPDATE_ROLLBACK_FAILED`. That includes a replaced
+Kinesis stream or Auto Scaling group whose original was deleted outside the stack: the replacement
+stays. As on AWS, `UpdateStack` and an `UPDATE` change set are then refused with `ValidationError`
+(`Stack:<arn> is in UPDATE_ROLLBACK_FAILED state and can not be updated.`). Two ways out remain:
 
 - `DeleteStack` deletes the stack and its resources, the `UPDATE_FAILED` ones included (see
   [Deletion Policies](#deletion-policies)).
@@ -1345,9 +1346,10 @@ UPDATE_ROLLBACK_FAILED state and can not be updated.`). Two ways out remain:
   `UPDATE_ROLLBACK_FAILED`, and can be passed in `ResourcesToSkip`. `ResourcesToSkip` names
   `UPDATE_FAILED` resources to report as `UPDATE_COMPLETE` with the reason `Resource skipped
   during UpdateRollback`, without rolling them back; a skipped resource keeps the state its failed
-  update and rollback left it in. Once every other resource rolled back, the stack reaches
-  `UPDATE_ROLLBACK_COMPLETE` with the template, parameters and outputs from before the failed
-  update, and takes updates again.
+  update and rollback left it in. A replacement whose delete failed before the skip is deleted by the
+  next successful update, also when that update removes the resource. Once every other resource
+  rolled back, the stack reaches `UPDATE_ROLLBACK_COMPLETE` with the template, parameters and
+  outputs from before the failed update, and takes updates again.
 
 `src/main/resources/cloudformation/rollback-policy.tsv` records for each type with a provisioner whether Floci
 may restore an update made in place by provisioning the previous template's properties again. `replay`: it does

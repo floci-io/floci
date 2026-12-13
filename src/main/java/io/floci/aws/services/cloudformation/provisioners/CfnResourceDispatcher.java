@@ -428,12 +428,11 @@ public class CfnResourceDispatcher {
 
     /**
      * The physical id this update displaced, announced as DELETE_IN_PROGRESS before the stack
-     * update closes. A type whose {@code UpdateReplacePolicy} is {@code Retain} owes no cleanup.
+     * update closes. Each provisioner decides about {@code UpdateReplacePolicy: Retain} itself:
+     * Retain keeps the entity a committed replacement displaced, not the replacement a failed
+     * update created.
      */
     public String updateCleanupPhysicalId(StackResource resource) {
-        if ("Retain".equals(resource.getUpdateReplacePolicy())) {
-            return null;
-        }
         return registry.forType(resource.getResourceType())
                 .map(owner -> owner.updateCleanupPhysicalId(resource))
                 .orElse(null);
