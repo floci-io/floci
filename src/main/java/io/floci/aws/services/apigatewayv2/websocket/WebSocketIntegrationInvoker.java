@@ -4,6 +4,7 @@ import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.HttpRelay;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -38,17 +39,25 @@ import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.StringJoiner;
+import java.util.TreeMap;
 
 /**
  * Resolves and invokes integration targets for WebSocket routes.
@@ -67,7 +76,17 @@ public class WebSocketIntegrationInvoker {
     private static final String FORM_URLENCODED = "application/x-www-form-urlencoded";
     private static final String CONTENT_TYPE_HEADER = "Content-Type";
     private static final String HTTP_SCHEME = "http";
+    private static final String HEADER_MAPPING_PREFIX = "integration.request.header.";
+    private static final String CONTEXT_SOURCE_PREFIX = "context.";
     private static final Duration BACKEND_TIMEOUT = Duration.ofSeconds(10);
+
+    private static final Set<String> REQUEST_EXCLUDED_HEADERS = Set.of(
+            "host", "content-length", "expect", "trailers",
+            "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions");
+
+    private static final Set<String> UPGRADE_RESPONSE_EXCLUDED_HEADERS = Set.of(
+            "content-length", "trailers",
+            "sec-websocket-accept", "sec-websocket-key", "sec-websocket-version");
 
     private final LambdaService lambdaService;
     private final AwsServiceRouter serviceRouter;
@@ -119,7 +138,7 @@ public class WebSocketIntegrationInvoker {
         InetAddress[] resolve(String host) throws IOException;
     }
 
-    private record HttpBackendResponse(int statusCode, String body) {
+    private record HttpBackendResponse(int statusCode, String body, Map<String, List<String>> headers) {
     }
 
     @PreDestroy
@@ -143,7 +162,7 @@ public class WebSocketIntegrationInvoker {
      * @param headers       response headers from the integration (may be null)
      */
     public record IntegrationResult(int statusCode, String body, String functionError,
-                                    Map<String, String> headers) {
+                                    Map<String, List<String>> headers) {
         /** Convenience constructor without headers (backwards compatible). */
         public IntegrationResult(int statusCode, String body, String functionError) {
             this(statusCode, body, functionError, null);
@@ -209,7 +228,7 @@ public class WebSocketIntegrationInvoker {
         int statusCode = 200;
         String body = null;
         String functionError = result.getFunctionError();
-        Map<String, String> responseHeaders = null;
+        Map<String, List<String>> responseHeaders = null;
 
         byte[] payload = result.getPayload();
         if (payload != null && payload.length > 0) {
@@ -229,7 +248,7 @@ public class WebSocketIntegrationInvoker {
                     Iterator<Map.Entry<String, JsonNode>> fields = headersNode.properties().iterator();
                     while (fields.hasNext()) {
                         Map.Entry<String, JsonNode> field = fields.next();
-                        responseHeaders.put(field.getKey(), JsonNodes.asText(field.getValue()));
+                        responseHeaders.put(field.getKey(), List.of(JsonNodes.asText(field.getValue())));
                     }
                 }
             } catch (Exception e) {
@@ -480,8 +499,9 @@ public class WebSocketIntegrationInvoker {
 
     /**
      * Invoke an HTTP endpoint via HTTP_PROXY integration (passthrough, no VTL transformation).
-     * Forwards the event JSON as an HTTP POST to the resolved integration URI and returns
-     * the HTTP response status code and body as the IntegrationResult.
+     * Sends an empty body on $connect and $disconnect, or the raw WebSocket message payload on
+     * MESSAGE routes, applying integration requestParameters and forwarding $connect upgrade
+     * query parameters and non-hop-by-hop headers.
      */
     private IntegrationResult invokeHttpProxy(Integration integration, String eventJson,
                                               Map<String, String> stageVariables) {
@@ -496,13 +516,242 @@ public class WebSocketIntegrationInvoker {
         LOG.debugv("Forwarding event to HTTP_PROXY endpoint: {0}", uri);
 
         try {
-            URI target = URI.create(uri);
-            HttpBackendResponse response = postToHttpEndpoint(target, eventJson);
-            return new IntegrationResult(response.statusCode(), response.body(), null);
+            JsonNode event = readEvent(eventJson);
+            String eventType = JsonNodes.asText(event.path("requestContext").path("eventType"), "");
+            boolean isConnect = "CONNECT".equals(eventType);
+            boolean isDisconnect = "DISCONNECT".equals(eventType);
+
+            byte[] payload;
+            if (isConnect || isDisconnect) {
+                payload = new byte[0];
+            } else {
+                String bodyText = JsonNodes.asText(event.path("body"), "");
+                payload = event.path("isBase64Encoded").asBoolean(false)
+                        ? Base64.getDecoder().decode(bodyText)
+                        : bodyText.getBytes(StandardCharsets.UTF_8);
+            }
+
+            WebSocketRequestParameters.Mapped mapped = WebSocketRequestParameters.apply(
+                    integration.getRequestParameters(), event, stageVariables, valueResolver);
+
+            Map<String, List<String>> outboundHeaders = buildHttpProxyHeaders(
+                    integration.getRequestParameters(), event, isConnect, mapped);
+            URI target = buildHttpProxyTargetUri(URI.create(uri), event, isConnect, mapped.querystring());
+
+            HttpBackendResponse response = postToHttpEndpoint(target, payload, outboundHeaders);
+            Map<String, List<String>> upgradeHeaders = isConnect
+                    && response.statusCode() >= 200 && response.statusCode() <= 299
+                    ? extractUpgradeResponseHeaders(response.headers())
+                    : null;
+            return new IntegrationResult(response.statusCode(), response.body(), null, upgradeHeaders);
         } catch (Exception e) {
             LOG.debugv("HTTP_PROXY integration call failed: {0}", e.getMessage());
             return new IntegrationResult(500, null, "HTTP_PROXY integration error: " + e.getMessage());
         }
+    }
+
+    private Map<String, List<String>> buildHttpProxyHeaders(Map<String, String> requestParameters,
+                                                            JsonNode event, boolean isConnect,
+                                                            WebSocketRequestParameters.Mapped mapped) {
+        Map<String, List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+
+        if (isConnect) {
+            Map<String, List<String>> inbound = extractInboundHeaders(event);
+            Set<String> excluded = HttpRelay.hopByHop(inbound);
+            excluded.addAll(REQUEST_EXCLUDED_HEADERS);
+            for (Map.Entry<String, List<String>> entry : inbound.entrySet()) {
+                if (excluded.contains(entry.getKey().toLowerCase(Locale.ROOT))) {
+                    continue;
+                }
+                headers.put(entry.getKey(), entry.getValue());
+            }
+        }
+
+        // Strip client-supplied headers that a context.* mapping targets when the source resolves to null.
+        if (requestParameters != null) {
+            for (Map.Entry<String, String> entry : requestParameters.entrySet()) {
+                String destination = entry.getKey();
+                String source = entry.getValue();
+                if (destination != null && destination.startsWith(HEADER_MAPPING_PREFIX)
+                        && source != null && source.startsWith(CONTEXT_SOURCE_PREFIX)) {
+                    String headerName = destination.substring(HEADER_MAPPING_PREFIX.length());
+                    if (!mapped.headers().containsKey(headerName)) {
+                        headers.remove(headerName);
+                    }
+                }
+            }
+        }
+
+        for (Map.Entry<String, String> entry : mapped.headers().entrySet()) {
+            String name = entry.getKey();
+            if (isExcludedRequestHeader(name)) {
+                continue;
+            }
+            headers.remove(name);
+            headers.put(name, List.of(entry.getValue()));
+        }
+
+        if (!headers.containsKey(CONTENT_TYPE_HEADER)) {
+            headers.put(CONTENT_TYPE_HEADER, List.of(APPLICATION_JSON));
+        }
+
+        return headers;
+    }
+
+    private static boolean isExcludedRequestHeader(String name) {
+        return HttpRelay.isHopByHop(name)
+                || REQUEST_EXCLUDED_HEADERS.contains(name.toLowerCase(Locale.ROOT));
+    }
+
+    static Set<String> excludedUpgradeResponseHeaders(Map<String, List<String>> headers) {
+        Set<String> excluded = HttpRelay.hopByHop(headers);
+        excluded.addAll(UPGRADE_RESPONSE_EXCLUDED_HEADERS);
+        return excluded;
+    }
+
+    private static Map<String, List<String>> extractInboundHeaders(JsonNode event) {
+        Map<String, List<String>> inbound = new LinkedHashMap<>();
+        JsonNode multiHeaders = event.path("multiValueHeaders");
+        if (multiHeaders.isObject()) {
+            for (Map.Entry<String, JsonNode> entry : multiHeaders.properties()) {
+                List<String> values = new ArrayList<>();
+                if (entry.getValue().isArray()) {
+                    for (JsonNode val : entry.getValue()) {
+                        String text = JsonNodes.asText(val, null);
+                        if (text != null) {
+                            values.add(text);
+                        }
+                    }
+                }
+                if (!values.isEmpty()) {
+                    inbound.put(entry.getKey(), values);
+                }
+            }
+        } else if (event.path("headers").isObject()) {
+            for (Map.Entry<String, JsonNode> entry : event.path("headers").properties()) {
+                String text = JsonNodes.asText(entry.getValue(), null);
+                if (text != null) {
+                    inbound.put(entry.getKey(), List.of(text));
+                }
+            }
+        }
+        return inbound;
+    }
+
+    private URI buildHttpProxyTargetUri(URI baseUri, JsonNode event, boolean isConnect,
+                                        Map<String, String> mappedQuery) {
+        StringJoiner queryJoiner = new StringJoiner("&");
+
+        String existingRawQuery = baseUri.getRawQuery();
+        if (existingRawQuery != null && !existingRawQuery.isEmpty()) {
+            for (String part : existingRawQuery.split("&")) {
+                if (part.isEmpty()) {
+                    continue;
+                }
+                int eq = part.indexOf('=');
+                String rawKey = eq >= 0 ? part.substring(0, eq) : part;
+                String decodedKey = decodeQueryComponent(rawKey);
+                if (!mappedQuery.containsKey(rawKey) && !mappedQuery.containsKey(decodedKey)) {
+                    queryJoiner.add(part);
+                }
+            }
+        }
+
+        Map<String, List<String>> dynamicParams = new LinkedHashMap<>();
+        if (isConnect) {
+            JsonNode multiQuery = event.path("multiValueQueryStringParameters");
+            if (multiQuery.isObject()) {
+                for (Map.Entry<String, JsonNode> entry : multiQuery.properties()) {
+                    List<String> values = new ArrayList<>();
+                    if (entry.getValue().isArray()) {
+                        for (JsonNode val : entry.getValue()) {
+                            String text = JsonNodes.asText(val, null);
+                            if (text != null) {
+                                values.add(text);
+                            }
+                        }
+                    }
+                    if (!values.isEmpty()) {
+                        dynamicParams.put(entry.getKey(), values);
+                    }
+                }
+            } else if (event.path("queryStringParameters").isObject()) {
+                for (Map.Entry<String, JsonNode> entry : event.path("queryStringParameters").properties()) {
+                    String text = JsonNodes.asText(entry.getValue(), null);
+                    if (text != null) {
+                        dynamicParams.put(entry.getKey(), List.of(text));
+                    }
+                }
+            }
+        }
+
+        for (Map.Entry<String, String> entry : mappedQuery.entrySet()) {
+            dynamicParams.put(entry.getKey(), List.of(entry.getValue()));
+        }
+
+        for (Map.Entry<String, List<String>> entry : dynamicParams.entrySet()) {
+            String encodedKey = encodeQueryComponent(entry.getKey());
+            for (String value : entry.getValue()) {
+                queryJoiner.add(encodedKey + "=" + encodeQueryComponent(value));
+            }
+        }
+
+        String combinedQuery = queryJoiner.toString();
+        return withRawQuery(baseUri, combinedQuery);
+    }
+
+    private static String encodeQueryComponent(String component) {
+        return URLEncoder.encode(component, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    private static String decodeQueryComponent(String raw) {
+        try {
+            return URLDecoder.decode(raw, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return raw;
+        }
+    }
+
+    private static URI withRawQuery(URI base, String rawQuery) {
+        String baseStr = base.toString();
+        int fragmentIdx = baseStr.indexOf('#');
+        String fragment = fragmentIdx >= 0 ? baseStr.substring(fragmentIdx) : "";
+        String withoutFragment = fragmentIdx >= 0 ? baseStr.substring(0, fragmentIdx) : baseStr;
+        int queryIdx = withoutFragment.indexOf('?');
+        String withoutQuery = queryIdx >= 0 ? withoutFragment.substring(0, queryIdx) : withoutFragment;
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return URI.create(withoutQuery + fragment);
+        }
+        return URI.create(withoutQuery + "?" + rawQuery + fragment);
+    }
+
+    private static Map<String, List<String>> extractUpgradeResponseHeaders(Map<String, List<String>> backendHeaders)
+            throws IOException {
+        if (backendHeaders == null || backendHeaders.isEmpty()) {
+            return null;
+        }
+        Set<String> excluded = excludedUpgradeResponseHeaders(backendHeaders);
+        Map<String, List<String>> upgradeHeaders = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> entry : backendHeaders.entrySet()) {
+            String name = entry.getKey();
+            if (name == null || name.startsWith(":")) {
+                continue;
+            }
+            if (excluded.contains(name.toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            List<String> values = entry.getValue();
+            if (values == null || values.isEmpty()) {
+                continue;
+            }
+            List<String> retained = new ArrayList<>(values.size());
+            for (String value : values) {
+                PinnedHttpClient.requireValidHeader(name, value);
+                retained.add(value);
+            }
+            upgradeHeaders.put(name, retained);
+        }
+        return upgradeHeaders.isEmpty() ? null : upgradeHeaders;
     }
 
     /**
@@ -558,18 +807,35 @@ public class WebSocketIntegrationInvoker {
 
     private HttpBackendResponse postToHttpEndpoint(URI target, String payload)
             throws IOException, InterruptedException {
+        return postToHttpEndpoint(target, payload.getBytes(StandardCharsets.UTF_8),
+                Map.of(CONTENT_TYPE_HEADER, List.of(APPLICATION_JSON)));
+    }
+
+    private HttpBackendResponse postToHttpEndpoint(URI target, byte[] payload, Map<String, List<String>> headers)
+            throws IOException, InterruptedException {
         if (HTTP_SCHEME.equalsIgnoreCase(target.getScheme())) {
-            return postToPinnedHttpEndpoint(target, payload);
+            return postToPinnedHttpEndpoint(target, payload, headers);
         }
 
         resolveNonMetadataTarget(target.getHost());
-        HttpRequest request = HttpRequest.newBuilder()
-                .uri(target)
-                .header(CONTENT_TYPE_HEADER, APPLICATION_JSON)
-                .POST(HttpRequest.BodyPublishers.ofString(payload, StandardCharsets.UTF_8))
+        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder().uri(target);
+        if (headers != null) {
+            for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
+                String name = entry.getKey();
+                if (isExcludedRequestHeader(name)) {
+                    continue;
+                }
+                for (String value : entry.getValue()) {
+                    PinnedHttpClient.requireValidHeader(name, value);
+                    requestBuilder.header(name, value);
+                }
+            }
+        }
+        HttpRequest request = requestBuilder
+                .POST(HttpRequest.BodyPublishers.ofByteArray(payload))
                 .build();
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-        return new HttpBackendResponse(response.statusCode(), response.body());
+        return new HttpBackendResponse(response.statusCode(), response.body(), response.headers().map());
     }
 
     private InetAddress[] resolveNonMetadataTarget(String host) throws IOException {
@@ -584,14 +850,15 @@ public class WebSocketIntegrationInvoker {
      * the name a second time. The shared {@link PinnedHttpClient} owns the request writing and the
      * bounded response parsing, so HTTP_PROXY and the WebSocket integrations keep the same limits.
      */
-    private HttpBackendResponse postToPinnedHttpEndpoint(URI target, String payload) throws IOException {
+    private HttpBackendResponse postToPinnedHttpEndpoint(URI target, byte[] payload,
+                                                         Map<String, List<String>> headers) throws IOException {
         InetAddress[] targets = resolveNonMetadataTarget(target.getHost());
         PinnedHttpClient.Response response = PinnedHttpClient.send(
                 targets[0], target, "POST", null,
-                Map.of(CONTENT_TYPE_HEADER, List.of(APPLICATION_JSON)),
-                payload.getBytes(StandardCharsets.UTF_8), BACKEND_TIMEOUT);
+                headers,
+                payload, BACKEND_TIMEOUT);
         return new HttpBackendResponse(
-                response.statusCode(), new String(response.body(), StandardCharsets.UTF_8));
+                response.statusCode(), new String(response.body(), StandardCharsets.UTF_8), response.headers());
     }
 
     /**

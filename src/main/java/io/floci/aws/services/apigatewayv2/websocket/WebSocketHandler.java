@@ -44,6 +44,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
@@ -413,10 +414,13 @@ public class WebSocketHandler {
                 completeUpgradeWithHeaders(ctx, connectionId, apiId, stageName, region,
                         connectedAt, sourceIp, userAgent, result.headers());
             } else {
-                // Non-2xx — reject the upgrade
-                LOG.debugv("$connect route returned status {0}, rejecting upgrade for API {1}",
-                        result.statusCode(), apiId);
-                ctx.response().setStatusCode(403).end();
+                // Non-2xx: reject the upgrade with the backend's 4xx/5xx status code
+                int rejectStatus = (result.statusCode() >= 400 && result.statusCode() <= 599)
+                        ? result.statusCode()
+                        : 502;
+                LOG.debugv("$connect route returned status {0}, rejecting upgrade with {1} for API {2}",
+                        result.statusCode(), rejectStatus, apiId);
+                ctx.response().setStatusCode(rejectStatus).end();
             }
         }).onFailure(e -> {
             warnIntegrationFailed("$connect", connectionId, e.getMessage());
@@ -494,17 +498,21 @@ public class WebSocketHandler {
     private void completeUpgradeWithHeaders(RoutingContext ctx, String connectionId, String apiId,
                                             String stageName, String region, long connectedAt,
                                             String sourceIp, String userAgent,
-                                            Map<String, String> responseHeaders) {
+                                            Map<String, List<String>> responseHeaders) {
         // Add custom headers to the upgrade response before completing the WebSocket handshake
         if (responseHeaders != null && !responseHeaders.isEmpty()) {
-            for (Map.Entry<String, String> header : responseHeaders.entrySet()) {
-                // Skip hop-by-hop headers that shouldn't be propagated
-                String key = header.getKey().toLowerCase();
-                if (key.equals("connection") || key.equals("upgrade") || key.equals("sec-websocket-accept")
-                        || key.equals("sec-websocket-key") || key.equals("sec-websocket-version")) {
+            Set<String> excluded = WebSocketIntegrationInvoker.excludedUpgradeResponseHeaders(responseHeaders);
+            for (Map.Entry<String, List<String>> header : responseHeaders.entrySet()) {
+                if (excluded.contains(header.getKey().toLowerCase(Locale.ROOT))) {
                     continue;
                 }
-                ctx.response().putHeader(header.getKey(), header.getValue());
+                List<String> values = header.getValue();
+                if (values == null) {
+                    continue;
+                }
+                for (String value : values) {
+                    ctx.response().headers().add(header.getKey(), value);
+                }
             }
         }
         completeUpgrade(ctx, connectionId, apiId, stageName, region, connectedAt, sourceIp, userAgent);
@@ -844,7 +852,7 @@ public class WebSocketHandler {
      */
     private Map<String, List<String>> extractQueryParams(RoutingContext ctx) {
         Map<String, List<String>> params = new HashMap<>();
-        ctx.request().params().forEach(entry ->
+        ctx.queryParams().forEach(entry ->
                 params.computeIfAbsent(entry.getKey(), k -> new ArrayList<>())
                         .add(entry.getValue()));
         return params;
