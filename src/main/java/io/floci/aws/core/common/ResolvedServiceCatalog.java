@@ -78,6 +78,7 @@ import io.floci.aws.services.lambda.LambdaLayerController;
 import io.floci.aws.services.lambda.LambdaProvisionedConcurrencyController;
 import io.floci.aws.services.lambda.LambdaRecursionConfigController;
 import io.floci.aws.services.lambda.LambdaResponseStreamController;
+import io.floci.aws.services.lambda.LambdaRuntimeManagementConfigController;
 import io.floci.aws.services.lambda.LambdaTagController;
 import io.floci.aws.services.lambda.LambdaUrlController;
 import io.floci.aws.services.lambda.durable.DurableExecutionController;
@@ -198,6 +199,7 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                                 LambdaLayerController.class,
                                 LambdaProvisionedConcurrencyController.class,
                                 LambdaRecursionConfigController.class,
+                                LambdaRuntimeManagementConfigController.class,
                                 LambdaResponseStreamController.class,
                                 LambdaTagController.class,
                                 LambdaUrlController.class,
