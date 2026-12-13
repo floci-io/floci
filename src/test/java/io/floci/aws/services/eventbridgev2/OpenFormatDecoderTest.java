@@ -3,6 +3,9 @@ package io.floci.aws.services.eventbridgev2;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
 import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService.VersionWithSchema;
 import io.floci.aws.services.glue.schemaregistry.model.Schema;
@@ -11,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -27,12 +31,14 @@ import java.util.zip.Deflater;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -40,6 +46,7 @@ import static org.mockito.Mockito.when;
 class OpenFormatDecoderTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
+    private static final String ACCOUNT = "000000000000";
     private static final String ID = "01234567-89ab-cdef-0123-456789abcdef";
     private static final String AUTH = "AWS4-HMAC-SHA256 Credential=AKIA/20260101/us-east-1/events/aws4_request";
     private static final String ACTION = "glue:GetSchemaVersion";
@@ -103,13 +110,19 @@ class OpenFormatDecoderTest {
 
     private GlueSchemaRegistryService glue;
     private IamEnforcementFilter iam;
+    private ConfluentSchemaRegistry confluent;
+    private EventBridgeService events;
+    private RegionResolver regions;
     private OpenFormatDecoder decoder;
 
     @BeforeEach
     void setUp() {
         glue = mock(GlueSchemaRegistryService.class);
         iam = mock(IamEnforcementFilter.class);
-        decoder = new OpenFormatDecoder(glue, iam);
+        confluent = mock(ConfluentSchemaRegistry.class);
+        events = mock(EventBridgeService.class);
+        regions = new RegionResolver(REGION, ACCOUNT);
+        decoder = new OpenFormatDecoder(glue, iam, confluent, events, regions);
     }
 
     record Vector(String name, String format, String schema, String bodyHex, String expected) {
@@ -159,22 +172,17 @@ class OpenFormatDecoderTest {
     }
 
     @Test
-    void aUrlRegistryNeedsAConfluentConfigurationAndThenFlociStops() {
+    void aUrlRegistryNeedsAConfluentConfiguration() {
         JsonNode url = json("{\"RegistryUri\":\"https://registry.example.com\"}");
-        JsonNode confluent = json("{\"RegistryUri\":\"https://registry.example.com\","
-                + "\"ConfluentPublicRegistryConfiguration\":{\"ConnectionArn\":\"arn:aws:events:us-east-1:"
-                + "000000000000:connection/c\"}}");
         JsonNode nullConfluent = json("{\"RegistryUri\":\"https://registry.example.com\","
                 + "\"ConfluentPublicRegistryConfiguration\":null}");
 
-        assertEquals("ConfluentPublicRegistryConfiguration is required when RegistryUri is a URL",
-                read(url, AVRO, validAvro()).refusal());
+        RawEvents.Entry missing = read(url, AVRO, validAvro());
+
+        assertEquals("ConfluentPublicRegistryConfiguration is required when RegistryUri is a URL", missing.refusal());
+        assertEquals(RawEvents.NOT_COUNTED, missing.size());
         assertEquals("ConfluentPublicRegistryConfiguration is required when RegistryUri is a URL",
                 read(nullConfluent, AVRO, validAvro()).refusal());
-        assertEquals("Floci does not deserialize application/avro events from a Confluent registry.",
-                read(confluent, AVRO, validAvro()).refusal());
-        assertEquals("Floci does not deserialize application/protobuf events from a Confluent registry.",
-                read(confluent, PROTOBUF, validAvro()).refusal());
     }
 
     @Test
@@ -397,7 +405,7 @@ class OpenFormatDecoderTest {
 
         IamEnforcementFilter allowing = mock(IamEnforcementFilter.class);
         when(allowing.enforces()).thenReturn(true);
-        OpenFormatDecoder allowed = new OpenFormatDecoder(glue, allowing);
+        OpenFormatDecoder allowed = new OpenFormatDecoder(glue, allowing, confluent, events, regions);
         assertEquals(NOT_FOUND, allowed.read(GLUE_REGISTRY, AVRO, validAvro(), REGION, AUTH).refusal());
         verify(allowing).authorizeForwardedEntryResource(AUTH, ACTION, "*");
     }
@@ -592,6 +600,329 @@ class OpenFormatDecoderTest {
         }
         out.write(rest);
         return out.toByteArray();
+    }
+
+    private static final String CONNECTION_ARN = "arn:aws:events:us-east-1:000000000000:connection/c/abc";
+    private static final String REGISTRY_URI = "https://registry.example.com";
+    private static final String CONFLUENT_ACTION = "events:RetrieveConnectionCredentials";
+    private static final String AVRO_ORDER = "{\"type\":\"record\",\"name\":\"Order\",\"namespace\":\"ex\","
+            + "\"fields\":[{\"name\":\"s\",\"type\":\"string\"},{\"name\":\"i\",\"type\":\"int\"}]}";
+    private static final String PROTO_AB = "syntax = \"proto3\"; package ex; message A { string a = 1; N nn = 2; "
+            + "message N { int32 n = 1; } } message B { int32 b = 1; }";
+
+    private static JsonNode confluentRegistry(String connectionArn) {
+        return json("{\"RegistryUri\":\"" + REGISTRY_URI + "\",\"ConfluentPublicRegistryConfiguration\":"
+                + "{\"ConnectionArn\":\"" + connectionArn + "\"}}");
+    }
+
+    private static byte[] confluentWire(int id, byte... body) {
+        return ByteBuffer.allocate(5 + body.length).put((byte) 0).putInt(id).put(body).array();
+    }
+
+    private static byte[] hex(String value) {
+        return HexFormat.of().parseHex(value);
+    }
+
+    private Connection connectionExists() {
+        Connection connection = new Connection();
+        when(events.connection(CONNECTION_ARN, REGION)).thenReturn(Optional.of(connection));
+        return connection;
+    }
+
+    private void registryServes(int id, String format, String schema) {
+        when(confluent.fetch(eq(REGISTRY_URI), any(), eq(id)))
+                .thenReturn(new ConfluentSchemaRegistry.Result(ConfluentSchemaRegistry.Status.FOUND, format, schema));
+    }
+
+    private RawEvents.Entry readConfluent(String contentType, byte[] data) {
+        return decoder.read(confluentRegistry(CONNECTION_ARN), contentType, data, REGION, null);
+    }
+
+    @Test
+    void aConnectionOfAnotherAccountIsRefusedBeforeTheRegion() {
+        RawEvents.Entry other = read(confluentRegistry("arn:aws:events:eu-west-1:111111111111:connection/c/abc"),
+                AVRO, new byte[0]);
+
+        assertEquals("ConnectionArn must belong to the calling account", other.refusal());
+        assertEquals(RawEvents.NOT_COUNTED, other.size());
+        verifyNoInteractions(confluent, events, iam);
+    }
+
+    @Test
+    void aConnectionOfAnotherRegionIsRefused() {
+        RawEvents.Entry other = read(confluentRegistry("arn:aws:events:eu-west-1:000000000000:connection/c/abc"),
+                AVRO, new byte[0]);
+
+        assertEquals("Cross-region ConnectionArn not supported. Expected region: us-east-1", other.refusal());
+        assertEquals(RawEvents.NOT_COUNTED, other.size());
+        verifyNoInteractions(confluent, events, iam);
+    }
+
+    @Test
+    void aShortConfluentPayloadIsRefusedBeforeAnythingIsLookedUp() {
+        enforce();
+
+        RawEvents.Entry shortPayload = decoder.read(confluentRegistry(CONNECTION_ARN), AVRO, new byte[] {0, 0, 0, 1},
+                REGION, AUTH);
+
+        assertEquals("Malformed Confluent wire format: payload shorter than header", shortPayload.refusal());
+        assertEquals(RawEvents.NOT_COUNTED, shortPayload.size());
+        verify(iam, never()).authorizeForwardedEntryResource(any(), any(), any());
+        verifyNoInteractions(confluent, events);
+    }
+
+    @Test
+    void aConfluentMagicByteOtherThanZeroIsRefusedWithItsSignedValue() {
+        RawEvents.Entry three = readConfluent(AVRO, new byte[] {3, 0, 0, 0, 1});
+        RawEvents.Entry minusOne = readConfluent(PROTOBUF, new byte[] {-1, 0, 0, 0, 1, 5});
+
+        assertEquals("Malformed Confluent wire format: unexpected magic byte 3", three.refusal());
+        assertEquals("Malformed Confluent wire format: unexpected magic byte -1", minusOne.refusal());
+        assertEquals(RawEvents.NOT_COUNTED, three.size());
+        verifyNoInteractions(confluent, events);
+    }
+
+    @Test
+    void theCallerNeedsRetrieveConnectionCredentialsOnTheConnection() {
+        enforce();
+        doThrow(new AwsException("AccessDenied", "no", 403)).when(iam)
+                .authorizeForwardedEntryResource(AUTH, CONFLUENT_ACTION, CONNECTION_ARN);
+        byte[] data = confluentWire(7, (byte) 2, (byte) 'a');
+
+        RawEvents.Entry denied = decoder.read(confluentRegistry(CONNECTION_ARN), AVRO, data, REGION, AUTH);
+
+        assertEquals("Access denied to schema registry for schema: 7", denied.refusal());
+        assertEquals(data.length, denied.size());
+        verify(events, never()).connection(any(), any());
+        verifyNoInteractions(confluent);
+    }
+
+    @Test
+    void aNullAuthorizationIsNotCheckedForAConfluentRegistry() {
+        enforce();
+        connectionExists();
+        registryServes(1, "AVRO", "\"string\"");
+
+        RawEvents.Entry read = readConfluent(AVRO, confluentWire(1, (byte) 2, (byte) 'a'));
+
+        assertNull(read.refusal());
+        verify(iam, never()).authorizeForwardedEntryResource(any(), any(), any());
+    }
+
+    @Test
+    void aConnectionThatDoesNotExistIsAccessDenied() {
+        when(events.connection(CONNECTION_ARN, REGION)).thenReturn(Optional.empty());
+        byte[] data = confluentWire(-1, (byte) 2);
+
+        RawEvents.Entry denied = readConfluent(AVRO, data);
+
+        assertEquals("Access denied to schema registry for schema: -1", denied.refusal());
+        assertEquals(data.length, denied.size());
+        verifyNoInteractions(confluent);
+    }
+
+    @Test
+    void theRegistryAnswersAccessDeniedAndNotFoundForTheSchema() {
+        connectionExists();
+        when(confluent.fetch(eq(REGISTRY_URI), any(), eq(1))).thenReturn(ConfluentSchemaRegistry.Result.ACCESS_DENIED);
+        when(confluent.fetch(eq(REGISTRY_URI), any(), eq(2))).thenReturn(ConfluentSchemaRegistry.Result.NOT_FOUND);
+        byte[] denied = confluentWire(1, (byte) 2);
+        byte[] missing = confluentWire(2, (byte) 2);
+
+        RawEvents.Entry first = readConfluent(AVRO, denied);
+        RawEvents.Entry second = readConfluent(AVRO, missing);
+
+        assertEquals("Access denied to schema registry for schema: 1", first.refusal());
+        assertEquals(denied.length, first.size());
+        assertEquals("Schema not found in registry: 2", second.refusal());
+        assertEquals(missing.length, second.size());
+    }
+
+    @Test
+    void theConnectionAndTheUriAreGivenToTheRegistry() {
+        Connection connection = connectionExists();
+        registryServes(9, "AVRO", "\"string\"");
+
+        readConfluent(AVRO, confluentWire(9, (byte) 2, (byte) 'a'));
+
+        verify(confluent).fetch(REGISTRY_URI, connection, 9);
+    }
+
+    @Test
+    void aJsonSchemaIsRefusedBeforeTheContentTypeIsMatched() {
+        connectionExists();
+        registryServes(1, "JSON", "{}");
+        byte[] data = confluentWire(1, (byte) 2);
+
+        RawEvents.Entry read = readConfluent(AVRO, data);
+
+        assertEquals("Unsupported schema data format: JSON", read.refusal());
+        assertEquals(data.length, read.size());
+        assertEquals("Unsupported schema data format: JSON", readConfluent(PROTOBUF, data).refusal());
+    }
+
+    @Test
+    void aSchemaOfTheOtherFormatDoesNotMatchTheContentType() {
+        connectionExists();
+        registryServes(1, "AVRO", "\"string\"");
+        registryServes(2, "PROTOBUF", PROTO_AB);
+        byte[] avro = confluentWire(1, (byte) 2);
+        byte[] proto = confluentWire(2, (byte) 0);
+
+        RawEvents.Entry protobufOverAvro = readConfluent(PROTOBUF, avro);
+        RawEvents.Entry avroOverProtobuf = readConfluent(AVRO, proto);
+
+        assertEquals("Content type application/protobuf does not match the registered schema format",
+                protobufOverAvro.refusal());
+        assertEquals(avro.length, protobufOverAvro.size());
+        assertEquals("Content type application/avro does not match the registered schema format",
+                avroOverProtobuf.refusal());
+    }
+
+    @Test
+    void aSchemaThatDoesNotParseIsMalformed() {
+        connectionExists();
+        registryServes(1, "AVRO", "{\"type\":\"record\"");
+        registryServes(2, "PROTOBUF", "message {");
+        byte[] avro = confluentWire(1, (byte) 2);
+        byte[] proto = confluentWire(2, (byte) 0);
+
+        RawEvents.Entry avroRead = readConfluent(AVRO, avro);
+
+        assertEquals("Malformed Avro schema definition", avroRead.refusal());
+        assertEquals(avro.length, avroRead.size());
+        assertEquals("Malformed Protobuf schema definition", readConfluent(PROTOBUF, proto).refusal());
+    }
+
+    @Test
+    void anAvroBodyIsDecodedWithTheSchemaIdAndTheConfluentType() {
+        connectionExists();
+        registryServes(1, "AVRO", AVRO_ORDER);
+        registryServes(2, "AVRO", "\"string\"");
+
+        RawEvents.Entry order = readConfluent(AVRO, confluentWire(1, (byte) 2, (byte) 'x', (byte) 14));
+        RawEvents.Entry top = readConfluent(AVRO, confluentWire(2, (byte) 6, (byte) 't', (byte) 'o', (byte) 'p'));
+
+        assertNull(order.refusal());
+        assertEquals("{\"s\": \"x\", \"i\": 7}", order.rawData());
+        assertEquals("1", order.schemaId());
+        assertEquals("Confluent", order.registryType());
+        assertEquals("\"top\"", top.rawData());
+        assertEquals("2", top.schemaId());
+    }
+
+    @Test
+    void anAvroBodyThatDoesNotReadDoesNotConform() {
+        connectionExists();
+        registryServes(1, "AVRO", AVRO_ORDER);
+        byte[] empty = confluentWire(1);
+        byte[] cut = confluentWire(1, (byte) 4, (byte) 'x');
+
+        RawEvents.Entry emptyRead = readConfluent(AVRO, empty);
+
+        assertEquals("Avro payload does not conform to schema", emptyRead.refusal());
+        assertEquals(empty.length, emptyRead.size());
+        assertEquals("Avro payload does not conform to schema", readConfluent(AVRO, cut).refusal());
+    }
+
+    @Test
+    void theSchemaIdIsPrintedAsASignedInt() {
+        connectionExists();
+        registryServes(-1, "AVRO", "\"string\"");
+
+        RawEvents.Entry read = decoder.read(confluentRegistry(CONNECTION_ARN), AVRO,
+                new byte[] {0, -1, -1, -1, -1, 2, 'a'}, REGION, null);
+
+        assertNull(read.refusal());
+        assertEquals("-1", read.schemaId());
+    }
+
+    private static Stream<Arguments> protobufIndexes() {
+        return Stream.of(
+                Arguments.of("00" + "0a026131" + "1202" + "0805", "{\"a\":\"a1\",\"nn\":{\"n\":5}}"),
+                Arguments.of("0202" + "0809", "{\"b\":9}"),
+                Arguments.of("040000" + "0803", "{\"n\":3}"),
+                Arguments.of("0200" + "0a026132", "{\"a\":\"a2\"}"),
+                Arguments.of("020a", null),
+                Arguments.of("01", null),
+                Arguments.of("020202", null),
+                Arguments.of("", null),
+                Arguments.of("0402" + "00", null),
+                Arguments.of("ffffffff0f", null));
+    }
+
+    @ParameterizedTest
+    @MethodSource("protobufIndexes")
+    void aProtobufBodyNamesItsMessageByTheConfluentIndexes(String bodyHex, String expected) {
+        connectionExists();
+        registryServes(2, "PROTOBUF", PROTO_AB);
+
+        RawEvents.Entry read = readConfluent(PROTOBUF, confluentWire(2, hex(bodyHex)));
+
+        if (expected == null) {
+            assertEquals("Protobuf payload does not conform to schema", read.refusal());
+        } else {
+            assertNull(read.refusal());
+            assertEquals(expected, read.rawData());
+            assertEquals("2", read.schemaId());
+            assertEquals("Confluent", read.registryType());
+        }
+    }
+
+    @Test
+    void aSchemaIsFetchedOncePerRequestAndAgainForANewRequest() {
+        connectionExists();
+        registryServes(1, "AVRO", "\"string\"");
+        registryServes(2, "AVRO", "\"string\"");
+        JsonNode registry = confluentRegistry(CONNECTION_ARN);
+        byte[] first = confluentWire(1, (byte) 2, (byte) 'a');
+
+        RawEvents.OpenFormat request = decoder.reader(REGION, null);
+        request.read(registry, AVRO, first);
+        request.read(registry, AVRO, first);
+        request.read(registry, PROTOBUF, first);
+        request.read(registry, AVRO, confluentWire(2, (byte) 2, (byte) 'a'));
+
+        verify(confluent, times(1)).fetch(eq(REGISTRY_URI), any(), eq(1));
+        verify(confluent, times(1)).fetch(eq(REGISTRY_URI), any(), eq(2));
+
+        decoder.reader(REGION, null).read(registry, AVRO, first);
+
+        verify(confluent, times(2)).fetch(eq(REGISTRY_URI), any(), eq(1));
+    }
+
+    @Test
+    void anOutcomeIsReusedWithinARequestWhateverItIs() {
+        connectionExists();
+        when(confluent.fetch(eq(REGISTRY_URI), any(), eq(1))).thenReturn(ConfluentSchemaRegistry.Result.NOT_FOUND);
+        JsonNode registry = confluentRegistry(CONNECTION_ARN);
+        RawEvents.OpenFormat request = decoder.reader(REGION, null);
+
+        request.read(registry, AVRO, confluentWire(1, (byte) 2));
+        RawEvents.Entry second = request.read(registry, AVRO, confluentWire(1, (byte) 2));
+
+        assertEquals("Schema not found in registry: 1", second.refusal());
+        verify(confluent, times(1)).fetch(eq(REGISTRY_URI), any(), eq(1));
+    }
+
+    @Test
+    void aFailureOfTheRegistryFailsTheWholeRequest() {
+        connectionExists();
+        AwsException internal = new AwsException("InternalException", "Internal error", 500);
+        when(confluent.fetch(eq(REGISTRY_URI), any(), eq(1))).thenThrow(internal);
+
+        AwsException thrown = assertThrows(AwsException.class,
+                () -> readConfluent(AVRO, confluentWire(1, (byte) 2)));
+
+        assertSame(internal, thrown);
+    }
+
+    @Test
+    void aGlueRegistryStillReadsTheGlueWireFormat() {
+        RawEvents.Entry read = read(GLUE_REGISTRY, AVRO, new byte[] {0, 0, 0, 1, 2});
+
+        assertEquals(MALFORMED_FORMAT, read.refusal());
+        verifyNoInteractions(confluent, events);
     }
 
     private void enforce() {

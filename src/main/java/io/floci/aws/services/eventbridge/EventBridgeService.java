@@ -2548,6 +2548,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         return destinations;
     }
 
+    public Optional<Connection> connection(String connectionArn, String region) {
+        return connectionNamedBy(connectionArn, region, null);
+    }
+
     public Connection findConnectionByArn(String connectionArn, String region) {
         return connectionByArn(connectionArn, region, null);
     }

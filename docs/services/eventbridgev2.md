@@ -158,8 +158,8 @@ which is one of `application/json`, `application/octet-stream`, `application/avr
 - Octet-stream data is any bytes.
 - Avro and Protobuf data is read as JSON, as AWS
   [documents](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-open-formats.html), against
-  the AWS Glue registry that `SchemaRegistryConfiguration.RegistryUri` names. A Confluent registry URL is not
-  read yet: such an entry fails with `Floci does not deserialize <content type> events from a Confluent registry.`
+  the AWS Glue registry that `SchemaRegistryConfiguration.RegistryUri` names, or the Confluent registry at its
+  HTTPS URL.
 - The size of all `Data` bytes and all `Metadata` keys and values together may be at most 1,048,576 bytes.
   Entries that fail count too. A request over the limit is refused with `InvalidInputException`.
 - `SystemMetadata.EventGroupId` and `DeduplicationId` work as for `PutEvents`, and both operations share one
@@ -174,9 +174,9 @@ body with `EmptyValue`, and a topic with `InvalidParameter`.
 
 #### Avro and Protobuf
 
-The data must be in the wire format of the AWS Glue Schema Registry serializers: an 18-byte header that names the
-schema version, then the record, compressed with zlib or not. A Protobuf record starts with the index of its
-message type among all message types of the schema, nested ones included, sorted by full name.
+With a Glue registry, the data must be in the wire format of the AWS Glue Schema Registry serializers: an 18-byte
+header that names the schema version, then the record, compressed with zlib or not. A Protobuf record starts with
+the index of its message type among all message types of the schema, nested ones included, sorted by full name.
 
 - The version is found by its id alone, in the caller's account and the endpoint's Region, as on AWS. The
   account and the name of the registry ARN are not compared, but its Region must be the endpoint's.
@@ -208,6 +208,48 @@ An entry that cannot be read fails alone with `ValidationError` and AWS's messag
 
 A compressed record that inflates to more than 1,048,576 bytes fails the whole request with `InvalidInputException`,
 as on AWS. A record that does not inflate to its end still fails alone with `Malformed payload`.
+
+#### Confluent registry
+
+A `RegistryUri` that is an HTTPS URL names a Confluent schema registry. Floci reads it through the EventBridge
+connection that `ConfluentPublicRegistryConfiguration.ConnectionArn` names, as AWS
+[documents](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-open-formats.html#eb-custom-bus-open-formats-confluent).
+
+- The data must be in the wire format of Confluent's serializers: a zero byte, the schema id in 4 bytes, then the
+  record. A Protobuf record starts with Confluent's message indexes, which count the schema's top-level messages in
+  the order they are declared, then the nested ones.
+- Floci gets the schema with `GET <RegistryUri>/schemas/ids/<id>`. It sends the connection's authorization and
+  its header parameters, but not its query string parameters, as AWS does. Schema references are not fetched, so a
+  type or an import that one would supply leaves the schema malformed, as on AWS.
+- The record becomes JSON as with Glue. `SystemMetadata` gains `aws:SchemaId`, the id in decimal, and
+  `aws:RegistryType`, `Confluent`.
+- With IAM enforcement on, the caller needs `events:RetrieveConnectionCredentials` on the connection, as AWS
+  documents.
+- Each schema is fetched once per request.
+
+An entry that cannot be read fails alone with `ValidationError` and AWS's message, checked in this order. The
+decoding messages of the Glue table follow these.
+
+| Message | When |
+|---|---|
+| `ConnectionArn must belong to the calling account` | The connection ARN names another account |
+| `Cross-region ConnectionArn not supported. Expected region: <region>` | The connection ARN names another Region |
+| `Malformed Confluent wire format: payload shorter than header` | The data is shorter than 5 bytes |
+| `Malformed Confluent wire format: unexpected magic byte <byte>` | The first byte is not 0 |
+| `Access denied to schema registry for schema: <id>` | The caller may not use the connection, the connection does not exist, or the registry answers 401 or 403 |
+| `Schema not found in registry: <id>` | The registry answers 404 |
+| `Unsupported schema data format: JSON` | The schema is a JSON schema |
+| `Content type <content type> does not match the registered schema format` | The schema is of the other format |
+| `Malformed Avro schema definition` | The Avro schema does not parse |
+| `Malformed Protobuf schema definition` | The Protobuf schema does not parse |
+
+A registry that cannot be read fails the whole request:
+
+- With `InternalException` and `Internal error` when it answers with another status or with a body that is not a
+  schema, or when it does not answer. AWS retries for 30 to 70 seconds first. Floci tries once and waits at most
+  10 seconds.
+- With `SchemaRegistryUnavailableException` and `Schema registry temporarily unavailable, retry schema: <id>` when
+  an OAuth connection cannot get a token.
 
 Once every entry is read, a second total is checked as on AWS: the decoded text of each Avro and Protobuf entry, the
 `Data` of each other entry, and the `Metadata` of all of them. Over 1,048,576 bytes it fails the whole request with

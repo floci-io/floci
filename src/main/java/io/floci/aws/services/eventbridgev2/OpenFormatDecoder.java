@@ -10,6 +10,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.eventbridge.EventBridgeService;
+import io.floci.aws.services.eventbridge.model.Connection;
 import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
 import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService.VersionWithSchema;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -33,14 +36,16 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.zip.DataFormatException;
 import java.util.zip.Inflater;
 
 /**
- * Reads the Avro and Protobuf entries of {@code PutRawEvents}: the bytes are in the Glue wire format, and the schema
- * version they name is looked up in the Glue Schema Registry Floci emulates.
+ * Reads the Avro and Protobuf entries of {@code PutRawEvents}: the bytes are in the Glue wire format and the schema
+ * version they name is looked up in the Glue Schema Registry Floci emulates, or they are in the Confluent wire format
+ * and the schema is fetched from the Confluent registry the request names.
  */
 @ApplicationScoped
 public class OpenFormatDecoder {
@@ -51,20 +56,51 @@ public class OpenFormatDecoder {
     private static final byte UNCOMPRESSED = 0;
     private static final byte ZLIB = 5;
     private static final String ACCESS_ACTION = "glue:GetSchemaVersion";
+    private static final String CONFLUENT_REGISTRY = "Confluent";
+    private static final String CONFLUENT_ACCESS_ACTION = "events:RetrieveConnectionCredentials";
+    private static final int CONFLUENT_HEADER_LENGTH = 5;
 
     private final GlueSchemaRegistryService glue;
     private final IamEnforcementFilter iamEnforcementFilter;
+    private final ConfluentSchemaRegistry confluent;
+    private final EventBridgeService events;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public OpenFormatDecoder(GlueSchemaRegistryService glue, IamEnforcementFilter iamEnforcementFilter) {
+    public OpenFormatDecoder(GlueSchemaRegistryService glue, IamEnforcementFilter iamEnforcementFilter,
+                             ConfluentSchemaRegistry confluent, EventBridgeService events,
+                             RegionResolver regionResolver) {
         this.glue = glue;
         this.iamEnforcementFilter = iamEnforcementFilter;
+        this.confluent = confluent;
+        this.events = events;
+        this.regionResolver = regionResolver;
+    }
+
+    private record FetchKey(String registryUri, String connectionArn, int schemaId) {
+    }
+
+    /** A reader for the entries of one request: a schema it fetched from a Confluent registry is fetched once. */
+    RawEvents.OpenFormat reader(String region, String authorization) {
+        Map<FetchKey, ConfluentSchemaRegistry.Result> fetched = new HashMap<>();
+        return (registry, contentType, data) -> read(registry, contentType, data, region, authorization, fetched);
     }
 
     RawEvents.Entry read(JsonNode registry, String contentType, byte[] data, String region, String authorization) {
-        String refusal = registryRefusal(registry, contentType, region);
-        if (refusal != null) {
-            return RawEvents.Entry.refused(refusal);
+        return reader(region, authorization).read(registry, contentType, data);
+    }
+
+    private RawEvents.Entry read(JsonNode registry, String contentType, byte[] data, String region,
+                                 String authorization, Map<FetchKey, ConfluentSchemaRegistry.Result> fetched) {
+        if (registry.isMissingNode() || registry.isNull()) {
+            return RawEvents.Entry.refused("SchemaRegistryConfiguration is required for open-format events");
+        }
+        String uri = JsonNodes.asText(registry.path("RegistryUri"));
+        if (uri.startsWith("https://")) {
+            return readConfluent(registry, uri, contentType, data, region, authorization, fetched);
+        }
+        if (!region.equals(AwsArnUtils.parse(uri).region())) {
+            return RawEvents.Entry.refused("Cross-region registry ARN not supported. Expected region: " + region);
         }
         if (data.length < HEADER_LENGTH || data[0] != VERSION || data[1] != UNCOMPRESSED && data[1] != ZLIB) {
             return RawEvents.Entry.refused("Malformed Glue wire format");
@@ -82,7 +118,8 @@ public class OpenFormatDecoder {
         Optional<VersionWithSchema> found = glue.findSchemaVersion(schemaId, region);
         List<String> resources = found.map(f -> List.of(f.schema().getRegistryArn(), f.version().getSchemaArn()))
                 .orElse(List.of("*"));
-        if (authorization != null && iamEnforcementFilter.enforces() && !mayRead(resources, authorization)) {
+        if (authorization != null && iamEnforcementFilter.enforces()
+                && !mayRead(resources, ACCESS_ACTION, authorization)) {
             return RawEvents.Entry.refusedCounted("Access denied to schema registry for schema: " + schemaId,
                     data.length);
         }
@@ -95,9 +132,71 @@ public class OpenFormatDecoder {
                     + " does not match the registered schema format", data.length);
         }
         String definition = found.get().version().getSchemaDefinition();
-        Decoded decoded = avro ? decodeAvro(definition, body) : decodeProtobuf(definition, body);
+        Decoded decoded = avro
+                ? decodeAvro(definition, body, nonConforming(true))
+                : decodeProtobuf(definition, body, nonConforming(false), OpenFormatDecoder::glueMessage);
+        return finished(decoded, avro, data.length, schemaId, GLUE_REGISTRY);
+    }
+
+    private RawEvents.Entry readConfluent(JsonNode registry, String uri, String contentType, byte[] data,
+                                          String region, String authorization,
+                                          Map<FetchKey, ConfluentSchemaRegistry.Result> fetched) {
+        JsonNode configuration = registry.path("ConfluentPublicRegistryConfiguration");
+        if (configuration.isMissingNode() || configuration.isNull()) {
+            return RawEvents.Entry.refused("ConfluentPublicRegistryConfiguration is required when RegistryUri is a URL");
+        }
+        String connectionArn = JsonNodes.asText(configuration.path("ConnectionArn"));
+        AwsArnUtils.Arn connectionParts = AwsArnUtils.parse(connectionArn);
+        if (!regionResolver.getAccountId().equals(connectionParts.accountId())) {
+            return RawEvents.Entry.refused("ConnectionArn must belong to the calling account");
+        }
+        if (!region.equals(connectionParts.region())) {
+            return RawEvents.Entry.refused("Cross-region ConnectionArn not supported. Expected region: " + region);
+        }
+        if (data.length < CONFLUENT_HEADER_LENGTH) {
+            return RawEvents.Entry.refused("Malformed Confluent wire format: payload shorter than header");
+        }
+        if (data[0] != 0) {
+            return RawEvents.Entry.refused("Malformed Confluent wire format: unexpected magic byte " + data[0]);
+        }
+        int schemaId = ByteBuffer.wrap(data, 1, 4).getInt();
+        String accessDenied = "Access denied to schema registry for schema: " + schemaId;
+        if (authorization != null && iamEnforcementFilter.enforces()
+                && !mayRead(List.of(connectionArn), CONFLUENT_ACCESS_ACTION, authorization)) {
+            return RawEvents.Entry.refusedCounted(accessDenied, data.length);
+        }
+        Optional<Connection> connection = events.connection(connectionArn, region);
+        if (connection.isEmpty()) {
+            return RawEvents.Entry.refusedCounted(accessDenied, data.length);
+        }
+        ConfluentSchemaRegistry.Result result = fetched.computeIfAbsent(new FetchKey(uri, connectionArn, schemaId),
+                key -> confluent.fetch(uri, connection.get(), schemaId));
+        if (result.status() == ConfluentSchemaRegistry.Status.ACCESS_DENIED) {
+            return RawEvents.Entry.refusedCounted(accessDenied, data.length);
+        }
+        if (result.status() == ConfluentSchemaRegistry.Status.NOT_FOUND) {
+            return RawEvents.Entry.refusedCounted("Schema not found in registry: " + schemaId, data.length);
+        }
+        if (result.format().equals("JSON")) {
+            return RawEvents.Entry.refusedCounted("Unsupported schema data format: JSON", data.length);
+        }
+        boolean avro = RawEvents.AVRO.equals(contentType);
+        if (!result.format().equals(avro ? "AVRO" : "PROTOBUF")) {
+            return RawEvents.Entry.refusedCounted("Content type " + contentType
+                    + " does not match the registered schema format", data.length);
+        }
+        byte[] body = Arrays.copyOfRange(data, CONFLUENT_HEADER_LENGTH, data.length);
+        Decoded decoded = avro
+                ? decodeAvro(result.schema(), body, "Malformed Avro schema definition")
+                : decodeProtobuf(result.schema(), body, "Malformed Protobuf schema definition",
+                        OpenFormatDecoder::confluentMessage);
+        return finished(decoded, avro, data.length, Integer.toString(schemaId), CONFLUENT_REGISTRY);
+    }
+
+    private static RawEvents.Entry finished(Decoded decoded, boolean avro, int dataLength, String schemaId,
+                                            String registryType) {
         if (decoded.refusal() != null) {
-            return RawEvents.Entry.refusedCounted(decoded.refusal(), data.length);
+            return RawEvents.Entry.refusedCounted(decoded.refusal(), dataLength);
         }
         String text = decoded.text();
         int textSize = text.getBytes(StandardCharsets.UTF_8).length;
@@ -106,33 +205,17 @@ public class OpenFormatDecoder {
         }
         if (RawEvents.exceedsDepth(text)) {
             return RawEvents.Entry.refusedCounted("Data exceeds the maximum supported JSON nesting depth of "
-                    + RawEvents.MAX_JSON_DEPTH, data.length);
+                    + RawEvents.MAX_JSON_DEPTH, dataLength);
         }
         Optional<JsonNode> value = WebhookEvents.parseText(text);
         if (value.isEmpty()) {
-            return RawEvents.Entry.refusedCounted(nonConforming(avro), data.length);
+            return RawEvents.Entry.refusedCounted(nonConforming(avro), dataLength);
         }
-        return new RawEvents.Entry(null, value.get(), text, schemaId, GLUE_REGISTRY, textSize);
+        return new RawEvents.Entry(null, value.get(), text, schemaId, registryType, textSize);
     }
 
     private static String nonConforming(boolean avro) {
         return (avro ? "Avro" : "Protobuf") + " payload does not conform to schema";
-    }
-
-    private static String registryRefusal(JsonNode registry, String contentType, String region) {
-        if (registry.isMissingNode() || registry.isNull()) {
-            return "SchemaRegistryConfiguration is required for open-format events";
-        }
-        String uri = JsonNodes.asText(registry.path("RegistryUri"));
-        if (uri.startsWith("https://")) {
-            return registry.hasNonNull("ConfluentPublicRegistryConfiguration")
-                    ? "Floci does not deserialize " + contentType + " events from a Confluent registry."
-                    : "ConfluentPublicRegistryConfiguration is required when RegistryUri is a URL";
-        }
-        if (!region.equals(AwsArnUtils.parse(uri).region())) {
-            return "Cross-region registry ARN not supported. Expected region: " + region;
-        }
-        return null;
     }
 
     private static Optional<byte[]> inflate(byte[] body) {
@@ -164,10 +247,10 @@ public class OpenFormatDecoder {
         }
     }
 
-    private boolean mayRead(List<String> resources, String authorization) {
+    private boolean mayRead(List<String> resources, String action, String authorization) {
         try {
             for (String resource : resources) {
-                iamEnforcementFilter.authorizeForwardedEntryResource(authorization, ACCESS_ACTION, resource);
+                iamEnforcementFilter.authorizeForwardedEntryResource(authorization, action, resource);
             }
             return true;
         } catch (AwsException e) {
@@ -189,9 +272,17 @@ public class OpenFormatDecoder {
         }
     }
 
-    private static Decoded decodeAvro(String definition, byte[] body) {
+    private static Decoded decodeAvro(String definition, byte[] body, String malformedSchema) {
+        Schema schema;
         try {
-            Schema schema = new Schema.Parser().parse(definition);
+            schema = new Schema.Parser().parse(definition);
+        } catch (StackOverflowError e) {
+            return Decoded.refused("Avro payload is too deeply nested to decode");
+        } catch (RuntimeException e) {
+            LOG.debugv(e, "An Avro schema does not parse: {0}", e.toString());
+            return Decoded.refused(malformedSchema);
+        }
+        try {
             BoundedData data = new BoundedData();
             Object datum = new AwsOrderReader(schema, data).read(null, DecoderFactory.get().binaryDecoder(body, null));
             return Decoded.of(data.toString(datum));
@@ -205,30 +296,70 @@ public class OpenFormatDecoder {
         }
     }
 
-    private static Decoded decodeProtobuf(String definition, byte[] body) {
+    /** The message of the file the payload starts with, or null when it names none. */
+    @FunctionalInterface
+    private interface MessageChoice {
+        Descriptors.Descriptor choose(Descriptors.FileDescriptor file, CodedInputStream input) throws IOException;
+    }
+
+    private static Decoded decodeProtobuf(String definition, byte[] body, String malformedSchema,
+                                          MessageChoice choice) {
+        Descriptors.FileDescriptor file;
         try {
-            Descriptors.FileDescriptor file = FileDescriptorUtils.protoFileToFileDescriptor(
+            file = FileDescriptorUtils.protoFileToFileDescriptor(
                     ProtoParser.Companion.parse(FileDescriptorUtils.DEFAULT_LOCATION, definition));
-            List<Descriptors.Descriptor> messages = new ArrayList<>();
-            file.getMessageTypes().forEach(message -> collect(message, messages));
-            messages.sort(Comparator.comparing(Descriptors.Descriptor::getFullName));
+        } catch (RuntimeException | Descriptors.DescriptorValidationException e) {
+            LOG.debugv(e, "A Protobuf schema does not parse: {0}", e.toString());
+            return Decoded.refused(malformedSchema);
+        }
+        try {
             CodedInputStream input = CodedInputStream.newInstance(body);
-            int index = input.readUInt32();
-            if (index < 0 || index >= messages.size()) {
-                LOG.debugv("A Protobuf payload names message {0} of the {1} its schema has", index, messages.size());
+            Descriptors.Descriptor chosen = choice.choose(file, input);
+            if (chosen == null) {
                 return Decoded.refused(nonConforming(false));
             }
-            DynamicMessage message = DynamicMessage.parseFrom(messages.get(index), input);
+            DynamicMessage message = DynamicMessage.parseFrom(chosen, input);
             BoundedAppendable out = new BoundedAppendable();
             JsonFormat.printer().includingDefaultValueFields().preservingProtoFieldNames()
                     .omittingInsignificantWhitespace().appendTo(message, out);
             return Decoded.of(out.toString());
         } catch (AwsException e) {
             throw e;
-        } catch (IOException | RuntimeException | Descriptors.DescriptorValidationException e) {
+        } catch (IOException | RuntimeException e) {
             LOG.debugv(e, "A Protobuf payload does not read with its schema: {0}", e.toString());
             return Decoded.refused(nonConforming(false));
         }
+    }
+
+    private static Descriptors.Descriptor glueMessage(Descriptors.FileDescriptor file, CodedInputStream input)
+            throws IOException {
+        List<Descriptors.Descriptor> messages = new ArrayList<>();
+        file.getMessageTypes().forEach(message -> collect(message, messages));
+        messages.sort(Comparator.comparing(Descriptors.Descriptor::getFullName));
+        int index = input.readUInt32();
+        if (index < 0 || index >= messages.size()) {
+            LOG.debugv("A Protobuf payload names message {0} of the {1} its schema has", index, messages.size());
+            return null;
+        }
+        return messages.get(index);
+    }
+
+    private static Descriptors.Descriptor confluentMessage(Descriptors.FileDescriptor file, CodedInputStream input)
+            throws IOException {
+        int count = input.readSInt32();
+        if (count < 0) {
+            return null;
+        }
+        Descriptors.Descriptor chosen = null;
+        for (int step = 0; step < Math.max(count, 1); step++) {
+            int index = count == 0 ? 0 : input.readSInt32();
+            List<Descriptors.Descriptor> candidates = chosen == null ? file.getMessageTypes() : chosen.getNestedTypes();
+            if (index < 0 || index >= candidates.size()) {
+                return null;
+            }
+            chosen = candidates.get(index);
+        }
+        return chosen;
     }
 
     private static void collect(Descriptors.Descriptor message, List<Descriptors.Descriptor> into) {
