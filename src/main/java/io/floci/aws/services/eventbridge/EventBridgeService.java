@@ -2112,7 +2112,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     public void deleteArchive(String archiveName, String region) {
         String key = archiveKey(region, archiveName);
         Archive archive;
-        synchronized (archiveLocks.lockFor(key)) {
+        synchronized (archiveLock(null, key)) {
             archive = archiveStore.get(key)
                     .orElseThrow(() -> EventBridgeErrors.archiveNotFound(archiveName));
             archiveStore.delete(key);
@@ -2715,11 +2715,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         String archivePrefix = "archive:" + region + ":";
         List<Archive> candidates = scanInAccount(archiveStore, accountId, k -> k.startsWith(archivePrefix));
         for (Archive candidate : candidates) {
+            if (!isEnabledForBus(candidate, busArn)) {
+                continue;
+            }
             String key = archiveKey(region, candidate.getArchiveName());
-            synchronized (archiveLocks.lockFor(key)) {
+            synchronized (archiveLock(accountId, key)) {
                 Archive archive = getInAccount(archiveStore, accountId, key).orElse(null);
-                if (archive == null || archive.getState() != ArchiveState.ENABLED
-                        || !busArn.equals(archive.getEventSourceArn())
+                if (archive == null || !isEnabledForBus(archive, busArn)
                         || !matchesPattern(entry, archive.getEventPattern())) {
                     continue;
                 }
@@ -2743,6 +2745,18 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 putInAccount(archiveStore, accountId, key, archive);
             }
         }
+    }
+
+    private static boolean isEnabledForBus(Archive archive, String busArn) {
+        return archive.getState() == ArchiveState.ENABLED && busArn.equals(archive.getEventSourceArn());
+    }
+
+    private Object archiveLock(String accountId, String key) {
+        if (archiveStore instanceof AccountAwareStorageBackend<?> accounts) {
+            String owner = accountId != null ? accountId : accounts.accountId();
+            return archiveLocks.lockFor(AccountAwareStorageBackend.rawKey(owner, key));
+        }
+        return archiveLocks.lockFor(key);
     }
 
     // ──────────────────────────── Replays ────────────────────────────
