@@ -225,7 +225,11 @@ checks the target repository's own simple index for the exact filename being upl
 filename doesn't exist yet, the upload proceeds, if it exists with byte-identical content the
 upload succeeds without touching pypiserver again (idempotent, so a client's retry after a dropped
 response is never a spurious conflict), and only a name collision with genuinely different content
-gets rejected with 409. The package Floci reads and checks is the form's last `content` file part,
+gets rejected with 409. An upload with a `version` field must name the package and version
+pypiserver reads from its filename, or it gets `400`; one without has nothing tying the form's
+`name` to the file, so the index is read, and the upload's bytes counted, under the package its
+filename names, where pypiserver files it. The
+package Floci reads and checks is the form's last `content` file part,
 the one pypiserver keeps, and pypiserver is handed a `file_upload` of that part alone, with the
 `gpg_signature` part twine sends beside a signed file: no other part of the client's form reaches
 it. A form whose `:action` is not twine's `file_upload` is refused with `400`, in pypiserver's own

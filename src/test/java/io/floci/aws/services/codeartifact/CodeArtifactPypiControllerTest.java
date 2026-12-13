@@ -620,7 +620,7 @@ class CodeArtifactPypiControllerTest {
                 respond(exchange, 200, "text/plain", "");
             }
         });
-        byte[] body = multipartWithFile("boundary123", "my#pkg", "my_pkg-1.0.0.tar.gz", "content");
+        byte[] body = multipartWithFile("boundary123", "my#pkg", "my#pkg-1.0.0.tar.gz", "content");
 
         Response response = controller.upload(
                 headers("Bearer good", "multipart/form-data; boundary=boundary123"), DOMAIN, REPOSITORY, new ByteArrayInputStream(body));
@@ -767,6 +767,34 @@ class CodeArtifactPypiControllerTest {
     }
 
     /**
+     * Without a version field the stored file is looked up under the package the filename names, not the form's
+     * name, so a different file already stored under that name is still refused rather than overwritten.
+     */
+    @Test
+    void uploadWithoutAVersionFieldIsComparedWithTheFileStoredUnderItsFilenamesPackage() {
+        backend.createContext("/simple/other-pkg/", exchange -> respond(exchange, 404, "text/plain", ""));
+        backend.createContext("/simple/my-pkg/",
+                exchange -> respond(exchange, 200, "text/html", "<a href=\"my_pkg-1.0.tar.gz\">my_pkg-1.0.tar.gz</a>"));
+        backend.createContext("/packages/my_pkg-1.0.tar.gz",
+                exchange -> respond(exchange, 200, "application/octet-stream", "stored content"));
+        AtomicBoolean uploadReceived = new AtomicBoolean();
+        backend.createContext("/", exchange -> {
+            if ("POST".equals(exchange.getRequestMethod())) {
+                uploadReceived.set(true);
+            }
+            respond(exchange, 200, "text/plain", "");
+        });
+        byte[] body = multipartWithFile("boundary123", "other-pkg", "my_pkg-1.0.tar.gz", "new content");
+
+        Response response = controller.upload(
+                headers("Bearer good", "multipart/form-data; boundary=boundary123"), DOMAIN, REPOSITORY,
+                new ByteArrayInputStream(body));
+
+        assertEquals(409, response.getStatus());
+        assertEquals(false, uploadReceived.get());
+    }
+
+    /**
      * pgermosen's review: pypiserver files {@code foo-1.0-bar-2.0.tar.gz} under {@code foo} even
      * when the form names {@code foo-1.0-bar} at {@code 2.0}, so a block on {@code foo} refuses it.
      */
@@ -789,6 +817,31 @@ class CodeArtifactPypiControllerTest {
 
         assertEquals(409, response.getStatus());
         assertEquals(false, uploadReceived.get());
+    }
+
+    /**
+     * A version field fitting the filename is not enough: pypiserver reads {@code django-2fa-1.0.tar.gz} as a file
+     * of {@code django}, so a form naming {@code django-2fa} at {@code 1.0} is refused rather than stored under one
+     * package and checked and booked under another.
+     */
+    @Test
+    void uploadRejectsAVersionedNameThePackagePypiserverFilesItUnderDoesNotMatch() {
+        AtomicBoolean uploadReceived = new AtomicBoolean();
+        backend.createContext("/", exchange -> {
+            uploadReceived.set(true);
+            respond(exchange, 200, "text/plain", "");
+        });
+        byte[] body = multipartWithFileAndVersion("boundary123", "django-2fa", "1.0", "django-2fa-1.0.tar.gz",
+                "new content");
+
+        Response response = controller.upload(
+                headers("Bearer good", "multipart/form-data; boundary=boundary123"), DOMAIN, REPOSITORY,
+                new ByteArrayInputStream(body));
+
+        assertEquals(400, response.getStatus());
+        assertEquals(false, uploadReceived.get());
+        verify(service, never()).completeContainerBackedPublishIfCurrentRepository(any(), any(), any(), any(),
+                any(), any(), any(), any(), anyLong(), anyLong(), any(), any(), anyLong());
     }
 
     /**
@@ -969,18 +1022,22 @@ class CodeArtifactPypiControllerTest {
         assertEquals(false, uploadReceived.get());
     }
 
-    /** A missing version field has no coordinate to clear or readme to capture. */
+    /**
+     * A missing version field has no coordinate to clear or readme to capture, and nothing ties the form's name to
+     * the file, so the upload is booked under the package its filename names, where pypiserver files it.
+     */
     @Test
     void uploadWithNoVersionFieldCompletesWithoutAVersionCoordinate() {
         backend.createContext("/simple/my-pkg/", exchange -> respond(exchange, 404, "text/plain", ""));
         backend.createContext("/", exchange -> respond(exchange, 200, "text/plain", ""));
-        byte[] body = multipartWithFile("boundary123", "my-pkg", "my_pkg-1.0.tar.gz", "new content");
+        byte[] body = multipartWithFile("boundary123", "other-pkg", "my_pkg-1.0.tar.gz", "new content");
 
         controller.upload(headers("Bearer good", "multipart/form-data; boundary=boundary123"), DOMAIN, REPOSITORY,
                 new ByteArrayInputStream(body));
 
+        verify(service).currentContainerBackedPackageFence(REGION, DOMAIN, OWNER, REPOSITORY, "pypi", null, "my_pkg");
         verify(service).completeContainerBackedPublishIfCurrentRepository(eq(REGION), eq(DOMAIN), eq(OWNER),
-                eq(REPOSITORY), eq("pypi-repo-id"), eq("pypi"), eq("my-pkg"), isNull(), eq(11L), anyLong(),
+                eq(REPOSITORY), eq("pypi-repo-id"), eq("pypi"), eq("my_pkg"), isNull(), eq(11L), anyLong(),
                 isNull(), isNull(), anyLong());
         verify(service, never()).requireContainerBackedVersionNotArchivedOrDisposed(any(), any(), any(), any(),
                 any(), any(), any(), any());

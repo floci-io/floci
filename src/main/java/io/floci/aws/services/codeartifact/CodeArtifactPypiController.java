@@ -442,8 +442,8 @@ public class CodeArtifactPypiController {
         // reads the form's name field, so that derived name is the one checked, version field or
         // not (Greptile and pgermosen's review). A filename it cannot parse is one pypiserver
         // rejects anyway; the form's name stands in for it then.
-        String publishCheckedName = PypiserverSidecarClient.guessPackageName(file.get().filename())
-                .orElse(packageName);
+        Optional<String> parsedName = PypiserverSidecarClient.guessPackageName(file.get().filename());
+        String publishCheckedName = parsedName.orElse(packageName);
         packageAuthorizer.requirePublish(handle.token(), domain, repository, "pypi",
                 new CodeArtifactPackageAuthorizer.PackageName(null, publishCheckedName));
         try {
@@ -452,6 +452,20 @@ public class CodeArtifactPypiController {
         } catch (AwsException e) {
             return Response.status(409).entity(e.getMessage()).build();
         }
+        // A version field must also name the package pypiserver files the upload under, not only fit its filename:
+        // pypiserver reads django-2fa-1.0.tar.gz as a file of django, so a form naming django-2fa at 1.0 would be
+        // stored under one package while its version is checked and booked under another.
+        if (version != null && !version.isBlank() && parsedName.isPresent()
+                && !PypiserverSidecarClient.normalizePackageName(parsedName.get())
+                        .equals(PypiserverSidecarClient.normalizePackageName(packageName))) {
+            return Response.status(400)
+                    .entity("The upload's name and version fields do not match its filename.")
+                    .build();
+        }
+        // With a version field the form's name is now that package, as the client spelled it. Without one nothing
+        // ties the form's name to the file, so the stored file is looked up, and the upload booked, under the
+        // filename's.
+        String filedName = version == null || version.isBlank() ? publishCheckedName : packageName;
 
         Object lock = uploadLocks.computeIfAbsent(handle.repoId(), k -> new Object());
         synchronized (lock) {
@@ -491,7 +505,7 @@ public class CodeArtifactPypiController {
                 }
             }
 
-            ExistingFileComparison existing = compareExistingFile(handle.baseUrl(), packageName,
+            ExistingFileComparison existing = compareExistingFile(handle.baseUrl(), filedName,
                     file.get().filename(), stagedAsset);
             if (existing == ExistingFileComparison.MATCHES) {
                 return Response.status(200).build();
@@ -507,19 +521,19 @@ public class CodeArtifactPypiController {
             // CodeArtifactService#currentContainerBackedPackageFence's own javadoc for why the
             // order matters.
             long fenceSnapshot = service.currentContainerBackedPackageFence(handle.region(), domain, handle.owner(),
-                    repository, "pypi", null, packageName);
+                    repository, "pypi", null, filedName);
             // Narrower than fenceSnapshot above, for the readme capture below specifically: raised
             // by Greptile's review, a DeletePackageVersions for this exact version landing while
             // this upload is in flight must invalidate just this version's own readme capture,
             // which the package-wide fenceSnapshot alone would not catch.
             long readmeFenceSnapshot = version == null || version.isBlank() ? 0L
                     : service.currentContainerBackedVersionFence(handle.region(), domain, handle.owner(),
-                            repository, "pypi", null, packageName, version);
+                            repository, "pypi", null, filedName, version);
             Response response = forwardUpload(handle.baseUrl(), forwarded.contentType(), forwardedBody);
             boolean uploadSucceeded = response.getStatus() == 200 || response.getStatus() == 201;
             if (uploadSucceeded) {
                 service.completeContainerBackedPublishIfCurrentRepository(handle.region(), domain, handle.owner(),
-                        repository, handle.repoId(), "pypi", packageName, version, assetSize,
+                        repository, handle.repoId(), "pypi", filedName, version, assetSize,
                         fenceSnapshot, beforeRevision, form.fields().get("description"), readmeFenceSnapshot);
             }
             return response;
