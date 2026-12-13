@@ -433,7 +433,7 @@ class CloudControlIntegrationTest {
 
         @Override
         public void close() {
-            long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
             assertTimeoutPreemptively(remaining(deadline), () -> cleanupRequest("TerminateInstances", deadline));
 
             // The instance's network interface affects pagination in other tests until termination finishes.
