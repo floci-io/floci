@@ -552,6 +552,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     public synchronized void deleteRestApi(String region, String apiId) {
         getRestApi(region, apiId);
+        requireUnmapped(region, apiId, null);
         apiStore.delete(apiKey(region, apiId));
         // Simple cascade: delete resources for this API
         String prefix = region + "::" + apiId + "::";
@@ -1474,7 +1475,31 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     public synchronized void deleteStage(String region, String apiId, String stageName) {
         getStage(region, apiId, stageName);
+        requireUnmapped(region, apiId, stageName);
         stageStore.delete(stageKey(region, apiId, stageName));
+    }
+
+    /**
+     * Refuses to delete a REST API, or one of its stages, that a base path or API mapping of a custom
+     * domain still names, as AWS refuses it (measured, us-east-1): the message names one domain, the
+     * first by name, however many map it. Nothing is deleted, the API's mappings included.
+     *
+     * @param stageName the stage being deleted, or null when the whole API is
+     */
+    private void requireUnmapped(String region, String apiId, String stageName) {
+        getDomainNames(region).stream()
+                .map(CustomDomain::getDomainName)
+                .sorted()
+                .filter(domain -> basePathMappingsByStoredPath(region, domain).values().stream()
+                        .anyMatch(mapping -> apiId.equals(mapping.getRestApiId())
+                                && (stageName == null || stageName.equals(mapping.getStage()))))
+                .findFirst()
+                .ifPresent(domain -> {
+                    String kind = stageName == null ? "RestApi" : "stage";
+                    throw new AwsException("BadRequestException", "Deleting " + kind + " "
+                            + (stageName == null ? apiId : stageName) + " failed. Please remove all base path "
+                            + "mappings related to the " + kind + " in your domains: " + domain, 400);
+                });
     }
 
     // ──────────────────────────── Authorizers ────────────────────────────
