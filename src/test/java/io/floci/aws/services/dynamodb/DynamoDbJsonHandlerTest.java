@@ -75,6 +75,22 @@ class DynamoDbJsonHandlerTest {
         assertEquals(2, calls.size());
     }
 
+    @Test
+    void anotherRegionsTableArnIsRefusedBeforeTheBackendRuns() throws Exception {
+        List<Call> calls = new ArrayList<>();
+        DynamoDbJsonHandler handler = handlerRecording(calls);
+        String arn = "arn:aws:dynamodb:us-west-2:000000000000:table/orders";
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> handler.handle("DescribeTable", json("{\"TableName\":\"" + arn + "\"}"), null));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("1 validation error detected: Invalid AWS region in '" + arn + "'", refused.getMessage());
+        assertTrue(calls.isEmpty());
+
+        handler.handle("DescribeTable", json("{\"TableName\":\"orders\"}"), null);
+        assertEquals(1, calls.size());
+    }
+
     private static DynamoDbJsonHandler handlerRecording(List<Call> calls) {
         return new DynamoDbJsonHandler(call -> {
             calls.add(call);
