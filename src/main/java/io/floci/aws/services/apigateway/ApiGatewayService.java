@@ -3427,20 +3427,27 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     /**
      * Stores {@code mapping}, read from the record under {@code storedPath}, under {@code basePath}, and
      * answers the path it is stored under. A mapping that moves keeps its id, pinned before the record
-     * leaves the path a legacy id was derived from. A record already at {@code basePath} is replaced, so
-     * a caller that must not replace one checks first.
+     * leaves the path a legacy id was derived from. A record already at {@code basePath} is replaced,
+     * under whichever spelling it was stored (a root record written before writes were canonicalised
+     * sits under {@code ""} or {@code "/"}), so a caller that must not replace one checks first. The new
+     * record is written before the old one goes, so an interrupted move cannot lose the mapping.
      */
     private String storeMapping(String region, String domainName, String storedPath, BasePathMapping mapping,
                                 String basePath) {
-        String key = storedPath;
-        if (!basePath.equals(canonicalBasePath(storedPath))) {
-            mapping.setApiMappingId(new StoredMapping(storedPath, mapping).apiMappingId());
-            basePathMappingStore.delete(mappingKey(region, domainName, storedPath));
-            mapping.setBasePath(basePath);
-            key = basePath;
+        if (basePath.equals(canonicalBasePath(storedPath))) {
+            basePathMappingStore.put(mappingKey(region, domainName, storedPath), mapping);
+            return storedPath;
         }
-        basePathMappingStore.put(mappingKey(region, domainName, key), mapping);
-        return key;
+        mapping.setApiMappingId(new StoredMapping(storedPath, mapping).apiMappingId());
+        mapping.setBasePath(basePath);
+        for (String occupied : storedPaths(region, domainName, basePath)) {
+            if (!occupied.equals(basePath)) {
+                basePathMappingStore.delete(mappingKey(region, domainName, occupied));
+            }
+        }
+        basePathMappingStore.put(mappingKey(region, domainName, basePath), mapping);
+        basePathMappingStore.delete(mappingKey(region, domainName, storedPath));
+        return basePath;
     }
 
     /**
@@ -3458,8 +3465,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     /**
-     * The path a {@code /basePath} patch moves a mapping to. AWS takes {@code (none)} for the root and
-     * answers an empty base path, or one with more than one level, as a mapping it cannot find (measured).
+     * The path a {@code /basePath} patch moves a mapping to. AWS takes {@code (none)}, and a blank value,
+     * for the root, and answers an empty base path, or one with more than one level, as a mapping it
+     * cannot find (measured).
      */
     private static String movedBasePath(String value) {
         if (value.isEmpty() || value.contains("/")) {
@@ -3848,12 +3856,20 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     /** Whichever spelling an earlier record was written under, "" and an omitted key are one key. */
     private void requireApiMappingKeyFree(String region, String domainName, String basePath) {
-        boolean keyTaken = basePathMappingsByStoredPath(region, domainName).keySet().stream()
-                .anyMatch(existing -> canonicalBasePath(existing).equals(basePath));
-        if (keyTaken) {
+        if (!storedPaths(region, domainName, basePath).isEmpty()) {
             throw new AwsException("ConflictException",
                     "ApiMapping key already exists for this domain name", 409);
         }
+    }
+
+    /**
+     * The paths records of {@code basePath} are stored under on the domain: the canonical one, and for the
+     * root also {@code ""} or {@code "/"}, where writes before canonicalisation left a root record.
+     */
+    private List<String> storedPaths(String region, String domainName, String basePath) {
+        return basePathMappingsByStoredPath(region, domainName).keySet().stream()
+                .filter(existing -> canonicalBasePath(existing).equals(basePath))
+                .toList();
     }
 
     public StoredMapping getApiMapping(String region, String domainName, String apiMappingId) {
@@ -3885,9 +3901,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     public void deleteApiMapping(String region, String domainName, String apiMappingId) {
         // Deleted by the path the selected record is stored under, so the record that answered the
-        // lookup is the record that goes.
-        StoredMapping found = getApiMapping(region, domainName, apiMappingId);
-        deleteBasePathMappingRecord(region, domainName, found.storedPath());
+        // lookup is the record that goes. The lookup and the delete hold the domain lock together, so
+        // a v1 move cannot put another mapping under that path in between.
+        synchronized (domainNameLock) {
+            StoredMapping found = getApiMapping(region, domainName, apiMappingId);
+            deleteBasePathMappingRecord(region, domainName, found.storedPath());
+        }
     }
 
     /**

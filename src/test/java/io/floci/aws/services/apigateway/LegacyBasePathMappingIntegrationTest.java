@@ -9,10 +9,12 @@ import org.junit.jupiter.api.Test;
 import tools.jackson.core.type.TypeReference;
 
 import java.util.Map;
+import java.util.Set;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 /**
@@ -41,12 +43,39 @@ class LegacyBasePathMappingIntegrationTest {
     }
 
     private void seedLegacyState() {
-        // REGIONAL: the v2 mapping API this test reads through refuses an EDGE domain, as AWS does.
-        service.createDomainName(REGION, Map.of("domainName", DOMAIN, "endpointType", "REGIONAL"));
+        seedLegacyRoot(DOMAIN);
         // The canonical root, as writes produce it today.
         service.createBasePathMapping(REGION, DOMAIN, Map.of("restApiId", "api-canonical", "stage", "prod"));
-        // And one the old write path left under the empty key; its field still reads "(none)".
-        mappings().put(REGION + "::" + DOMAIN + "::", new BasePathMapping("", "api-legacy", "prod"));
+    }
+
+    /** A domain holding a root record the old write path left under the empty key; its field reads "(none)". */
+    private void seedLegacyRoot(String domain) {
+        // REGIONAL: the v2 mapping API this test reads through refuses an EDGE domain, as AWS does.
+        service.createDomainName(REGION, Map.of("domainName", domain, "endpointType", "REGIONAL"));
+        mappings().put(REGION + "::" + domain + "::", new BasePathMapping("", "api-legacy", "prod"));
+    }
+
+    @Test
+    void aV1MoveOntoTheRootReplacesALegacyRootToo() {
+        String domain = "legacy-move.example.com";
+        seedLegacyRoot(domain);
+        String movingApiId = service.createRestApi(REGION, Map.of("name", "legacy-moving")).getId();
+        service.createDeployment(REGION, movingApiId, Map.of("stageName", "prod"));
+        service.createBasePathMapping(REGION, domain,
+                Map.of("basePath", "named", "restApiId", movingApiId, "stage", "prod"));
+
+        given()
+            .contentType("application/json")
+            .body("{\"patchOperations\":[{\"op\":\"replace\",\"path\":\"/basePath\",\"value\":\"(none)\"}]}")
+        .when()
+            .patch("/domainnames/" + domain + "/basepathmappings/named")
+        .then()
+            .statusCode(200);
+
+        // The move replaces the root under every spelling it was stored, so only the moved mapping is left.
+        Map<String, BasePathMapping> stored = service.basePathMappingsByStoredPath(REGION, domain);
+        assertEquals(Set.of("(none)"), stored.keySet());
+        assertEquals(movingApiId, stored.get("(none)").getRestApiId());
     }
 
     @Test
