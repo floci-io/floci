@@ -216,7 +216,7 @@ Any service that pulls a container image from a private registry (Lambda image f
 
 ### Mount the host Docker config
 
-Reuses existing `docker login` sessions and credential helpers from the host machine. Mount the host `~/.docker` directory and point Floci at it:
+Reuses `docker login` sessions that the host's Docker config stores inline. Mount the host `~/.docker` directory and point Floci at it:
 
 ```yaml
 services:
@@ -236,7 +236,13 @@ floci:
     docker-config-path: /root/.docker
 ```
 
-This works with any credential helper configured on the host (`docker-credential-desktop`, `ecr-credential-helper`, etc.) as long as the helper binary is also available inside the Floci container.
+Floci reads only the inline `auths` entries of the `config.json` in that directory. Credential helpers are not supported: the `credsStore` and `credHelpers` settings are ignored, so a login that Docker Desktop keeps in the OS keychain (`"credsStore": "desktop"`) is not found. For such a host, either use [explicit per-registry credentials](#explicit-per-registry-credentials), or log in with a separate config directory that has no credential store and mount that one instead:
+
+```bash
+DOCKER_CONFIG=$HOME/.docker-floci docker login
+```
+
+Use an access token, since the credentials end up base64-encoded in `config.json`.
 
 ### Explicit per-registry credentials
 
@@ -269,7 +275,20 @@ floci:
         password: otherpassword
 ```
 
-The `server` field must match the registry hostname exactly as it appears in the image URI (e.g. `myregistry.example.com` for `myregistry.example.com/repo:tag`). Docker Hub images (e.g. `ubuntu:22.04`) have an empty hostname and are not matched by any explicit credential entry — use the Docker config mount approach for Docker Hub authentication.
+The `server` field must match the registry hostname as it appears in the image URI (e.g. `myregistry.example.com` for `myregistry.example.com/repo:tag`). The comparison ignores case.
+
+Images without a registry in their reference, such as `ubuntu:22.04` or `floci/floci-ui:0.9.0`, live on Docker Hub. Use `docker.io` as the `server` for them:
+
+```yaml
+floci:
+  docker:
+    registry-credentials:
+      - server: docker.io
+        username: myuser
+        password: my-access-token
+```
+
+`index.docker.io` and `registry-1.docker.io` are accepted as aliases for `docker.io`, and the image reference may also spell out `docker.io/` or `index.docker.io/`. Prefer a Docker Hub access token over your account password.
 
 ### Precedence
 
