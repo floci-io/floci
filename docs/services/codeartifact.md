@@ -386,16 +386,20 @@ state.
   enforcement the request is checked on the resource in that account, as AWS checks it: the
   caller's own policy and the owner's domain or repository policy must both allow it (either
   policy may, for a repository or a package in it).
-- **A container-backed version's status reaches the native download routes, but not the version
-  lists package managers read.** Every native download route (the Maven GAV, the npm tarball, the
-  PyPI filename, the NuGet content and the Cargo download route) calls the same
-  `requireContainerBackedVersionDownloadable` check `GetPackageVersionAsset` uses, and answers `404`
-  for an Archived or Disposed version. The lists a package manager reads (an npm packument, the
-  PyPI Simple index, a `maven-metadata.xml`, NuGet's version index and Cargo's sparse index) still
-  name an Unlisted or Archived version, where AWS leaves both out of "the list of versions returned
-  to package managers". For Cargo's sparse index a real `cargo` client keeps a yanked version
-  listed with a `yanked` flag rather than removing it, and mapping Floci's status onto that field
-  is a design decision not yet made.
+- **A container-backed version's status reaches the native download routes and the npm packument,
+  but not the other version lists package managers read.** Every native download route (the Maven
+  GAV, the npm tarball, the PyPI filename, the NuGet content and the Cargo download route) calls the
+  same `requireContainerBackedVersionDownloadable` check `GetPackageVersionAsset` uses, and answers
+  `404` for an Archived or Disposed version. An npm packument (`GET .../{package}`) leaves an
+  Unlisted, Archived or Disposed version out of its `versions` map, the list `npm view <package>
+  versions` prints; its `dist-tags` and `time` still name it, as AWS documents only the version
+  list. A `?write=true` read, the one `npm unpublish` and `npm deprecate` build their delete or
+  revision from, still lists every version, so neither drops a hidden one. A version an upstream repository has given such a status still shows in a downstream
+  repository's merged packument. The other lists (the PyPI Simple index, a `maven-metadata.xml`,
+  NuGet's version index and Cargo's sparse index) still name an Unlisted or Archived version, where
+  AWS leaves both out of "the list of versions returned to package managers". For Cargo's sparse
+  index a real `cargo` client keeps a yanked version listed with a `yanked` flag rather than
+  removing it, and mapping Floci's status onto that field is a design decision not yet made.
 - **A container-backed (`maven`/`npm`/`pypi`/`nuget`/`cargo`) version's status override does not
   survive a Floci restart.** It's kept in memory only, for the same reason the byte-count and readme
   bookkeeping those formats already need are: the sidecar content it describes doesn't survive a
