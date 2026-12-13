@@ -519,17 +519,7 @@ class BatchIntegrationTest {
                             .formatted(selector, value, maxResults))
                     .when()
                         .post("/v1/listjobs");
-                    response.then().statusCode(400)
-                            .body("__type", equalTo("ClientException"));
-                    String requestId = response.header("x-amzn-RequestId");
-                    String message = response.jsonPath().getString("message");
-                    String prefix = "Error executing request, Exception : ";
-                    String suffixText = ", RequestId: " + requestId;
-                    assertTrue(requestId != null && !requestId.isBlank());
-                    assertEquals(requestId, response.header("x-amz-request-id"));
-                    assertTrue(message.startsWith(prefix), message);
-                    assertTrue(message.endsWith(suffixText), message);
-                    assertTrue(message.length() > prefix.length() + suffixText.length(), message);
+                    assertBatchClientReason(response);
                 });
             }
         }
@@ -541,13 +531,7 @@ class BatchIntegrationTest {
         Response response = givenJson("{}")
         .when()
             .post("/v1/listjobs");
-        response.then().statusCode(400)
-                .body("__type", equalTo("ClientException"));
-        String requestId = response.header("x-amzn-RequestId");
-        assertTrue(requestId != null && !requestId.isBlank());
-        assertEquals(requestId, response.header("x-amz-request-id"));
-        assertEquals("Error executing request, Exception : Job queue name is required., RequestId: " + requestId,
-                response.jsonPath().getString("message"));
+        assertEquals("Job queue name is required.", assertBatchClientReason(response));
     }
 
     @Test
@@ -555,14 +539,7 @@ class BatchIntegrationTest {
         Response response = givenJson("{\"arrayJobId\":\"array-id\",\"multiNodeJobId\":\"node-id\"}")
         .when()
             .post("/v1/listjobs");
-        response.then().statusCode(400)
-                .body("__type", equalTo("ClientException"));
-        String requestId = response.header("x-amzn-RequestId");
-        assertTrue(requestId != null && !requestId.isBlank());
-        assertEquals(requestId, response.header("x-amz-request-id"));
-        assertEquals("Error executing request, Exception : "
-                        + "Array job id and multinode job id cannot both be set., RequestId: " + requestId,
-                response.jsonPath().getString("message"));
+        assertEquals("Array job id and multinode job id cannot both be set.", assertBatchClientReason(response));
     }
 
     @Test
@@ -572,14 +549,8 @@ class BatchIntegrationTest {
                     .formatted(otherSelector))
             .when()
                 .post("/v1/listjobs");
-            response.then().statusCode(400)
-                    .body("__type", equalTo("ClientException"));
-            String requestId = response.header("x-amzn-RequestId");
-            assertTrue(requestId != null && !requestId.isBlank());
-            assertEquals(requestId, response.header("x-amz-request-id"));
-            assertEquals("Error executing request, Exception : "
-                            + "Exactly one of jobQueue, arrayJobId, or multiNodeJobId is required, RequestId: "
-                            + requestId, response.jsonPath().getString("message"));
+            assertEquals("Exactly one of jobQueue, arrayJobId, or multiNodeJobId is required",
+                    assertBatchClientReason(response));
         }
     }
 
@@ -588,20 +559,34 @@ class BatchIntegrationTest {
         Response response = givenJson("{\"jobQueue\":")
         .when()
             .post("/v1/listjobs");
-        response.then().statusCode(400)
-                .body("__type", equalTo("ClientException"));
-        String requestId = response.header("x-amzn-RequestId");
-        assertTrue(requestId != null && !requestId.isBlank());
-        assertEquals(requestId, response.header("x-amz-request-id"));
-        assertEquals("Error executing request, Exception : Malformed JSON request body., RequestId: " + requestId,
-                response.jsonPath().getString("message"));
+        assertEquals("Malformed JSON request body.", assertBatchClientReason(response));
+    }
+
+    @Test
+    void describeJobsTooManyIdsUsesBatchErrorEnvelopeAndRequestId() {
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 101; i++) {
+            ids.add("\"missing-job-" + i + "\"");
+        }
+        Response response = givenJson("{\"jobs\":[%s]}".formatted(String.join(",", ids)))
+        .when()
+            .post("/v1/describejobs");
+        assertEquals("Maximum number of jobs supported is  100 .", assertBatchClientReason(response));
+    }
+
+    @Test
+    void describeJobsMalformedJsonUsesBatchErrorEnvelopeAndRequestId() {
+        Response response = givenJson("{\"jobs\":")
+        .when()
+            .post("/v1/describejobs");
+        assertEquals("Malformed JSON request body.", assertBatchClientReason(response));
     }
 
     @Test
     void otherBatchMalformedJsonKeepsUnwrappedError() {
-        Response response = givenJson("{\"jobs\":")
+        Response response = givenJson("{\"jobQueues\":")
         .when()
-            .post("/v1/describejobs");
+            .post("/v1/describejobqueues");
         response.then().statusCode(400)
                 .body("__type", equalTo("ClientException"))
                 .body("message", equalTo("Malformed JSON request body."));
@@ -1155,6 +1140,20 @@ class BatchIntegrationTest {
     /** The tag route of a resource, its ARN encoded as an SDK sends it. */
     private static String tagsPath(String arn) {
         return "/v1/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8);
+    }
+
+    private static String assertBatchClientReason(Response response) {
+        response.then().statusCode(400)
+                .body("__type", equalTo("ClientException"));
+        String requestId = response.header("x-amzn-RequestId");
+        assertTrue(requestId != null && !requestId.isBlank());
+        assertEquals(requestId, response.header("x-amz-request-id"));
+        String message = response.jsonPath().getString("message");
+        String prefix = "Error executing request, Exception : ";
+        String suffix = ", RequestId: " + requestId;
+        assertTrue(message != null && message.startsWith(prefix) && message.endsWith(suffix), message);
+        assertTrue(message.length() > prefix.length() + suffix.length(), message);
+        return message.substring(prefix.length(), message.length() - suffix.length());
     }
 
     private static RequestSpecification givenJson(String body) {
