@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.services.apigateway.ApiGatewayMethodParameters.methodDeclaringSourcesOf;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -100,7 +101,7 @@ class ApiGatewayHttpProxyEncodedPathIntegrationTest {
         String method = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET";
 
         given().contentType(ContentType.JSON)
-                .body("{\"authorizationType\":\"NONE\"}")
+                .body(methodDeclaringSourcesOf("NONE", requestParametersJson))
                 .when().put(method)
                 .then().statusCode(201);
         given().contentType(ContentType.JSON)
