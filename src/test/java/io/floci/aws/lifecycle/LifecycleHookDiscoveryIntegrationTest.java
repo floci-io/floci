@@ -78,6 +78,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "RDS integration replication",
                 "RDS runtime",
                 "Redshift zero-ETL consumer",
+                "S3 key paths",
                 "S3 version history",
                 "SQS pollers",
                 "SageMaker runtime",

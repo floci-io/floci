@@ -74,8 +74,10 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryNotEmptyException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -3530,7 +3532,7 @@ public class S3Service implements Resettable, ResourceProvider {
             fileSize = Files.size(pinned);
         } catch (IOException e) {
             deleteQuietly(pinned, "pinned copy source whose size could not be read");
-            throw new UncheckedIOException("Failed to read the copy source", e);
+            throw new UncheckedIOException("Failed to read an S3 object file", e);
         }
         if (fileSize != obj.getSize()) {
             deleteQuietly(pinned, "pinned copy source whose size does not match its metadata");
@@ -3601,7 +3603,7 @@ public class S3Service implements Resettable, ResourceProvider {
             }
             return digest == null ? null : "\"" + bytesToHex(digest.digest()) + "\"";
         } catch (IOException e) {
-            throw new UncheckedIOException("Failed to read the copy source", e);
+            throw new UncheckedIOException("Failed to read an S3 object file", e);
         }
     }
 
@@ -9231,6 +9233,288 @@ public class S3Service implements Resettable, ResourceProvider {
         return object.getVersionId() != null ? object.getVersionId() : "null";
     }
 
+    /**
+     * Moves each body that earlier releases kept at a folded path to the path {@link #resolveObjectPath} and
+     * {@link #resolveVersionedPath} give its key now. Those releases dropped a key's leading slashes and let the path
+     * resolve its ".", ".." and empty segments, so keys such as {@code file.txt}, {@code docs/../file.txt} and
+     * {@code /file.txt} shared one file, holding whichever of them was written last. The entries of one folded path
+     * are settled together by {@link #migrateFoldedGroup}, versions first, so the file a current version is rebuilt
+     * from is already at its own path. Runs at startup, after the stores load and the version history moves, and
+     * before any request. A body already at its new path stays, so a second start changes nothing, and a folded path
+     * that cannot be settled is left as it is, with a warning, rather than stopping the start.
+     */
+    public void migrateFoldedKeyPaths() {
+        if (inMemory) {
+            return;
+        }
+        List<AccountAwareStorageBackend.AccountEntry<S3Object>> entries =
+                AccountAwareStorageBackend.entriesOnceInEveryAccount(objectStore, ownerId(), storeKey -> true);
+        Set<String> foldingBuckets = new HashSet<>();
+        for (AccountAwareStorageBackend.AccountEntry<S3Object> entry : entries) {
+            String key = entry.value().getKey();
+            if (key != null && foldsOnDisk(key, false)) {
+                foldingBuckets.add(entry.accountId() + "/" + entry.value().getBucketName());
+            }
+        }
+        if (foldingBuckets.isEmpty()) {
+            return;
+        }
+        Map<Path, List<StoredBody>> byFoldedPath = new LinkedHashMap<>();
+        for (AccountAwareStorageBackend.AccountEntry<S3Object> entry : entries) {
+            if (foldingBuckets.contains(entry.accountId() + "/" + entry.value().getBucketName())) {
+                StoredBody body = storedBody(entry);
+                if (body != null) {
+                    byFoldedPath.computeIfAbsent(body.foldedPath(), path -> new ArrayList<>()).add(body);
+                }
+            }
+        }
+        FoldedPathCounts counts = new FoldedPathCounts();
+        for (boolean versions : new boolean[] {true, false}) {
+            for (List<StoredBody> group : byFoldedPath.values()) {
+                if (group.get(0).version() == versions && group.stream().anyMatch(StoredBody::moves)) {
+                    try {
+                        migrateFoldedGroup(group, counts);
+                    } catch (RuntimeException e) {
+                        LOG.warnv(e, "Left the S3 object bodies at {0} where they are", group.get(0).foldedPath());
+                    }
+                }
+            }
+        }
+        if (counts.moved > 0 || counts.rebuilt > 0 || counts.removed > 0) {
+            LOG.infov("Moved {0} S3 object bodies to paths of their own keys, rebuilt {1} from their versions, "
+                    + "and removed {2} objects whose bodies another key had overwritten", counts.moved,
+                    counts.rebuilt, counts.removed);
+        }
+    }
+
+    /** The body an object or version entry has on disk, or null for a delete marker or any other entry. */
+    private StoredBody storedBody(AccountAwareStorageBackend.AccountEntry<S3Object> entry) {
+        S3Object object = entry.value();
+        String bucketName = object.getBucketName();
+        String key = object.getKey();
+        if (bucketName == null || key == null || object.isDeleteMarker()) {
+            return null;
+        }
+        String accountId = entry.accountId();
+        try {
+            if (entry.key().equals(objectKey(bucketName, key))) {
+                return new StoredBody(accountId, entry.key(), object, false,
+                        resolveObjectPath(accountId, bucketName, key), foldedObjectPath(accountId, bucketName, key),
+                        objectsDirectory(accountId, bucketName));
+            }
+            String versionId = storedVersionId(object);
+            if (entry.key().equals(versionedKey(bucketName, key, versionId))) {
+                return new StoredBody(accountId, entry.key(), object, true,
+                        resolveVersionedPath(accountId, bucketName, key, versionId),
+                        foldedVersionedPath(accountId, bucketName, key, versionId),
+                        versionsDirectory(accountId, bucketName));
+            }
+        } catch (AwsException e) {
+            LOG.warnv("Left the body of S3 object {0}/{1} where it is: {2}", bucketName, key, e.getMessage());
+        }
+        return null;
+    }
+
+    /**
+     * Gives the bodies one folded path held to the entries they belong to. A current version whose own version file
+     * holds its body is linked to that file. The file at the folded path, or, when there is none, the legacy layout's
+     * file there, goes to the entries it holds the body of, see {@link #sourceTakers}; when no other key reached the
+     * folded path, that is its only entry, which a read before the upgrade served the same file. A legacy file is
+     * always checked, since a delete never removed one. Every other entry is removed when the folded file is there,
+     * as it holds another key's body and so its own was overwritten, and left as it was when no file is there to
+     * tell.
+     */
+    private void migrateFoldedGroup(List<StoredBody> group, FoldedPathCounts counts) {
+        Path folded = group.get(0).foldedPath();
+        // An entry whose body an earlier start already moved has it in place and takes no part.
+        List<StoredBody> pending = group.stream()
+                .filter(body -> !body.moves() || !Files.isRegularFile(body.path(), LinkOption.NOFOLLOW_LINKS))
+                .toList();
+        if (pending.stream().noneMatch(StoredBody::moves)) {
+            return;
+        }
+        Map<StoredBody, Path> ownVersions = new LinkedHashMap<>();
+        for (StoredBody body : pending) {
+            Path own = ownVersionFile(body);
+            if (own != null) {
+                ownVersions.put(body, own);
+            }
+        }
+        boolean scoped = Files.isRegularFile(folded, LinkOption.NOFOLLOW_LINKS);
+        Path source = scoped ? folded : legacyFoldedFile(pending);
+        List<StoredBody> takers;
+        if (source == null) {
+            takers = List.of();
+        } else if (scoped && group.size() == 1) {
+            takers = pending;
+        } else {
+            takers = sourceTakers(pending, source, ownVersions);
+        }
+        List<StoredBody> receivers = takers.stream().filter(body -> !ownVersions.containsKey(body)).toList();
+        boolean foldedKept = Stream.concat(receivers.stream(), ownVersions.keySet().stream())
+                .anyMatch(body -> body.path().equals(folded));
+        for (StoredBody body : receivers) {
+            if (body.path().equals(folded)) {
+                continue;
+            }
+            if (!scoped) {
+                copyLegacyFileIfPresent(source, body.path());
+            } else if (!foldedKept && body == receivers.get(receivers.size() - 1)) {
+                moveIntoPlace(folded, body.path());
+            } else {
+                linkIntoPlace(folded, body.path());
+            }
+            counts.moved++;
+        }
+        for (Map.Entry<StoredBody, Path> own : ownVersions.entrySet()) {
+            Path target = own.getKey().path();
+            if (!Files.exists(target) || !isSameFile(own.getValue(), target)) {
+                linkIntoPlace(own.getValue(), target);
+                counts.rebuilt++;
+            }
+        }
+        for (StoredBody body : pending) {
+            if (scoped && !receivers.contains(body) && !ownVersions.containsKey(body)) {
+                AccountAwareStorageBackend.deleteInRecordAccount(objectStore, body.accountId(), body.storeKey());
+                LOG.warnv("Removed S3 object {0}/{1}{2} of account {3}: it shared one body file with another key, "
+                        + "and that file no longer holds its body", body.object().getBucketName(), body.object().getKey(),
+                        body.version() ? " (version " + storedVersionId(body.object()) + ")" : "",
+                        body.accountId());
+                counts.removed++;
+            }
+        }
+        if (scoped && !foldedKept) {
+            // No entry keeps the folded path, and every one it held the body of has it elsewhere now.
+            deleteQuietly(folded, "S3 object file no key uses since the key paths moved");
+            deleteEmptyDirectories(folded.getParent(), group.get(0).root());
+        }
+    }
+
+    /**
+     * The entries of {@code pending} that {@code source} holds the body of: each one whose size and single-part ETag,
+     * the MD5 of its bytes, the file matches, or whose own version file it is. When there is none, the one written
+     * last of those whose size it matches and whose ETag cannot be checked against it, as a multipart upload's
+     * cannot. Empty when the file is no entry's body.
+     */
+    private List<StoredBody> sourceTakers(List<StoredBody> pending, Path source, Map<StoredBody, Path> ownVersions) {
+        List<StoredBody> byContent = new ArrayList<>();
+        List<StoredBody> bySize = new ArrayList<>();
+        for (StoredBody body : pending) {
+            Path own = ownVersions.get(body);
+            BodyMatch match = own != null && isSameFile(own, source)
+                    ? BodyMatch.CONTENT
+                    : bodyMatch(body.object(), source);
+            if (match == BodyMatch.CONTENT) {
+                byContent.add(body);
+            } else if (match == BodyMatch.SIZE) {
+                bySize.add(body);
+            }
+        }
+        if (!byContent.isEmpty()) {
+            return byContent;
+        }
+        return bySize.stream()
+                .max(Comparator.comparing(body -> body.object().getLastModified(),
+                        Comparator.nullsFirst(Comparator.naturalOrder())))
+                .map(List::of)
+                .orElse(List.of());
+    }
+
+    /** How far a file is shown to hold an object's body: not at all, by its size, or by its content. */
+    private enum BodyMatch { NONE, SIZE, CONTENT }
+
+    /**
+     * How far {@code file} is shown to hold {@code object}'s body. A single-part ETag is the MD5 of the bytes, so it
+     * settles the question; a multipart one is not checked, which leaves the size.
+     */
+    private BodyMatch bodyMatch(S3Object object, Path file) {
+        try {
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != object.getSize()) {
+                return BodyMatch.NONE;
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to read the size of an S3 object file", e);
+        }
+        String eTag = stripSurroundingQuotes(object.getETag());
+        if (eTag == null || !SINGLE_PART_ETAG.matcher(eTag.toLowerCase(Locale.ROOT)).matches()) {
+            return BodyMatch.SIZE;
+        }
+        return hashFile(file, true, null).equalsIgnoreCase("\"" + eTag + "\"")
+                ? BodyMatch.CONTENT
+                : BodyMatch.NONE;
+    }
+
+    /**
+     * A current entry's own version file, the one {@link #resolveVersionedPath} gives its version id, the null one
+     * included, when it is there and holds the entry's body; null otherwise.
+     */
+    private Path ownVersionFile(StoredBody body) {
+        if (body.version()) {
+            return null;
+        }
+        S3Object object = body.object();
+        Path file = resolveVersionedPath(body.accountId(), object.getBucketName(), object.getKey(),
+                storedVersionId(object));
+        return bodyMatch(object, file) != BodyMatch.NONE ? file : null;
+    }
+
+    /** The legacy layout's file at the folded path of {@code pending}, or null when that layout has none there. */
+    private Path legacyFoldedFile(List<StoredBody> pending) {
+        StoredBody body = pending.get(0);
+        S3Object object = body.object();
+        if (!legacyLayoutHolds(object.getKey(), body.version() ? "" : DATA_SUFFIX)) {
+            return null;
+        }
+        Path legacy = body.version()
+                ? legacyVersionedPath(object.getBucketName(), object.getKey(), storedVersionId(object))
+                : legacyObjectPath(object.getBucketName(), object.getKey());
+        return Files.isRegularFile(legacy, LinkOption.NOFOLLOW_LINKS) ? legacy : null;
+    }
+
+    private static boolean isSameFile(Path first, Path second) {
+        try {
+            return Files.isSameFile(first, second);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to compare two S3 object files", e);
+        }
+    }
+
+    /**
+     * Removes {@code directory} and its parents below {@code root} while they are empty, so a directory a folded
+     * key needed, such as {@code a.s3data}, no longer stands where another key's body file goes.
+     */
+    private static void deleteEmptyDirectories(Path directory, Path root) {
+        for (Path current = directory; current != null && current.startsWith(root) && !current.equals(root);
+                current = current.getParent()) {
+            try {
+                Files.delete(current);
+            } catch (DirectoryNotEmptyException | NoSuchFileException expected) {
+                // A directory still in use, or already gone, ends the climb: every parent above it is in use too.
+                return;
+            } catch (IOException e) {
+                LOG.warnv(e, "Failed to remove the empty S3 directory {0}", current);
+                return;
+            }
+        }
+    }
+
+    /**
+     * One body on disk: the store entry it belongs to, whether that entry is a version, the path this release keeps
+     * it at, the folded path earlier releases kept it at, and the bucket directory both lie under.
+     */
+    private record StoredBody(String accountId, String storeKey, S3Object object, boolean version, Path path,
+                              Path foldedPath, Path root) {
+        boolean moves() {
+            return !path.equals(foldedPath);
+        }
+    }
+
+    private static final class FoldedPathCounts {
+        private int moved;
+        private int rebuilt;
+        private int removed;
+    }
+
     private static final String DATA_SUFFIX = ".s3data";
 
     // Linux file names cap at 255 bytes; S3 key segments have no cap, so a segment over its
@@ -9313,6 +9597,60 @@ public class S3Service implements Resettable, ResourceProvider {
             segments[i] = encodePathSegment(segments[i], i == segments.length - 1 ? lastSegmentSuffix : "");
         }
         return String.join("/", segments);
+    }
+
+    /**
+     * The path below the bucket's directory {@code key} is stored at, its last segment named with
+     * {@code lastSegmentSuffix} in mind; that segment is the body file itself when {@code lastIsFile},
+     * and a directory otherwise. A key that {@link #foldsOnDisk} gets the single name
+     * {@link #foldingKeyName}, and every other key its encoded segments.
+     */
+    private static String diskKeyPath(String key, String lastSegmentSuffix, boolean lastIsFile) {
+        return foldsOnDisk(key, lastIsFile) ? foldingKeyName(key) : encodePathSegments(key, lastSegmentSuffix);
+    }
+
+    /**
+     * Whether a path would fold a directory segment of {@code key} onto another key's path: an empty
+     * one, which a leading or repeated slash makes, "." or "..", which a path resolves away, or one
+     * ending in the data suffix, the name of a body file. The last segment counts unless
+     * {@code lastIsFile}.
+     */
+    private static boolean foldsOnDisk(String key, boolean lastIsFile) {
+        for (String segment : directorySegments(key, lastIsFile)) {
+            if (isResolvedAway(segment) || segment.endsWith(DATA_SUFFIX)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The segments of {@code key} that are directories on disk: all but the last when {@code lastIsFile}. */
+    private static List<String> directorySegments(String key, boolean lastIsFile) {
+        String[] segments = key.split("/", -1);
+        return Arrays.asList(segments).subList(0, lastIsFile ? segments.length - 1 : segments.length);
+    }
+
+    /**
+     * The one name a key that {@link #foldsOnDisk} is stored under, in place of its segments: the
+     * separator and the SHA-256 of the key behind a slash. Its length is the same however many
+     * segments the key has. No encoded segment takes it, since a segment never holds a slash, and no
+     * raw one does either, since it has the encoded-name shape.
+     */
+    private static String foldingKeyName(String key) {
+        return ENCODED_SEGMENT_SEPARATOR + Digests.sha256Hex("/" + key);
+    }
+
+    private static String withoutLeadingSlashes(String key) {
+        int start = 0;
+        while (start < key.length() && key.charAt(start) == '/') {
+            start++;
+        }
+        return key.substring(start);
+    }
+
+    /** Whether a path resolves a component named {@code segment} away: an empty name, "." or "..". */
+    private static boolean isResolvedAway(String segment) {
+        return segment.isEmpty() || segment.equals(".") || segment.equals("..");
     }
 
     private static String encodePathSegment(String segment, String suffix) {
@@ -9421,29 +9759,77 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     private Path resolveObjectPath(String accountId, String bucketName, String key) {
-        Path bucketDir = bucketDirectory(dataRoot.resolve(ACCOUNT_STORAGE_ROOT).resolve(accountId), bucketName);
+        requireKeyWithinBucket(key, true);
+        return pathWithin(objectsDirectory(accountId, bucketName), diskKeyPath(key, DATA_SUFFIX, true) + DATA_SUFFIX);
+    }
 
-        String safeKey = key;
-        while (safeKey.startsWith("/")) {
-            safeKey = safeKey.substring(1);
+    private Path objectsDirectory(String accountId, String bucketName) {
+        return bucketDirectory(dataRoot.resolve(ACCOUNT_STORAGE_ROOT).resolve(accountId), bucketName);
+    }
+
+    /**
+     * Refuses a key whose ".." segments climb above the bucket. Only a directory can climb: when the
+     * key's last segment is a body file ({@code lastIsFile}), it carries the data suffix, so ".." is an
+     * ordinary name there.
+     */
+    private static void requireKeyWithinBucket(String key, boolean lastIsFile) {
+        if (key.indexOf("..") < 0) {
+            return;
         }
+        int depth = 0;
+        for (String segment : directorySegments(key, lastIsFile)) {
+            if (segment.equals("..")) {
+                if (depth == 0) {
+                    throw new AwsException("InvalidKey", "The specified key is invalid.", 400);
+                }
+                depth--;
+            } else if (!isResolvedAway(segment)) {
+                depth++;
+            }
+        }
+    }
 
-        String encodedKey = encodePathSegments(safeKey, DATA_SUFFIX);
-        Path resolved = bucketDir.resolve(encodedKey + DATA_SUFFIX).normalize();
-        if (!resolved.startsWith(bucketDir)) {
+    /**
+     * {@code relative} under {@code root}, refused when one of its components is a name a path
+     * resolves away. {@link #diskKeyPath} leaves none, so one there, such as in a version id, would
+     * make the path name another body than the one asked for. The components are read from the text,
+     * since parsing a path already drops an empty one.
+     */
+    static Path pathWithin(Path root, String relative) {
+        for (String component : relative.split("/", -1)) {
+            if (isResolvedAway(component)) {
+                throw new AwsException("InvalidKey", "The specified key is invalid.", 400);
+            }
+        }
+        Path resolved = root.resolve(relative);
+        if (!resolved.startsWith(root)) {
             throw new AwsException("InvalidKey", "The specified key is invalid.", 400);
         }
         return resolved;
     }
 
+    /** Where releases before keys had body paths of their own kept {@code key}'s current body. */
+    private Path foldedObjectPath(String accountId, String bucketName, String key) {
+        return objectsDirectory(accountId, bucketName)
+                .resolve(encodePathSegments(withoutLeadingSlashes(key), DATA_SUFFIX) + DATA_SUFFIX).normalize();
+    }
+
     /**
-     * Whether the legacy layout, which used the raw key as the path with {@code lastSegmentSuffix}
-     * appended, can represent {@code key} without Windows folding or rejecting a component.
-     * On Windows it cannot hold a name Windows refuses,
-     * and probing for one would throw, open a device, or find the file of a different key that
-     * Windows folds onto the same name.
+     * Whether a read may copy {@code key}'s body in from the legacy layout, which used the raw key as
+     * the path with {@code lastSegmentSuffix} appended. That layout dropped leading slashes and let
+     * the filesystem resolve ".", ".." and repeated slashes, so its file for a key that
+     * {@link #foldsOnDisk} may be another key's, and is never read for it.
      */
     private static boolean hasLegacyPath(String key, String lastSegmentSuffix) {
+        return !foldsOnDisk(key, !lastSegmentSuffix.isEmpty()) && legacyLayoutHolds(key, lastSegmentSuffix);
+    }
+
+    /**
+     * Whether the legacy layout can represent {@code key} without Windows folding or rejecting a
+     * component. On Windows it cannot hold a name Windows refuses, and probing for one would throw,
+     * open a device, or find the file of a different key that Windows folds onto the same name.
+     */
+    private static boolean legacyLayoutHolds(String key, String lastSegmentSuffix) {
         if (!WINDOWS_FILE_NAMES) {
             return true;
         }
@@ -9458,11 +9844,17 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     private Path legacyObjectPath(String bucketName, String key) {
-        String safeKey = key;
-        while (safeKey.startsWith("/")) {
-            safeKey = safeKey.substring(1);
+        Path bucketDir = dataRoot.resolve(bucketName).normalize();
+        return legacyPathWithin(bucketDir, bucketDir.resolve(withoutLeadingSlashes(key) + DATA_SUFFIX));
+    }
+
+    /** {@code path} normalized, refused unless it stays under {@code root}. */
+    private static Path legacyPathWithin(Path root, Path path) {
+        Path normalized = path.normalize();
+        if (!normalized.startsWith(root)) {
+            throw new AwsException("InvalidKey", "The specified key is invalid.", 400);
         }
-        return dataRoot.resolve(bucketName).normalize().resolve(safeKey + DATA_SUFFIX);
+        return normalized;
     }
 
     /**
@@ -9489,29 +9881,26 @@ public class S3Service implements Resettable, ResourceProvider {
     }
 
     private Path resolveVersionedPath(String accountId, String bucketName, String key, String versionId) {
-        Path baseDir = bucketDirectory(
+        requireKeyWithinBucket(key, false);
+        return pathWithin(versionsDirectory(accountId, bucketName),
+                diskKeyPath(key, "", false) + "/" + versionId + DATA_SUFFIX);
+    }
+
+    private Path versionsDirectory(String accountId, String bucketName) {
+        return bucketDirectory(
                 dataRoot.resolve(ACCOUNT_STORAGE_ROOT).resolve(accountId).resolve(VERSION_STORAGE_ROOT), bucketName);
+    }
 
-        String safeKey = key;
-        while (safeKey.startsWith("/")) {
-            safeKey = safeKey.substring(1);
-        }
-
-        Path resolved = baseDir.resolve(encodePathSegments(safeKey, ""))
+    /** Where releases before keys had body paths of their own kept the body of one version of {@code key}. */
+    private Path foldedVersionedPath(String accountId, String bucketName, String key, String versionId) {
+        return versionsDirectory(accountId, bucketName).resolve(encodePathSegments(withoutLeadingSlashes(key), ""))
                 .resolve(versionId + DATA_SUFFIX).normalize();
-        if (!resolved.startsWith(baseDir)) {
-            throw new AwsException("InvalidKey", "The specified key is invalid.", 400);
-        }
-        return resolved;
     }
 
     private Path legacyVersionedPath(String bucketName, String key, String versionId) {
-        String safeKey = key;
-        while (safeKey.startsWith("/")) {
-            safeKey = safeKey.substring(1);
-        }
-        return dataRoot.resolve(VERSION_STORAGE_ROOT).resolve(bucketName).normalize()
-                .resolve(safeKey).resolve(versionId + DATA_SUFFIX);
+        Path bucketDir = dataRoot.resolve(VERSION_STORAGE_ROOT).resolve(bucketName).normalize();
+        return legacyPathWithin(bucketDir,
+                bucketDir.resolve(withoutLeadingSlashes(key)).resolve(versionId + DATA_SUFFIX));
     }
 
     /** Read-only counterpart of {@link #resolveObjectPathForRead} for versioned objects. */
