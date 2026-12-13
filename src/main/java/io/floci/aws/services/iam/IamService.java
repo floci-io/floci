@@ -2777,24 +2777,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     // =========================================================================
 
     public void attachUserPolicy(String userName, String policyArn) {
-        IamUser user = getUser(userName);
-        IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
-        if (!user.getAttachedPolicyArns().contains(policy.getArn())) {
-            requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
-            user.getAttachedPolicyArns().add(policy.getArn());
-            users.put(userName, user);
-            incrementCustomerManagedPolicyAttachmentCount(policy);
+        synchronized (resourceNameLock) {
+            IamUser user = getUser(userName);
+            IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+            if (!user.getAttachedPolicyArns().contains(policy.getArn())) {
+                requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
+                user.getAttachedPolicyArns().add(policy.getArn());
+                users.put(userName, user);
+                incrementCustomerManagedPolicyAttachmentCount(policy);
+            }
         }
     }
 
     public void detachUserPolicy(String userName, String policyArn) {
-        IamUser user = getUser(userName);
-        String canonicalArn = canonicalPolicyArn(policyArn);
-        if (!user.getAttachedPolicyArns().remove(canonicalArn)) {
-            throw PolicyNotFound.PLAIN.of(policyArn);
+        synchronized (resourceNameLock) {
+            IamUser user = getUser(userName);
+            String canonicalArn = canonicalPolicyArn(policyArn);
+            if (!user.getAttachedPolicyArns().remove(canonicalArn)) {
+                throw PolicyNotFound.PLAIN.of(policyArn);
+            }
+            users.put(userName, user);
+            decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
         }
-        users.put(userName, user);
-        decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
     }
 
     public List<IamPolicy> listAttachedUserPolicies(String userName, String pathPrefix) {
@@ -2809,24 +2813,28 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     // =========================================================================
 
     public void attachGroupPolicy(String groupName, String policyArn) {
-        IamGroup group = getGroup(groupName);
-        IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
-        if (!group.getAttachedPolicyArns().contains(policy.getArn())) {
-            requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
-            group.getAttachedPolicyArns().add(policy.getArn());
-            groups.put(groupName, group);
-            incrementCustomerManagedPolicyAttachmentCount(policy);
+        synchronized (resourceNameLock) {
+            IamGroup group = getGroup(groupName);
+            IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+            if (!group.getAttachedPolicyArns().contains(policy.getArn())) {
+                requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
+                group.getAttachedPolicyArns().add(policy.getArn());
+                groups.put(groupName, group);
+                incrementCustomerManagedPolicyAttachmentCount(policy);
+            }
         }
     }
 
     public void detachGroupPolicy(String groupName, String policyArn) {
-        IamGroup group = getGroup(groupName);
-        String canonicalArn = canonicalPolicyArn(policyArn);
-        if (!group.getAttachedPolicyArns().remove(canonicalArn)) {
-            throw PolicyNotFound.PLAIN.of(policyArn);
+        synchronized (resourceNameLock) {
+            IamGroup group = getGroup(groupName);
+            String canonicalArn = canonicalPolicyArn(policyArn);
+            if (!group.getAttachedPolicyArns().remove(canonicalArn)) {
+                throw PolicyNotFound.PLAIN.of(policyArn);
+            }
+            groups.put(groupName, group);
+            decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
         }
-        groups.put(groupName, group);
-        decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
     }
 
     public List<IamPolicy> listAttachedGroupPolicies(String groupName, String pathPrefix) {
