@@ -62,6 +62,14 @@ final class OpenAiChatCompletions {
             throw invalid(stream ? "stream must be true or omitted for InvokeModelWithResponseStream."
                     : "stream must be false or omitted for InvokeModel.");
         }
+        if (present(body, "stream_options")) {
+            if (!(body.get("stream_options") instanceof ObjectNode streamOptions)) {
+                throw invalid("stream_options must be an object.");
+            }
+            if (present(streamOptions, "include_usage") && !streamOptions.get("include_usage").isBoolean()) {
+                throw invalid("stream_options.include_usage must be a boolean.");
+            }
+        }
         if (present(body, "n") && InvokeModelBodies.positiveInt(body, "n") != 1) {
             throw invalid("n must be 1.");
         }

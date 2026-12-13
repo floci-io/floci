@@ -224,6 +224,20 @@ class OpenAiChatCompletionsTest {
         assertEquals(message, error.getMessage());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "true | stream_options must be an object.",
+        "{\"include_usage\": \"yes\"} | stream_options.include_usage must be a boolean.",
+    })
+    void toConverseRequest_rejectsMalformedStreamOptions(String streamOptions, String message) {
+        AwsException error = assertThrows(AwsException.class, () -> OpenAiChatCompletions.toConverseRequest(MAPPER,
+                MODEL_ID, body("{\"stream_options\": " + streamOptions
+                        + ", \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}"), true));
+
+        assertEquals(400, error.getHttpStatus());
+        assertEquals(message, error.getMessage());
+    }
+
     @Test
     void toConverseRequest_keepsStreamOptionsAwayFromTheCommand() {
         ObjectNode converse = OpenAiChatCompletions.toConverseRequest(MAPPER, MODEL_ID, body("""

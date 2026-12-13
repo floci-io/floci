@@ -41,6 +41,12 @@ abstract class InvokeModelStreamSink implements CliStreamWriter.Sink {
         AwsEventStreamWriter.writeException(mapper, out, exceptionType, payload);
     }
 
+    /** The protocol error for a toolUse delta on a Converse block that no tool-use contentBlockStart opened. */
+    static CliProtocol.ProtocolException toolUseDeltaWithoutStart(int converseIndex) {
+        return new CliProtocol.ProtocolException("cli command output: a toolUse delta needs a "
+                + "contentBlockStart for block " + converseIndex + " first.");
+    }
+
     /** Writes one native stream event in a {@code chunk} frame and flushes it. */
     protected final void chunk(ObjectNode event) {
         byte[] json;

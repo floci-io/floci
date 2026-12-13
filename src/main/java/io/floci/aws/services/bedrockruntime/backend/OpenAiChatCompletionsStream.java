@@ -7,7 +7,9 @@ import tools.jackson.databind.node.ObjectNode;
 import java.io.OutputStream;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Translates ConverseStream events into the OpenAI {@code chat.completion.chunk} objects that
@@ -35,6 +37,8 @@ final class OpenAiChatCompletionsStream extends InvokeModelStreamSink {
     private final long created = Instant.now().getEpochSecond();
     /** The tool call index of each Converse tool-use block. */
     private final Map<Integer, Integer> toolCalls = new HashMap<>();
+    /** The Converse tool-use blocks that have sent argument text. */
+    private final Set<Integer> withArguments = new HashSet<>();
     private boolean inReasoning;
     private ObjectNode messageStop;
 
@@ -55,11 +59,24 @@ final class OpenAiChatCompletionsStream extends InvokeModelStreamSink {
             }
             case CliProtocol.CONTENT_BLOCK_START -> toolCallStart(payload);
             case CliProtocol.CONTENT_BLOCK_DELTA -> delta(payload);
+            case CliProtocol.CONTENT_BLOCK_STOP -> toolCallStop(payload);
             case CliProtocol.MESSAGE_STOP -> messageStop = payload;
             case CliProtocol.METADATA -> finish(payload);
             default -> {
-                // contentBlockStop has nothing to send.
+                // CliStreamWriter writes no other event.
             }
+        }
+    }
+
+    /**
+     * Sends {@code "{}"} as the arguments of a tool call that closes without any, as InvokeModel does,
+     * since OpenAI defines {@code arguments} as a JSON object in a string.
+     */
+    private void toolCallStop(ObjectNode payload) {
+        int converseIndex = CliProtocol.blockIndex(payload, 0);
+        Integer index = toolCalls.get(converseIndex);
+        if (index != null && withArguments.add(converseIndex)) {
+            chunk(toolCallChunk(arguments(index, mapper.getNodeFactory().stringNode("{}"))));
         }
     }
 
@@ -85,15 +102,16 @@ final class OpenAiChatCompletionsStream extends InvokeModelStreamSink {
             content(inReasoning ? OpenAiChatCompletions.REASONING_CLOSE + text : text);
             inReasoning = false;
         } else if (delta.path("toolUse").path("input").isString()) {
-            Integer index = toolCalls.get(CliProtocol.blockIndex(payload, 0));
+            int converseIndex = CliProtocol.blockIndex(payload, 0);
+            Integer index = toolCalls.get(converseIndex);
             if (index == null) {
-                throw new CliProtocol.ProtocolException("cli command output: a toolUse delta needs a "
-                        + "contentBlockStart for block " + CliProtocol.blockIndex(payload, 0) + " first.");
+                throw toolUseDeltaWithoutStart(converseIndex);
             }
-            ObjectNode call = mapper.createObjectNode();
-            call.put("index", index);
-            call.putObject("function").set("arguments", delta.path("toolUse").get("input"));
-            chunk(toolCallChunk(call));
+            JsonNode input = delta.path("toolUse").get("input");
+            if (!input.stringValue().isEmpty()) {
+                withArguments.add(converseIndex);
+            }
+            chunk(toolCallChunk(arguments(index, input)));
         } else if (delta.path("reasoningContent").path("text").isString()) {
             String text = delta.path("reasoningContent").path("text").stringValue();
             content(inReasoning ? text : OpenAiChatCompletions.REASONING_OPEN + text);
@@ -129,6 +147,13 @@ final class OpenAiChatCompletionsStream extends InvokeModelStreamSink {
         chunk(choiceChunk(delta, null));
     }
 
+    private ObjectNode arguments(int index, JsonNode arguments) {
+        ObjectNode call = mapper.createObjectNode();
+        call.put("index", index);
+        call.putObject("function").set("arguments", arguments);
+        return call;
+    }
+
     private ObjectNode toolCallChunk(ObjectNode call) {
         ObjectNode delta = mapper.createObjectNode();
         delta.putArray("tool_calls").add(call);
@@ -144,6 +169,10 @@ final class OpenAiChatCompletionsStream extends InvokeModelStreamSink {
             choice.putNull("finish_reason");
         } else {
             choice.put("finish_reason", finishReason);
+        }
+        if (includeUsage) {
+            // With include_usage, every chunk but the last carries a null usage.
+            chunk.putNull("usage");
         }
         return chunk;
     }

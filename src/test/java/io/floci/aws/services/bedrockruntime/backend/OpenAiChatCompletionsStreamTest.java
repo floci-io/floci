@@ -109,6 +109,35 @@ class OpenAiChatCompletionsStreamTest {
     }
 
     @Test
+    void aToolCallWithoutArguments_getsAnEmptyObjectBeforeItsBlockStops() {
+        List<JsonNode> chunks = translate(false,
+                "{\"contentBlockStart\":{\"contentBlockIndex\":0,\"start\":{\"toolUse\":"
+                        + "{\"toolUseId\":\"t-1\",\"name\":\"get_time\"}}}}",
+                "{\"contentBlockDelta\":{\"contentBlockIndex\":0,\"delta\":{\"toolUse\":{\"input\":\"\"}}}}",
+                "{\"contentBlockStop\":{\"contentBlockIndex\":0}}",
+                "{\"contentBlockStart\":{\"contentBlockIndex\":1,\"start\":{\"toolUse\":"
+                        + "{\"toolUseId\":\"t-2\",\"name\":\"get_weather\"}}}}",
+                "{\"contentBlockDelta\":{\"contentBlockIndex\":1,\"delta\":{\"toolUse\":{\"input\":\"{}\"}}}}",
+                "{\"messageStop\":{\"stopReason\":\"tool_use\"}}");
+
+        assertEquals(List.of("", "", "{}"), arguments(chunks, 0));
+        assertEquals(List.of("", "{}"), arguments(chunks, 1));
+    }
+
+    @Test
+    void includeUsage_givesEveryChunkButTheLastANullUsage() {
+        List<JsonNode> chunks = translate(true,
+                "{\"contentBlockDelta\":{\"delta\":{\"text\":\"hi\"}}}",
+                "{\"messageStop\":{\"stopReason\":\"end_turn\"}}");
+
+        for (JsonNode chunk : chunks.subList(0, chunks.size() - 1)) {
+            assertTrue(chunk.has("usage") && chunk.get("usage").isNull(), chunk.toString());
+        }
+        assertTrue(chunks.get(chunks.size() - 1).path("usage").isObject());
+        assertFalse(translate(false, "{\"contentBlockDelta\":{\"delta\":{\"text\":\"hi\"}}}").get(0).has("usage"));
+    }
+
+    @Test
     void reasoning_comesFirstInTheContentInsideReasoningTags() {
         List<JsonNode> chunks = translate(false,
                 "{\"contentBlockDelta\":{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"text\":\"Let me \"}}}}",
@@ -146,7 +175,7 @@ class OpenAiChatCompletionsStreamTest {
     void aToolUseDeltaWithoutAStart_isAProtocolError() {
         CliStreamWriter writer = writer(new ByteArrayOutputStream(), false);
 
-        assertThrows(CliProtocol.ProtocolException.class, () -> write(writer,
+        assertThrows(CliProtocol.ProtocolException.class, () -> InvokeModelStreamEvents.write(writer,
                 "{\"contentBlockDelta\":{\"delta\":{\"toolUse\":{\"input\":\"{}\"}}}}"));
     }
 
@@ -154,7 +183,7 @@ class OpenAiChatCompletionsStreamTest {
     void anExceptionAfterContent_isForwardedAsTheSameStreamException() {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         CliStreamWriter writer = writer(out, false);
-        write(writer, "{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}");
+        InvokeModelStreamEvents.write(writer, "{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}");
 
         writer.writeException("modelStreamErrorException", "The cli command exited with code 1.", "crashed");
 
@@ -168,7 +197,7 @@ class OpenAiChatCompletionsStreamTest {
     private static List<JsonNode> translate(boolean includeUsage, String... lines) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         CliStreamWriter writer = writer(out, includeUsage);
-        write(writer, lines);
+        InvokeModelStreamEvents.write(writer, lines);
         writer.finish();
         return InvokeModelStreamEvents.chunks(out.toByteArray());
     }
@@ -179,10 +208,12 @@ class OpenAiChatCompletionsStreamTest {
                 start);
     }
 
-    private static void write(CliStreamWriter writer, String... lines) {
-        for (int i = 0; i < lines.length; i++) {
-            writer.write(CliProtocol.parse(MAPPER, lines[i], i + 1), i + 1);
-        }
+    /** The {@code function.arguments} of every tool call chunk for the tool call at {@code index}. */
+    private static List<String> arguments(List<JsonNode> chunks, int index) {
+        return chunks.stream().map(chunk -> delta(chunk).path("tool_calls").path(0))
+                .filter(call -> call.path("index").isIntegralNumber() && call.path("index").intValue() == index)
+                .map(call -> call.path("function").path("arguments").stringValue())
+                .toList();
     }
 
     private static JsonNode delta(JsonNode chunk) {

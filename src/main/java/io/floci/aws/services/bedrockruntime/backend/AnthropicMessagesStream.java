@@ -17,7 +17,10 @@ import java.util.Map;
  * {@code input_json_delta}, {@code thinking_delta}, {@code signature_delta}),
  * {@code content_block_stop}, {@code message_delta} and {@code message_stop}.
  *
- * <p>Each Converse block becomes one Anthropic block, numbered in the order the blocks start. A text
+ * <p>Each Converse block becomes one Anthropic block, numbered in the order their
+ * {@code content_block_start} events are sent, so a client always sees index {@code n} start before
+ * index {@code n + 1}. A Converse block holds one kind of content; a delta of another kind is a
+ * protocol error, since Anthropic clients cannot apply it to the block. A text
  * or reasoning block gets its {@code content_block_start} with its first delta. The signature of a
  * reasoning block is sent whole in one {@code signature_delta} just before its
  * {@code content_block_stop}, and redacted reasoning arrives whole as a {@code redacted_thinking}
@@ -30,13 +33,17 @@ final class AnthropicMessagesStream extends InvokeModelStreamSink {
     /** One open Anthropic content block. */
     private static final class Block {
 
-        final int index;
+        final int converseIndex;
+        /** The Anthropic index, assigned when the block's {@code content_block_start} is sent. */
+        int index = -1;
+        /** The Anthropic block type, set by the block's first event. */
+        String type;
         boolean started;
         final StringBuilder signature = new StringBuilder();
         ByteArrayOutputStream redacted;
 
-        Block(int index) {
-            this.index = index;
+        Block(int converseIndex) {
+            this.converseIndex = converseIndex;
         }
     }
 
@@ -53,13 +60,15 @@ final class AnthropicMessagesStream extends InvokeModelStreamSink {
         switch (eventType) {
             case CliProtocol.MESSAGE_START -> chunk(messageStart());
             case CliProtocol.CONTENT_BLOCK_START -> {
+                Block block = block(payload);
+                type(block, "tool_use");
                 JsonNode toolUse = payload.path("start").path("toolUse");
                 ObjectNode contentBlock = mapper.createObjectNode();
                 contentBlock.put("type", "tool_use");
                 contentBlock.set("id", toolUse.get("toolUseId"));
                 contentBlock.set("name", toolUse.get("name"));
                 contentBlock.putObject("input");
-                start(block(payload), contentBlock);
+                start(block, contentBlock);
             }
             case CliProtocol.CONTENT_BLOCK_DELTA -> delta(payload);
             case CliProtocol.CONTENT_BLOCK_STOP -> stop(payload);
@@ -91,13 +100,14 @@ final class AnthropicMessagesStream extends InvokeModelStreamSink {
         Block block = block(payload);
         JsonNode delta = payload.path("delta");
         if (delta.path("text").isString()) {
+            type(block, "text");
             startIfNeeded(block, "text", "text");
             writeDelta(block, "text_delta", "text", delta.get("text"));
         } else if (delta.path("toolUse").path("input").isString()) {
-            if (!block.started) {
-                throw new CliProtocol.ProtocolException("cli command output: a toolUse delta needs a "
-                        + "contentBlockStart for block " + payload.path("contentBlockIndex").asInt(0) + " first.");
+            if (block.type == null) {
+                throw toolUseDeltaWithoutStart(block.converseIndex);
             }
+            type(block, "tool_use");
             writeDelta(block, "input_json_delta", "partial_json", delta.path("toolUse").get("input"));
         } else {
             reasoning(block, delta.path("reasoningContent"));
@@ -106,6 +116,7 @@ final class AnthropicMessagesStream extends InvokeModelStreamSink {
 
     private void reasoning(Block block, JsonNode reasoning) {
         if (reasoning.path("redactedContent").isString()) {
+            type(block, "redacted_thinking");
             if (block.redacted == null) {
                 block.redacted = new ByteArrayOutputStream();
             }
@@ -116,6 +127,7 @@ final class AnthropicMessagesStream extends InvokeModelStreamSink {
             }
             return;
         }
+        type(block, "thinking");
         startIfNeeded(block, "thinking", "thinking");
         if (reasoning.path("text").isString()) {
             writeDelta(block, "thinking_delta", "thinking", reasoning.get("text"));
@@ -130,7 +142,7 @@ final class AnthropicMessagesStream extends InvokeModelStreamSink {
         if (block == null) {
             return;
         }
-        if (block.redacted != null && !block.started) {
+        if ("redacted_thinking".equals(block.type)) {
             ObjectNode contentBlock = mapper.createObjectNode();
             contentBlock.put("type", "redacted_thinking");
             contentBlock.put("data", Base64.getEncoder().encodeToString(block.redacted.toByteArray()));
@@ -155,9 +167,19 @@ final class AnthropicMessagesStream extends InvokeModelStreamSink {
         chunk(stop);
     }
 
-    /** The open block for the event's Converse index, numbered when first seen. */
+    /** The open block for the event's Converse index. */
     private Block block(ObjectNode payload) {
-        return open.computeIfAbsent(CliProtocol.blockIndex(payload, 0), converseIndex -> new Block(nextIndex++));
+        return open.computeIfAbsent(CliProtocol.blockIndex(payload, 0), Block::new);
+    }
+
+    /** Records the block's type on its first event and rejects content of another type after it. */
+    private static void type(Block block, String type) {
+        if (block.type == null) {
+            block.type = type;
+        } else if (!block.type.equals(type)) {
+            throw new CliProtocol.ProtocolException("cli command output: block " + block.converseIndex
+                    + " mixes " + block.type + " and " + type + " content.");
+        }
     }
 
     private void startIfNeeded(Block block, String type, String field) {
@@ -175,6 +197,7 @@ final class AnthropicMessagesStream extends InvokeModelStreamSink {
 
     private void start(Block block, ObjectNode contentBlock) {
         block.started = true;
+        block.index = nextIndex++;
         ObjectNode event = event("content_block_start");
         event.put("index", block.index);
         event.set("content_block", contentBlock);

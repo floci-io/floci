@@ -181,6 +181,44 @@ class AnthropicMessagesStreamTest {
     }
 
     @Test
+    void aRedactedBlockTakesItsIndexWhenItIsSent_soIndexesStartInOrder() {
+        List<JsonNode> chunks = translate(
+                "{\"contentBlockDelta\":{\"contentBlockIndex\":0,\"delta\":{\"reasoningContent\":{\"redactedContent\":\"AQI=\"}}}}",
+                "{\"contentBlockDelta\":{\"contentBlockIndex\":1,\"delta\":{\"text\":\"Answer\"}}}",
+                "{\"contentBlockStop\":{\"contentBlockIndex\":0}}",
+                "{\"contentBlockStop\":{\"contentBlockIndex\":1}}");
+
+        List<JsonNode> starts = chunks.stream()
+                .filter(chunk -> "content_block_start".equals(chunk.path("type").stringValue())).toList();
+        assertEquals(2, starts.size());
+        assertEquals(0, starts.get(0).path("index").intValue());
+        assertEquals("text", starts.get(0).path("content_block").path("type").stringValue());
+        assertEquals(1, starts.get(1).path("index").intValue());
+        assertEquals("redacted_thinking", starts.get(1).path("content_block").path("type").stringValue());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "{\"contentBlockStart\":{\"start\":{\"toolUse\":{\"toolUseId\":\"t-1\",\"name\":\"f\"}}}}"
+                + "| {\"contentBlockDelta\":{\"delta\":{\"text\":\"hi\"}}}"
+                + "| cli command output: block 0 mixes tool_use and text content.",
+        "{\"contentBlockDelta\":{\"delta\":{\"reasoningContent\":{\"text\":\"Hmm.\"}}}}"
+                + "| {\"contentBlockDelta\":{\"delta\":{\"toolUse\":{\"input\":\"{}\"}}}}"
+                + "| cli command output: block 0 mixes thinking and tool_use content.",
+        "{\"contentBlockDelta\":{\"delta\":{\"reasoningContent\":{\"redactedContent\":\"AQI=\"}}}}"
+                + "| {\"contentBlockDelta\":{\"delta\":{\"reasoningContent\":{\"text\":\"Hmm.\"}}}}"
+                + "| cli command output: block 0 mixes redacted_thinking and thinking content.",
+    })
+    void aDeltaOfAnotherKindOnTheSameBlock_isAProtocolError(String first, String second, String message) {
+        CliStreamWriter writer = writer(new ByteArrayOutputStream());
+
+        CliProtocol.ProtocolException error = assertThrows(CliProtocol.ProtocolException.class,
+                () -> InvokeModelStreamEvents.write(writer, first, second));
+
+        assertEquals(message, error.getMessage());
+    }
+
+    @Test
     void messageDelta_carriesTheMatchedStopSequence() {
         List<JsonNode> chunks = translate(
                 "{\"contentBlockDelta\":{\"delta\":{\"text\":\"hi\"}}}",
@@ -197,7 +235,7 @@ class AnthropicMessagesStreamTest {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         CliStreamWriter writer = writer(out);
 
-        assertThrows(CliProtocol.ProtocolException.class, () -> write(writer,
+        assertThrows(CliProtocol.ProtocolException.class, () -> InvokeModelStreamEvents.write(writer,
                 "{\"contentBlockDelta\":{\"delta\":{\"toolUse\":{\"input\":\"{}\"}}}}"));
     }
 
@@ -205,7 +243,7 @@ class AnthropicMessagesStreamTest {
     void anExceptionAfterContent_isForwardedAsTheSameStreamException() {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         CliStreamWriter writer = writer(out);
-        write(writer, "{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}");
+        InvokeModelStreamEvents.write(writer, "{\"contentBlockDelta\":{\"delta\":{\"text\":\"partial\"}}}");
 
         writer.writeException("throttlingException", "limit");
 
@@ -220,7 +258,7 @@ class AnthropicMessagesStreamTest {
     private static List<JsonNode> translate(String... lines) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         CliStreamWriter writer = writer(out);
-        write(writer, lines);
+        InvokeModelStreamEvents.write(writer, lines);
         writer.finish();
         return InvokeModelStreamEvents.chunks(out.toByteArray());
     }
@@ -228,12 +266,6 @@ class AnthropicMessagesStreamTest {
     private static CliStreamWriter writer(ByteArrayOutputStream out) {
         long start = System.nanoTime();
         return new CliStreamWriter(MAPPER, new AnthropicMessagesStream(MAPPER, out, MODEL_ID, start), start);
-    }
-
-    private static void write(CliStreamWriter writer, String... lines) {
-        for (int i = 0; i < lines.length; i++) {
-            writer.write(CliProtocol.parse(MAPPER, lines[i], i + 1), i + 1);
-        }
     }
 
     private static JsonNode without(JsonNode node, String field) {

@@ -23,6 +23,13 @@ public final class InvokeModelStreamEvents {
     public record Event(boolean exception, String type, JsonNode body) {
     }
 
+    /** Feeds each command output line to {@code writer}, numbered from 1 as the command prints them. */
+    public static void write(CliStreamWriter writer, String... lines) {
+        for (int i = 0; i < lines.length; i++) {
+            writer.write(CliProtocol.parse(MAPPER, lines[i], i + 1), i + 1);
+        }
+    }
+
     /** Every message of {@code stream}, checking frame CRCs; chunk bodies are base64-decoded. */
     public static List<Event> decode(byte[] stream) {
         return EventStreamMessages.decode(stream).stream().map(InvokeModelStreamEvents::event).toList();
