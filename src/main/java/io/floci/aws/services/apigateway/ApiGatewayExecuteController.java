@@ -838,7 +838,8 @@ public class ApiGatewayExecuteController {
      * when the stage has a cache cluster <em>and</em> the method — or the wildcard entry — enables
      * caching. The key is the integration's {@code cacheNamespace} plus the values of its
      * {@code cacheKeyParameters}, so two requests differing only in an uncached parameter share an
-     * entry, which is exactly the behaviour that surprises people in production.
+     * entry, which is exactly the behaviour that surprises people in production. A key naming an
+     * integration request parameter takes the value of the method request parameter it maps.
      *
      * <p>Nothing identifying the resource goes into the key beyond the namespace itself. AWS
      * documents {@code cacheNamespace} as shareable across resources precisely so those resources
@@ -855,9 +856,11 @@ public class ApiGatewayExecuteController {
         StringBuilder key = new StringBuilder();
         key.append(integration.getCacheNamespace() != null
                 ? integration.getCacheNamespace() : resource.getId());
+        Map<String, String> mappings = integration.getRequestParameters();
         for (String param : integration.getCacheKeyParameters()) {
+            String source = mappings == null ? param : mappings.getOrDefault(param, param);
             key.append('|').append(param).append('=')
-                    .append(cacheKeyParameterValue(param, headers, uriInfo, resource.getPath(), path));
+                    .append(cacheKeyParameterValue(source, headers, uriInfo, resource.getPath(), path));
         }
         return key.toString();
     }

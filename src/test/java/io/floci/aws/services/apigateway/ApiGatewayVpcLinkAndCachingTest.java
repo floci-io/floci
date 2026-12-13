@@ -311,6 +311,22 @@ class ApiGatewayVpcLinkAndCachingTest {
     }
 
     @Test
+    void aMappedIntegrationParameterKeySeparatesEntriesByTheValueItMaps() {
+        backendHits.set(0);
+        String apiId = createApi("cache-mapped-key",
+                ",\"requestParameters\":{\"integration.request.querystring.t\":\"method.request.querystring.tenant\"}"
+                        + ",\"cacheKeyParameters\":[\"integration.request.querystring.t\"]",
+                ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+
+        given().when().get("/execute-api/" + apiId + "/test/widget?tenant=a").then().statusCode(200);
+        given().when().get("/execute-api/" + apiId + "/test/widget?tenant=a").then().statusCode(200);
+        given().when().get("/execute-api/" + apiId + "/test/widget?tenant=b").then().statusCode(200);
+
+        assertEquals(2, backendHits.get(), "tenant=a should be cached, tenant=b should miss");
+    }
+
+    @Test
     void aGreedyPathParameterSeparatesEntries() {
         backendHits.set(0);
         String apiId = given().contentType(ContentType.JSON)
