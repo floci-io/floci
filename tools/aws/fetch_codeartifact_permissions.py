@@ -23,6 +23,17 @@ ${PackageName}`, leaves to the request:
 
     https://docs.aws.amazon.com/codeartifact/latest/ug/repo-policies.html
 
+The same page gives the action a publish of a package version is checked for, on the package, and what a publish of
+some formats' package versions needs beside it:
+
+    The codeartifact:PublishPackageVersion action is used to control permission to publish new versions of a package.
+    The resource used with this action must be a package.
+    ...
+    To grant permission to publish Maven and NuGet package versions, add the following permissions in addition to
+    codeartifact:PublishPackageVersion.
+      1. NuGet: codeartifact:ReadFromRepository and specify the repository resource
+      2. Maven: codeartifact:PutPackageMetadata
+
 Its permissions reference gives, for each operation, the actions it needs, each with the sentences saying what it is
 required for, and the resources they are checked on. Some actions are no operation of botocore's, as a package
 manager's requests to a repository's endpoint are no API call:
@@ -34,10 +45,13 @@ manager's requests to a repository's endpoint are no API call:
 
 This script copies each sentence of the first kind as it stands, with the operation its command calls and each
 permission it names and the resource it names it on, each example ARN of the second page with the paragraph it
-follows, and each row of the third page: its operation, each action with the sentences saying what it is required for
+follows, the publish sentence of the second page with its action and resource and each item of the list after the
+sentence leading it with its format, its action and the resource it names where it names one, and each row of the
+third page: its operation, each action with the sentences saying what it is required for
 (and the sentence leading them, where one does), and each resource's ARN as the page writes it. Nothing in the output
-is written by hand: tools/aws/regen_iam_request_resources.py reads the first two against botocore's requests, and
-tools/aws/regen_iam_authorized_actions.py reads the third against the Service Reference's actions.
+is written by hand: tools/aws/regen_iam_request_resources.py reads the first sentences and the example ARNs against
+botocore's requests, and tools/aws/regen_iam_authorized_actions.py reads the publish permissions and the third page
+against the Service Reference's actions and botocore's package formats.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_codeartifact_permissions.py           # rewrite the vendored file from the pages
@@ -72,6 +86,21 @@ REFERENCE_HEADER_RE = re.compile(r"<th>\s*AWS CodeArtifact API operations\s*</th
 # sts:GetServiceBearerToken beside codeartifact:GetAuthorizationToken.
 ACTION_RE = re.compile(r"^[a-z0-9][a-z0-9-]*:[A-Z][A-Za-z]+$")
 # A paragraph and the code block right after it.
+# "The codeartifact:PublishPackageVersion action is used to control permission to publish new versions of a package. The
+# resource used with this action must be a package.", the page setting a code span apart with a space before a period.
+PUBLISH_RE = re.compile(r"^(?P<sentence>The (?P<action>[a-z0-9-]+:[A-Z][A-Za-z]+) action is used to control permission "
+                        r"to publish new versions of a package ?\. The resource used with this action must be an? "
+                        r"(?P<resource>[a-z][a-z-]*) ?\.)")
+# "To grant permission to publish Maven and NuGet package versions, add the following permissions in addition to
+# codeartifact:PublishPackageVersion."
+FORMAT_LEAD_RE = re.compile(r"^To grant permission to publish (?P<formats>[A-Za-z]+(?:(?:,| and|, and) [A-Za-z]+)*) "
+                            r"package versions, add the following permissions in addition to "
+                            r"(?P<action>[a-z0-9-]+:[A-Z][A-Za-z]+) ?\.$")
+# "NuGet: codeartifact:ReadFromRepository and specify the repository resource", "Maven: codeartifact:PutPackageMetadata"
+FORMAT_ITEM_RE = re.compile(r"^(?P<format>[A-Za-z]+): (?P<action>[a-z0-9-]+:[A-Z][A-Za-z]+)"
+                            r"(?: and specify the (?P<resource>[a-z][a-z-]*) resource)?$")
+# A paragraph and the ordered list right after it.
+LIST_RE = re.compile(r"<p>(?P<lead>(?:(?!</p>).)*)</p>\s*<div class=\"orderedlist\">\s*<ol>(?P<items>.*?)</ol>", re.S)
 EXAMPLE_RE = re.compile(r"<p>(?P<lead>(?:(?!</p>).)*?)</p>\s*<pre[^>]*>(?P<code>.*?)</pre>", re.S)
 
 
@@ -123,6 +152,34 @@ def read_arn_examples(page: str) -> list[dict]:
     return found
 
 
+def read_publish_permissions(page: str) -> dict:
+    """The action a publish of a package version is checked for and the resource it is checked on, from the one sentence
+    giving them, and what a publish of some formats' package versions needs beside it, from the one sentence leading
+    a list of them: each item with its format, its action and the resource it names, where it names one. A page giving
+    either sentence other than once, or an item of the list in other words, is refused as a layout change."""
+    said = [match for paragraph in re.findall(r"<p>(.*?)</p>", page, re.S)
+            if (match := PUBLISH_RE.match(text(paragraph)))]
+    lists = [(match, lead) for match in LIST_RE.finditer(page)
+             if FORMAT_LEAD_RE.match(lead := text(match.group("lead")))]
+    if len(said) != 1 or len(lists) != 1:
+        raise ValueError(f"{POLICIES_PAGE} gives the action a publish is checked for {len(said)} times and the "
+                         f"permissions a format's publish needs beside it {len(lists)} times, not once each: its "
+                         f"layout changed")
+    permissions = []
+    for item in re.findall(r"<li>(.*?)</li>", lists[0][0].group("items"), re.S):
+        sentence = text(item)
+        match = FORMAT_ITEM_RE.match(sentence)
+        if match is None:
+            raise ValueError(f"{POLICIES_PAGE} says '{sentence}', which does not give a format and the permission its "
+                             f"publish needs as it did: its layout changed")
+        permissions.append({"sentence": sentence, "format": match.group("format"), "action": match.group("action"),
+                            **({"resource": match.group("resource")} if match.group("resource") else {})})
+    if not permissions:
+        raise ValueError(f"{POLICIES_PAGE} lists no permission a format's publish needs: its layout changed")
+    return {"sentence": said[0].group("sentence"), "action": said[0].group("action"),
+            "resource": said[0].group("resource"), "formats": {"lead": lists[0][1], "permissions": permissions}}
+
+
 def read_permissions_reference(page: str) -> list[dict]:
     """Each row of the permissions reference's table of operations: the operation, each action it names with the
     sentences after it saying what it is required for, the sentence leading them where one does, and each resource's
@@ -170,12 +227,16 @@ def build(copy_page: str, policies_page: str, reference_page: str) -> dict:
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each sentence of the copy page giving the permissions a command is checked as, copied as it "
                     "stands, with the operation its command calls and each permission it names and the resource it "
-                    "names it on; each example ARN of the repository policies page with the paragraph it follows; and "
+                    "names it on; each example ARN of the repository policies page with the paragraph it follows; its "
+                    "sentence giving the action a publish is checked for and the resource it is on, with the action "
+                    "and the resource, and each item of the list after the sentence leading what a format's publish "
+                    "needs beside it, with its format, its action and the resource it names where it names one; and "
                     "each row of the permissions reference, its operation, each action with the sentences saying what "
                     "it is required for, and each resource's ARN as the page writes it.",
         },
         "callerPermissions": read_caller_permissions(copy_page),
         "arnExamples": read_arn_examples(policies_page),
+        "publishPermissions": read_publish_permissions(policies_page),
         "permissionsReference": read_permissions_reference(reference_page),
     }
 
@@ -218,8 +279,9 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     built = build(*pages)
     OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['callerPermissions'])} operations' permissions, "
-          f"{len(built['arnExamples'])} example ARNs, {len(built['permissionsReference'])} operations of the "
-          f"permissions reference)")
+          f"{len(built['arnExamples'])} example ARNs, "
+          f"{len(built['publishPermissions']['formats']['permissions'])} formats' publish permissions, "
+          f"{len(built['permissionsReference'])} operations of the permissions reference)")
     return 0
 
 

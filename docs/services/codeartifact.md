@@ -333,6 +333,23 @@ the user's policy to deny access, or delete the IAM user". A token issued in a r
 the role's policies and the session's own policy after the session ends. A read the caller is not allowed gets a 403
 carrying the access denied message; a missing, invalid, expired, or wrong-domain token still gets its 401 first.
 
+A publish needs `codeartifact:PublishPackageVersion` on the package, as the user guide's page on repository policies
+says: "The resource used with this action must be a package". A Maven publish also needs
+`codeartifact:PutPackageMetadata` on the package, and a NuGet publish `codeartifact:ReadFromRepository` on the
+repository, as the same page says: "To grant permission to publish Maven and NuGet package versions, add the following
+permissions in addition to codeartifact:PublishPackageVersion". Adding or removing an npm dist-tag needs
+`codeartifact:PutPackageMetadata` on the package, which the permissions reference says is "Required to ... add or
+remove npm tags from npm package versions". The package is named by its ARN, its namespace empty for one with none
+(`package/<domain>/<repository>/npm//left-pad`) and its name as CodeArtifact normalizes it. An npm request is checked
+on the package Verdaccio files it under, so `/%40scope/name` and `/@scope/name/-rev/<revision>` are publishes of
+`@scope/name` too. A Maven `maven-metadata.xml` under a directory ending in `-SNAPSHOT` is one file that is either a
+snapshot's version metadata or the metadata of an artifact whose name ends in `-SNAPSHOT`, so the caller of either
+package may write it. A Maven or npm publish is checked before the repository is looked up; a pip, NuGet, or Cargo
+publish names its package only in its body, so it is checked once the body is read, before the package's origin
+configuration. `npm deprecate` is checked as a publish, as it is the same request, and so is removing one version,
+which rewrites the package with a request that can also publish. Unpublishing a whole package or removing a tarball, a
+`DELETE` the user guide says npm's client cannot make to CodeArtifact, is not checked.
+
 ## AWS-compatible failures
 
 Domain and repository names, tags, pagination, duplicate names, missing upstreams, policy-revision
@@ -459,12 +476,12 @@ state.
   id) survives a restart the same way any other Floci state does under persistent storage mode; the
   artifacts and packages themselves do not, so the first request after a restart re-provisions
   empty storage and returns 404 for anything published before the restart.
-- **`GetAuthorizationToken` tokens are tied to the caller's permissions only for reads, and only
-  under IAM enforcement.** Real CodeArtifact checks every request a token makes against the calling
-  principal's permissions. Floci checks a package manager's reads that way under IAM enforcement
-  (see [IAM enforcement](#iam-enforcement)), but not yet its publishes or npm dist-tag changes, and
-  with enforcement off a token is scoped only to the domain named in the request, so anyone who
-  obtains one keeps the same domain-scoped access for its full lifetime.
+- **`GetAuthorizationToken` tokens are tied to the caller's permissions only under IAM
+  enforcement.** Real CodeArtifact checks every request a token makes against the calling
+  principal's permissions. Floci checks a package manager's reads, publishes, and npm dist-tag
+  changes that way under IAM enforcement (see [IAM enforcement](#iam-enforcement)), but not an npm
+  unpublish of a whole package or a tarball, and with enforcement off a token is scoped only to the domain named in the request,
+  so anyone who obtains one keeps the same domain-scoped access for its full lifetime.
 - **The Maven, npm, pypi, and nuget sidecar containers have no authentication of their own, and
   anything else sharing their Docker network can reach them directly on their container port.**
   Real CodeArtifact's token check happens once, at Floci's own proxy layer

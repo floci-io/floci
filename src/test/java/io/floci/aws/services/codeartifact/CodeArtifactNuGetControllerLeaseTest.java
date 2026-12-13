@@ -3,6 +3,7 @@ package io.floci.aws.services.codeartifact;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
 import io.floci.aws.testing.ParallelLocks;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
@@ -27,12 +28,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -51,6 +55,7 @@ class CodeArtifactNuGetControllerLeaseTest {
     private CodeArtifactService service;
     private BagetterSidecarClient bagetter;
     private CodeArtifactNuGetController controller;
+    private CodeArtifactPackageAuthorizer packageAuthorizer;
     private HttpHeaders headers;
 
     @BeforeEach
@@ -58,10 +63,10 @@ class CodeArtifactNuGetControllerLeaseTest {
         service = mock(CodeArtifactService.class);
         bagetter = mock(BagetterSidecarClient.class);
         HttpClient http = mock(HttpClient.class);
+        packageAuthorizer = mock(CodeArtifactPackageAuthorizer.class);
         controller = new CodeArtifactNuGetController(service, bagetter,
                 mock(CodeArtifactNuGetExternalConnectionImporter.class),
-                mock(CodeArtifactNuGetUpstreamRepositoryImporter.class), http,
-                mock(CodeArtifactPackageAuthorizer.class));
+                mock(CodeArtifactNuGetUpstreamRepositoryImporter.class), http, packageAuthorizer);
         headers = mock(HttpHeaders.class);
         when(headers.getHeaderString(HttpHeaders.AUTHORIZATION)).thenReturn("Bearer token");
         when(service.resolveAuthorizationToken("token", DOMAIN))
@@ -190,6 +195,56 @@ class CodeArtifactNuGetControllerLeaseTest {
         assertEquals(400, response.getStatus());
         Path stagedNupkg = stagedWholeBody.get().resolveSibling(stagedWholeBody.get().getFileName() + ".nupkg");
         assertFalse(Files.exists(stagedNupkg), "a staged nupkg file from a failed extraction must not leak: " + stagedNupkg);
+    }
+
+    /**
+     * A push the token's caller may not publish is refused with 403 on the package its nuspec names, lowercased as
+     * BaGetter files it, before the package's origin configuration is looked at: nothing reaches BaGetter, and the
+     * staged files and the lease are released.
+     */
+    @Test
+    void pushTheTokensCallerMayNotPublishIsRefusedFirst() throws Exception {
+        when(headers.getHeaderString(HttpHeaders.CONTENT_TYPE))
+                .thenReturn("multipart/form-data; boundary=boundary123");
+        AtomicReference<Path> stagedWholeBody = new AtomicReference<>();
+        when(service.stageAssetBody(any())).thenAnswer(invocation -> {
+            InputStream in = invocation.getArgument(0);
+            Path staged = Files.createTempFile("nuget-controller-test-", ".bin");
+            Files.copy(in, staged, StandardCopyOption.REPLACE_EXISTING);
+            stagedWholeBody.set(staged);
+            return staged;
+        });
+        doAnswer(invocation -> {
+            Files.deleteIfExists(invocation.getArgument(0));
+            return null;
+        }).when(service).deleteStagedAssetBody(any());
+        doThrow(new ForbiddenException()).when(packageAuthorizer).requirePublish(any(), eq(DOMAIN), eq(REPOSITORY),
+                eq("nuget"), eq(new CodeArtifactPackageAuthorizer.PackageName(null, "demo.package")));
+        ByteArrayOutputStream nupkg = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(nupkg)) {
+            zip.putNextEntry(new ZipEntry("Demo.Package.nuspec"));
+            zip.write(("<?xml version=\"1.0\"?><package xmlns=\"http://schemas.microsoft.com/packaging/2013/05/"
+                    + "nuspec.xsd\"><metadata><id>Demo.Package</id><version>1.0.0</version><authors>me</authors>"
+                    + "<description>A description.</description></metadata></package>")
+                    .getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        body.write(("--boundary123\r\n"
+                + "Content-Disposition: form-data; name=\"package\"; filename=\"demo.package.1.0.0.nupkg\"\r\n"
+                + "Content-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+        body.write(nupkg.toByteArray());
+        body.write("\r\n--boundary123--\r\n".getBytes(StandardCharsets.UTF_8));
+
+        assertThrows(ForbiddenException.class, () -> controller.push(headers, DOMAIN, REPOSITORY,
+                new ByteArrayInputStream(body.toByteArray())));
+        verify(service, never()).requireContainerBackedPackagePublishAllowed(any(), any(), any(), any(), any(),
+                any(), any());
+        verify(bagetter, never()).lockFor(any());
+        verify(bagetter).endUse(REPO_ID);
+        Path stagedNupkg = stagedWholeBody.get().resolveSibling(stagedWholeBody.get().getFileName() + ".nupkg");
+        assertFalse(Files.exists(stagedWholeBody.get()), "the staged body must not leak");
+        assertFalse(Files.exists(stagedNupkg), "the staged nupkg must not leak: " + stagedNupkg);
     }
 
     @Test

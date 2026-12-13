@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-12",
+    "retrieved": "2026-12-13",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -3241,7 +3241,35 @@
           "action": "codeartifact:ReadFromRepository",
           "resourceType": "repository"
         }
-      ]
+      ],
+      "publish": [
+        {
+          "action": "codeartifact:PublishPackageVersion",
+          "resourceType": "package"
+        }
+      ],
+      "formatPublish": {
+        "maven": [
+          {
+            "action": "codeartifact:PutPackageMetadata",
+            "resourceType": "package"
+          }
+        ],
+        "nuget": [
+          {
+            "action": "codeartifact:ReadFromRepository",
+            "resourceType": "repository"
+          }
+        ]
+      },
+      "tagChange": {
+        "npm": [
+          {
+            "action": "codeartifact:PutPackageMetadata",
+            "resourceType": "package"
+          }
+        ]
+      }
     }
   },
   "scopeNamespaces": {

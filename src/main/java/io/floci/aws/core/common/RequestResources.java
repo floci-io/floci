@@ -56,6 +56,8 @@ public final class RequestResources {
     private static final Set<String> READ_PAST_A_GAP = Set.of("cloudwatch:");
 
     private static final Pattern VARIABLE = Pattern.compile("\\$\\{(\\w+)}");
+    /** The variables an ARN format takes from where the resource is, not from what the request names. */
+    private static final Set<String> PLACED = Set.of("Partition", "Region", "Account");
     private static final Pattern ACCOUNT_ID = Pattern.compile("\\d{12}");
     /** An ARN without its leading {@code arn:<partition>:<service>:}, its Region optional: {@code 123456789012:function:f}. */
     private static final Pattern PARTIAL_ARN = Pattern.compile("(?:([a-z]{2}(?:-[a-z0-9]+)+-\\d+):)?(\\d{12}):(.+)");
@@ -1571,6 +1573,23 @@ public final class RequestResources {
                                    String region, String accountId) {
         return render(RequestResourceMembers.table().formats().get(namespace).get(type).format(), filling, partition,
                 region, accountId);
+    }
+
+    /**
+     * The ARN of the namespace's resource of {@code type} in {@code region} and {@code accountId}, each other variable
+     * of its format past the partition taking its value in {@code filling}, an empty one included (an npm package with
+     * no scope "has the empty string for the namespace field"); empty when the table gives the namespace no such type
+     * or {@code filling} leaves one of its variables out, so the caller names nothing rather than every resource.
+     */
+    public static Optional<String> namedArn(String namespace, String type, Map<String, String> filling,
+                                            String partition, String region, String accountId) {
+        RequestResourceMembers.ArnFormat format = RequestResourceMembers.table().formats()
+                .getOrDefault(namespace, Map.of()).get(type);
+        if (format == null || !VARIABLE.matcher(format.format()).results().map(match -> match.group(1))
+                .allMatch(variable -> PLACED.contains(variable) || filling.containsKey(variable))) {
+            return Optional.empty();
+        }
+        return Optional.of(render(format.format(), filling, partition, region, accountId));
     }
 
     /**

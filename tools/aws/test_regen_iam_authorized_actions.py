@@ -46,7 +46,11 @@ def connect(namespace: str, formats: dict[str, str]) -> dict:
 # token operation the vendored guides say needs an action of STS.
 CODEARTIFACT_READ = {"Name": "codeartifact", "Operations": [{"Name": "GetAuthorizationToken"}], "Actions": [
     {"Name": "GetAuthorizationToken", "Resources": [{"Name": "domain"}]},
+    {"Name": "PublishPackageVersion", "Resources": [{"Name": "package"}]},
+    {"Name": "PutPackageMetadata", "Resources": [{"Name": "package"}]},
     {"Name": "ReadFromRepository", "Resources": [{"Name": "repository"}]}], "Resources": [
+    {"Name": "package", "ARNFormats": ["arn:${Partition}:codeartifact:${Region}:${Account}:package/${DomainName}/"
+                                       "${RepositoryName}/${PackageFormat}/${PackageNamespace}/${PackageName}"]},
     {"Name": "repository",
      "ARNFormats": ["arn:${Partition}:codeartifact:${Region}:${Account}:repository/${DomainName}/${RepositoryName}"]}]}
 # STS's action GetAuthorizationToken needs beside its own, with its condition keys.
@@ -2247,26 +2251,69 @@ REFERENCE_PAGE = "https://docs.aws.amazon.com/codeartifact/latest/ug/auth-and-ac
 REPOSITORY_ROW_ARN = "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
 
 
-def reference(*rows: dict) -> dict:
-    """A vendored permissions reference giving `rows`, the read row unless given."""
-    return {"_source": {"pages": ["copy", "policies", REFERENCE_PAGE]}, "permissionsReference": list(rows) or [
-        {"operation": "CopyPackageVersions", "lead": "To copy package versions:",
-         "permissions": [{"action": "codeartifact:ReadFromRepository",
-                          "sentences": ["Required on the source repository."]}],
-         "resources": [REPOSITORY_ROW_ARN]},
-        {"operation": "ReadFromRepository",
-         "permissions": [{"action": "codeartifact:ReadFromRepository",
-                          "sentences": ["Required to read from a repository using a package manager client."]}],
-         "resources": [REPOSITORY_ROW_ARN]}]}
+PACKAGE_ROW_ARN = ("arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/"
+                   "my_package")
+PUBLISH_ROW = {"operation": "PublishPackageVersion",
+               "permissions": [{"action": "codeartifact:PublishPackageVersion",
+                                "sentences": ["Required to publish a package version to a repository."]}],
+               "resources": [PACKAGE_ROW_ARN]}
+METADATA_ROW = {"operation": "PutPackageMetadata",
+                "permissions": [{"action": "codeartifact:PutPackageMetadata",
+                                 "sentences": ["Required to publish Maven package versions to a repository, or to add "
+                                               "or remove npm tags from npm package versions."]}],
+                "resources": [PACKAGE_ROW_ARN]}
+PACKAGE_FORMATS = {"codeartifact": ["npm", "pypi", "maven", "nuget", "generic", "ruby", "swift", "cargo"]}
 
 
-def test_a_package_managers_reads_are_checked_for_the_action_the_reference_says_on_its_one_resource_type():
-    assert r.package_endpoints([CODEARTIFACT_READ], reference()) == {"codeartifact": {"read": [
-        {"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}]}}
+def publishing(**changes) -> dict:
+    """The repository policies page's publish permissions, as the fetcher copies them, with `changes`."""
+    return {"sentence": "The codeartifact:PublishPackageVersion action is used to control permission to publish new "
+                        "versions of a package. The resource used with this action must be a package.",
+            "action": "codeartifact:PublishPackageVersion", "resource": "package",
+            "formats": {"lead": "To grant permission to publish Maven and NuGet package versions, add the following "
+                                "permissions in addition to codeartifact:PublishPackageVersion .",
+                        "permissions": [
+                            {"sentence": "NuGet: codeartifact:ReadFromRepository and specify the repository resource",
+                             "format": "NuGet", "action": "codeartifact:ReadFromRepository",
+                             "resource": "repository"},
+                            {"sentence": "Maven: codeartifact:PutPackageMetadata", "format": "Maven",
+                             "action": "codeartifact:PutPackageMetadata"}]}} | changes
+
+
+def reference(*rows: dict, publish: dict | None = None) -> dict:
+    """A vendored permissions reference giving `rows`, the read, publish and metadata rows unless given, and the
+    repository policies page's publish permissions `publish`, as they stand unless given."""
+    return {"_source": {"pages": ["copy", "policies", REFERENCE_PAGE]}, "publishPermissions": publish or publishing(),
+            "permissionsReference": list(rows) or [
+                {"operation": "CopyPackageVersions", "lead": "To copy package versions:",
+                 "permissions": [{"action": "codeartifact:ReadFromRepository",
+                                  "sentences": ["Required on the source repository."]}],
+                 "resources": [REPOSITORY_ROW_ARN]},
+                PUBLISH_ROW, METADATA_ROW,
+                {"operation": "ReadFromRepository",
+                 "permissions": [{"action": "codeartifact:ReadFromRepository",
+                                  "sentences": ["Required to read from a repository using a package manager client."]}],
+                 "resources": [REPOSITORY_ROW_ARN]}]}
+
+
+READ_ROW = reference()["permissionsReference"][-1]
+
+
+def test_a_package_managers_requests_are_checked_for_the_actions_the_pages_say_on_their_resource_types():
+    assert r.package_endpoints([CODEARTIFACT_READ], reference(), PACKAGE_FORMATS) == {"codeartifact": {
+        "read": [{"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}],
+        "publish": [{"action": "codeartifact:PublishPackageVersion", "resourceType": "package"}],
+        "formatPublish": {"maven": [{"action": "codeartifact:PutPackageMetadata", "resourceType": "package"}],
+                          "nuget": [{"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}]},
+        "tagChange": {"npm": [{"action": "codeartifact:PutPackageMetadata", "resourceType": "package"}]}}}
 
 
 def test_a_reference_of_other_namespaces_gives_no_package_endpoint():
-    assert r.package_endpoints([STS_BEARER], reference()) == {}
+    assert r.package_endpoints([STS_BEARER], reference(), PACKAGE_FORMATS) == {}
+
+
+def test_the_package_formats_are_botocores():
+    assert {"maven", "npm", "nuget", "pypi", "cargo"} <= set(r.package_formats("codeartifact"))
 
 
 def test_the_vendored_permissions_are_required(tmp_path):
@@ -2295,22 +2342,62 @@ def test_the_vendored_permissions_are_required(tmp_path):
 ])
 def test_a_package_endpoint_the_pages_no_longer_say_one_thing_of_fails_the_generation(documents, source, message):
     with pytest.raises(ValueError, match=message):
-        r.package_endpoints(documents, source)
+        r.package_endpoints(documents, source, PACKAGE_FORMATS)
+
+
+@pytest.mark.parametrize("source, message", [
+    (reference(METADATA_ROW, READ_ROW), "is required to publish no package version"),
+    (reference(publish=publishing(resource="repository")), "is checked on a repository, but the reference gives it "
+                                                            "package"),
+    (reference(publish=publishing(formats={**publishing()["formats"], "lead": "To grant permission to publish Maven "
+               "and NuGet package versions, add the following permissions in addition to codeartifact:CopyPackageVersions ."
+               })), "not in addition to codeartifact:PublishPackageVersion"),
+    (reference(publish=publishing(formats={**publishing()["formats"],
+                                           "permissions": publishing()["formats"]["permissions"][1:]})),
+     "leads the permissions of the formats"),
+    (reference(publish=publishing(formats={"lead": publishing()["formats"]["lead"].replace("Maven", "Gradle"),
+                                           "permissions": publishing()["formats"]["permissions"]})),
+     "names the package format Gradle"),
+    (reference(publish=publishing(formats={**publishing()["formats"], "permissions": [
+        {**publishing()["formats"]["permissions"][0], "resource": "domain"},
+        publishing()["formats"]["permissions"][1]]})), "on domain, but the reference gives it"),
+    (reference(publish=publishing(formats={**publishing()["formats"], "permissions": [
+        {**publishing()["formats"]["permissions"][0], "action": "sts:GetServiceBearerToken"},
+        publishing()["formats"]["permissions"][1]]})), "another namespace"),
+    (reference(PUBLISH_ROW, {**METADATA_ROW, "permissions": [{**METADATA_ROW["permissions"][0], "sentences": [
+        METADATA_ROW["permissions"][0]["sentences"][0].replace("publish Maven", "publish Swift")]}]}, READ_ROW),
+     "is required to publish Swift package versions, which policies does not say"),
+    (reference(PUBLISH_ROW, READ_ROW), "no action is required to add or remove a format's tags"),
+    (reference(PUBLISH_ROW, {**METADATA_ROW, "resources": [REPOSITORY_ROW_ARN]}, READ_ROW), "do not name"),
+])
+def test_a_publish_the_pages_no_longer_say_one_thing_of_fails_the_generation(source, message):
+    with pytest.raises(ValueError, match=message):
+        r.package_endpoints([CODEARTIFACT_READ], source, PACKAGE_FORMATS)
+
+
+VALID_ENDPOINTS = r.package_endpoints([CODEARTIFACT_READ], reference(), PACKAGE_FORMATS)["codeartifact"]
 
 
 @pytest.mark.parametrize("endpoints", [
     None,
     {},
     {"codeartifact": {}},
-    {"codeartifact": {"read": []}},
-    {"codeartifact": {"read": [{"action": "codeartifact:ReadFromRepository"}]}},
-    {"codeartifact": {"read": [{"action": "sts:GetServiceBearerToken", "resourceType": "repository"}]}},
-    {"codeartifact": {"read": [{"action": "codeartifact:ReadFromRepository", "resourceType": ""}]}},
-    {"codeartifact": {"read": [{"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}] * 2}},
-    {"codeartifact": {"read": [{"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}],
-                      "publish": []}},
-    {"sts": {"read": [{"action": "sts:Read", "resourceType": "x"}]},
-     "codeartifact": {"read": [{"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}]}},
+    {"codeartifact": {**VALID_ENDPOINTS, "read": []}},
+    {"codeartifact": {**VALID_ENDPOINTS, "read": [{"action": "codeartifact:ReadFromRepository"}]}},
+    {"codeartifact": {**VALID_ENDPOINTS, "read": [{"action": "sts:GetServiceBearerToken",
+                                                   "resourceType": "repository"}]}},
+    {"codeartifact": {**VALID_ENDPOINTS, "read": [{"action": "codeartifact:ReadFromRepository",
+                                                   "resourceType": ""}]}},
+    {"codeartifact": {**VALID_ENDPOINTS, "read": VALID_ENDPOINTS["read"] * 2}},
+    {"codeartifact": {**VALID_ENDPOINTS, "publish": []}},
+    {"codeartifact": {key: value for key, value in VALID_ENDPOINTS.items() if key != "tagChange"}},
+    {"codeartifact": {**VALID_ENDPOINTS, "extra": {}}},
+    {"codeartifact": {**VALID_ENDPOINTS, "formatPublish": dict(reversed(VALID_ENDPOINTS["formatPublish"].items()))}},
+    {"codeartifact": {**VALID_ENDPOINTS, "formatPublish": {"Maven": VALID_ENDPOINTS["formatPublish"]["maven"]}}},
+    {"codeartifact": {**VALID_ENDPOINTS, "tagChange": {"npm": []}}},
+    {"codeartifact": {**VALID_ENDPOINTS, "tagChange": [VALID_ENDPOINTS["tagChange"]["npm"]]}},
+    {"sts": {**VALID_ENDPOINTS},
+     "codeartifact": VALID_ENDPOINTS},
 ])
 def test_a_malformed_package_endpoint_section_is_rejected(endpoints):
     document = anchored()

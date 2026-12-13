@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
 import io.floci.aws.testing.ParallelLocks;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.NotAuthorizedException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -82,6 +83,7 @@ class CodeArtifactPypiControllerTest {
     private CodeArtifactPypiExternalConnectionImporter externalConnectionImporter;
     private CodeArtifactPypiUpstreamRepositoryImporter upstreamRepositoryImporter;
     private CodeArtifactPypiController controller;
+    private CodeArtifactPackageAuthorizer packageAuthorizer;
     private final AtomicReference<Path> lastStagedWholeBody = new AtomicReference<>();
 
     @BeforeEach
@@ -126,8 +128,9 @@ class CodeArtifactPypiControllerTest {
         }).when(service).deleteStagedAssetBody(any());
 
         HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+        packageAuthorizer = mock(CodeArtifactPackageAuthorizer.class);
         controller = new CodeArtifactPypiController(service, pypiserver, externalConnectionImporter,
-                upstreamRepositoryImporter, httpClient, mock(CodeArtifactPackageAuthorizer.class));
+                upstreamRepositoryImporter, httpClient, packageAuthorizer);
     }
 
     @AfterEach
@@ -708,6 +711,32 @@ class CodeArtifactPypiControllerTest {
         assertEquals(false, uploadReceived.get());
         verify(service, never()).completeContainerBackedPublishIfCurrentRepository(any(), any(), any(), any(),
                 any(), any(), any(), any(), anyLong(), anyLong(), any(), any(), anyLong());
+    }
+
+    /**
+     * An upload the token's caller may not publish is refused with 403 on the package its filename names, the one
+     * pypiserver files it under, before the package's origin configuration is looked at: nothing reaches pypiserver,
+     * and the staged body and the lease are released.
+     */
+    @Test
+    void uploadTheTokensCallerMayNotPublishIsRefusedFirst() {
+        AtomicBoolean uploadReceived = new AtomicBoolean();
+        backend.createContext("/", exchange -> {
+            uploadReceived.set(true);
+            respond(exchange, 200, "text/plain", "");
+        });
+        doThrow(new ForbiddenException()).when(packageAuthorizer).requirePublish(any(), eq(DOMAIN), eq(REPOSITORY),
+                eq("pypi"), eq(new CodeArtifactPackageAuthorizer.PackageName(null, "my_pkg")));
+        byte[] body = multipartWithFile("boundary123", "other-pkg", "my_pkg-1.0.tar.gz", "content");
+
+        assertThrows(ForbiddenException.class, () -> controller.upload(
+                headers("Bearer good", "multipart/form-data; boundary=boundary123"), DOMAIN, REPOSITORY,
+                new ByteArrayInputStream(body)));
+        assertEquals(false, uploadReceived.get());
+        verify(service, never()).requireContainerBackedPackagePublishAllowed(any(), any(), any(), any(), any(),
+                any(), any());
+        verify(pypiserver).endUse("pypi-repo-id");
+        assertEquals(false, Files.exists(lastStagedWholeBody.get()));
     }
 
     /**

@@ -5480,14 +5480,6 @@ public class CodeArtifactService implements Resettable {
         return new AuthorizationToken(token, expiration.getEpochSecond());
     }
 
-    /**
-     * The ARN of a repository of the domain {@code owner} holds in {@code region}, the resource a package manager's
-     * reads of its endpoint are checked on, whether or not it exists yet: the check comes before the lookup.
-     */
-    public String repositoryArn(String region, String owner, String domain, String repository) {
-        return regionResolver.buildArn("codeartifact", region, owner, repositoryResource(domain, repository));
-    }
-
     /** A repository's ARN resource, as CodeArtifact names one: {@code repository/<domain>/<repository>}. */
     private static String repositoryResource(String domain, String repository) {
         return "repository/" + domain + "/" + repository;
@@ -6438,6 +6430,14 @@ public class CodeArtifactService implements Resettable {
      */
     private static String ownerScopedKey(String owner, String packageKey) {
         return owner + "::" + packageKey;
+    }
+
+    /**
+     * A package's name as CodeArtifact stores it and AWS writes it in ARNs ("the normalized name must be used in
+     * CodeArtifact CLI or API requests ... and in ARNs"), the name a package manager's publish of it is checked on.
+     */
+    static String normalizedPackageName(String format, String packageName) {
+        return accountingPackageName(format, packageName);
     }
 
     /**

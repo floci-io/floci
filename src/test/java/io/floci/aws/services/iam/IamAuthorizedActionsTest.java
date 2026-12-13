@@ -13,6 +13,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -602,9 +603,18 @@ class IamAuthorizedActionsTest {
                                          "shortTerm": "SHORT_TERM", "longTerm": "LONG_TERM"}}""";
 
     /** What a package manager's reads are checked for as the file gives it, for a fixture that has to carry one. */
-    private static final String PACKAGE_ENDPOINTS = """
-            "packageEndpoints": {"codeartifact": {"read": [
-              {"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}]}}""";
+    private static final String PACKAGE_READ = """
+            "read": [{"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}]""";
+    private static final String PACKAGE_PUBLISH = """
+            "publish": [{"action": "codeartifact:PublishPackageVersion", "resourceType": "package"}]""";
+    private static final String PACKAGE_FORMAT_PUBLISH = """
+            "formatPublish": {
+              "maven": [{"action": "codeartifact:PutPackageMetadata", "resourceType": "package"}],
+              "nuget": [{"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}]}""";
+    private static final String PACKAGE_TAG_CHANGE = """
+            "tagChange": {"npm": [{"action": "codeartifact:PutPackageMetadata", "resourceType": "package"}]}""";
+    private static final String PACKAGE_ENDPOINTS = "\"packageEndpoints\": {\"codeartifact\": {" + PACKAGE_READ + ", "
+            + PACKAGE_PUBLISH + ", " + PACKAGE_FORMAT_PUBLISH + ", " + PACKAGE_TAG_CHANGE + "}}";
 
     @Test
     void theVendoredFileMustGiveTheNamesClientsSignUnderThatAreNoNamespace() throws IOException {
@@ -668,7 +678,7 @@ class IamAuthorizedActionsTest {
     }
 
     @Test
-    void theVendoredFileMustGiveWhatAPackageManagersReadsAreCheckedFor() throws IOException {
+    void theVendoredFileMustGiveWhatAPackageManagersRequestsAreCheckedFor() throws IOException {
         String actions = """
                 {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
                  "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
@@ -677,34 +687,73 @@ class IamAuthorizedActionsTest {
         assertThrows(IllegalStateException.class, () -> IamAuthorizedActions.vendored(json(actions + "}")));
         assertThrows(IllegalStateException.class,
                 () -> IamAuthorizedActions.vendored(json(actions + ", \"packageEndpoints\": {}}")));
-        assertEquals(Map.of("codeartifact", List.of(new IamAuthorizedActions.PackageEndpointCheck(
-                        "codeartifact:ReadFromRepository", "repository"))),
-                IamAuthorizedActions.vendored(json(actions + "," + PACKAGE_ENDPOINTS + "}")).packageEndpointReads());
+        IamAuthorizedActions.PackageEndpointCheck read = new IamAuthorizedActions.PackageEndpointCheck(
+                "codeartifact:ReadFromRepository", "repository");
+        IamAuthorizedActions.PackageEndpointCheck metadata = new IamAuthorizedActions.PackageEndpointCheck(
+                "codeartifact:PutPackageMetadata", "package");
+        assertEquals(Map.of("codeartifact", new IamAuthorizedActions.PackageEndpoints(List.of(read),
+                        List.of(new IamAuthorizedActions.PackageEndpointCheck("codeartifact:PublishPackageVersion",
+                                "package")),
+                        Map.of("maven", List.of(metadata), "nuget", List.of(read)), Map.of("npm", List.of(metadata)))),
+                IamAuthorizedActions.vendored(json(actions + "," + PACKAGE_ENDPOINTS + "}")).packageEndpoints());
     }
 
     @Test
-    void aPackageManagersReadNeedsAnActionOfItsOwnNamespaceOnAResourceType() {
+    void aPackageManagersRequestNeedsActionsOfItsOwnNamespaceOnAResourceType() throws IOException {
         String actions = """
-                {"authorizedActions": {}, "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
-                 "packageEndpoints": %s}""";
-        for (String malformed : List.of("[]", "{\"codeartifact\": {}}", "{\"codeartifact\": {\"read\": []}}",
-                "{\"codeartifact\": {\"read\": {}}}",
-                "{\"codeartifact\": {\"read\": [{\"action\": \"s3:GetObject\", \"resourceType\": \"repository\"}]}}",
-                "{\"codeartifact\": {\"read\": [{\"action\": \"codeartifact:\", \"resourceType\": \"repository\"}]}}",
-                "{\"codeartifact\": {\"read\": [{\"action\": \"codeartifact:ReadFromRepository\"}]}}",
-                "{\"codeartifact\": {\"read\": [\"codeartifact:ReadFromRepository\"]}}")) {
-            assertThrows(IllegalStateException.class,
-                    () -> IamAuthorizedActions.parse(json(actions.formatted(malformed))), malformed);
+                {"authorizedActions": {"sqs": {"SendMessageBatch": "sqs:SendMessage"}},
+                 "actionsWithoutResourceTypes": {}, "authorizedByMethod": {},
+                 "scopeNamespaces": {"iotdata": "iot"},""" + URL_INVOCATION + "," + AUTH_TOKENS + ","
+                + BEARER_TOKENS + ", \"packageEndpoints\": {\"codeartifact\": {%s, %s, %s, %s}}}";
+        assertEquals(1, IamAuthorizedActions.vendored(json(actions.formatted(PACKAGE_READ, PACKAGE_PUBLISH,
+                PACKAGE_FORMAT_PUBLISH, PACKAGE_TAG_CHANGE))).packageEndpoints().size());
+        List<String> documents = new ArrayList<>();
+        for (String malformed : List.of("\"read\": []", "\"read\": {}",
+                "\"read\": [{\"action\": \"s3:GetObject\", \"resourceType\": \"repository\"}]",
+                "\"read\": [{\"action\": \"codeartifact:\", \"resourceType\": \"repository\"}]",
+                "\"read\": [{\"action\": \"codeartifact:ReadFromRepository\"}]",
+                "\"read\": [\"codeartifact:ReadFromRepository\"]")) {
+            documents.add(actions.formatted(malformed, PACKAGE_PUBLISH, PACKAGE_FORMAT_PUBLISH, PACKAGE_TAG_CHANGE));
+        }
+        for (String malformed : List.of("\"publish\": []", "\"other\": []",
+                "\"publish\": [{\"action\": \"codeartifact:PublishPackageVersion\", \"resourceType\": \"\"}]")) {
+            documents.add(actions.formatted(PACKAGE_READ, malformed, PACKAGE_FORMAT_PUBLISH, PACKAGE_TAG_CHANGE));
+        }
+        for (String malformed : List.of("\"formatPublish\": []", "\"other\": {}", "\"formatPublish\": {\"maven\": []}",
+                "\"formatPublish\": {\"maven\": [{\"action\": \"s3:PutObject\", \"resourceType\": \"package\"}]}")) {
+            documents.add(actions.formatted(PACKAGE_READ, PACKAGE_PUBLISH, malformed, PACKAGE_TAG_CHANGE));
+            documents.add(actions.formatted(PACKAGE_READ, PACKAGE_PUBLISH, PACKAGE_FORMAT_PUBLISH,
+                    malformed.replace("formatPublish", "tagChange")));
+        }
+        for (String document : documents) {
+            IllegalStateException refused = assertThrows(IllegalStateException.class,
+                    () -> IamAuthorizedActions.vendored(json(document)), document);
+            assertTrue(refused.getMessage().contains(" packageEndpoints.codeartifact."), refused.getMessage());
         }
     }
 
-    /** The checks the generated file gives a package manager's reads of a CodeArtifact repository. */
+    /**
+     * The checks the generated file gives a package manager's requests to a CodeArtifact repository, from the user
+     * guide: a read, a publish and the permissions a Maven or NuGet publish needs beside it, and an npm tag's change.
+     */
     @Test
-    void theGeneratedFileChecksAPackageManagersReadsOfARepository() {
-        assertEquals(List.of(new IamAuthorizedActions.PackageEndpointCheck("codeartifact:ReadFromRepository",
-                "repository")), IamAuthorizedActions.packageEndpointReads("codeartifact"));
+    void theGeneratedFileChecksAPackageManagersRequestsToARepository() {
+        IamAuthorizedActions.PackageEndpointCheck read = new IamAuthorizedActions.PackageEndpointCheck(
+                "codeartifact:ReadFromRepository", "repository");
+        IamAuthorizedActions.PackageEndpointCheck publish = new IamAuthorizedActions.PackageEndpointCheck(
+                "codeartifact:PublishPackageVersion", "package");
+        IamAuthorizedActions.PackageEndpointCheck metadata = new IamAuthorizedActions.PackageEndpointCheck(
+                "codeartifact:PutPackageMetadata", "package");
+        assertEquals(List.of(read), IamAuthorizedActions.packageEndpointReads("codeartifact"));
+        assertEquals(List.of(publish, metadata),
+                IamAuthorizedActions.packageEndpointPublishes("codeartifact", "maven"));
+        assertEquals(List.of(publish, read), IamAuthorizedActions.packageEndpointPublishes("codeartifact", "nuget"));
+        assertEquals(List.of(publish), IamAuthorizedActions.packageEndpointPublishes("codeartifact", "pypi"));
+        assertEquals(List.of(metadata), IamAuthorizedActions.packageEndpointTagChanges("codeartifact", "npm"));
+        assertEquals(List.of(), IamAuthorizedActions.packageEndpointTagChanges("codeartifact", "maven"));
         assertEquals(List.of(), IamAuthorizedActions.packageEndpointReads("s3"));
-        assertEquals(List.of(), IamAuthorizedActions.packageEndpointReads(null));
+        assertEquals(List.of(), IamAuthorizedActions.packageEndpointPublishes(null, "npm"));
+        assertEquals(List.of(), IamAuthorizedActions.packageEndpointTagChanges(null, "npm"));
     }
 
     @Test
