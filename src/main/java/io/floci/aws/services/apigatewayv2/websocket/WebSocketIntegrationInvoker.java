@@ -33,7 +33,6 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.JsonNodeFactory;
-import tools.jackson.databind.node.ObjectNode;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
@@ -417,13 +416,8 @@ public class WebSocketIntegrationInvoker {
                 params.putSingle("QueueUrl",
                         target.path().contains("/") ? "sqs://queue/" + target.path() : target.path());
             }
-            ObjectNode members = JsonNodeFactory.instance.objectNode();
-            params.forEach((member, values) -> {
-                if (!values.isEmpty()) {
-                    members.put(member, values.getFirst());
-                }
-            });
-            requireServiceAccess(integration, service, params.getFirst("Action"), members, region, apiRegion,
+            requireServiceAccess(integration, service, params.getFirst("Action"),
+                    AwsServiceRouter.queryRequestMembers(params), region, apiRegion,
                     routeKey, eventJson, stageVariables);
             response = RequestScopes.callAsService(null, region,
                     () -> serviceRouter.invokeQuery(service, params, region));

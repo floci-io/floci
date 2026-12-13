@@ -2532,6 +2532,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 accessDeniedMessage(action));
     }
 
+    /**
+     * The answer the service of {@code credentialScope} gives a request in {@code protocol} its caller may not make,
+     * with {@code message}, as {@link #filter} answers one: what an API Gateway integration gets back from a service
+     * it calls as a role that may not make the call.
+     */
+    public static Response accessDeniedAnswer(String credentialScope, WireProtocol protocol, String message) {
+        MediaType mediaType = protocol == WireProtocol.AWS_QUERY
+                ? MediaType.APPLICATION_FORM_URLENCODED_TYPE : MediaType.APPLICATION_JSON_TYPE;
+        return accessDeniedResponse(credentialScope, mediaType, null, protocol, false, message);
+    }
+
     private static Response accessDeniedResponse(String credentialScope, MediaType requestMediaType,
                                                  String resourceArn, WireProtocol protocol, boolean restXml,
                                                  String message) {
