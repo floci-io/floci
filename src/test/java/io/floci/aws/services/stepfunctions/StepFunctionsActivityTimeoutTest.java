@@ -19,6 +19,7 @@ import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -64,6 +65,7 @@ class StepFunctionsActivityTimeoutTest {
                 mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
                 mock(StepFunctionsKeyAuthorizer.class)));
         doReturn(mock(Activity.class)).when(service).describeActivity(ACTIVITY);
+        doReturn(Optional.empty()).when(service).encryptionKey(any(Execution.class));
     }
 
     @ParameterizedTest

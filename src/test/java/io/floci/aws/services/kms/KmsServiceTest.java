@@ -1289,6 +1289,20 @@ class KmsServiceTest {
     }
 
     @Test
+    void aDataKeyRefusalNamesTheStateOnlyOfAKeyThatIsNotEnabled() {
+        KmsKey asymmetric = kmsService.createKey("rsa key", "ENCRYPT_DECRYPT", "RSA_2048", null, Map.of(), REGION);
+        KmsService.KeyRefusal enabled = kmsService.dataKeyRefusal(asymmetric.getArn(), null, null).orElseThrow();
+        assertNull(enabled.keyState());
+        assertEquals("InvalidKeyUsageException", enabled.error().getErrorCode());
+
+        KmsKey disabled = kmsService.createKey(null, REGION);
+        kmsService.disableKey(disabled.getKeyId(), REGION);
+        KmsService.KeyRefusal refused = kmsService.dataKeyRefusal(disabled.getArn(), null, null).orElseThrow();
+        assertEquals("Disabled", refused.keyState());
+        assertEquals("DisabledException", refused.error().getErrorCode());
+    }
+
+    @Test
     void encryptWithDisabledKeyThrowsDisabledException() {
         KmsKey key = kmsService.createKey(null, REGION);
         kmsService.disableKey(key.getKeyId(), REGION);

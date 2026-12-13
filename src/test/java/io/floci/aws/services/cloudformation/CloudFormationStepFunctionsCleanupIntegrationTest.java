@@ -5,6 +5,7 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.KmsTestKeys;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -133,10 +134,7 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
         String stackName = "sfn-key-alias-" + suffix;
         String name = "sfn-key-alias-" + suffix;
         String alias = "alias/sfn-key-" + suffix;
-        String key = kmsService.createKey("state machine key", "us-east-1").getArn();
-        cleanup.register(() -> kmsService.scheduleKeyDeletion(key, 7, "us-east-1"));
-        kmsService.createAlias(alias, key, "us-east-1");
-        cleanup.register(() -> kmsService.deleteAlias(alias, "us-east-1"));
+        String key = KmsTestKeys.aliasedKey(kmsService, cleanup, alias);
         String encrypted = template(name, "encrypted", "first", "sfn-key-export-" + suffix).replace(
                 "\"StateMachineName\":", "\"EncryptionConfiguration\": {\"Type\": \"CUSTOMER_MANAGED_KMS_KEY\","
                         + " \"KmsKeyId\": \"" + alias + "\"}, \"StateMachineName\":");
@@ -151,6 +149,40 @@ class CloudFormationStepFunctionsCleanupIntegrationTest {
         StateMachine updated = stepFunctionsService.describeStateMachine(stateMachineArn(name));
         assertEquals("orders", updated.getTags().get("team"));
         assertEquals(created.getRevisionId(), updated.getRevisionId());
+    }
+
+    /** CloudFormation makes a state machine as Step Functions does, which refuses a key KMS holds nothing under. */
+    @Test
+    void aStateMachineUnderAKeyKmsDoesNotHoldIsNotMade() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stackName = "sfn-missing-key-" + suffix;
+        String name = "sfn-missing-key-" + suffix;
+        String alias = "alias/missing-" + suffix;
+        String encrypted = template(name, "encrypted", "first", "sfn-missing-key-export-" + suffix).replace(
+                "\"StateMachineName\":", "\"EncryptionConfiguration\": {\"Type\": \"CUSTOMER_MANAGED_KMS_KEY\","
+                        + " \"KmsKeyId\": \"" + alias + "\"}, \"StateMachineName\":");
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateStack")
+            .formParam("StackName", stackName)
+            .formParam("TemplateBody", encrypted)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200);
+        cleanup.register(() -> deleteStack(stackName));
+
+        CfnStackWaits.awaitStatus(stackName, "ROLLBACK_COMPLETE");
+        given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "DescribeStackEvents")
+            .formParam("StackName", stackName)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(containsString("Alias arn:aws:kms:us-east-1:000000000000:" + alias + " is not found."));
+        assertStateMachineMissing(stateMachineArn(name));
     }
 
     @Test

@@ -2701,7 +2701,7 @@ public class AslExecutor {
      */
     private void abortChildExecution(String childExecutionArn, String executionArn) {
         try {
-            sfnService.get().stopExecution(childExecutionArn, syncAbortCause(executionArn), null);
+            sfnService.get().stopChildExecution(childExecutionArn, syncAbortCause(executionArn));
         } catch (AwsException e) {
             if (!"ExecutionDoesNotExist".equals(e.getErrorCode())) {
                 throw new FailStateException(optimizedSfnErrorName(e.getErrorCode()), e.getMessage());

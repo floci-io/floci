@@ -3,10 +3,13 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EcrRegistryWarmup;
+import io.floci.aws.testing.KmsTestKeys;
 import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.MutableClock;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
@@ -17,6 +20,7 @@ import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -62,6 +66,12 @@ class CloudFormationIntegrationTest {
 
     @Inject
     CloudFormationService cloudFormationService;
+
+    @Inject
+    KmsService kmsService;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -10783,6 +10793,8 @@ class CloudFormationIntegrationTest {
     @Test
     void updateStack_stepFunctionsLoadsS3DefinitionAndMutableConfigurations() {
         String suffix = Long.toString(System.nanoTime(), 36);
+        String keyAlias = "alias/cfn-sfn-key-" + suffix;
+        String kmsKey = KmsTestKeys.aliasedKey(kmsService, cleanup, keyAlias);
         String stackName = "sfn-cfn-s3-" + suffix;
         String stateMachineName = "sfn-s3-" + suffix;
         String stateMachineArn =
@@ -10843,14 +10855,14 @@ class CloudFormationIntegrationTest {
                     "TracingConfiguration": {"Enabled": true},
                     "EncryptionConfiguration": {
                       "Type": "CUSTOMER_MANAGED_KMS_KEY",
-                      "KmsKeyId": "alias/cfn-sfn-key",
+                      "KmsKeyId": "%s",
                       "KmsDataKeyReusePeriodSeconds": 120
                     }
                   }
                 }
               }
             }
-            """.formatted(stateMachineName, bucket, key);
+            """.formatted(stateMachineName, bucket, key, keyAlias);
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -10889,7 +10901,7 @@ class CloudFormationIntegrationTest {
             .body(
                     "encryptionConfiguration.type",
                     equalTo("CUSTOMER_MANAGED_KMS_KEY"))
-            .body("encryptionConfiguration.kmsKeyId", equalTo("alias/cfn-sfn-key"))
+            .body("encryptionConfiguration.kmsKeyId", equalTo(kmsKey))
             .body(
                     "encryptionConfiguration.kmsDataKeyReusePeriodSeconds",
                     equalTo(120));
@@ -11285,6 +11297,8 @@ class CloudFormationIntegrationTest {
     @Test
     void updateStack_stepFunctionsConfigurationsUpdateInPlace() {
         String suffix = Long.toString(System.nanoTime(), 36);
+        String keyAlias = "alias/cfn-sfn-config-key-" + suffix;
+        String kmsKey = KmsTestKeys.aliasedKey(kmsService, cleanup, keyAlias);
         String stackName = "sfn-config-update-" + suffix;
         String stateMachineName = "sfn-config-machine-" + suffix;
         String stateMachineArn =
@@ -11335,10 +11349,10 @@ class CloudFormationIntegrationTest {
                 """
                 {
                   "Type":"CUSTOMER_MANAGED_KMS_KEY",
-                  "KmsKeyId":"alias/cfn-sfn-key",
+                  "KmsKeyId":"%s",
                   "KmsDataKeyReusePeriodSeconds":120
                 }
-                """.strip());
+                """.formatted(keyAlias).strip());
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -11399,7 +11413,7 @@ class CloudFormationIntegrationTest {
             .body("tracingConfiguration.enabled", equalTo(true))
             .body("encryptionConfiguration.type",
                     equalTo("CUSTOMER_MANAGED_KMS_KEY"))
-            .body("encryptionConfiguration.kmsKeyId", equalTo("alias/cfn-sfn-key"))
+            .body("encryptionConfiguration.kmsKeyId", equalTo(kmsKey))
             .body("encryptionConfiguration.kmsDataKeyReusePeriodSeconds", equalTo(120))
             .extract().jsonPath().getString("revisionId");
         assertNotEquals(initialRevision, updatedRevision);
