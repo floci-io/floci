@@ -3,7 +3,6 @@ package io.floci.aws.services.lambda;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.InvocationType;
-import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import io.quarkus.test.InjectMock;
@@ -16,8 +15,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-
-import java.nio.charset.StandardCharsets;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -46,18 +43,7 @@ class LambdaUrlRoutingIntegrationTest {
 
     @BeforeEach
     void echoInvocationEvent() {
-        function = new LambdaFunction();
-        function.setFunctionName("encoded-path");
-        function.setFunctionArn(FUNCTION_ARN);
-        function.setAccountId("000000000000");
-        when(lambdaService.getTargetByUrlId(URL_ID)).thenReturn(function);
-        when(lambdaService.invokeArn(eq(FUNCTION_ARN), any(byte[].class), eq(InvocationType.RequestResponse)))
-                .thenAnswer(call -> {
-                    String event = new String(call.getArgument(1, byte[].class), StandardCharsets.UTF_8);
-                    byte[] payload = MAPPER.writeValueAsBytes(MAPPER.createObjectNode()
-                            .put("statusCode", 200).put("body", event));
-                    return new InvokeResult(200, null, payload, null, "encoded-path-request");
-                });
+        function = LambdaFunctionUrlFixtures.echoInvocationEvent(lambdaService, URL_ID, FUNCTION_ARN);
     }
 
     @ParameterizedTest
