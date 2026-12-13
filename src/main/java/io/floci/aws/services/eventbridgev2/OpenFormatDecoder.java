@@ -118,18 +118,15 @@ public class OpenFormatDecoder {
         Optional<VersionWithSchema> found = glue.findSchemaVersion(schemaId, region);
         List<String> resources = found.map(f -> List.of(f.schema().getRegistryArn(), f.version().getSchemaArn()))
                 .orElse(List.of("*"));
-        if (authorization != null && iamEnforcementFilter.enforces()
-                && !mayRead(resources, ACCESS_ACTION, authorization)) {
-            return RawEvents.Entry.refusedCounted("Access denied to schema registry for schema: " + schemaId,
-                    data.length);
+        if (!mayRead(resources, ACCESS_ACTION, authorization)) {
+            return RawEvents.Entry.refusedCounted(accessDenied(schemaId), data.length);
         }
         if (found.isEmpty()) {
             return RawEvents.Entry.refusedCounted("Schema not found in registry: " + schemaId, data.length);
         }
         boolean avro = RawEvents.AVRO.equals(contentType);
         if (!found.get().version().getDataFormat().equals(avro ? "AVRO" : "PROTOBUF")) {
-            return RawEvents.Entry.refusedCounted("Content type " + contentType
-                    + " does not match the registered schema format", data.length);
+            return RawEvents.Entry.refusedCounted(formatMismatch(contentType), data.length);
         }
         String definition = found.get().version().getSchemaDefinition();
         Decoded decoded = avro
@@ -160,9 +157,8 @@ public class OpenFormatDecoder {
             return RawEvents.Entry.refused("Malformed Confluent wire format: unexpected magic byte " + data[0]);
         }
         int schemaId = ByteBuffer.wrap(data, 1, 4).getInt();
-        String accessDenied = "Access denied to schema registry for schema: " + schemaId;
-        if (authorization != null && iamEnforcementFilter.enforces()
-                && !mayRead(List.of(connectionArn), CONFLUENT_ACCESS_ACTION, authorization)) {
+        String accessDenied = accessDenied(Integer.toString(schemaId));
+        if (!mayRead(List.of(connectionArn), CONFLUENT_ACCESS_ACTION, authorization)) {
             return RawEvents.Entry.refusedCounted(accessDenied, data.length);
         }
         Optional<Connection> connection = events.connection(connectionArn, region);
@@ -182,8 +178,7 @@ public class OpenFormatDecoder {
         }
         boolean avro = RawEvents.AVRO.equals(contentType);
         if (!result.format().equals(avro ? "AVRO" : "PROTOBUF")) {
-            return RawEvents.Entry.refusedCounted("Content type " + contentType
-                    + " does not match the registered schema format", data.length);
+            return RawEvents.Entry.refusedCounted(formatMismatch(contentType), data.length);
         }
         byte[] body = Arrays.copyOfRange(data, CONFLUENT_HEADER_LENGTH, data.length);
         Decoded decoded = avro
@@ -247,7 +242,18 @@ public class OpenFormatDecoder {
         }
     }
 
+    private static String accessDenied(String schemaId) {
+        return "Access denied to schema registry for schema: " + schemaId;
+    }
+
+    private static String formatMismatch(String contentType) {
+        return "Content type " + contentType + " does not match the registered schema format";
+    }
+
     private boolean mayRead(List<String> resources, String action, String authorization) {
+        if (authorization == null || !iamEnforcementFilter.enforces()) {
+            return true;
+        }
         try {
             for (String resource : resources) {
                 iamEnforcementFilter.authorizeForwardedEntryResource(authorization, action, resource);
@@ -310,6 +316,9 @@ public class OpenFormatDecoder {
                     ProtoParser.Companion.parse(FileDescriptorUtils.DEFAULT_LOCATION, definition));
         } catch (RuntimeException | Descriptors.DescriptorValidationException e) {
             LOG.debugv(e, "A Protobuf schema does not parse: {0}", e.toString());
+            return Decoded.refused(malformedSchema);
+        } catch (StackOverflowError e) {
+            LOG.debugv("A Protobuf schema nests too deeply to parse");
             return Decoded.refused(malformedSchema);
         }
         try {

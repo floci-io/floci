@@ -795,6 +795,17 @@ class OpenFormatDecoderTest {
     }
 
     @Test
+    void aProtobufSchemaNestedTooDeeplyToParseIsMalformed() {
+        connectionExists();
+        int depth = 100_000;
+        registryServes(2, "PROTOBUF", "syntax = \"proto3\";\n" + "message M {\n".repeat(depth) + "}\n".repeat(depth));
+
+        RawEvents.Entry read = readConfluent(PROTOBUF, confluentWire(2, (byte) 0));
+
+        assertEquals("Malformed Protobuf schema definition", read.refusal());
+    }
+
+    @Test
     void anAvroBodyIsDecodedWithTheSchemaIdAndTheConfluentType() {
         connectionExists();
         registryServes(1, "AVRO", AVRO_ORDER);
