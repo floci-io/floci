@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 /** The checks DynamoDB runs on the RequestItems map of BatchGetItem and BatchWriteItem. */
-final class DynamoDbBatchRequestItems {
+public final class DynamoDbBatchRequestItems {
 
     private static final List<String> TABLE_NAME_RULES =
             SmithyValidationErrors.constraintSet(3, 255, "[a-zA-Z0-9_.-]+", null);
@@ -31,7 +31,21 @@ final class DynamoDbBatchRequestItems {
 
     private DynamoDbBatchRequestItems() {}
 
-    static void requireValidLengths(JsonNode requestItems, boolean write) {
+    public static void requireValid(JsonNode request, String region, boolean write) {
+        JsonNode requestItems = request.get("RequestItems");
+        requireValidLengths(requestItems, write);
+        List<String> violations = new ArrayList<>();
+        addIfPresent(violations, tableNamesViolation(requestItems, region, write));
+        addIfPresent(violations, NativeDynamoDbJsonHandler.returnConsumedCapacityError(request));
+        if (write) {
+            addIfPresent(violations, NativeDynamoDbJsonHandler.returnItemCollectionMetricsError(request));
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    private static void requireValidLengths(JsonNode requestItems, boolean write) {
         List<String> violations = new ArrayList<>();
         addIfPresent(violations, SmithyValidationErrors.sizeOutOfRange("RequestItems",
                 requestItems.properties().size(), 1, write ? 25 : 100));
@@ -53,7 +67,7 @@ final class DynamoDbBatchRequestItems {
         }
     }
 
-    static String tableNamesViolation(JsonNode requestItems, String region, boolean write) {
+    private static String tableNamesViolation(JsonNode requestItems, String region, boolean write) {
         for (Map.Entry<String, JsonNode> table : requestItems.properties()) {
             String name = table.getKey();
             boolean arn = AwsArnUtils.looksLikeArn(name);

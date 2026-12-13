@@ -224,6 +224,17 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
     }
 
     @Test
+    void aFaultyRequestItemsKeyGetsTheMapKeysConstraint() {
+        dynamoDb(B_EAST, "BatchGetItem", "{\"RequestItems\": {\"ab\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}}}")
+            .statusCode(400)
+            .body("__type", endsWith("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value '{\"ab\":{\"Keys\":[{\"pk\":{\"S\":\"a\"}}]}}' "
+                    + "at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must "
+                    + "have length less than or equal to 255, Member must have length greater than or equal to 3, "
+                    + "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]"));
+    }
+
+    @Test
     void theStreamReaderReadsTheSameRecordsWithStreamCheckpoints() {
         String table = tableName("reader");
         String streamArn = streamedTableWithOneItem(A_WEST, table);

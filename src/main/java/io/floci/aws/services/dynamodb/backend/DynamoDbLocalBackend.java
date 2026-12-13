@@ -10,6 +10,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.dynamodb.DynamoDbBatchRequestItems;
 import io.floci.aws.services.dynamodb.DynamoDbTableNames;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService;
@@ -132,6 +133,10 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         String action = call.action();
         JsonNode body = call.body() == null ? objectMapper.createObjectNode() : call.body().deepCopy();
         if (!"CreateTable".equals(action)) {
+            boolean batchWrite = "BatchWriteItem".equals(action);
+            if ((batchWrite || "BatchGetItem".equals(action)) && body.get("RequestItems") instanceof ObjectNode) {
+                DynamoDbBatchRequestItems.requireValid(body, scope.region(), batchWrite);
+            }
             requireOneAccount(scope, body);
             toLocal(scope, body);
         }
