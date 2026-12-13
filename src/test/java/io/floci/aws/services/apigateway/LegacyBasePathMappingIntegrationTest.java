@@ -2,6 +2,7 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.apigateway.model.BasePathMapping;
+import io.floci.aws.testing.ApiGatewayRequests;
 import io.floci.core.storage.StorageBackend;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -42,10 +43,13 @@ class LegacyBasePathMappingIntegrationTest {
                 new TypeReference<Map<String, BasePathMapping>>() {});
     }
 
+    private String canonicalApiId;
+
     private void seedLegacyState() {
         seedLegacyRoot(DOMAIN);
         // The canonical root, as writes produce it today.
-        service.createBasePathMapping(REGION, DOMAIN, Map.of("restApiId", "api-canonical", "stage", "prod"));
+        canonicalApiId = ApiGatewayRequests.createRestApi("legacy-canonical", "prod");
+        service.createBasePathMapping(REGION, DOMAIN, Map.of("restApiId", canonicalApiId, "stage", "prod"));
     }
 
     /** A domain holding a root record the old write path left under the empty key; its field reads "(none)". */
@@ -59,8 +63,7 @@ class LegacyBasePathMappingIntegrationTest {
     void aV1MoveOntoTheRootReplacesALegacyRootToo() {
         String domain = "legacy-move.example.com";
         seedLegacyRoot(domain);
-        String movingApiId = service.createRestApi(REGION, Map.of("name", "legacy-moving")).getId();
-        service.createDeployment(REGION, movingApiId, Map.of("stageName", "prod"));
+        String movingApiId = ApiGatewayRequests.createRestApi("legacy-moving", "prod");
         service.createBasePathMapping(REGION, domain,
                 Map.of("basePath", "named", "restApiId", movingApiId, "stage", "prod"));
 
@@ -107,7 +110,7 @@ class LegacyBasePathMappingIntegrationTest {
             .get("/v2/domainnames/" + DOMAIN + "/apimappings/" + canonicalId)
         .then()
             .statusCode(200)
-            .body("apiId", is("api-canonical"));
+            .body("apiId", is(canonicalApiId));
 
         // Deleting the legacy record removes that record, not the canonical root beside it.
         given()
@@ -127,6 +130,6 @@ class LegacyBasePathMappingIntegrationTest {
             .get("/v2/domainnames/" + DOMAIN + "/apimappings/" + canonicalId)
         .then()
             .statusCode(200)
-            .body("apiId", is("api-canonical"));
+            .body("apiId", is(canonicalApiId));
     }
 }

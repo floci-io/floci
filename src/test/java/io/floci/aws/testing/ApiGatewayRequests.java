@@ -17,4 +17,17 @@ public final class ApiGatewayRequests {
                 .then().statusCode(201)
                 .extract().path("id");
     }
+
+    /** Creates a REST API named {@code name}, deployed to each of {@code stages}, and returns its id. */
+    public static String createRestApi(String name, String... stages) {
+        String apiId = createRestApi(name);
+        for (String stage : stages) {
+            given()
+                    .contentType("application/json")
+                    .body("{\"stageName\":\"" + stage + "\"}")
+                    .when().post("/restapis/" + apiId + "/deployments")
+                    .then().statusCode(201);
+        }
+        return apiId;
+    }
 }
