@@ -1085,6 +1085,13 @@ public class CodeArtifactNpmDataPlane {
             }
             return new RepublishCheck(false, lenientTotalAttachmentBytes, identity, lenientReadmeByVersion, null,
                     lenientBeforeRevisionByVersion);
+        } catch (NpmPublishEnvelopeScanner.UnreadableShape e) {
+            // JSON Verdaccio parses, in a shape this scan cannot read: which version Verdaccio stores from it is
+            // unknown, so it is refused rather than forwarded with no Archived or Disposed check and no accounting.
+            LOG.debugv(e, "Publish for {0}/{1} cannot be read: {2}", npmRequest.domain(), npmRequest.repository(),
+                    e.getMessage());
+            return new RepublishCheck(false, 0L, identity, Map.of(),
+                    "Could not determine which version(s) this publish names.", Map.of());
         } catch (IOException | JacksonException e) {
             LOG.debugv(e, "Publish for {0}/{1} is not a confirmable republish: {2}",
                     npmRequest.domain(), npmRequest.repository(), e.getMessage());
