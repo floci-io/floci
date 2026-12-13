@@ -4453,19 +4453,23 @@ public class S3Controller {
         String credential = lcFields.get("x-amz-credential");
         rejectUnknownPostRegion(credential);
         rejectClosedPostAccount(credential);
+        boolean signedForm = isSignedPost(lcFields);
+        String formPolicy = lcFields.get("policy");
+        boolean hasPolicy = formPolicy != null && !formPolicy.isEmpty();
+        // Under enforce-auth a form carrying a policy or a signature must be a genuine signed one; a form carrying
+        // neither is anonymous, as it is under IAM enforcement alone.
+        boolean verifiedForm = (s3Service.isAuthEnforced() && (signedForm || hasPolicy))
+                || (config.auth().validateSignatures() && signedForm);
+        if (!verifiedForm) {
+            recordPostKeyUse(credential);
+        }
         if (credential != null && !credential.isEmpty()) {
             iamEnforcementFilter.authorizePostObject(AccountResolver.SIGV4_SCHEME + " Credential=" + credential,
                     S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key),
                     regionResolver.resolveRegionFromPresignedCredential(credential), requestConditions);
         }
 
-        boolean signedForm = isSignedPost(lcFields);
-        String formPolicy = lcFields.get("policy");
-        boolean hasPolicy = formPolicy != null && !formPolicy.isEmpty();
-        // Under enforce-auth a form carrying a policy or a signature must be a genuine signed one; a form carrying
-        // neither is anonymous, as it is under IAM enforcement alone.
-        if ((s3Service.isAuthEnforced() && (signedForm || hasPolicy))
-                || (config.auth().validateSignatures() && signedForm)) {
+        if (verifiedForm) {
             validatePresignedPostAuth(lcFields, bucket, key, fileData.length, requestConditions);
         } else {
             if (credential == null || credential.isEmpty()) {
@@ -4555,6 +4559,23 @@ public class S3Controller {
             response.header("x-amz-version-id", obj.getVersionId());
         }
         return response.build();
+    }
+
+    /**
+     * Records the access key the form names as used, as {@code AccessKeyUseFilter} records the key a request is
+     * signed with: the form carries its credential in its body, which no request filter reads. A form whose signature
+     * is checked is recorded once it verifies, so a forged one is not, and one refused after that, by the bucket's
+     * policy or its own policy's conditions, still is. A form whose signature is not checked is recorded as the filter
+     * records a request it does not check. The Region is the credential's, the service S3, whose PutObject the upload
+     * is.
+     */
+    private void recordPostKeyUse(String credential) {
+        if (credential == null || credential.isEmpty()) {
+            return;
+        }
+        SigV4CredentialScope.accessKeyId(AccountResolver.SIGV4_SCHEME + " Credential=" + credential)
+                .ifPresent(accessKeyId -> iamService.recordAccessKeyUse(accessKeyId,
+                        regionResolver.resolveRegionFromPresignedCredential(credential), () -> "s3"));
     }
 
     /**
@@ -4750,6 +4771,7 @@ public class S3Controller {
                     "The request signature we calculated does not match the signature you provided. "
                             + "Check your key and signing method.", 403);
         }
+        recordPostKeyUse(credential);
 
         // Route through the same bucket-policy/ACL check every other S3 write path uses, so this
         // path automatically inherits any future strengthening there too.

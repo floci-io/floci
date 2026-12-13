@@ -53,7 +53,7 @@ class AccessKeyLastUsedIntegrationTest {
     Clock clock;
 
     private static final String ALLOW_CALLS = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-            + "\"Action\":[\"sqs:ListQueues\",\"s3:ListAllMyBuckets\"],\"Resource\":\"*\"}]}";
+            + "\"Action\":[\"sqs:ListQueues\",\"s3:ListAllMyBuckets\",\"s3:PutObject\"],\"Resource\":\"*\"}]}";
 
     @Test
     void aKeyNeverUsedReadsAsNeverUsed() {
@@ -193,6 +193,27 @@ class AccessKeyLastUsedIntegrationTest {
             AccessKeyLastUsed unused = admin.getAccessKeyLastUsed(r -> r.accessKeyId(key.id())).accessKeyLastUsed();
             assertNull(unused.lastUsedDate());
             assertEquals("N/A", unused.serviceName());
+        }
+    }
+
+    /**
+     * In the default account, signed for by the {@code test} credential: a POST names its credential in its form only,
+     * so S3 finds its bucket in the account of a request naming none.
+     */
+    @Test
+    void aPresignedPostUploadIsAUse() {
+        String account = "test";
+        try (IamClient admin = admin(account)) {
+            Key key = userWithKeys(admin, ALLOW_CALLS, 1).getFirst();
+            Instant before = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+
+            AccessKeyUploads.postUpload(bucket(account), "posted.txt", key.id(), key.secret())
+                    .then().statusCode(204);
+
+            AccessKeyLastUsed used = admin.getAccessKeyLastUsed(r -> r.accessKeyId(key.id())).accessKeyLastUsed();
+            assertBetween(before, used.lastUsedDate(), clock.instant());
+            assertEquals("s3", used.serviceName());
+            assertEquals("us-east-1", used.region());
         }
     }
 

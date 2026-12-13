@@ -25,7 +25,8 @@ import org.jboss.logging.Logger;
  * still signed with the key. A request for a resource that verifies its own signature later
  * ({@link SigV4HeaderSignatureFilter#VERIFIED_BY_RESOURCE}) is not authenticated yet here, and is not recorded. Nor
  * is a browser's CORS preflight, which no filter verifies: it carries the credential of a presigned URL, but the
- * signature is the request's that follows it.
+ * signature is the request's that follows it. A browser POST upload names its key in its form, which S3 reads, and
+ * records, itself ({@code S3Controller}).
  *
  * <p>The request path is hot, and IAM keeps one use per key every 15 minutes, so all but one request in that span
  * cost a single read of the key: the service is worked out only for a use that is recorded.

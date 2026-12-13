@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.restassured.RestAssured;
 import io.restassured.response.Response;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
@@ -11,14 +12,23 @@ import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.Base64;
+import java.util.HexFormat;
 
 import static io.restassured.RestAssured.given;
 
 /**
- * The S3 uploads a browser makes with an access key, in us-east-1: a PUT through a presigned URL and the CORS preflight
- * that goes before it.
+ * The S3 uploads a browser makes with an access key, in us-east-1: a PUT through a presigned URL, the CORS preflight
+ * that goes before it, and a POST form whose policy the key signs.
  */
 final class AccessKeyUploads {
+
+    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC);
+    private static final DateTimeFormatter AMZ_DATE =
+            DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
 
     private AccessKeyUploads() {
     }
@@ -49,5 +59,31 @@ final class AccessKeyUploads {
         return given().urlEncodingEnabled(false)
                 .body("uploaded through a presigned URL".getBytes(StandardCharsets.UTF_8))
                 .put(url);
+    }
+
+    /** A browser POST upload of {@code objectKey}, its policy signed with {@code secret}. */
+    static Response postUpload(String bucket, String objectKey, String accessKeyId, String secret) {
+        Instant now = Instant.now();
+        String date = DATE.format(now);
+        String policy = Base64.getEncoder().encodeToString("""
+                {"expiration":"%s","conditions":[{"bucket":"%s"},{"key":"%s"}]}
+                """.formatted(now.plus(Duration.ofHours(1)), bucket, objectKey).getBytes(StandardCharsets.UTF_8));
+        String signature;
+        try {
+            signature = HexFormat.of().formatHex(SigV4RequestValidator.hmacSha256(
+                    SigV4RequestValidator.deriveSigningKey(secret, date, "us-east-1", "s3"), policy));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        return given()
+                .multiPart("key", objectKey)
+                .multiPart("policy", policy)
+                .multiPart("x-amz-algorithm", "AWS4-HMAC-SHA256")
+                .multiPart("x-amz-credential", accessKeyId + "/" + date + "/us-east-1/s3/aws4_request")
+                .multiPart("x-amz-date", AMZ_DATE.format(now))
+                .multiPart("x-amz-signature", signature)
+                .multiPart("file", objectKey, "uploaded through a POST form".getBytes(StandardCharsets.UTF_8),
+                        "text/plain")
+                .post("/" + bucket);
     }
 }

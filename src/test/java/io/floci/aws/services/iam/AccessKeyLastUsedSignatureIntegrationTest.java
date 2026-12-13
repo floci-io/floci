@@ -16,6 +16,7 @@ import software.amazon.awssdk.services.sts.StsClient;
 import java.net.URI;
 import java.util.UUID;
 
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -24,7 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * With signatures verified, only a request whose signature verifies is a use of the key it names: the credential
  * report documents the column as the date the key "was most recently used to sign an AWS API request". A browser's
- * CORS preflight to a presigned URL names the key but is signed with nothing.
+ * CORS preflight to a presigned URL names the key but is signed with nothing, and a browser POST upload names it in
+ * its form, which S3 verifies once the request filters have run.
  */
 @QuarkusTest
 @TestProfile(SignedIamEnforcementProfile.class)
@@ -75,6 +77,27 @@ class AccessKeyLastUsedSignatureIntegrationTest {
             assertNeverUsed(admin, key);
 
             AccessKeyUploads.put(url).then().statusCode(200);
+            AccessKeyLastUsed used = admin.getAccessKeyLastUsed(r -> r.accessKeyId(key.accessKeyId()))
+                    .accessKeyLastUsed();
+            assertNotNull(used.lastUsedDate());
+            assertEquals("s3", used.serviceName());
+            assertEquals("us-east-1", used.region());
+        }
+    }
+
+    @Test
+    void aPresignedPostUploadIsAUseOnceItsSignatureVerifies() {
+        try (IamClient admin = AwsTestClients.create(IamClient.builder(), "test", "test", Region.US_EAST_1)) {
+            AccessKey key = uploader(admin);
+            String bucket = bucket();
+
+            AccessKeyUploads.postUpload(bucket, "forged.txt", key.accessKeyId(),
+                    "not-the-secret-of-this-key-000000000000")
+                    .then().statusCode(403).body("Error.Code", equalTo("SignatureDoesNotMatch"));
+            assertNeverUsed(admin, key);
+
+            AccessKeyUploads.postUpload(bucket, "genuine.txt", key.accessKeyId(), key.secretAccessKey())
+                    .then().statusCode(204);
             AccessKeyLastUsed used = admin.getAccessKeyLastUsed(r -> r.accessKeyId(key.accessKeyId()))
                     .accessKeyLastUsed();
             assertNotNull(used.lastUsedDate());

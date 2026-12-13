@@ -813,8 +813,12 @@ credentials, the `test` credential and an account-root key are not IAM access ke
 nothing; nor do the API Gateway execute and AppSync GraphQL endpoints, which verify their signatures
 after the request filters. A browser's CORS preflight is no use either: it carries the
 `X-Amz-Credential` of the presigned URL it asks about, but is signed with nothing, and is answered
-from the bucket's CORS configuration. The last use is stored with the key, and goes with it when
-the key is deleted.
+from the bucket's CORS configuration. A browser POST upload names its key in its form, which S3
+reads after the request filters, so S3 records the use itself, with the service `s3` and the Region
+of the form's `x-amz-credential`: once the form's signature verifies when signatures are checked,
+and whenever the form names a key when they are not. With signatures checked, IAM decides a form
+before its signature is checked, so an upload the uploader's policies refuse is not recorded. The
+last use is stored with the key, and goes with it when the key is deleted.
 
 `Status` takes any of the three values `statusType` publishes, `Active`, `Inactive` and `Expired`,
 which is what the reference's Valid Values line on `UpdateAccessKey` lists, and it is held to that
